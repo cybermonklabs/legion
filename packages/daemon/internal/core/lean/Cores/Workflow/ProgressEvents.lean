@@ -309,7 +309,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
     obtain ⟨w, hwm, hwg, hwt, hwp, hwe, hwi⟩ := hfound
     have hw : (s.tasks.getD ti default).wait = WaitAgent := by
       rcases hwait with hw | hw
-      · exact absurd hwi (invalid_of_idle hN h.1.2.2.2.2.1.2 hmem hw hwt hwp)
+      · exact absurd hwi (invalid_of_idle hN (invAt_iff.mp h).1.contract.rerunPlaces hmem hw hwt hwp)
       · exact hw
     refine hstill (fun u hu hu' _ => ?_) fun u hu hu' hra => ?_
     · obtain rfl := hsame u hu hu'
@@ -425,6 +425,8 @@ theorem endHold_keeps {P : List (String × Int64)} {st : Stepping} (h : Progress
         fun _ _ hcl => noRerun (t := { T with wait := "", pass := T.pass + 1 }) (Or.inl hph) hcl.1⟩)
       (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
+      (hrp := Or.inl (by rw [hT])) (hE := fun _ => Or.inl ⟨by rw [hT], by rw [hT], by rw [hT]⟩)
+      (hpm := fun _ => Or.inl (by rw [hT]))
   refine emit_keeps (enter_keeps K1 (by simpa [putTask] using hlt) (ProgressEntry.getD_putTask_self hlt _) hrun rfl
     hstep List.mem_cons_self ?_ true default reason default) _
   intro x hx hne

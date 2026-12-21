@@ -64,7 +64,12 @@ theorem removeAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping}
     refine heldStart_iff.mpr ⟨w, mem_drop_one hw fun he => hi ?_, hW⟩
     rw [← he]
     exact hW.2.2.2.2.1
-  refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9 (noMergeWaits_sub c11 hsub) hc.rerunPlaces,
+  refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9 (noMergeWaits_sub c11 hsub) hc.rerunPlaces
+      (owesFresh_of hc.owesFresh rfl rfl)
+      (waitsOne_sub hc.waitsOne (by
+        show (st.s.agentWaiters.take i ++ st.s.agentWaiters.drop (i + 1)).Sublist _
+        rw [← List.eraseIdx_eq_take_drop_succ]; exact List.eraseIdx_sublist _ _) rfl)
+      hc.rerunsAtMerge hc.passedMergesNothing hc.reviewingIsReviewer,
     ⟨n1, n2, n3, n4, n5, fun w hw => n6 w (hsub w hw)⟩,
     fun t ht => ⟨(hL t ht).1, fun hr hwa => hheld t ((hL t ht).2.1 hr hwa), fun hq => ?_⟩,
     occupants_of (a := st.s) rfl rfl rfl rfl (fun w hw => Or.inl (hsub w hw)) hO⟩
@@ -192,7 +197,7 @@ abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
 
 theorem grows_released (st : Stepping) (i : Nat) : ProgressEntry.Grows st (released st i) :=
-  ⟨[st.s.lastEffect + 1], by simp [released, emit, removeAgentWait], Or.inr (by simp [released, emit, removeAgentWait])⟩
+  ((grows_emit st _).trans (grows_removeAgentWait _ i)).trans (grows_of_eq rfl rfl)
 
 /-- The released task: its wait ended. -/
 abbrev releasedT (st : Stepping) (i : Nat) : Task := { heldT st i with wait := "" }

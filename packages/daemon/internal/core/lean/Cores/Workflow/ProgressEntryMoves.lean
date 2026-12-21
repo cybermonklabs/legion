@@ -337,10 +337,12 @@ theorem mootRows_waiters (F : Stepping) (v : Task) (step : LineStep) (m : Owed �
 /-- The owe of the view `{ t with «at» := p }` (`rerunTail`) keeps the invariant: the run put with its role's next
 entry (of `t`'s id, at `p`: `t` is exempt, so its stale step started there is no other task's), the start owed (its
 entry fresh: no start of `t` at `p` and the step's role is owed, `hno`, which the entry's withdrawal leaves), and the
-running agent remembered for `t`, idle at its step, which no wait names. -/
+running agent remembered for `t`: idle at its step, which no wait names, or waiting for its join with its first stale
+step at `p` (S3's A2, `Occupants`). -/
 theorem rerunTail_keeps {P : List (String × Int64)} {M : Stepping} (h : Keeps P M) {t : Task}
-    (htm : t ∈ M.s.tasks) (hrun : t.state = TaskRunning) (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true)
-    (hP : (t.id, t.«at») ∈ P) (hnw : ∀ w ∈ M.s.agentWaiters, w.task ≠ t.id) (p : Int64) (step : LineStep)
+    (htm : t ∈ M.s.tasks) (hrun : t.state = TaskRunning) (hP : (t.id, t.«at») ∈ P) (p : Int64) (step : LineStep)
+    (hocc : t.wait = "" ∧ (stepAt t t.«at»).2 = true ∧ (∀ w ∈ M.s.agentWaiters, w.task ≠ t.id) ∨
+      t.wait = WaitJoin ∧ t.reruns.head? = some p)
     (hno : ∀ o ∈ M.s.owed, o.task = t.id → o.place = p → o.role = step.role → False)
     (claim : String) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Keeps P (rerunTail M { t with «at» := p } step claim mb c reason n) := by
@@ -371,8 +373,10 @@ theorem rerunTail_keeps {P : List (String × Int64)} {M : Stepping} (h : Keeps P
         given := true } step.role rfl
     · intro r hr _ h2 h3 h4
       exact (fresh_open hEB _ r hr h2 h3 h4).elim
-    · exact ⟨t, by rw [owe_eq]; exact htm, rfl,
-        Or.inl ⟨⟨hrun, hw⟩, hstep, noRerunW_of_none (by rw [owe_eq]; exact hnw)⟩⟩
+    · refine ⟨t, by rw [owe_eq]; exact htm, rfl, ?_⟩
+      rcases hocc with ⟨hw, hstep, hnw⟩ | ⟨hwj, hhd⟩
+      · exact Or.inl ⟨⟨hrun, hw⟩, hstep, noRerunW_of_none (by rw [owe_eq]; exact hnw)⟩
+      · exact Or.inr ⟨hrun, hwj, fun _ => Or.inr hhd⟩
   · refine tellEnded_keeps (rememberRunningAgent_keeps
       (owe_fresh_keeps (putRun_keeps (Or.inr hI) _ ?_ hrr
           fun _ o ho h1 h2 h3 _ => (hno o ho h1.symm h2.symm h3.symm).elim) _ (by rfl) ?_ ?_
@@ -390,8 +394,10 @@ theorem rerunTail_keeps {P : List (String × Int64)} {M : Stepping} (h : Keeps P
         given := true } step.role rfl
     · intro r hr _ h2 h3 h4
       exact (fresh_open hEB _ r hr h2 h3 h4).elim
-    · exact ⟨t, by rw [owe_eq]; exact htm, rfl,
-        Or.inl ⟨⟨hrun, hw⟩, hstep, noRerunW_of_none (by rw [owe_eq]; exact hnw)⟩⟩
+    · refine ⟨t, by rw [owe_eq]; exact htm, rfl, ?_⟩
+      rcases hocc with ⟨hw, hstep, hnw⟩ | ⟨hwj, hhd⟩
+      · exact Or.inl ⟨⟨hrun, hw⟩, hstep, noRerunW_of_none (by rw [owe_eq]; exact hnw)⟩
+      · exact Or.inr ⟨hrun, hwj, fun _ => Or.inr hhd⟩
 
 /-- The held start of `t`'s first stale step at `p`, `t` idle at its merge (`rerunWaits`), is valid where its fields are
 that step's. -/
@@ -494,14 +500,6 @@ theorem rerunWait_keeps {P Q : List (String × Int64)} {S : Stepping} (h : Keeps
     exact rerunHeld_valid hti ht hrun hw hph hhd hps _ rfl rfl rfl rfl hcl rfl rfl rfl rfl rfl rfl rfl
   exact core_same (by same_rfl) hB
 
-/-- A running task at a step stands at that step's phase. -/
-theorem rerun_standing {t : Task} (hrun : t.state = TaskRunning) (hstep : (stepAt t t.«at»).2 = true) :
-    standing t = (stepAt t t.«at»).1.phase := by
-  unfold standing
-  obtain ⟨sp, hsp⟩ : ∃ sp, stepAt t t.«at» = (sp, true) := ⟨(stepAt t t.«at»).1, by rw [← hstep]⟩
-  rw [hsp, hrun]
-  simp
-
 /-- The start of `t`'s first stale step at `p` (`rerunStart` on the view `{ t with «at» := p }`, `t`'s running agent
 forgotten first, every task kept as it stood) keeps the invariant, `t`'s exemption gone: where the step's agent is busy
 its start is held (`rerunWait_keeps`), else the entry's owe owes it (`rerunTail_keeps`); either way `t`, idle at its
@@ -572,8 +570,8 @@ theorem rerunStart_keeps {P Q : List (String × Int64)} {X : Stepping} (hI : Inv
     have hKR1 := hKM1.trans (offKept_rows M1 ({ t with «at» := p } : Task) (stepAt t p).1 p)
     have hM2 := hmoot _ (rerunRows_keeps hM1 ({ t with «at» := p } : Task) (stepAt t p).1) hKR1.1
     have hKM2 := hKR1.trans (offKept_mootOwed _ _ Core.EntrySuperseded hmp)
-    have hE := rerunTail_keeps hM2 (by rw [hKM2.1]; exact htm) hrun hw hstep hP
-      (fun w hw' => by rw [mootRows_waiters, hM1w] at hw'; exact none_of_filter (u := t) w hw') p (stepAt t p).1
+    have hE := rerunTail_keeps hM2 (by rw [hKM2.1]; exact htm) hrun hP p (stepAt t p).1
+      (Or.inl ⟨hw, hstep, fun w hw' => by rw [mootRows_waiters, hM1w] at hw'; exact none_of_filter (u := t) w hw'⟩)
       (fun o ho h1 h2 h3 => by
         rw [mootOwed_eq] at ho
         have h := (List.mem_filter.mp ho).2
@@ -1096,7 +1094,7 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
   have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
   have hN62 : (st.s.tasks.getD ti default).line.length < 2 ^ 62 := hc.contract.parts.1.1.2.2 _ hTm
   cases hheld : (passAttested st ti).1
-  · have hpa := (passAttested_keeps h hi hT).1
+  · have hpa := (passAttested_keeps h hi hT hmr).1
     obtain ⟨hlen, hfs⟩ := passAttested_task st ti hi hT
     obtain ⟨hw', hid', hl', -, hat', hst', -, -, hrr'⟩ := hfs hheld
     rw [moveOn_through hheld]
@@ -1857,8 +1855,6 @@ info: 'Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [
 #guard_msgs in #print axioms rerunHeld_valid
 /-- info: 'Workflow.ProgressEntry.rerunWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rerunWait_keeps
-/-- info: 'Workflow.ProgressEntry.rerun_standing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rerun_standing
 /-- info: 'Workflow.ProgressEntry.rerunStart_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rerunStart_keeps
 /-- info: 'Workflow.ProgressEntry.afterEntry_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -287,6 +287,14 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
 
 /-! ## `passAttested` -/
 
+/-- A running task at a step stands at that step's phase. -/
+theorem rerun_standing {t : Task} (hrun : t.state = TaskRunning) (hstep : (stepAt t t.«at»).2 = true) :
+    standing t = (stepAt t t.«at»).1.phase := by
+  unfold standing
+  obtain ⟨sp, hsp⟩ : ∃ sp, stepAt t t.«at» = (sp, true) := ⟨(stepAt t t.«at»).1, by rw [← hstep]⟩
+  rw [hsp, hrun]
+  simp
+
 /-- `passAttested`'s first part writes only the task's heads, which the invariant does not read. -/
 theorem passRecorded_view (st : Stepping) (ti : Nat) :
     view (SettleFrame.passRecorded st ti).1 = view (st.s.tasks.getD ti default) := by
@@ -337,13 +345,17 @@ theorem grows_passAttested (st : Stepping) (ti : Nat) : Grows st (passAttested s
     · exact grows_putTask _ _ _
     · exact Grows.refl _
 
+/-- `passAttested` keeps the invariant with the task exempt at its place, and where the gate holds it, without: the
+task, its wait cleared, stands where it stood, and at its merge it owes no rerun (`hmr`: a task moves on from its
+merge only so), so it is no task waiting for its join there while an occupant runs its first stale step. -/
 theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
       (st.s.tasks.getD ti default).state = TaskPassed ∧
         Int64.ofNat (st.s.tasks.getD ti default).line.length < (st.s.tasks.getD ti default).«at» + 1 ∧
-        0 < (st.s.tasks.getD ti default).line.length) :
+        0 < (st.s.tasks.getD ti default).line.length)
+    (hmr : standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) :
     Keeps (((st.s.tasks.getD ti default).id, (st.s.tasks.getD ti default).«at») :: P) (passAttested st ti).2 ∧
       ((passAttested st ti).1 = true → Keeps P (passAttested st ti).2) := by
   have hv := passRecorded_view st ti
@@ -368,7 +380,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
     exact this
   have hiM : ti < M.2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hi
-  generalize hT0 : st.s.tasks.getD ti default = T at hT hv hTm hmono hQ ⊢
+  generalize hT0 : st.s.tasks.getD ti default = T at hT hv hTm hmono hQ hmr ⊢
   obtain ⟨hid, hline, hneeds, hat, hst, -, -, hheld, -⟩ := view_eq hv
   split
   · -- the merge's gate is read: the task runs (a passed task stands past its line's end)
@@ -468,7 +480,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           rw [Rows.stepAt_congr (show ({ t with wait := "" } : Task).line = T.line from hline), hat]
         refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, hs, fun w hw hcl => ?_⟩
         obtain ⟨⟨-, hm, hh⟩, hW⟩ := hcl
-        rcases hui with ⟨hidle, -, hn⟩ | ⟨-, -, hjr⟩
+        rcases hui with ⟨hidle, -, hn⟩ | -
         · -- `T` was idle: the cleared task is `T`'s view, so the held start was valid for `T`
           have htw : t.wait = "" := hwv.trans hidle.2
           have hteq : ({ t with wait := "" } : Task) = t := by rw [← htw]
@@ -479,8 +491,13 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           rw [← e5]
           exact (invalidAgentWait_view (a := st.s) (b := { st.s with tasks := putTask st.s.tasks ti t }) rfl rfl
             (map_view_set (by rw [hT0]; exact hv)) w).symm
-        · -- `T` waited for its join: at its merge it owes no rerun
-          have hrr : T.reruns = [] := hjr (hph ▸ hm)
+        · -- `T` waited for its join: at its merge it owes no rerun (`hmr`)
+          have hokT : (stepAt T T.«at»).2 = true := by
+            rcases hT with hT | hT
+            · exact hT.2
+            · exact absurd (hT.1.symm.trans hr) (by decide)
+          have hrr : T.reruns = [] :=
+            hmr (by rw [rerun_standing hr hokT]; exact (hph ▸ hm : phaseAt T = Merging))
           rw [show ({ t with wait := "" } : Task).reruns = T.reruns from hrrv, hrr] at hh
           exact absurd hh (by simp)
       · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
@@ -580,6 +597,8 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
 #guard_msgs in #print axioms waitAttestation_keeps
 /-- info: 'Workflow.ProgressEntry.grows_passAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_passAttested
+/-- info: 'Workflow.ProgressEntry.rerun_standing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rerun_standing
 /-- info: 'Workflow.ProgressEntry.passAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms passAttested_keeps
 /-- info: 'Workflow.ProgressEntry.passAttested_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/

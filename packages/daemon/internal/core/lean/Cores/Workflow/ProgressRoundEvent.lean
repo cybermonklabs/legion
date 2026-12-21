@@ -602,8 +602,8 @@ theorem rerunStart_keepsEx {P : List (String × Int64)} {X : Stepping} (hI : Inv
     have hKR1 := hKM1.trans (offKept_rows M1 ({ t with «at» := p } : Task) (stepAt t p).1 p)
     have hM2 := hmoot _ (rerunRows_keeps hM1 ({ t with «at» := p } : Task) (stepAt t p).1) hKR1.1
     have hKM2 := hKR1.trans (offKept_mootOwed _ _ Core.EntrySuperseded hmp)
-    have hE := rerunTail_keeps hM2 (by rw [hKM2.1]; exact htm) hrun hw hstep hP
-      (fun w hw' => by rw [mootRows_waiters, hM1w] at hw'; exact none_of_filter (u := t) w hw') p (stepAt t p).1
+    have hE := rerunTail_keeps hM2 (by rw [hKM2.1]; exact htm) hrun hP p (stepAt t p).1
+      (Or.inl ⟨hw, hstep, fun w hw' => by rw [mootRows_waiters, hM1w] at hw'; exact none_of_filter (u := t) w hw'⟩)
       (fun o ho h1 h2 h3 => by
         rw [mootOwed_eq] at ho
         have h := (List.mem_filter.mp ho).2

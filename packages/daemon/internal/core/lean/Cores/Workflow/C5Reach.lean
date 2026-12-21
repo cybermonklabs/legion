@@ -391,6 +391,59 @@ theorem Kept.ids {s : State} {st : Stepping} (h : Kept s st) : st.s.tasks.map (�
   have h1 := congrArg (fun l => l.map Prod.fst) h.1
   simpa [Places, List.map_map, Function.comp_def] using h1
 
+/-- What a `Pre` stepping keeps of each task's reruns: rule 17's writes write of a task only its heads. -/
+def KeptReruns (s : State) (st : Stepping) : Prop := st.s.tasks.map (·.reruns) = s.tasks.map (·.reruns)
+
+theorem keepAttestations_keptReruns {s : State} {st : Stepping} (h : KeptReruns s st) (ti : Nat) (r : Report)
+    (kept : List Attestation) : KeptReruns s (keepAttestations st ti r kept) := by
+  unfold keepAttestations
+  simp only [Id.run_bind]
+  generalize hX : Id.run (forIn kept st fun a r' => ForInStep.yield { r' with s.evidence := putAttestation r'.s.evidence a }) = X
+  have hX' : KeptReruns s X := by
+    rw [← hX]
+    exact forIn_keep (KeptReruns s) h fun _ _ b hb => hb
+  split
+  · exact hX'
+  · show (X.s.tasks.set ti _).map (·.reruns) = s.tasks.map (·.reruns)
+    rw [← hX', List.map_set]
+    conv => rhs; rw [← C5Frames.set_getD_self X.s.tasks ti, List.map_set]
+    congr 1
+    refine forIn_keep (fun x : Task => x.reruns = (X.s.tasks.getD ti default).reruns) rfl ?_
+    intro _ _ b hb
+    split
+    · exact hb
+    · exact hb
+
+theorem tellLateReview_keptReruns {s : State} {st : Stepping} (h : KeptReruns s st) (ti : Nat) (entry : Int64)
+    (c : Handoff) (row : Row) : KeptReruns s (tellLateReview st ti entry c row) := by
+  unfold tellLateReview
+  simp only [Id.run_bind]
+  refine forIn_keep (KeptReruns s) h ?_
+  intro _ _ b hb
+  repeat' split
+  all_goals exact hb
+
+theorem Pre.keptReruns {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Pre s t r st) :
+    KeptReruns s st := by
+  induction h with
+  | base row h =>
+    subst h
+    simp [KeptReruns, takenWith, closeOwed_eq]
+  | keep ti kept _ ih => exact keepAttestations_keptReruns ih ti r kept
+  | merger entry _ ih => exact ih
+  | plain f _ _ ih => exact ih
+  | rows rows _ ih => exact ih
+  | lateReview ti entry c row _ ih => exact tellLateReview_keptReruns ih ti entry c row
+  | pullRequest T commit pr _ ih => exact ih
+  | ite _ _ iha ihb => split <;> assumption
+
+theorem KeptReruns.getD {s : State} {st : Stepping} (h : KeptReruns s st) (i : Nat) :
+    (st.s.tasks.getD i default).reruns = (s.tasks.getD i default).reruns := by
+  have h1 := congrArg (fun l => l[i]?) h
+  simp only [List.getElem?_map] at h1
+  rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD]
+  cases ha : st.s.tasks[i]? <;> cases hb : s.tasks[i]? <;> simp_all
+
 /-! ## A move keeps the place of the task it holds -/
 
 theorem passRecorded_at (st : Stepping) (j : Nat) :

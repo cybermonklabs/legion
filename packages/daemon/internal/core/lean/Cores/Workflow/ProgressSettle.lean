@@ -154,7 +154,7 @@ theorem endOverRuns_eq (A : Stepping) (starting : Option StartPlace) :
 
 theorem endOverRuns_grows (A : Stepping) (starting : Option StartPlace) : ProgressEntry.Grows A (endOverRuns A starting) := by
   rw [endOverRuns_eq]
-  refine ⟨(runEnds A.s A.effects starting).1.map (·.id), by simp, ?_⟩
+  refine ProgressEntry.grows_append (runEnds A.s A.effects starting).1 (by simp) ?_
   exact (foldOK_runEnds A.s A.effects starting).2.2
 
 /-- An open run of an idle task at its place in the generation is over only where the `SettleStart` names that place. -/
@@ -485,8 +485,8 @@ theorem joinCarried_grows (C : Stepping) : ProgressEntry.Grows C (joinCarried C)
   obtain ⟨h1, h2⟩ := SettleKeeps.joinedAgain_joinCarried C
   cases hl : C.s.lingers
   · rw [h2 hl]
-    exact ⟨(SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s.tasks)).map (·.id), by simp,
-      lastOf_mem _ _⟩
+    exact ProgressEntry.grows_append (SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s.tasks)) (by simp)
+      (lastOf_mem _ _)
   · rw [h1 hl]; exact ProgressEntry.Grows.refl C
 
 theorem joinCarried_same (C : Stepping) : ProgressEntry.Same C.s (joinCarried C).s := by
