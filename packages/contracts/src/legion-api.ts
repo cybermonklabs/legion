@@ -1909,13 +1909,13 @@ const legionCapabilityState = z.object({
 });
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
- * credential file path left out (contract 35). Its keys are legion.yaml's own; the one the spec
- * names is typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
- * contract change. `max_fix_attempts` was typed here until contract 59 removed the key, and
+ * credential file path left out (contract 35). Settings stay loose so older readers accept new
+ * legion.yaml keys. `max_fix_attempts` was typed here until contract 59 removed the key, and
  * `review_round_cap` until contract no-round-count removed it: the daemon counts no review rounds
  * and holds no cap on them. */
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
+  blocker_merge_ends_wait: z.boolean().optional(),
 });
 
 /** `api.CacheView` — a repository cache as the Kubernetes runtime shows it: its repository and
