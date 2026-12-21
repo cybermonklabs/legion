@@ -427,7 +427,7 @@ func (r *Refusal) Error() string {
 			version, r.Recorded.Identity.Name, r.Recorded.Identity.Checksum, version, file.Identity(), declared, reset)
 	}
 	return fmt.Sprintf("version %d is recorded as %s, and this build's file of version %d is %s%s: %s; if the edit is intended (%s), add this line to %s, after the replaces lines it has (its first replaces line names the identity version %d first shipped with): %s",
-		version, r.Recorded.Identity, version, file.Identity(), declared, reset, replacesSafe, file.Name, version, line)
+		version, file.Identity(), version, file.Identity(), declared, reset, replacesSafe, file.Name, version, line)
 }
 
 // IsRefusal says whether err holds a *Refusal: a recorded row the set refuses, rather than a
