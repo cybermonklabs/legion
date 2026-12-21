@@ -321,9 +321,10 @@ type r4PreparedRosterRun struct {
 // r4PreparedRosterAdmission adds ans, the native listener's answer to a registration or role claim
 // sent by method inside an R4 window, which ended at end, to obs whole as name
 // (r4PreparedObserveListenerAnswer), an admission and a refusal alike, with the rows that window
-// changed beside it (r4ObserveWindow).
+// changed beside it (r4ObserveWindow). Its machine_id binds through the roster's own binding of
+// both listeners' ids (r4PreparedRosterBindGenerated), so the answer keeps no machine of its own.
 func r4PreparedRosterAdmission(t *testing.T, obs *r4Observation, name, method string, ans httpAnswer, end time.Time, delta *identifierRequestEffectDelta) {
-	r4PreparedObserveListenerAnswer(t, obs, name, method, ans, end)
+	r4PreparedObserveListenerAnswer(t, obs, name, method, "", ans, end)
 	r4ObserveWindow(obs, name, delta)
 }
 
@@ -491,7 +492,7 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 		r4PreparedObserveRow(r.obs, "admission", "machine-id-listener", map[string]any{"exit": json.Number(strconv.Itoa(exit))})
 		return
 	}
-	r4PreparedObserveListenerAnswer(r.t, r.obs, "machine-id-listener", http.MethodGet, healthz, time.Now())
+	r4PreparedObserveListenerAnswer(r.t, r.obs, "machine-id-listener", http.MethodGet, "", healthz, time.Now())
 	r.t.Cleanup(func() {
 		if !proc.dumpSent.Load() {
 			proc.Terminate(r.t)

@@ -526,11 +526,13 @@ func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observat
 
 // r4PreparedOwnReading is what one observed answer binds through its own side alone: the start
 // reading of the Dispatch process whose GET /healthz it is (health), for a native listener's
-// answer each time and count it reports (listener), and the live frame an answer holds whole,
-// whose revisions bind through its own bytes (frame).
+// answer each time and count it reports (listener) and the ENVOY_MACHINE_ID the harness started
+// that listener with (machine, "" where the answer names none), and the live frame an answer holds
+// whole, whose revisions bind through its own bytes (frame).
 type r4PreparedOwnReading struct {
 	health   *dispatchHealthzSnapshot
 	listener bool
+	machine  string
 	frame    *identifierLiveFrame
 }
 
@@ -567,35 +569,41 @@ func r4PreparedObserveHealthz(t *testing.T, obs *r4Observation, name string, s *
 }
 
 // r4PreparedObserveHealthzAnswer adds ans, s's answer to a GET /healthz that ended at end, to obs
-// as name whole, its window from obs's start to end, since each time it reports was stored by the
-// stack's processes after the case began, and keeps the stack's own start reading, which its
-// commit and schema bind to (r4PreparedBindOwnReadings). A status other than 200 fails t by name.
+// as name whole, its window from the earlier of obs's start and s's start (r4PreparedStack.started)
+// to end, since each time it reports was stored by the processes serving s's database, its first
+// pass at start among them, and keeps the stack's own start reading, which its commit and schema
+// bind to (r4PreparedBindOwnReadings). A status other than 200 fails t by name.
 func r4PreparedObserveHealthzAnswer(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, ans httpAnswer, end time.Time) {
 	t.Helper()
 	if ans.status != http.StatusOK {
 		t.Fatalf("%s GET /healthz for %s status=%d", s.Role, name, ans.status)
 	}
+	start := obs.Window.Start
+	if !s.started.IsZero() && s.started.Before(start) {
+		start = s.started
+	}
 	obs.Answers[name] = identifierObservedAnswer{
 		Method: http.MethodGet, Status: ans.status, Header: ans.header, Body: ans.body,
-		Window:      identifierTimeWindow{Start: obs.Window.Start, End: end},
+		Window:      identifierTimeWindow{Start: start, End: end},
 		BuildCommit: s.Health.Commit, BuiltCommit: s.Input.DispatchCommit,
 	}
 	health := s.Health
 	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{health: &health})
 }
 
-// r4PreparedObserveListenerAnswer adds ans, a native listener's answer to method that ended at
-// end, to obs as name whole, its window from obs's start to end: the sessions it holds were
-// registered, and the reads it reports made, after the case began. Each session it holds names its
-// last_seen's source as the binder's catalog names a native session's (r4PreparedSourceCatalog), so
-// both sides hold one whatever the listener's later reads find.
-func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, method string, ans httpAnswer, end time.Time) {
+// r4PreparedObserveListenerAnswer adds ans, the answer of the native listener started with machine
+// as its ENVOY_MACHINE_ID to method, that ended at end, to obs as name whole, its window from obs's
+// start to end: the sessions it holds were registered, and the reads it reports made, after the
+// case began. Each session it holds names its last_seen's source as the binder's catalog names a
+// native session's (r4PreparedSourceCatalog), so both sides hold one whatever the listener's later
+// reads find.
+func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, method, machine string, ans httpAnswer, end time.Time) {
 	t.Helper()
 	obs.Answers[name] = identifierObservedAnswer{
 		Method: method, Status: ans.status, Header: ans.header, Body: ans.body,
 		Window: identifierTimeWindow{Start: obs.Window.Start, End: end},
 	}
-	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{listener: true})
+	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{listener: true, machine: machine})
 	body, err := decodeStrictJSON(ans.body)
 	if err != nil {
 		return
@@ -620,6 +628,21 @@ func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, met
 	walk("answer:"+name+":$", body)
 }
 
+// r4PreparedListenerMachine is the ENVOY_MACHINE_ID the harness started l with, the last entry of
+// its environment since exec keeps the last of a repeated name, "" for no listener.
+func r4PreparedListenerMachine(l *nativeListenerProcess) string {
+	if l == nil || l.Process == nil || l.Cmd == nil {
+		return ""
+	}
+	machine := ""
+	for _, entry := range l.Cmd.Env {
+		if value, ok := strings.CutPrefix(entry, "ENVOY_MACHINE_ID="); ok {
+			machine = value
+		}
+	}
+	return machine
+}
+
 // r4PreparedListenerTimes is each member a native listener's answer reports a time or a run's
 // count in: a session's updated_at and last_seen in epoch milliseconds (listenerwire.SessionInfo),
 // the role claim watcher's last read on /healthz, its completed_at in RFC 3339 and its age in
@@ -634,8 +657,9 @@ var r4PreparedListenerTimes = map[string]string{
 // answer both sides kept an own reading for (r4PreparedRememberReading): a GET /healthz's commit,
 // fleet commit and schema to its own process's start reading and each GitHub read's time to its
 // answer's window (r4NativeHealthzConfig); a native listener's every time and count it reports
-// (r4PreparedListenerTimes) inside its own answer's window; and each revision of a live frame
-// through its own bytes (r4PreparedLiveRevisionsConfig).
+// (r4PreparedListenerTimes) inside its own answer's window, and its machine_id to its own
+// listener's; and each revision of a live frame through its own bytes
+// (r4PreparedLiveRevisionsConfig).
 func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observation) {
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
@@ -651,7 +675,7 @@ func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observati
 			lw.Window, rw.Window = la.Window, ra.Window
 			r4NativeHealthzConfig(cfg, name, lw, rw, [2]dispatchHealthzSnapshot{*l.health, *r.health})
 		case l.listener && r.listener:
-			r4PreparedListenerTimesConfig(cfg, name, la, ra)
+			r4PreparedListenerTimesConfig(cfg, name, la, ra, [2]string{l.machine, r.machine})
 		case l.frame != nil && r.frame != nil:
 			r4PreparedLiveRevisionsConfig(cfg, name, l.frame, r.frame)
 		}
@@ -800,8 +824,10 @@ func (r r4PreparedLiveRevision) of(frame *identifierLiveFrame) (string, error) {
 // r4PreparedListenerTimesConfig binds, in cfg's comparison of the native listener answers named
 // name, each value the left answer reports at a member r4PreparedListenerTimes names: an RFC 3339
 // time and an epoch-millisecond time each inside its own answer's window, an age each no longer
-// than its own window, and a lag count each a whole number. Any other member compares as it stands.
-func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra identifierObservedAnswer) {
+// than its own window, and a lag count each a whole number. Where machines names each side's
+// listener's ENVOY_MACHINE_ID, a machine_id binds to its own side's. Any other member compares as
+// it stands.
+func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra identifierObservedAnswer, machines [2]string) {
 	body, err := decodeStrictJSON(la.Body)
 	if err != nil {
 		return
@@ -839,6 +865,14 @@ func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra 
 			for member, value := range v {
 				kind := r4PreparedListenerTimes[member]
 				switch {
+				case member == "machine_id" && machines[0] != "" && machines[1] != "":
+					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+						if l == machines[0] && r == machines[1] {
+							res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-own", Source: "each side's listener's ENVOY_MACHINE_ID"})
+							return
+						}
+						res.differ(path+" is not its own listener's ENVOY_MACHINE_ID", identifierGeneratedFact("stack-own", path, "value is not its own listener's ENVOY_MACHINE_ID", l, r))
+					}}
 				case kind == "rfc3339" && value != nil:
 					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{SourceColumn: "the listener's own clock inside its answer's window"}
 				case (kind == "epoch-ms" || kind == "age" || kind == "count") && value != nil:
@@ -1499,6 +1533,9 @@ type r4PreparedStack struct {
 	leaveGitHub   func()
 	// background is the idle duties whose leases the stack leaves free (r4PreparedStackOptions).
 	background []string
+	// started is when r4PreparedStart began the stack whose database this stack serves: its own, or
+	// its peer's.
+	started time.Time
 }
 
 // r4PreparedHookProxy forwards each request to the listener unless its hook answers it. A hook
@@ -1543,7 +1580,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	if opts.Label != "" {
 		label = role.Name + "-" + opts.Label
 	}
-	stack := &r4PreparedStack{harness: h, noNATS: opts.NoNATS, gitHubStandIn: opts.GitHubURL}
+	stack := &r4PreparedStack{harness: h, noNATS: opts.NoNATS, gitHubStandIn: opts.GitHubURL, started: t0}
 	var (
 		databaseURL string
 		natsServer  *testnats.Server
@@ -1563,6 +1600,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		if stack.gitHubStandIn == "" {
 			stack.gitHubStandIn = peer.gitHubStandIn
 		}
+		stack.started = peer.started
 	} else {
 		if opts.DatabaseURL != "" {
 			databaseURL = opts.DatabaseURL
@@ -2140,8 +2178,9 @@ func TestPreparedPublishedRowsBindThroughTheirEvents(t *testing.T) {
 // TestPreparedHealthzAnswersBindTheirOwnStart holds a GET /healthz observed whole
 // (r4PreparedObserveHealthzAnswer) to its bindings (r4PreparedBindOwnReadings): two answers that
 // differ only in their own process's commit and schema and in each GitHub read's time inside its
-// window compare equal, and a commit that is the other side's, a read time outside its window and
-// a member one side alone reports each differ.
+// window, which begins where the stack began and so holds a read its start made before the case's
+// observation did, compare equal, and a commit that is the other side's, a read time before its
+// stack began and a member one side alone reports each differ.
 func TestPreparedHealthzAnswersBindTheirOwnStart(t *testing.T) {
 	start := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
 	body := func(commit string, at time.Time, extra string) string {
@@ -2152,7 +2191,7 @@ func TestPreparedHealthzAnswersBindTheirOwnStart(t *testing.T) {
 		obs := r4PreparedNewObservation(role)
 		obs.Window = identifierTimeWindow{Start: from, End: from.Add(time.Minute)}
 		s := &r4PreparedStack{identifierRoleStack: &identifierRoleStack{Role: role, Input: identifierRoleInput{DispatchCommit: commit},
-			Health: dispatchHealthzSnapshot{Commit: commit, SchemaVersion: 761}}}
+			Health: dispatchHealthzSnapshot{Commit: commit, SchemaVersion: 761}}, started: from.Add(-10 * time.Second)}
 		r4PreparedObserveHealthzAnswer(t, obs, "healthz", s, httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(answer)}, from.Add(30*time.Second))
 		return obs
 	}
@@ -2163,12 +2202,12 @@ func TestPreparedHealthzAnswersBindTheirOwnStart(t *testing.T) {
 		return compareR4BToH(*b, *h, cfg)
 	}
 	hStart := start.Add(time.Hour)
-	if res := compare(observe("H", "hhhhhhh", hStart, body("hhhhhhh", hStart.Add(5*time.Second), ""))); !res.Equal {
+	if res := compare(observe("H", "hhhhhhh", hStart, body("hhhhhhh", hStart.Add(-5*time.Second), ""))); !res.Equal {
 		t.Fatalf("two /healthz answers of their own processes compared unequal: %v", res.Differences)
 	}
 	for name, c := range map[string]struct{ answer, at string }{
 		"the-other-side's-commit":   {body("bbbbbbb", hStart.Add(5*time.Second), ""), "$.commit"},
-		"a-read-outside-its-window": {body("hhhhhhh", hStart.Add(-time.Second), ""), "$.github.ci_reconcile.at"},
+		"a-read-before-its-stack":   {body("hhhhhhh", hStart.Add(-time.Minute), ""), "$.github.ci_reconcile.at"},
 		"a-member-one-side-reports": {body("hhhhhhh", hStart.Add(5*time.Second), `,"decisions_step_owed":3`), "$.decisions_step_owed"},
 	} {
 		if res := compare(observe("H", "hhhhhhh", hStart, c.answer)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
@@ -2179,32 +2218,34 @@ func TestPreparedHealthzAnswersBindTheirOwnStart(t *testing.T) {
 
 // TestPreparedListenerAnswersBindTheirTimesInsideTheirWindows holds a native listener's answer
 // observed whole (r4PreparedObserveListenerAnswer) to its bindings (r4PreparedBindOwnReadings):
-// two session records whose epoch-millisecond times each fall inside their own answer's window
-// compare equal, and a time before its window and a member one side alone carries each differ.
+// two session records whose epoch-millisecond times each fall inside their own answer's window,
+// and whose machine_id is each its own listener's, compare equal, and a time before its window, a
+// machine_id that is the other side's listener's and a member one side alone carries each differ.
 func TestPreparedListenerAnswersBindTheirTimesInsideTheirWindows(t *testing.T) {
 	start := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
-	body := func(updated, seen time.Time, extra string) string {
-		return fmt.Sprintf(`{"session_id":"r4p-bc-no","title":"t","updated_at":%d,"last_seen":%d,"roles":[]%s}`, updated.UnixMilli(), seen.UnixMilli(), extra)
+	body := func(machine string, updated, seen time.Time, extra string) string {
+		return fmt.Sprintf(`{"session_id":"r4p-bc-no","machine_id":%q,"title":"t","updated_at":%d,"last_seen":%d,"roles":[]%s}`, machine, updated.UnixMilli(), seen.UnixMilli(), extra)
 	}
 	observe := func(role string, from time.Time, answer string) *r4Observation {
 		obs := r4PreparedNewObservation(role)
 		obs.Window = identifierTimeWindow{Start: from, End: from.Add(time.Minute)}
-		r4PreparedObserveListenerAnswer(t, obs, "v0|listener", http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(answer)}, from.Add(30*time.Second))
+		r4PreparedObserveListenerAnswer(t, obs, "v0|listener", http.MethodGet, "idref-"+strings.ToLower(role), httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(answer)}, from.Add(30*time.Second))
 		return obs
 	}
-	b := observe("B", start, body(start.Add(time.Second), start.Add(2*time.Second), ""))
+	b := observe("B", start, body("idref-b", start.Add(time.Second), start.Add(2*time.Second), ""))
 	compare := func(h *r4Observation) identifierComparisonResult {
 		cfg := r4Control(r4ComparisonConfig{})
 		r4PreparedBindOwnReadings(&cfg, b, h)
 		return compareR4BToH(*b, *h, cfg)
 	}
 	hStart := start.Add(time.Hour)
-	if res := compare(observe("H", hStart, body(hStart.Add(time.Second), hStart.Add(2*time.Second), ""))); !res.Equal {
+	if res := compare(observe("H", hStart, body("idref-h", hStart.Add(time.Second), hStart.Add(2*time.Second), ""))); !res.Equal {
 		t.Fatalf("two listener records compared unequal: %v", res.Differences)
 	}
 	for name, c := range map[string]struct{ answer, at string }{
-		"a-time-before-its-window":  {body(hStart.Add(time.Second), hStart.Add(-time.Second), ""), "$.last_seen"},
-		"a-member-one-side-carries": {body(hStart.Add(time.Second), hStart.Add(2*time.Second), `,"plugin":"p"`), "$.plugin"},
+		"a-time-before-its-window":  {body("idref-h", hStart.Add(time.Second), hStart.Add(-time.Second), ""), "$.last_seen"},
+		"the-other-side's-machine":  {body("idref-b", hStart.Add(time.Second), hStart.Add(2*time.Second), ""), "$.machine_id"},
+		"a-member-one-side-carries": {body("idref-h", hStart.Add(time.Second), hStart.Add(2*time.Second), `,"plugin":"p"`), "$.plugin"},
 	} {
 		if res := compare(observe("H", hStart, c.answer)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
 			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
