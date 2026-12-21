@@ -872,12 +872,25 @@ func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *S
 // openTestStoreWithPool is openTestStore on a pool built as openIsolatedStoreWithPool builds its
 // own (storeWithPool): a copy of the newest template, for a test that needs the newest schema on a
 // pool whose config it sets (a tracer of its own) and whose subject is not the runner. On an empty
-// database such a test would apply the whole history again through Migrate for setup alone.
+// database such a test would apply the whole history again through Migrate for setup alone. Where
+// DISPATCH_TEST_WITHOUT_OWABLE_INDEXES is 1 the copy is read through a store of its own, closed
+// before the test's pool opens, so the test's tracer sees none of the read.
 func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
+	databaseURL := copyOfTemplate(t, admin, template)
+	if withoutOwableIndexes {
+		checked, err := Open(context.Background(), databaseURL)
+		if err != nil {
+			t.Fatalf("open the copy of %s: %v", template, err)
+		}
+		func() {
+			defer checked.Pool.Close()
+			requireNoOwableIndexStands(t, checked, template)
+		}()
+	}
+	return storeWithPool(t, databaseURL, configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -1330,6 +1343,10 @@ type templateLadder struct {
 	// at the head reads a database as a booted server left it. A template of an earlier version
 	// holds none, as that release's boot left it.
 	atHead func(t *testing.T, database *Store)
+	// atEach, when it is not nil, runs on every template once its migrations are applied and
+	// atHead has run, before it is published: the package's ladder drops the owable indexes there
+	// where DISPATCH_TEST_WITHOUT_OWABLE_INDEXES is 1 (dropOwableIndexesOfTemplate).
+	atEach func(t *testing.T, database *Store)
 
 	// mu guards the fields below and nothing else.
 	mu sync.Mutex
@@ -1360,8 +1377,10 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 }
 
 // migratedTemplates is the package's ladder, over the shipped set, whose head template holds the
-// search indexes (atHead). openMigratedTestStore clones one of its templates for each test that
-// starts from a migrated schema. TestMain drops its templates (dropAll).
+// search indexes (atHead), and each of whose templates lacks the owable indexes where
+// DISPATCH_TEST_WITHOUT_OWABLE_INDEXES is 1 (atEach). openMigratedTestStore clones one of its
+// templates for each test that starts from a migrated schema. TestMain drops its templates
+// (dropAll).
 var migratedTemplates = func() *templateLadder {
 	ladder := newTemplateLadder(shippedMigrations)
 	ladder.atHead = func(t *testing.T, database *Store) {
@@ -1370,8 +1389,85 @@ var migratedTemplates = func() *templateLadder {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
 	}
+	if withoutOwableIndexes {
+		ladder.atEach = dropOwableIndexesOfTemplate
+	}
 	return ladder
 }()
+
+// withoutOwableIndexes is whether DISPATCH_TEST_WITHOUT_OWABLE_INDEXES is 1, the variable
+// storetest.WithoutOwableIndexesEnv names, which this package reads itself, since it cannot import
+// storetest: each template of the package's ladder then drops the owable indexes once built, and
+// each copy of one openMigratedTestStore or openTestStoreWithPool hands a test is read once opened
+// (requireNoOwableIndexStands), as storetest does with its own.
+var withoutOwableIndexes = os.Getenv("DISPATCH_TEST_WITHOUT_OWABLE_INDEXES") == "1"
+
+// dropOwableIndexesOfTemplate drops, with drop index if exists, each index of the owable set
+// (Store.OwableIndexes) that stands on database, a template of the package's ladder, and writes
+// the line storetest's dropOwableIndexes writes to stderr, naming the template and the count
+// dropped.
+func dropOwableIndexesOfTemplate(t *testing.T, database *Store) {
+	t.Helper()
+	owable, standing := standingOwableIndexes(t, database)
+	template := database.Pool.Config().ConnConfig.Database
+	if len(standing) > 0 {
+		names := make([]string, len(standing))
+		for i, index := range standing {
+			names[i] = index.Sanitize()
+		}
+		if _, err := database.Pool.Exec(context.Background(), "drop index if exists "+strings.Join(names, ", ")); err != nil {
+			t.Fatalf("drop the owable indexes of the template %s: %v", template, err)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "store test: dropped %d of the %d owable indexes from %s\n", len(standing), owable, template)
+}
+
+// requireNoOwableIndexStands fails t, naming each index, where DISPATCH_TEST_WITHOUT_OWABLE_INDEXES
+// is 1 and an index of the owable set stands on database, a copy of template.
+func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if _, standing := standingOwableIndexes(t, database); len(standing) > 0 {
+		names := make([]string, len(standing))
+		for i, index := range standing {
+			names[i] = strings.Join(index, ".")
+		}
+		t.Fatalf("the copy of %s holds the owable indexes %s, though DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1 drops each from every template", template, strings.Join(names, ", "))
+	}
+}
+
+// standingOwableIndexes reads database's owable set (Store.OwableIndexes) and answers how many
+// indexes it holds and the schema and name of each of them that stands on database as an index, in
+// order.
+func standingOwableIndexes(t *testing.T, database *Store) (owable int, standing []pgx.Identifier) {
+	t.Helper()
+	indexes, err := database.OwableIndexes()
+	if err != nil {
+		t.Fatalf("read the owable indexes: %v", err)
+	}
+	schemas, names := make([]string, len(indexes)), make([]string, len(indexes))
+	for i, index := range indexes {
+		schemas[i], names[i] = index.Schema, index.Index
+	}
+	rows, err := database.Pool.Query(context.Background(), `select n.nspname::text, c.relname::text
+		from unnest($1::text[], $2::text[]) owable (schema, name)
+		join pg_namespace n on n.nspname = owable.schema
+		join pg_class c on c.relnamespace = n.oid and c.relname = owable.name and c.relkind in ('i', 'I')
+		order by 1, 2`, schemas, names)
+	if err == nil {
+		standing, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
+			var schema, name string
+			err := row.Scan(&schema, &name)
+			return pgx.Identifier{schema, name}, err
+		})
+	}
+	if err != nil {
+		t.Fatalf("read which owable indexes stand: %v", err)
+	}
+	return len(indexes), standing
+}
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
@@ -1381,7 +1477,9 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openTemplateCopy(t, admin, template)
+	store := openTemplateCopy(t, admin, template)
+	requireNoOwableIndexStands(t, store, template)
+	return store
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
@@ -1469,6 +1567,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	})
 	if l.atHead != nil && rung.version == latestVersion {
 		l.atHead(t, database)
+	}
+	if l.atEach != nil {
+		l.atEach(t, database)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.

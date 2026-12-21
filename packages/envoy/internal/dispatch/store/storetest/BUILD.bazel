@@ -52,6 +52,7 @@ go_test(
     srcs = [
         "filled_test.go",
         "jit_test.go",
+        "owable_indexes_test.go",
         "pool_hold_test.go",
         "sent_test.go",
         "server_template_children_test.go",

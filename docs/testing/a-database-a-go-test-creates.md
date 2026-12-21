@@ -140,6 +140,15 @@ A `Built` copies its `From`'s template, or Open's where `From` is nil, or `templ
 Two `Built` templates that share one `From` copy one template of it, made once.
 A package whose `TestMain` is `storetest.MainEagerBuilt(m, built...)` (or `storetest.RunEagerBuilt` around another harness's Main) makes each `Built` it names in `TestMain`, each `From` first, and writes the same line for each as `MainEager` does.
 
+`DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1` gives a test a database as a deployment's is while the background job still owes the indexes of the marked builds (`store.Store.OwableIndexes`), so the server's reads of their tables, and the migrations after them, run without those indexes.
+Under it each template `storetest` builds drops each of those indexes once it is built (`dropOwableIndexes`): Open's after its search indexes and retirements, and each `OpenFrom`, `Filled` and `Built` template after its migrate, `Fill` or `Build`, `processestest`'s among them, which read no variable themselves.
+Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexes from <name>`; for Open's template the name is its build's, which the rename that follows gives the template's name.
+Each such template's name ends in `_no_owable`, so it never stands in for one that holds the indexes: a server keeps an Open template of each kind, and neither kind's sweep drops the other.
+Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it.
+The store package's own templates (`migratedTemplates`) drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
+A database a test makes itself with `store.Open` and `Migrate` is never read, so a run under the variable names only tests whose databases come from those openers, and leaves out by name each subtest that makes its own and each test that asserts an index's plan.
+`cmd/dispatch` starts each Dispatch process that keeps `DISPATCH_TEST_HOOKS=1` with `DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1` under the variable, so no process builds the dropped indexes again.
+
 Each store that `storetest` makes gives three bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`).
 These bounds are the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
 The same end also bounds the restore after a migration's build or drop that succeeded, which a store of a deployment runs with no bound.

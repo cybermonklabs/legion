@@ -30,9 +30,13 @@ import (
 // templates under a scheme of its own never meets a real one.
 type scheme struct {
 	// prefix begins every database of the scheme. A template is prefix, the first 16 hex of its
-	// digest, "_" and its login's key (templateName); a build is prefix, "build_", the login's key,
-	// "_" and 16 random hex (buildPrefix).
+	// digest, "_", its login's key and suffix (templateName); a build is prefix, "build_", the
+	// login's key, "_" and 16 random hex (buildPrefix).
 	prefix string
+	// suffix ends every template of the scheme: templateSuffix for production's, so a template
+	// without the owable indexes and one with them have two names, and neither's sweep drops the
+	// other (namesTemplate), while both take one build lock, one hold class and one form of build.
+	suffix string
 	// buildClass is the build lock's class: pg_advisory_lock(hashtext(buildClass), 0).
 	buildClass string
 	// holdClass is the hold's class: pg_advisory_lock_shared(hashtext(holdClass),
@@ -48,6 +52,7 @@ type scheme struct {
 // template').
 var openScheme = scheme{
 	prefix:     "dispatch_shared_v1_",
+	suffix:     templateSuffix,
 	buildClass: "envoy dispatch storetest template build",
 	holdClass:  "envoy dispatch storetest template hold",
 }
@@ -113,18 +118,18 @@ func templateDigest() (string, error) {
 // login makes and copies a template of its own, as the broker's storetest does
 // (internal/cipher/store/storetest, loginKey). A login's name may hold any character and run to 63
 // bytes, the most an identifier holds; its hash keeps every name identifier-safe and short:
-// dispatch_shared_v1_<16 hex>_<12 hex> is 48 bytes, and a build's
-// dispatch_shared_v1_build_<12 hex>_<16 hex> is 54.
+// dispatch_shared_v1_<16 hex>_<12 hex> is 48 bytes, 58 with templateSuffix's _no_owable, and a
+// build's dispatch_shared_v1_build_<12 hex>_<16 hex> is 54.
 func loginKey(login string) string {
 	sum := sha256.Sum256([]byte(login))
 	return hex.EncodeToString(sum[:6])
 }
 
 // templateName is the name of s's template of digest, the full hex digest whose first 16 hex it
-// takes, for login. It is the one function that writes a template's name: the look, the hold, the
-// rename that ends a build and the sweep's pattern (namesTemplate) all read it.
+// takes, for login, ending in s's suffix. It is the one function that writes a template's name: the
+// look, the hold, the rename that ends a build and the sweep's pattern (namesTemplate) all read it.
 func (s scheme) templateName(digest, login string) string {
-	return s.prefix + digest[:16] + "_" + loginKey(login)
+	return s.prefix + digest[:16] + "_" + loginKey(login) + s.suffix
 }
 
 // buildPrefix begins the name of each of login's builds under s, which 16 random hex end: the one
@@ -141,7 +146,7 @@ func (s scheme) namesTemplate(name, key string) bool {
 	if !ok {
 		return false
 	}
-	digest, ok = strings.CutSuffix(digest, "_"+key)
+	digest, ok = strings.CutSuffix(digest, "_"+key+s.suffix)
 	return ok && len(digest) == 16 && strings.Trim(digest, "0123456789abcdef") == ""
 }
 
