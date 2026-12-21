@@ -1090,6 +1090,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
         "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
+        "//packages/envoy/internal/dispatch/privateprojects:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",
         "//packages/envoy/internal/dispatch/processes/processestest:all_files",
         "//packages/envoy/internal/dispatch/prompttags:all_files",

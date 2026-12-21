@@ -19,6 +19,8 @@ go_test(
         "privateprojects_test.go",
     ],
     embed = [":privateprojects"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
     ] + select({
