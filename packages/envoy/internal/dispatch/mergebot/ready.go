@@ -27,9 +27,10 @@ const LegionVerificationCheck = "Legion verification"
 // A passed run without its full end commit proves no head. No plan or no such step requires none.
 // Failing names each before_merge check whose pass does not stand at this head, by its block id.
 // NoBranchNoResult names those of Failing that name no branch and whose answer at this head is no
-// result, with no CI side, or, for a check CI proves, a ci-ok run that proves no check (the ci case
-// absent), while no check of the issue names branches: the owner's interim keeps no pull request
-// out for them (Ready). The gate's answer still fails them, as the results route does.
+// result, with no CI side, or, for a check CI proves, the ci case absent (the listener's record of
+// the head is whole and holds no run of the name that counts, a ci-ok run that proves no check
+// among them), while no check of the issue names branches: the owner's interim keeps no pull
+// request out for them (Ready). The gate's answer still fails them, as the results route does.
 // A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
 // check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
 // CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
