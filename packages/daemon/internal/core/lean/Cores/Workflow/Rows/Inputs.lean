@@ -376,7 +376,8 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
     have hX0mem : X0 ∈ st.s.tasks := getD_mem hj0
     obtain ⟨hok, himp⟩ := (lastImplementation_spec X0 (hN X0 hX0mem)).1 hc'.2
     obtain ⟨ha, hr, hm⟩ := hsteps X0 hX0mem _ (mem_of_stepAt himp) himp
-    refine ⟨returnInput b a (lastImplementation X0) { base with input := a, head := X0.passedHead } carried, ?_, ?_⟩
+    refine ⟨returnInputMarked b a (lastImplementation X0) { base with input := a, head := X0.passedHead } carried,
+      ?_, ?_⟩
     · simp only [hbj0, hbX0, hc, Bool.false_eq_true, ↓reduceIte, hX0]
       rfl
     · obtain ⟨hlen', hothers, hkey, hst, hge, hent⟩ := returnInput_spec b a (lastImplementation X0)
@@ -384,6 +385,9 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
         (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0) (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr)
         (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
+      -- The receipt of the return writes the evidence alone, so every reading below is the return's own
+      -- (`returnInputMarked_tasks`, `returnInputMarked_effects`).
+      simp only [returnInputMarked_tasks, returnInputMarked_effects]
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0
       · subst hj0'

@@ -346,6 +346,21 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
       break
   return st
 
+/-- One step of `returnInputs`: the input returns (`returnInput`), and its fail keeps the receipt of that return
+(`markReturned`, Go's `returnAttested` past its own `returnInput`), a write of the evidence alone. -/
+def returnInputMarked (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
+    Stepping :=
+  let out := returnInput st id place why carried
+  { out with s.evidence := markReturned out.s.evidence id why.task why.place }
+
+@[simp] theorem returnInputMarked_tasks (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) :
+    (returnInputMarked st id place why carried).s.tasks = (returnInput st id place why carried).s.tasks := rfl
+
+@[simp] theorem returnInputMarked_effects (st : Stepping) (id : String) (place : Int64) (why : FailedInput)
+    (carried : Handoff) :
+    (returnInputMarked st id place why carried).effects = (returnInput st id place why carried).effects := rfl
+
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
 work is not on main by its own pull request: a merge into another issue's branch is no merge of it, spec v105) and has
 an implementing place returns there (`returnInput`), its owed start carrying `base` with its id and passed head, and
@@ -360,8 +375,7 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
     let place := lastImplementation input
     if !revocable input || place == 0 then
       continue
-    st := returnInput st id place { base with input := id, head := input.passedHead } carried
-    st := { st with s.evidence := markReturned st.s.evidence id base.task base.place }
+    st := returnInputMarked st id place { base with input := id, head := input.passedHead } carried
   return st
 
 /-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
