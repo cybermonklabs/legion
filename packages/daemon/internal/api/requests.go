@@ -66,8 +66,8 @@ const childRouteRemovedContract = 205
 //
 // The request gate (request_shapes_test.go) resolves each recorded route through the server's mux.
 // If the pattern reads no plugin request, the record passes only where this table names that
-// pattern at a contract above the record's. Each pattern is held to routesReadingNoBody. The map
-// is the registry's own, which no caller writes to.
+// pattern at a contract above the record's. The map is the registry's own, which no caller
+// writes to.
 func RemovedRoutes() map[string]int { return registry().removedRoutes }
 
 // frozenRemovedRoutes is the rows of RemovedRoutes that the numbered entries removed.

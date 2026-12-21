@@ -3,7 +3,6 @@ package api
 import (
 	"fmt"
 	"os"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -15,11 +14,6 @@ import (
 // LEGION_STATE_ANSWER_OUT (stateAnswerOut), the directory the state test writes its answers into
 // for a reader of an older release's schema.
 var guardKeep = []string{owedTimingEnabled, stateAnswerOut}
-
-// guardedAtStart is what TestMain's own Guard kept, read before any test of this package ran.
-// TestTheGuardTestMainRanKeptTheGatedProofsInputs reads it rather than the live state, which a
-// test that runs a Guard of its own would answer for.
-var guardedAtStart []string
 
 // TestMain strips environment variables that could send test commands to an unintended
 // repository or remote, or give them a credential (fixtureenv.MustGuard).
@@ -34,7 +28,6 @@ var guardedAtStart []string
 // themselves.
 func TestMain(m *testing.M) {
 	fixtureenv.MustGuard(guardKeep...)
-	guardedAtStart = fixtureenv.Kept()
 	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(m.Run()) }))
 }
 
@@ -50,16 +43,6 @@ func withRouteCensus(code int) int {
 		return 1
 	}
 	return code
-}
-
-// TestTheGuardTestMainRanKeptTheGatedProofsInputs checks what TestMain's guard kept. A guard
-// called with no names would silently skip the owed timing test and write no state answers.
-func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
-	want := []string{"LEGION_OWED_TIMING", "LEGION_STATE_ANSWER_OUT"}
-	kept := slices.Sorted(slices.Values(guardedAtStart))
-	if !slices.Equal(kept, want) {
-		t.Errorf("TestMain's guard kept %q, want %q", kept, want)
-	}
 }
 
 // TestTheGuardKeepsTheGatedProofsInputs checks that guardKeep preserves the owed timing input

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -662,7 +663,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		if runs, err = records.Runs(ctx, tx, []string{issue.Key}); err != nil {
 			return err
 		}
-		claims, err := st.EveryClaimOfProjectTx(ctx, tx, "legion")
+		claims, err := testpg.ClaimSnapshotTx(ctx, st, tx, "legion")
 		if err != nil {
 			return err
 		}
