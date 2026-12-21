@@ -221,8 +221,10 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   // most 15,772.79 ms, and no other judge-omp row took more than 3,342.44 ms. So this hook has a
   // guard of its own: each Docker call of the pull has JUDGE_IMAGE_CALL's bound, at least twice the
   // slowest pull CI read, which a row's own Docker bound (JUDGE_DOCKER_CALL) would refuse, and the
-  // hook waits for the pull's whole bound (JUDGE_IMAGE). Its one line of output is the pull's time,
-  // so each CI log records one more reading. A host that skips the rows skips the pull.
+  // hook waits for the pull's whole bound (JUDGE_IMAGE). Its one line of output is the hook's time.
+  // Under //packages/pi-legion:bun_test_judge_docker, which CI runs, with-tools.sh loads the image
+  // before the file starts, so the hook only inspects it and CI's logs record no pull. A host that
+  // skips the rows skips the pull.
   beforeAll(() => {
     if (skip) return;
     const start = performance.now();
