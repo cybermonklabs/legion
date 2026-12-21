@@ -385,9 +385,10 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
         (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0) (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr)
         (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
-      -- The receipt the marked return writes touches the evidence alone (`returnInput_marked_tasks`,
-      -- `returnInput_marked_effects`), so every reading below is the return's own.
-      rw [returnInput_marked_tasks, returnInput_marked_effects]
+      -- The goal is the step's predicate, not yet applied, so it holds no projection to rewrite: open it first, and
+      -- the receipt the marked return writes then shows as the evidence alone (`returnInput_marked_tasks`,
+      -- `returnInput_marked_effects`).
+      simp only [P, returnInput_marked_tasks, returnInput_marked_effects]
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0
       · subst hj0'

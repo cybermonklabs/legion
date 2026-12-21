@@ -870,7 +870,7 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
         (returnWhy st.s t row id) carried true =
       returnInputStep st t row carried id := by
   rw [returnInputStep_moved st t row carried id h]
-  unfold returnInput returnedInput
+  unfold returnInput returnedInput returnWhy
   simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, Bool.false_eq_true, ↓reduceIte]
 
 /-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
