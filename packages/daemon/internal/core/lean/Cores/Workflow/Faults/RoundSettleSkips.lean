@@ -101,7 +101,7 @@ theorem rejoin_keeps (st : Stepping) (ti : Nat) (t : Task) (ht : st.s.tasks.getD
   · exact Or.inl ht
   · split
     all_goals
-      simp only [emit_tasks, mootOwed_tasks, putTask]
+      simp only [emit_tasks, clearRejoinedRound_eq, mootOwed_tasks, putTask]
       rcases Nat.lt_or_ge ti st.s.tasks.length with hi | hi
       · right
         rw [List.getD_eq_getElem?_getD, List.getElem?_set_self (by simpa using hi), Option.getD_some]

@@ -352,9 +352,9 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's and the merged gate's, each on a stream of its
-// own, and the tasks of each start given their own pull requests and on-main facts (pullDraws) on a
-// stream of its own too.
+// the settle's, the hand-off's, the held completion's, the merged gate's and the children hold's, each
+// on a stream of its own, and the tasks of each of the first six starts given their own pull requests
+// and on-main facts (pullDraws) on a stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -363,13 +363,45 @@ func seedRuns(seed uint64) []seedRun {
 	handStart, handEvents := generateAwaitAgent(seed)
 	heldStart, heldEvents := generateHeldCompletion(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
+	holdStart, holdEvents := generateChildrenHold(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"merged gate", gateStart, gateEvents})
+	return append(runs, seedRun{"merged gate", gateStart, gateEvents}, seedRun{"children hold", holdStart, holdEvents})
+}
+
+// generateChildrenHold draws, on a stream of its own, task a at its review (place 4) of the default
+// line, typed or not, its own pull request open at h2, and the reviewer's row holding a decision at h2:
+// a request for changes with words or with none, by a person or not, or a person's approval; and none,
+// one or two Dispatch children of the issue open. The event is the reviewer's completion. A request for
+// changes returns a to its implementing step, and an open child holds that start (awaitChildren): the
+// wait's reason names the request's words (heldCause, Go 59e7a828) and the await_children owe carries
+// them (Owe.Reason, Go 839b3874). An approval moves a on to its retro, which an open child holds.
+func generateChildrenHold(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6546))
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: genRepo, Number: 42,
+		Branch: "legion/LEG-7", MergeState: workflow.MergeStateClean}
+	var d workflow.ReviewDecision
+	switch r.IntN(4) {
+	case 0, 1:
+		d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2",
+			Body: []string{"rename the widget", "fix the é"}[r.IntN(2)], Person: r.IntN(2) == 0}
+	case 2:
+		d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2", Person: r.IntN(2) == 0}
+	default:
+		d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2", Person: true}
+	}
+	s := caseReviewing(d, pr, r.IntN(2) == 0)
+	switch r.IntN(3) {
+	case 1:
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	case 2:
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}, {Key: "LEG-9", Status: "backlog", Cycle: genTree}}
+	}
+	return s, []workflow.Event{workflow.NewReport(200, caseReviewer())}
 }
 
 // generateMergedGate draws, on a stream of its own, the one merge of Faults/MergeTakenOffMain.lean
@@ -405,8 +437,8 @@ func generateMergedGate(seed uint64) (workflow.State, []workflow.Event) {
 // lingers by chance. The events are the issue's own pull requests: at the completion's commit, which
 // moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner;
 // and now and then another pull request (another number), which changes nothing. The state holds the
-// task's own pull request, as the loader reads it at the event: the row its handler wrote. The core
-// derives from it whether an event's pull request is the task's own (State.OwnsPullRequest).
+// task's own pull request, as the loader reads it at the event: the row its handler wrote. The copy
+// derives Own from it (INFRA-6532 S1); the Go core still reads the event's Own, set to that derivation.
 func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6538))
 	s := caseAt(2, false)
@@ -433,6 +465,13 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 		at += core.Time(1 + r.IntN(50))
 	}
 	return s, events
+}
+
+// ownPullRequest is the core's derivation of a pull request event's Own (`ownPullRequest`, Held.lean
+// and held.go; INFRA-6532 S1): pr is the task's own pull request, the one s.PullRequest holds, by
+// Repo and Number. The classifiers read it on the state before the event.
+func ownPullRequest(s workflow.State, pr workflow.PullRequest) bool {
+	return s.PullRequest.State != "" && pr.Repo == s.PullRequest.Repo && pr.Number == s.PullRequest.Number
 }
 
 // generateSettle draws, on a stream of its own, task a of a line whose retro runs before its merge,
@@ -1029,10 +1068,6 @@ func (g *stepGen) pullRequest(task string) workflow.PullRequest {
 	if r.IntN(4) == 0 {
 		pr.MergeForward = g.mergeForward(pr.Head)
 	}
-	// The project's review_on_github: comment, taken from the head already drawn rather than a draw of
-	// its own, so every later draw, and with it each fixed seed's shape and rules (fuzzSeeds,
-	// stepRules), stays as it was.
-	pr.CommentReviews = slices.Index(genHeads, pr.Head)%2 == 0
 	return pr
 }
 
@@ -1844,8 +1879,8 @@ func (g *stepGen) workPoint() workflow.Event {
 
 // pullRequestEvent draws an opened, a reopen or a synchronize of a pull request, mostly of a task
 // whose implementer completed and is held at implementing, at the commit that completion reported;
-// now and then of another pull request (another number). Whether it is the task's own is the core's
-// judgement (State.OwnsPullRequest).
+// now and then of another pull request (another number). Its Own is the copy's derivation
+// (ownPullRequest).
 func (g *stepGen) pullRequestEvent() workflow.Event {
 	r, s := g.r, g.s
 	t := s.Tasks[r.IntN(len(s.Tasks))]
@@ -2246,6 +2281,7 @@ var stepRules = []string{
 	"attestation evidence kept", "pass records its head", "task waits for attestation", "task done by its attestation",
 	"input returned with its failure",
 	"return carries the round's reason", "linked decisions cleared",
+	"await_children owe carries the move's reason", "a children hold of a review's request for changes names its words",
 	"review step keeps its reviewed head", "review history filed",
 	"merger receipt kept", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
@@ -2361,6 +2397,15 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				// returns the work to the step itself (returnPlace).
 				if f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo != 0 && f.Step.ReturnedTo == f.Step.Place {
 					seen["a fail with no step to return to runs its step again"] = true
+				}
+			case workflow.EffectAwaitChildren:
+				// Go 839b3874: the owe of a children hold carries the move's reason; Go 59e7a828: the wait
+				// a review's request for changes made names the request's words (heldCause).
+				if f.Owe.Reason != "" {
+					seen["await_children owe carries the move's reason"] = true
+					if f.Owe.MovedBack && strings.HasPrefix(after.ChildrenWait.Reason, "a review asked for changes: "+f.Owe.Reason) {
+						seen["a children hold of a review's request for changes names its words"] = true
+					}
 				}
 			}
 		}
@@ -2619,7 +2664,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		case workflow.EventPullRequest:
 			// pullRequestEvent's linger test (held.go:27): in a lingering tree, an own pull request at
 			// the held completion's commit that would let the implementation move moves nothing.
-			if p, pr := e.PullRequest, e.PullRequest.PullRequest; before.OwnsPullRequest(pr) && before.Lingers && (pr.State == workflow.PullRequestOpen ||
+			if p, pr := e.PullRequest, e.PullRequest.PullRequest; ownPullRequest(before, pr) && before.Lingers && (pr.State == workflow.PullRequestOpen ||
 				pr.State == workflow.PullRequestMerged) && !pr.MergedIntoIssueBase {
 				t, ok := genTask(before.Tasks, p.Task)
 				if ok && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) && t.At >= 1 &&
@@ -2632,7 +2677,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				}
 			}
 			switch {
-			case !before.OwnsPullRequest(e.PullRequest.PullRequest):
+			case !ownPullRequest(before, e.PullRequest.PullRequest):
 				seen["pull request event of another pull request"] = true
 			case slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectEndStep }):
 				seen["pull request event moves a held completion on"] = true
@@ -3051,6 +3096,49 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 	}
 }
 
+// rerunAtMerge is TestTheLastRerunsPassTakesAMergeAlreadyMade's tmAtMerge (approval_reset_rerun_test.go at S3's Go
+// head 1d26d7c0): task a idle at its merge (place 6) with the tester's step at place 3 stale and its run in flight on
+// entry 2, the reviewer's row approved at h2, the approval reset by a new commit, the merger told to hold at h2;
+// change then alters it.
+func rerunAtMerge(change func(*workflow.State)) workflow.State {
+	s := caseAt(6, false)
+	s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
+		Commit: "h2", Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer",
+		Completed: 160, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}})
+	s.PullRequest.ResetWhy = "a new commit that is no merge of main: a change of the task's work, a rebase or a force-push"
+	s.PullRequest.MergerTold = "hold@h2"
+	s.Tasks[0].Reruns = []int64{3}
+	s.Runs = append(s.Runs, caseRun("a", 3, workflow.Tester, 2))
+	s.LastEffect = 3
+	change(&s)
+	return s
+}
+
+// rerunMergedByHand is the pull request of a merged by hand while its rerun ran.
+func rerunMergedByHand(s *workflow.State) {
+	s.PullRequest.State, s.PullRequest.Repo, s.PullRequest.Number = workflow.PullRequestMerged, "o/r", 7
+	s.Tasks[0].PullState, s.Tasks[0].PullRepo, s.Tasks[0].PullNumber = workflow.PullRequestMerged, "o/r", 7
+}
+
+// rerunTakeCheck holds Go's answer to the tester's rerun pass on rerunAtMerge: the rerun at 3 ended passed, a still
+// running, no merge taken; the merger told it may merge at h2 where toldMerger, and the reviewer's start owed at owes
+// where owes is not 0.
+func rerunTakeCheck(t *testing.T, s workflow.State, effects []workflow.Effect, toldMerger bool, owes int64) {
+	t.Helper()
+	var takes, ended, owed bool
+	for _, f := range effects {
+		takes = takes || f.Kind == workflow.EffectTakeMerge
+		ended = ended || f.Kind == workflow.EffectEndStep && f.Step.Place == 3 && f.Step.Result == workflow.ResultPassed
+		owed = owed || f.Kind == workflow.EffectOweTask && f.Owe.Role == workflow.Reviewer && f.Owe.Place == owes
+	}
+	told := s.PullRequest.MergerTold == "merge@h2"
+	if takes || !ended || told != toldMerger || owed != (owes != 0) || s.Tasks[0].State != workflow.TaskRunning {
+		t.Fatalf("took the merge %v, ended the rerun %v, told the merger it may merge %v, owed the reviewer at %d %v, "+
+			"task %s; want no take, ended, told %v, owed %v, running: %v", takes, ended, told, owes, owed, s.Tasks[0].State,
+			toldMerger, owes != 0, kinds(effects))
+	}
+}
+
 func stepCases() []stepCase {
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
@@ -3142,6 +3230,12 @@ func stepCases() []stepCase {
 
 	testingOpen := caseAt(3, false)
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	// Task a at its review, the reviewer asking for changes in words, a child of the issue open (admit's
+	// TestParentWaitsHoldsEveryPhaseStart at Go 59e7a828).
+	reviewOpen := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h2",
+		Body: "rename the widget", Person: true}, workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2",
+		Repo: genRepo, Number: 42, MergeState: workflow.MergeStateClean}, false)
+	reviewOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
 	busy := caseAt(3, false)
 	busy.Tasks = append(busy.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}}})
@@ -3212,6 +3306,30 @@ func stepCases() []stepCase {
 				if states[0].Tasks[0].State != workflow.TaskRunning || states[0].Tasks[0].At != 4 {
 					t.Fatalf("other issue base state: %+v", states[0].Tasks[0])
 				}
+			},
+		},
+		// TestTheLastRerunsPassTakesAMergeAlreadyMade's controls (b) and (c) (approval_reset_rerun_test.go at S3's Go
+		// head 1d26d7c0; the copy's Faults/LastRerunIdles.lean control_open and control_stale): the tester's pass of
+		// its rerun, the last one with the pull request still open and the approval yes, tells the merger it may merge
+		// and takes nothing; with the reviewer's step still stale it owes that start and takes nothing. Go's rerun is
+		// S3's: these fail against a Go before 1d26d7c0 and run on the branch that pairs S3's Go with the copy.
+		{
+			name:   "last_rerun_open_tells_merger",
+			start:  rerunAtMerge(func(s *workflow.State) { s.PullRequest.Approval.Yes = true }),
+			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				rerunTakeCheck(t, states[0], effects[0], true, 0)
+			},
+		},
+		{
+			name: "last_rerun_reviewer_stale_owes",
+			start: rerunAtMerge(func(s *workflow.State) {
+				rerunMergedByHand(s)
+				s.Tasks[0].Reruns = []int64{3, 4}
+			}),
+			events: []workflow.Event{workflow.NewReport(400, caseReport("tester-rerun", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				rerunTakeCheck(t, states[0], effects[0], false, 4)
 			},
 		},
 		{
@@ -3342,13 +3460,11 @@ func stepCases() []stepCase {
 			start:  conflicting,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				// A round that waits on GitHub's merge state holds no obligation, so the completion asks
-				// no round (INFRA-6532 spec R7, revised 2026-12-19; the copy's witness_completion_waits).
-				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose,
+				wantKinds(t, "the undecided completion at the conflicting head", effects[0], workflow.EffectClose, workflow.EffectRound,
 					workflow.EffectReadMergeState)
 				want := workflow.DeferredStuck{Repo: genRepo, Number: 42, Head: "h2", Record: "rec-review", Version: 1}
-				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][1].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
-					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][1].Read, want, genRepo)
+				if got := states[0].Rows[3].Decision.Deferred; got != want || effects[0][2].Read != (workflow.PullRequestKey{Repo: genRepo, Number: 42}) {
+					t.Fatalf("the completion deferred %+v and read %+v; want %+v and %s#42", got, effects[0][2].Read, want, genRepo)
 				}
 			},
 		},
@@ -3563,6 +3679,30 @@ func stepCases() []stepCase {
 					s.ChildrenWaitedAt != 200 || effects[0][1].Notice.Kind != workflow.NoticeAwaitingChildren || !s.Runs[0].BeforeWait {
 					t.Fatalf("the fail left task a %s, the wait %+v at %d, told %q; want it awaiting children at implementing since 200, every run before the wait",
 						s.Tasks[0].State, s.ChildrenWait, s.ChildrenWaitedAt, effects[0][1].Notice.Kind)
+				}
+			},
+		},
+		{
+			// Go 59e7a828 and 839b3874: the reviewer's request for changes returns a to its implementing
+			// step, and the open child holds that start. The wait's reason names the request's words
+			// (heldCause), and the await_children owe carries them (Owe.Reason).
+			name:   "review_changes_open_child_holds_start",
+			start:  reviewOpen,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				i := slices.IndexFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectAwaitChildren })
+				if i < 0 {
+					t.Fatalf("the request for changes with an open child answered %v, want an await_children", kinds(effects[0]))
+				}
+				if f := effects[0][i]; f.Owe.Reason != "rename the widget" || !f.Owe.MovedBack || f.Owe.Place != 2 {
+					t.Fatalf("the await_children owes %+v, want task a at 2, moved back, with the reason %q", f.Owe,
+						"rename the widget")
+				}
+				s := states[0]
+				if want := "a review asked for changes: rename the widget, while these Dispatch children of LEG-7 were open: LEG-8 (todo)"; s.Tasks[0].State != workflow.TaskAwaitingChildren ||
+					s.ChildrenWait.Reason != want {
+					t.Fatalf("the request for changes left task a %s, the wait's reason %q; want it awaiting children, the reason %q",
+						s.Tasks[0].State, s.ChildrenWait.Reason, want)
 				}
 			},
 		},
@@ -4207,180 +4347,6 @@ func stepCases() []stepCase {
 				}
 			},
 		},
-		{
-			// The copy's Witnesses/SettleAgain.lean wAs and Faults/FinishOwed.lean: the issue's own pull request's
-			// event moves w to passed; the settle's pass moves u to passed, so t's attestation is complete. The
-			// settle repeats its pass until a pass changes nothing, so it makes t done.
-			name:   "settle_fixpoint_finish_owed",
-			start:  settleFixpointPre("hu", settleFixpointRead(settleFixpointPassed(settleFixpointImpl())), nil, nil),
-			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
-			check:  settleFixpointLeft(1, 2, workflow.TaskDone, ""),
-		},
-		{
-			// The copy's wBs and Faults/StaleJoinUnrejoined.lean: t tests and passed; u's join was answered at hj, so
-			// once the pass moves u to passed t's join is ready and no longer current: the same settle rejoins t. The
-			// settle's last pass (returnLacking) would rejoin t after a single pass of the attestations too, since t
-			// has no run and its head is unreadable (rejoinsUnread); t's join before the end of w's run, which the
-			// settle ends between the two, shows the settle of the attestations rejoined it.
-			name: "settle_fixpoint_stale_join_unrejoined",
-			start: settleFixpointPre("hj", settleFixpointPassed(settleFixpointTest()), nil,
-				[]workflow.Attestation{{Task: "w", Attester: "t", Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt",
-					Verdict: workflow.VerdictPass}}),
-			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				settleFixpointLeft(1, 2, workflow.TaskRunning, workflow.WaitJoin)(t, states, effects)
-				join := slices.IndexFunc(effects[1], func(e workflow.Effect) bool {
-					return e.Kind == workflow.EffectJoin && e.Join.Task == "t"
-				})
-				end := slices.IndexFunc(effects[1], func(e workflow.Effect) bool {
-					return e.Kind == workflow.EffectEndStep && e.Step.Task == "w" && e.Step.Result == workflow.ResultStopped
-				})
-				if join < 0 || end < 0 || join > end {
-					t.Fatalf("the settle's effects %+v: want t's join before the end of w's run", effects[1])
-				}
-			},
-		},
-		{
-			// The copy's wCs and Faults/AttestationReleasable.lean: t tests, waits for its attestation, its test
-			// failed; once the pass moves u to passed t's join is ready and its work stands and failed: the same
-			// settle rejoins t.
-			name: "settle_fixpoint_attestation_releasable",
-			start: settleFixpointPre("hu",
-				workflow.Task{ID: "t", Line: []workflow.LineStep{settleFixpointTest()}, At: 1, State: workflow.TaskRunning,
-					Wait: workflow.WaitAttestation, Needs: []string{"u"}, PassedHead: "h", JoinedHead: "h",
-					JoinedInputs: []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}}},
-				[]workflow.Row{{Task: "t", Place: 1, Role: workflow.Tester, Claim: "q", Commit: "h",
-					Verdict: workflow.VerdictFail, Completed: 3}},
-				[]workflow.Attestation{{Task: "w", Attester: "t", Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt",
-					Verdict: workflow.VerdictFail}}),
-			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
-			check:  settleFixpointLeft(1, 2, workflow.TaskRunning, workflow.WaitJoin),
-		},
-		{
-			// The copy's wHold: the pass moves a past its only place, passed, its attestation complete; the same
-			// settle makes it done.
-			name:   "settle_fixpoint_holds_removal",
-			start:  settleFixpointHold(false),
-			events: []workflow.Event{workflow.NewSettle(5)},
-			check:  settleFixpointLeft(0, 0, workflow.TaskDone, ""),
-		},
-		{
-			// wHold with b, which implements, needs a and waits for its attestation at its only step: the first pass
-			// moves a, the second makes a done and moves b, the third makes b done. A settle of exactly two passes, or
-			// of as many passes as tasks, leaves b passed.
-			name:   "settle_fixpoint_three_passes",
-			start:  settleFixpointHold(true),
-			events: []workflow.Event{workflow.NewSettle(5)},
-			check:  settleFixpointLeft(0, 1, workflow.TaskDone, ""),
-		},
-		{
-			// The copy's wA (Witnesses/SettleAgain.lean): u failed w and its work is on main, so the first pass
-			// rejoins u alone and t's join then waits on u; the pass after it is quiet.
-			name:   "settle_fixpoint_rejoin_only",
-			start:  settleFixpointFailed(settleFixpointPre("hu", settleFixpointPassed(settleFixpointImpl()), nil, nil)),
-			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
-			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
-		},
-	}
-}
-
-func settleFixpointImpl() workflow.LineStep {
-	return workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
-}
-
-func settleFixpointTest() workflow.LineStep {
-	return workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true}
-}
-
-// settleFixpointPre is the copy's Witnesses/SettleAgain.lean preSpared: w implements and runs, its own pull
-// request merged to main; u tests w, waits for its attestation, its test passed w, its own pull request merged at
-// joined; t is the dependent of the case, with its rows and evidence.
-func settleFixpointPre(joined string, t workflow.Task, rows []workflow.Row, evidence []workflow.Attestation) workflow.State {
-	return workflow.State{
-		Attests: true,
-		Tasks: []workflow.Task{
-			{ID: "w", Line: []workflow.LineStep{settleFixpointImpl()}, At: 1, State: workflow.TaskRunning,
-				PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}},
-				PullState: workflow.PullRequestMerged, PullHead: "hw"},
-			{ID: "u", Line: []workflow.LineStep{settleFixpointTest()}, At: 1, State: workflow.TaskRunning,
-				Wait: workflow.WaitAttestation, Needs: []string{"w"}, PassedHead: "hu", JoinedHead: joined,
-				JoinedInputs: []workflow.Input{{Key: "w", Head: "hw"}}, PullState: workflow.PullRequestMerged, PullHead: joined},
-			t},
-		Rows: append([]workflow.Row{
-			{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "hw", Completed: 2},
-			{Task: "u", Place: 1, Role: workflow.Tester, Claim: "q", Commit: "hu", Verdict: workflow.VerdictPass, Completed: 3}},
-			rows...),
-		Evidence: append(evidence, workflow.Attestation{Task: "w", Attester: "u", Position: 1, Entry: 2, SourceHead: "hw",
-			ReadHead: "ru", Verdict: workflow.VerdictPass}),
-		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hw"},
-		Runs: []workflow.Run{{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true},
-			{Task: "u", Place: 1, Role: workflow.Tester, Claim: "q", Entry: 2, Given: true}},
-		RunningAgentsKnown: true,
-		OpenRuns:           []workflow.OpenRun{{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1}},
-	}
-}
-
-// settleFixpointPassed is the copy's tA on line: t needs u, passed, its join current at u's and w's passed heads,
-// its own head read, the read comparing u at hu and w at hw.
-func settleFixpointPassed(line workflow.LineStep) workflow.Task {
-	return workflow.Task{ID: "t", Line: []workflow.LineStep{line}, At: 1, State: workflow.TaskPassed,
-		Needs: []string{"u"}, PassedHead: "h", JoinedHead: "h",
-		JoinedInputs:      []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
-		ReadCompared:      []workflow.Input{{Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
-		ReadComparedKnown: true}
-}
-
-// settleFixpointRead is the copy's tAs: t's join and read also hold u's pass of w, read at ru.
-func settleFixpointRead(t workflow.Task) workflow.Task {
-	held := workflow.Input{Key: "attestation:w:u:1", Head: "ru"}
-	t.JoinedInputs = append([]workflow.Input{held}, t.JoinedInputs...)
-	t.ReadCompared = append([]workflow.Input{held}, t.ReadCompared...)
-	return t
-}
-
-// settleFixpointPasses is the issue's own pull request's event at hw, for w.
-func settleFixpointPasses() workflow.Event {
-	return workflow.NewPullRequest(4, workflow.PullRequestEvent{Task: "w",
-		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hw"}})
-}
-
-// settleFixpointFailed is the copy's pre: u's row and evidence fail w, in place of preSpared's pass.
-func settleFixpointFailed(s workflow.State) workflow.State {
-	s.Rows[1].Verdict = workflow.VerdictFail
-	s.Evidence[len(s.Evidence)-1].Verdict = workflow.VerdictFail
-	return s
-}
-
-// settleFixpointHold is the copy's wHold: a waits for its attestation at its only step, its row completed at h1, the
-// read of its head standing for the inputs it needs, none. With b, b implements, needs a and waits for its
-// attestation at its only step, its row completed at hb and its read of a at h1 standing.
-func settleFixpointHold(withB bool) workflow.State {
-	s := workflow.State{Issue: "LEG-1", Tree: "LEG-1", Generation: 1, Attests: true,
-		Tasks: []workflow.Task{{ID: "a", Line: []workflow.LineStep{settleFixpointImpl()}, At: 1,
-			State: workflow.TaskRunning, Wait: workflow.WaitAttestation, PassedHead: "h1", JoinedHead: "h1",
-			JoinedInputs: []workflow.Input{{Key: "head:a", Head: "h1"}}, ReadComparedKnown: true}},
-		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true}},
-		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "h1", Completed: 2}}}
-	if withB {
-		s.Tasks = append(s.Tasks, workflow.Task{ID: "b", Line: []workflow.LineStep{settleFixpointImpl()}, At: 1,
-			State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"a"}, PassedHead: "hb",
-			JoinedHead: "hb", JoinedInputs: []workflow.Input{{Key: "a", Head: "h1"}, {Key: "head:b", Head: "hb"}},
-			ReadCompared: []workflow.Input{{Key: "a", Head: "h1"}}, ReadComparedKnown: true})
-		s.Runs = append(s.Runs, workflow.Run{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 2,
-			Given: true})
-		s.Rows = append(s.Rows, workflow.Row{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "hb",
-			Completed: 3})
-	}
-	return s
-}
-
-// settleFixpointLeft checks that the settle, the case's event at index step, left the task at index task in state,
-// waiting for wait.
-func settleFixpointLeft(step, task int, state workflow.TaskState, wait string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
-	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-		if x := states[step].Tasks[task]; x.State != state || x.Wait != wait {
-			t.Fatalf("the settle left %s %s, wait %q; want %s, wait %q", x.ID, x.State, x.Wait, state, wait)
-		}
 	}
 }
 
@@ -5041,6 +5007,95 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 				t.Fatalf("repeated event changed state: %+v", effects[1])
 			}
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
+func TestReviewCompletionAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
+	start := caseReviewing(workflow.ReviewDecision{}, pr, false)
+	approve := caseReviewer()
+	approve.Verdict = workflow.VerdictPass
+	changes := approve
+	changes.Verdict, changes.ReturnTo = workflow.VerdictFail, 2
+
+	refuse := func(code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			want := start
+			want.LastEffect++
+			if !reflect.DeepEqual(states[0], want) || len(effects[0]) != 1 ||
+				effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != code {
+				t.Fatalf("want unchanged state and %s; effects: %+v", code, effects[0])
+			}
+		}
+	}
+	decision := func(r workflow.Report, place, next int64, want string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+			t.Helper()
+			row, exists := genRowOf(states[0].Rows, workflow.Row{Task: r.Task, Role: r.Role, Place: place})
+			if !exists || row.Decision.State != want || row.Decision.Head != r.Commit || row.Decision.Body != r.Body ||
+				row.Decision.Entry != r.Entry || states[0].Tasks[0].At != next {
+				t.Fatalf("want %s at %d and move to %d; row = %+v, task = %+v", want, place, next, row, states[0].Tasks[0])
+			}
+		}
+	}
+	noHead, noVerdict, wrongHead := approve, approve, approve
+	noHead.Commit, noVerdict.Verdict, wrongHead.Commit = "", "", "h1"
+	custom := caseAt(3, false)
+	custom.Tasks[0].Line[2] = workflow.LineStep{Phase: workflow.StepPhase, Type: workflow.TypeReview, Role: "auditor", Claim: genClaim("auditor")}
+	custom.Runs[2] = caseRun("a", 3, "auditor", 1)
+	audit := caseReport("audit", "auditor", 1, workflow.VerdictPass, "reviewed", "")
+	cases := []stepCase{
+		{name: "approve", start: start, events: []workflow.Event{workflow.NewReport(200, approve)}, check: decision(approve, 4, 5, workflow.DecisionApproved)},
+		{name: "changes with return", start: start, events: []workflow.Event{workflow.NewReport(200, changes)}, check: decision(changes, 4, 2, workflow.DecisionChangesRequested)},
+		{name: "missing head", start: start, events: []workflow.Event{workflow.NewReport(200, noHead)}, check: refuse("VERDICT_COMMIT_REQUIRED")},
+		{name: "missing verdict", start: start, events: []workflow.Event{workflow.NewReport(200, noVerdict)}, check: refuse("REVIEWER_VERDICT_REQUIRED")},
+		{name: "different head", start: start, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse("REVIEW_HEAD_MOVED")},
+		{name: "configured review records at its place", start: custom, events: []workflow.Event{workflow.NewReport(200, audit)}, check: decision(audit, 3, 4, workflow.DecisionApproved)},
+	}
+	reviewEvent := func(rvState string) workflow.Event {
+		return workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseReview, PullRequest: pr,
+			Review: workflow.Review{Repo: pr.Repo, Number: pr.Number, Head: pr.Head, ID: 1, State: rvState, CanWrite: true}})
+	}
+	for _, rv := range []string{workflow.DecisionApproved, workflow.DecisionChangesRequested, workflow.ReviewDismissed} {
+		cases = append(cases, stepCase{name: "ignore GitHub " + rv, start: start,
+			events: []workflow.Event{reviewEvent(rv), workflow.NewReport(200, approve), reviewEvent(rv)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				t.Helper()
+				if !reflect.DeepEqual(states[0], start) || len(effects[0]) != 0 ||
+					!states[1].PullRequest.Approval.Yes || !reflect.DeepEqual(states[2], states[1]) || len(effects[2]) != 0 {
+					t.Fatalf("GitHub %s changed state or effects: %+v", rv, effects)
+				}
+			}})
+	}
+	for _, newWork := range []bool{false, true} {
+		afterPush := pr
+		afterPush.Head = "h3"
+		cases = append(cases, stepCase{name: fmt.Sprintf("approval carry (new work: %t)", newWork), start: start,
+			events: []workflow.Event{workflow.NewReport(200, approve),
+				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: "synchronize", PullRequest: afterPush, NewWork: newWork})},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				t.Helper()
+				if !states[0].PullRequest.Approval.Yes || states[1].PullRequest.Head != "h3" ||
+					states[1].PullRequest.Approval.Yes == newWork {
+					t.Fatalf("approval after synchronization = %+v; new work = %t", states[1].PullRequest.Approval, newWork)
+				}
+			}})
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			states, effects := c.answers()
+			c.check(t, states, effects)
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

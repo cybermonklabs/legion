@@ -66,4 +66,43 @@ def mergedAtReview (decision : ReviewDecision) : State :=
   let s := withRow (at_ 2 1 MergeStateClean) decision
   { s with tasks := [{ task "a" line 2 with pullState := PullRequestMerged }] }
 
+/-- No GitHub review can even settle a round that already has a completion. -/
+def GitHubReviewInert (next : State → Event → State × List Effect) : Prop :=
+  ∀ s e, e.kind = EventPullRequest → e.pullRequest.cause = CauseReview → next s e = (s, [])
+
+theorem github_review_inert : GitHubReviewInert step := by
+  intro s e hk hc
+  simp [step, hk, pullRequestStep, roundEvent, hc, CauseReview, Id.run, pure]
+
+/-- Plant dispatches the event to the former GitHub decision writer instead of ignoring it. -/
+def githubWrites (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventPullRequest && e.pullRequest.cause == CauseReview then
+    let st := reviewOn { s, effects := [], «at» := e.«at» } 0 e.pullRequest.review
+    (st.s, st.effects)
+  else step s e
+
+theorem github_approval_refuted : ¬ GitHubReviewInert githubWrites := by
+  intro h
+  let s := at_ 2 1 MergeStateClean
+  let e := reviewEvent (appReview DecisionApproved 1) MergeStateClean
+  have he := h s e rfl rfl
+  have hn : githubWrites s e ≠ (s, []) := by decide +kernel
+  exact hn he
+
+theorem github_dismissal_refuted : ¬ GitHubReviewInert githubWrites := by
+  intro h
+  let s := atMerge (approval true)
+  let e := reviewEvent (appReview "dismissed" 1) MergeStateClean
+  have he := h s e rfl rfl
+  have hn : githubWrites s e ≠ (s, []) := by decide +kernel
+  exact hn he
+
+theorem github_changes_refuted : ¬ GitHubReviewInert githubWrites := by
+  intro h
+  let s := atMerge (approval true)
+  let e := reviewEvent (appReview DecisionChangesRequested 1) MergeStateClean
+  have he := h s e rfl rfl
+  have hn : githubWrites s e ≠ (s, []) := by decide +kernel
+  exact hn he
+
 end Workflow.Witnesses.Round

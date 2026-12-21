@@ -11,7 +11,7 @@ that run's entry), so it was neither done nor returned: it waited forever.
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
+called only in `settle`, `Step.lean:1810`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
 with its case `lackingCase`, `UnreadRules.lean:166-187`, since `UnreadRules` imports `Proofs`).
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known): `a` done at
@@ -22,7 +22,7 @@ generation, which carries the plan and no run (`EngineWrite.readmit`, `Witnesses
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact leaves `c` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
-  `Attest.lean:816-817`), nothing it waits for.
+  `Attest.lean:820-821`), nothing it waits for.
 - `control`: the copy's `step` on the same fact returns `c` to its implementation step, its start owed (M1).
 -/
 
@@ -51,19 +51,19 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1808-1811`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1819-1830`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
     let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
     (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
+  else if e.kind == EventPullRequest then pullRequestStep s e.«at» e.pullRequest
   else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
   else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
   else if e.kind == EventSettle then settlePass pass s e.«at»
@@ -85,8 +85,22 @@ instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
   decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
     ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
 
+instance (s : State) (t : Task) (p : Int64) : Decidable (∃ i, MergeRerunHeld s t p i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ MergeRerunHeld s t p i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (MergeRerunCarried s t p) := by
+  unfold MergeRerunCarried; infer_instance
+
+/-- `MergeRerunAt t p` names the first of `t`'s reruns, so `CarriedEx`'s merge-rerun clause reads that one place. -/
+instance (P : List (String × Int64)) (s : State) (t : Task) :
+    Decidable (∀ p, MergeRerunAt t p → (t.id, p) ∉ P → MergeRerunCarried s t p) :=
+  decidable_of_iff (∀ p ∈ t.reruns.head?.toList, MergeRerunAt t p → (t.id, p) ∉ P → MergeRerunCarried s t p)
+    ⟨fun h p hra => h p (by rw [hra.2.2]; exact List.mem_singleton_self p) hra, fun h p _ => h p⟩
+
 set_option synthInstance.maxSize 1024 in
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried IdleCarried; infer_instance
+instance (P : List (String × Int64)) (s : State) (t : Task) : Decidable (CarriedEx P s t) := by
+  unfold CarriedEx IdleCarried; infer_instance
 
 /-- Decides a part of `Inv` of a concrete state: unfolds the parts that carry no `Decidable` instance. -/
 local macro "inv_decide" : tactic => `(tactic| (

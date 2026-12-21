@@ -56,13 +56,13 @@ func r9Reach(seen map[string]bool, closed map[core.EffectID]bool, before workflo
 		}
 	case workflow.EventPullRequest:
 		p := e.PullRequest
-		if before.OwnsPullRequest(p.PullRequest) && p.PullRequest.State == workflow.PullRequestMerged {
+		if ownPullRequest(before, p.PullRequest) && p.PullRequest.State == workflow.PullRequestMerged {
 			seen["pull request event of a merged pull request"] = true
 			if p.PullRequest.MergedIntoIssueBase {
 				seen["pull request event merged into another issue's base"] = true
 			}
 		}
-		if i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == p.Task }); before.OwnsPullRequest(p.PullRequest) && i >= 0 {
+		if i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == p.Task }); ownPullRequest(before, p.PullRequest) && i >= 0 {
 			t := before.Tasks[i]
 			if t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase != workflow.Implementing &&
 				slices.ContainsFunc(before.Rows, func(r workflow.Row) bool {

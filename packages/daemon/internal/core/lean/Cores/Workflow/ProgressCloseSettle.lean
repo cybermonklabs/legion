@@ -10,7 +10,7 @@ state `A` the settle's last pass read as the close leaves it (`CloseRel`: each t
 running or passed task to a state that is neither passed nor waiting for its attestation, its view kept; an attesting
 task of `S` not returned by the last pass, and not rejoined where a rejoin moves it), and stands to the settle's
 stepping `Z` as `FixRel` says (each task as `Z` had it or moved, the evidence and the attesting tasks' rows kept, and
-one more pass of the settle changes nothing of `Z`), every open
+one more pass of the settle changes no task of `Z`: the negation of the SHARED stall `SettleUnfixed`), every open
 attesting task of `S` has its read due or waits for a task as `AttestSettled` asks.
 
 The proof reads each open attesting task `t`:
@@ -151,7 +151,7 @@ theorem taskOf_mem {tasks : List Task} (hN : (tasks.map (·.id)).Nodup) {u : Tas
 /-- A need of a task of the state, and an implementation input, does not merge. -/
 theorem input_not_merges {s : State} (hI : Inv s) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
     (h : u.id ∈ t.needs ++ implementationInputs s.tasks t) : merges u = false := by
-  have hM := hI.1.2.2.2.2.1
+  have hM := hI.1.2.2.2.2.1.1
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   cases hmu : merges u
   · rfl
@@ -390,10 +390,10 @@ theorem line_pos_of_attesting {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.
 /-! ## The close's result read against the settle's stepping -/
 
 /-- The close's result `S` read against the stepping `Z` the settle of the attestations leaves, where one more pass of
-the settle changes nothing of `Z` (`fix`, `settleFix_fixpoint`): each task as `Z` had it or moved (`CloseMoved`: the
-carried joins, the last pass's returns and rejoins, the engine's acts and the release), the evidence, the plan's
-attests, the tree's lingers and whether the issue is out of the workflow kept, and the rows of each attesting task of
-`S` kept. -/
+the settle changes no task of `Z` (`fix`, the negation of `SettleUnfixed`): each task as `Z` had it or moved
+(`CloseMoved`: the carried joins, the last pass's returns and rejoins, the engine's acts and the release), the
+evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow kept, and the rows of
+each attesting task of `S` kept. -/
 structure FixRel (Z : Stepping) (S : State) : Prop where
   length : S.tasks.length = Z.s.tasks.length
   moved : ∀ j, CloseMoved (Z.s.tasks.getD j default) (S.tasks.getD j default)
@@ -403,7 +403,7 @@ structure FixRel (Z : Stepping) (S : State) : Prop where
   outOfWorkflow : S.outOfWorkflow = Z.s.outOfWorkflow
   rows : ∀ j, Attesting (S.tasks.getD j default) → ∀ p r,
     rowOf S.rows (S.tasks.getD j default).id p r = rowOf Z.s.rows (S.tasks.getD j default).id p r
-  fix : settlePass Z = Z
+  fix : (settleAttestations Z).s.tasks = Z.s.tasks
 
 theorem FixRel.views {Z : Stepping} {S : State} (h : FixRel Z S) : ViewsAgree Z.s.tasks S.tasks :=
   ⟨h.length, fun j => (h.moved j).view⟩
@@ -422,7 +422,7 @@ theorem FixRel.oneMerge {Z : Stepping} {S : State} (hI : Inv S) (h : FixRel Z S)
   rw [hZk] at hvk
   have hSj : S.tasks.getD j default ∈ S.tasks := Rows.getD_mem (by rw [h.length]; exact hj)
   have hSk : S.tasks.getD k default ∈ S.tasks := Rows.getD_mem (by rw [h.length]; exact hk)
-  have := hI.1.2.2.2.2.1.1 _ hSj _ hSk (by rw [merges_of_view hvj]; exact hmt) (by rw [merges_of_view hvk]; exact hmu)
+  have := hI.1.2.2.2.2.1.1.1 _ hSj _ hSk (by rw [merges_of_view hvj]; exact hmt) (by rw [merges_of_view hvk]; exact hmu)
   rw [hvj.1, hvk.1] at this
   exact this
 
@@ -650,7 +650,7 @@ theorem allDone_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {
   have hdone := hAll _ hSu hne'
   rcases closeMoved_passed hmvj (stepsPassed_of_finished hdone) with h | h
   · rw [← h]; exact hdone
-  · exact absurd (hI.1.2.2.2.2.1.1 t ht _ hSu hm h).symm hne'
+  · exact absurd (hI.1.2.2.2.2.1.1.1 t ht _ hSu hm h).symm hne'
 
 /-- **Outside the stalls, an open attesting task whose own attestation does not cover, and whose join is ready, reads
 an input of another task that has not passed.** Else an input that passed at a recorded head fails the check on the

@@ -807,7 +807,7 @@ elab "km_step" : tactic => withMainContext do
 
 theorem KeepsMerged.mootAgentTask {a x : Stepping} {task : String} {by_ : Core.Withdrawal} (h : KeepsMerged a x) :
     KeepsMerged a (mootAgentTask x task by_) := by
-  ok_unfold [Workflow.mootAgentTask]
+  ok_unfold [Workflow.mootAgentTask, Workflow.withdrawAgentWaits]
   repeat' km_step
 
 theorem KeepsMerged.tellInputHead {a x : Stepping} {input source verdict head : String} (h : KeepsMerged a x) :
@@ -881,11 +881,6 @@ theorem KeepsMerged.endRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
   ok_unfold [Workflow.endRound]
   repeat' km_step
 
-theorem KeepsMerged.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
-    KeepsMerged a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' km_step
-
 /-- S3: telling the merger writes no task. -/
 theorem KeepsMerged.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (tellMerger x ti) := by
   ok_unfold [Workflow.tellMerger]
@@ -915,19 +910,6 @@ theorem KeepsMerged.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsMerged a x
     KeepsMerged a (clearReruns x ti) :=
   KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
 
-/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts. -/
-theorem KeepsMerged.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsMerged a x) :
-    KeepsMerged a (rerunPassed x ti place w) := by
-  unfold Workflow.rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
-  split
-  · exact h
-  · have hp : KeepsMerged a
-        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
-          reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
-      KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
-    exact KeepsMerged.tellMerger (KeepsMerged.oweRerun (KeepsMerged.emit hp))
-
 /-! ### A start: its holds and its merge write the started task's state, which `Low` allows -/
 
 theorem StartOK.at_index {a x : Stepping} {t : Task} (h : KeepsMerged a x) (ht : StartOK a t) :
@@ -942,14 +924,15 @@ theorem KeepsMerged.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : Ret
     | exact TaskOK.low ht hl rfl rfl rfl rfl rfl
     | (split <;> exact TaskOK.low ht hl rfl rfl rfl rfl rfl)
 
-theorem KeepsMerged.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) : KeepsMerged a (awaitChildren x ti t mb c n) := by
+theorem KeepsMerged.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) :
+    KeepsMerged a (awaitChildren x ti t mb c reason n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' km_step
   all_goals exact TaskOK.low ht hl rfl rfl rfl rfl rfl
 
-theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMergedP a (holdsStart x t mb c n) := by
+theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMergedP a (holdsStart x t mb c reason n) := by
   obtain ⟨hti, hlo⟩ := StartOK.at_index h ht
   show KeepsMergedP a _
   ok_unfold [Workflow.holdsStart]
@@ -965,6 +948,27 @@ theorem KeepsMerged.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {cla
   ok_unfold [Workflow.takeMerge]
   repeat' km_step
   all_goals exact TaskOK.low hti hlo rfl rfl rfl rfl rfl
+
+/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts, or, past
+the last rerun of a task whose own pull request merged to main, the merge already made is taken (bc1627a4), which a
+reference that does not hold the task merged and passed allows (`Low`). -/
+theorem KeepsMerged.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsMerged a x)
+    (hl : Low a.s ti) : KeepsMerged a (rerunPassed x ti place w) := by
+  rw [Rows.rerunPassed_eq]
+  split
+  · exact h
+  · rename_i hh
+    have hp : KeepsMerged a { x with s.tasks := putTask x.s.tasks ti (Rows.passedRerun x ti) } :=
+      KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+    have hE : KeepsMerged a (Rows.rerunEnded x ti w) := KeepsMerged.emit (KeepsMerged.forgetRunningAgent hp)
+    split
+    · have hk : (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 = ti := by
+        rw [← h.index]; exact Rows.taskIndex_nodup h.nodup (Rows.rerunPassed_lt hh)
+      refine KeepsMerged.takeMerge hE ?_
+      unfold StartOK
+      rw [hk]
+      exact ⟨TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl, hl⟩
+    · exact KeepsMerged.tellMerger (KeepsMerged.oweRerun hE)
 
 theorem KeepsMerged.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (waitAgent x t step start since) := by
@@ -1416,9 +1420,9 @@ theorem KeepsMerged.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
 theorem KeepsMerged.of_tasks {a x y : Stepping} (h : KeepsMerged a x) (ht : y.s.tasks = x.s.tasks) : KeepsMerged a y :=
   ⟨h.1, by rw [ht]; exact h.2.1, fun i => by rw [ht]; exact h.task i⟩
 
-theorem KeepsMerged.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} (h : KeepsMerged a x) :
-    KeepsMerged a (tellRejection x t row other) :=
-  KeepsMerged.of_tasks h (tellRejection_tasks x t row other)
+theorem KeepsMerged.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String}
+    (h : KeepsMerged a x) : KeepsMerged a (tellRejection x t row other by_) :=
+  KeepsMerged.of_tasks h (tellRejection_tasks x t row other by_)
 
 set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of task `ti`, which stands at a step of its line and which the reference does not hold merged
@@ -1455,13 +1459,14 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : S
   repeat' split
   all_goals (try dsimp only [Id.run_pure])
   all_goals first
-    | with_reducible exact KeepsMerged.rerunPassed (KeepsMerged.tellRejection h)
-    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _) (KeepsMerged.tellRejection h) _ _ _
+    | with_reducible exact KeepsMerged.tellRejection h
+    | with_reducible exact KeepsMerged.rerunPassed (KeepsMerged.tellRejection h) hl
+    | with_reducible exact hmove _ (tellRejection_tasks _ _ _ _ _) (KeepsMerged.tellRejection h) _ _ _
     | with_reducible exact KeepsMerged.roundOpens (KeepsMerged.tellRejection hR)
     | with_reducible exact (hret _ (KeepsMerged.clearReruns hR) (KeepsMerged.clearReruns hRx)
                               (Bool.eq_false_iff.mpr ‹_›) _ _ _ _ _)
     | with_reducible exact hret _ hR hRx (Bool.eq_false_iff.mpr ‹_›) _ _ _ _ _
-    | with_reducible exact KeepsMerged.rerunPassed h
+    | with_reducible exact KeepsMerged.rerunPassed h hl
     | with_reducible exact KeepsMerged.roundOpens hP
     | with_reducible exact hmove _ htA hP _ _ _
     | with_reducible exact KeepsMerged.roundOpens (KeepsMerged.tellStuckMergeState h)
@@ -1474,8 +1479,23 @@ Each writes at most the reruns of its task (`resetApproval`) and the round's rec
 the merge, which the fixed copy takes only for work not on main (LEGION 2026-12-18 07:39Z, S3 rule 1; 15:32Z). The
 round after reads the reference's `Low` of the task, which the event's guard gives (`roundEvent`, 22:52Z). -/
 
-theorem KeepsMerged.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : KeepsMerged a x) : KeepsMerged a (resetApproval x ti why stale) := by
+theorem KeepsMerged.withdrawAgentWaits {a x : Stepping} {which : AgentWaiter → Bool} {by_ : Core.Withdrawal}
+    (h : KeepsMerged a x) : KeepsMerged a (withdrawAgentWaits x which by_) := by
+  ok_unfold [Workflow.withdrawAgentWaits]
+  repeat' km_step
+
+theorem KeepsMerged.supersedeReruns {a x : Stepping} {t : Task} (h : KeepsMerged a x) :
+    KeepsMerged a (supersedeReruns x t) := by
+  ok_unfold [Workflow.supersedeReruns]
+  repeat' km_step
+
+theorem KeepsMerged.rerunAgain {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsMerged a x) : KeepsMerged a (rerunAgain x ti why stale newCommit) := by
+  ok_unfold [Workflow.rerunAgain]
+  repeat' km_step
+
+theorem KeepsMerged.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : KeepsMerged a x) : KeepsMerged a (resetApproval x ti why stale newCommit) := by
   ok_unfold [Workflow.resetApproval]
   repeat' km_step
 
@@ -1527,9 +1547,11 @@ theorem KeepsMerged.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : K
     | exact MergedNeverBack.stepAt_of_roundStands ‹_›
     | (split <;> exact MergedNeverBack.stepAt_of_roundStands ‹_›)
 
-/-! ### The settle of the attestations: a pass, again until a pass is quiet -/
+/-! ### The settle of the attestations: a rejoin, or a move of a task that runs -/
 
-/-- The body of `settlePass`'s loop. Neither rejoin excludes a task whose work is on main. -/
+/-- The body of `settleAttestations`'s loop in the fixed copy's own words (`GateRules.settleBody` reads the loop
+before LEGION's guards of 2026-12-17 22:52Z; neither rejoin reads an on-main fact since LEGION's 2026-12-18 20:16Z, the
+stale-join rejoin, and 2026-12-19 02:28:59Z, the rejoin of a task waiting for attestation). -/
 def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
   let (_, ready) := joinInputs settled.tasks t
@@ -1560,11 +1582,11 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)
 
-theorem MergedNeverBack.settlePass_eq (st : Stepping) :
-    settlePass st = if (!st.s.attests || st.s.lingers) = true then st
+theorem MergedNeverBack.settleAttestations_eq (st : Stepping) :
+    settleAttestations st = if (!st.s.attests || st.s.lingers) = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st)
         (MergedNeverBack.settleBody (finishAttested st).s)) := by
-  unfold settlePass
+  unfold settleAttestations
   rfl
 
 /-- One pass of the loop: it leaves the stepping, rejoins a task that implements nothing (where its work was rejected
@@ -1585,16 +1607,6 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
        first | exact hc.1.1.1.1 | exact hc.1.1 | exact hc.1 | (simp_all))
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
-
-/-- The pass's loop leaves a task that runs and waits for its join: none of its clauses reads it. -/
-theorem MergedNeverBack.body_joinWait (settled : State) (t : Task) (st : Stepping) (hr : t.state = TaskRunning)
-    (hw : t.wait = WaitJoin) : MergedNeverBack.settleBody settled t st = ForInStep.yield st := by
-  have h1 : (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) = false := by
-    rw [hr, hw]; cases t.joinBlocked <;> decide
-  have h2 : (t.wait != WaitAttestation) = true := by rw [hw]; decide
-  unfold MergedNeverBack.settleBody
-  simp only [Id.run_pure, Id.run_bind, bind, pure, h1, h2, Bool.and_false, Bool.false_and, Bool.or_true,
-    Bool.true_or, Bool.false_eq_true, ↓reduceIte]
 
 /-! ### The reference of a settle that rejoins a task on main -/
 
@@ -1671,139 +1683,31 @@ theorem MergedNeverBack.taskOK_set_ne {a : State} {r : List Task} {i k : Nat} {T
   rw [e]
   exact h
 
-/-- A rejoin of a task on main at index `k`, the reference holding it as it was (`r_k = a_k`) and the reference's task
-implementing nothing, its first attesting place on its line: the reference rejoins it too, and the walk reaches the
-rejoin's output from it, its count raised in both (`taskOK_rejoined`). -/
-theorem MergedNeverBack.rejoin_onMain {a y : Stepping} {r : List Task} {k : Nat}
-    (hR : MergedNeverBack.RejoinRef a.s.tasks r) (hy : KeepsMerged (MergedNeverBack.withTasks a r) y)
-    (hti : k < y.s.tasks.length) (hra : r.getD k default = a.s.tasks.getD k default)
-    (himpA : implements (a.s.tasks.getD k default) = false) (hm : onMain (y.s.tasks.getD k default) = true)
-    (hi : implements (y.s.tasks.getD k default) = false)
-    (hok' : (stepAt (y.s.tasks.getD k default) (firstAttesting (y.s.tasks.getD k default))).2 = true) :
-    MergedNeverBack.RejoinRef a.s.tasks (r.set k (SettleAttest.Rejoined (r.getD k default))) ∧
-      KeepsMerged (MergedNeverBack.withTasks a (r.set k (SettleAttest.Rejoined (r.getD k default))))
-        (rejoinAttester y k) ∧
-      (rejoinAttester y k).s.tasks = y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default)) := by
-  have hT := hy.task k
-  have hyl : y.s.tasks.length = r.length := hy.2.1
-  have hrk : k < r.length := by rw [← hyl]; exact hti
-  have htasks : (rejoinAttester y k).s.tasks =
-      y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default)) := by
-    rw [SettleAttest.rejoin_full y k hi hok']; rfl
-  refine ⟨⟨by simp [hR.1], fun i => ?_⟩, ⟨?_, ?_, fun i => ?_⟩, htasks⟩
-  · by_cases hik : i = k
-    · subst hik
-      right
-      refine ⟨himpA, ?_⟩
-      have e : (r.set i (SettleAttest.Rejoined (r.getD i default))).getD i default =
-          SettleAttest.Rejoined (r.getD i default) := by
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hrk, Option.getD_some]
-      rw [e, hra]
-    · have e : (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default = r.getD i default := by
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-      rw [e]
-      exact hR.2 i
-  · show ((r.set k _).map (·.id)).Nodup
-    have : (r.set k (SettleAttest.Rejoined (r.getD k default))).map (·.id) = r.map (·.id) := by
-      apply List.ext_getElem (by simp)
-      intro i h1 h2
-      simp only [List.getElem_map, List.getElem_set]
-      split
-      · rename_i he
-        subst he
-        simp [SettleAttest.Rejoined, List.getD_eq_getElem?_getD, hrk]
-      · rfl
-    rw [this]; exact hy.1
-  · show (rejoinAttester y k).s.tasks.length = (r.set k _).length
-    rw [htasks]; simp [hyl]
-  · rw [htasks]
-    by_cases hik : i = k
-    · subst hik
-      have e : (y.s.tasks.set i (SettleAttest.Rejoined (y.s.tasks.getD i default))).getD i default =
-          SettleAttest.Rejoined (y.s.tasks.getD i default) := by
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hti, Option.getD_some]
-      rw [e]
-      exact MergedNeverBack.taskOK_rejoined hT hm hrk
-    · have e : (y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default))).getD i default =
-          y.s.tasks.getD i default := by
-        simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-      rw [e]
-      exact MergedNeverBack.taskOK_set_ne hik (hy.task i)
-
-/-- After a rejoin on main at `k`, a task the reference rejoined runs and waits for its join: at `k` the rejoin's
-output, elsewhere as before it. -/
-theorem MergedNeverBack.joinWait_set {a : Stepping} {r : List Task} {y y' : Stepping} {k : Nat}
-    (hti : k < y.s.tasks.length)
-    (htasks : y'.s.tasks = y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default)))
-    (hJ : ∀ i, r.getD i default ≠ a.s.tasks.getD i default →
-      (y.s.tasks.getD i default).state = TaskRunning ∧ (y.s.tasks.getD i default).wait = WaitJoin) :
-    ∀ i, (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default ≠ a.s.tasks.getD i default →
-      (y'.s.tasks.getD i default).state = TaskRunning ∧ (y'.s.tasks.getD i default).wait = WaitJoin := by
-  intro i hi'
-  rw [htasks]
-  by_cases hik : i = k
-  · subst hik
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hti, Option.getD_some]
-    exact ⟨rfl, rfl⟩
-  · have e : (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default = r.getD i default := by
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-    rw [e] at hi'
-    have e' : (y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default))).getD i default =
-        y.s.tasks.getD i default := by
-      simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-    rw [e']
-    exact hJ i hi'
-
-/-- What the walk holds through the settle's passes: a reference `r`, `a`'s tasks with some that implement nothing
-rejoined (`RejoinRef`), from which the walk reaches `x`; each task so rejoined still runs and waits for its join in
-`x`, so no later clause of the settle reads it (`body_joinWait`). -/
-def MergedNeverBack.SettleInv (a x : Stepping) : Prop :=
-  ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧ KeepsMerged (MergedNeverBack.withTasks a r) x ∧
-    ∀ i, r.getD i default ≠ a.s.tasks.getD i default →
-      (x.s.tasks.getD i default).state = TaskRunning ∧ (x.s.tasks.getD i default).wait = WaitJoin
-
-/-- A write of another task keeps a task that runs and waits for its join. -/
-theorem MergedNeverBack.joinWait_frame {x y : Stepping} {k i : Nat} (hfr : SettleFrame.Frame k x y) (hik : i ≠ k)
-    (h : (x.s.tasks.getD i default).state = TaskRunning ∧ (x.s.tasks.getD i default).wait = WaitJoin) :
-    (y.s.tasks.getD i default).state = TaskRunning ∧ (y.s.tasks.getD i default).wait = WaitJoin := by
-  rw [(hfr.2 i hik).of_ne (by rw [h.1]; decide)]
-  exact h
-
-/-- **A pass of the settle** (`settlePass`: the finish, then the loop) keeps the walk. The finish makes a passed task
-done (`KeepsMerged.finishAttested`) and keeps a task that runs. At each task of the loop: one the reference rejoined in
-an earlier pass runs and waits for its join, so the loop leaves it (`body_joinWait`); otherwise a rejoin of a task off
-main is a return (`KeepsMerged.rejoinAttester`), a rejoin of one on main is rejoined in the reference too
-(`rejoin_onMain`), and a move reads a task that runs, so not one the reference holds on main and passed (`Low`). -/
-theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62)
-    (hI : MergedNeverBack.SettleInv a x) : MergedNeverBack.SettleInv a (settlePass x) := by
-  rw [MergedNeverBack.settlePass_eq]
+/-- **The settle of the attestations**, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
+steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
+(`RejoinRef`; LEGION 2026-12-18 20:16Z), each other task as it was. A rejoin of a task off main is a return
+(`KeepsMerged.rejoinAttester`); a move reads its task in the reference as it was, since only tasks the loop already
+passed are rejoined there. -/
+theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
+    (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) :
+    ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
+      KeepsMerged (MergedNeverBack.withTasks a r) (settleAttestations x) := by
+  rw [MergedNeverBack.settleAttestations_eq]
   split
-  · exact hI
-  obtain ⟨r0, hR0, h0, hJ0⟩ := hI
-  have hF : KeepsMerged (MergedNeverBack.withTasks a r0) (Workflow.finishAttested x) := KeepsMerged.finishAttested h0
-  have hJF : ∀ i, r0.getD i default ≠ a.s.tasks.getD i default →
-      ((Workflow.finishAttested x).s.tasks.getD i default).state = TaskRunning ∧
-      ((Workflow.finishAttested x).s.tasks.getD i default).wait = WaitJoin := by
-    intro i hi
-    obtain ⟨h1, h2⟩ := hJ0 i hi
-    rw [((SettleFrame.whole_finishAttested x).2 i).of_ne (by rw [h1]; decide)]
-    exact ⟨h1, h2⟩
-  generalize hS : Workflow.finishAttested x = S at hF hJF ⊢
+  · exact ⟨a.s.tasks, MergedNeverBack.RejoinRef.refl _, h.ref rfl⟩
+  have hF : KeepsMerged a (Workflow.finishAttested x) := KeepsMerged.finishAttested h
+  generalize hS : Workflow.finishAttested x = S at hF ⊢
   have hNS : (S.s.tasks.map (·.id)).Nodup := hF.nodup
-  have hSids : S.s.tasks.map (·.id) = a.s.tasks.map (·.id) := hF.ids.trans hR0.ids
   let P : List Task → Stepping → Prop := fun done y =>
     ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
-      (∀ i, r.getD i default ≠ a.s.tasks.getD i default →
-        r0.getD i default ≠ a.s.tasks.getD i default ∨ ∃ u ∈ done, (taskIndex a.s.tasks u.id).1 = i) ∧
-      KeepsMerged (MergedNeverBack.withTasks a r) y ∧
-      (∀ i, r.getD i default ≠ a.s.tasks.getD i default →
-        (y.s.tasks.getD i default).state = TaskRunning ∧ (y.s.tasks.getD i default).wait = WaitJoin) ∧
-      ∀ u ∈ S.s.tasks, u.id ∉ done.map (·.id) →
+      (∀ i, r.getD i default ≠ a.s.tasks.getD i default → ∃ u ∈ done, (taskIndex a.s.tasks u.id).1 = i) ∧
+      KeepsMerged (MergedNeverBack.withTasks a r) y ∧ ∀ u ∈ S.s.tasks, u.id ∉ done.map (·.id) →
         (y.s.tasks.getD (taskIndex y.s.tasks u.id).1 default).«at» = u.«at»
   have hP : P S.s.tasks (Id.run (forIn S.s.tasks S (MergedNeverBack.settleBody S.s))) := by
-    refine Rows.forIn_prefix S.s.tasks S (MergedNeverBack.settleBody S.s) P ⟨r0, hR0, fun i hi => Or.inl hi, hF,
-      hJF, fun u hu _ => by rw [MergedNeverBack.getD_index_of_mem hNS hu]⟩ ?_
-    intro done t rest y hl ⟨r, hR, hD, hy, hJ, hat⟩
+    refine Rows.forIn_prefix S.s.tasks S (MergedNeverBack.settleBody S.s) P ⟨a.s.tasks,
+      MergedNeverBack.RejoinRef.refl _, fun i hi => absurd rfl hi, hF.ref rfl, fun u hu _ => by
+      rw [MergedNeverBack.getD_index_of_mem hNS hu]⟩ ?_
+    intro done t rest y hl ⟨r, hR, hD, hy, hat⟩
     have hrids : r.map (·.id) = a.s.tasks.map (·.id) := hR.ids
     have ht : t ∈ S.s.tasks := by rw [hl]; simp
     have hnd : (done ++ t :: rest).map (·.id) |>.Nodup := by rw [← hl]; exact hNS
@@ -1813,32 +1717,26 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       exact (List.nodup_append.1 hnd).2.2 _ hm _ (List.mem_cons_self) rfl
     have hyids : y.s.tasks.map (·.id) = a.s.tasks.map (·.id) := by
       rw [hy.ids]; exact hrids
-    have hfound : t.id ∈ y.s.tasks.map (·.id) := by rw [hyids, ← hSids]; exact List.mem_map_of_mem ht
+    have hfound : t.id ∈ y.s.tasks.map (·.id) := by rw [hyids, ← hF.ids]; exact List.mem_map_of_mem ht
     obtain ⟨hti, hid⟩ := Rows.taskIndex_mem hfound
     have hSt : S.s.tasks.getD (taskIndex S.s.tasks t.id).1 default = t := MergedNeverBack.getD_index_of_mem hNS ht
     have hidx : (taskIndex y.s.tasks t.id).1 = (taskIndex a.s.tasks t.id).1 := by
       rw [taskIndex_ids hyids]
-    have hidxS : (taskIndex S.s.tasks t.id).1 = (taskIndex a.s.tasks t.id).1 := by rw [taskIndex_ids hSids]
-    have hSk : S.s.tasks.getD (taskIndex y.s.tasks t.id).1 default = t := by rw [hidx, ← hidxS]; exact hSt
-    -- the tasks done so far were rejoined at their own indices, not `t`'s
-    have hnotdone : ¬ ∃ u ∈ done, (taskIndex a.s.tasks u.id).1 = (taskIndex y.s.tasks t.id).1 := by
-      rintro ⟨u, hu, hui⟩
+    have hidxS : (taskIndex S.s.tasks t.id).1 = (taskIndex a.s.tasks t.id).1 := by rw [hF.index]
+    -- the reference holds `t`'s task as it was: only the tasks done are rejoined in it
+    have hra : r.getD (taskIndex y.s.tasks t.id).1 default = a.s.tasks.getD (taskIndex y.s.tasks t.id).1 default := by
+      refine Classical.byContradiction fun hne => ?_
+      obtain ⟨u, hu, hui⟩ := hD _ hne
       have hua : u.id ∈ a.s.tasks.map (·.id) := by
-        rw [← hSids]
+        rw [← hF.ids]
         have : u ∈ S.s.tasks := by rw [hl]; simp [hu]
         exact List.mem_map_of_mem this
       obtain ⟨-, huid⟩ := Rows.taskIndex_mem hua
-      have hta : t.id ∈ a.s.tasks.map (·.id) := by rw [← hSids]; exact List.mem_map_of_mem ht
+      have hta : t.id ∈ a.s.tasks.map (·.id) := by rw [← hF.ids]; exact List.mem_map_of_mem ht
       obtain ⟨-, htid⟩ := Rows.taskIndex_mem hta
       rw [hui, hidx] at huid
       rw [huid] at htid
       exact htd (by rw [← htid]; exact List.mem_map_of_mem hu)
-    have hDmono : ∀ i, r.getD i default ≠ a.s.tasks.getD i default →
-        r0.getD i default ≠ a.s.tasks.getD i default ∨ ∃ u ∈ done ++ [t], (taskIndex a.s.tasks u.id).1 = i :=
-      fun i hi => by
-        rcases hD i hi with h | ⟨u, hu, e⟩
-        · exact Or.inl h
-        · exact Or.inr ⟨u, List.mem_append_left _ hu, e⟩
     -- the other tasks keep their places under a write of task `t`'s index
     have hother : ∀ y' : Stepping, SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y y' →
         ∀ u ∈ S.s.tasks, u.id ∉ (done ++ [t]).map (·.id) →
@@ -1848,106 +1746,128 @@ theorem MergedNeverBack.SettleInv.pass {a x : Stepping} (hL : ∀ u ∈ a.s.task
       have hne : u.id ≠ t.id := fun he => hud (by simp [he])
       have hix : taskIndex y'.s.tasks u.id = taskIndex y.s.tasks u.id := taskIndex_ids hfr.1.2.2.1 u.id
       rw [hix]
-      have hfu : u.id ∈ y.s.tasks.map (·.id) := by rw [hyids, ← hSids]; exact List.mem_map_of_mem hu
+      have hfu : u.id ∈ y.s.tasks.map (·.id) := by rw [hyids, ← hF.ids]; exact List.mem_map_of_mem hu
       obtain ⟨hui, huid⟩ := Rows.taskIndex_mem hfu
       have hij : (taskIndex y.s.tasks u.id).1 ≠ (taskIndex y.s.tasks t.id).1 := by
         intro he; rw [he, hid] at huid; exact hne huid.symm
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
-    have hsame : P (done ++ [t]) y := ⟨r, hR, hDmono, hy, hJ, fun u hu hud =>
-      hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
-    by_cases hold : r0.getD (taskIndex y.s.tasks t.id).1 default = a.s.tasks.getD (taskIndex y.s.tasks t.id).1 default
-    rotate_left
-    · -- the reference rejoined `t`'s index in an earlier pass: `t` runs and waits for its join
-      obtain ⟨hr1, hw1⟩ := hJF _ hold
-      rw [hSk] at hr1 hw1
-      exact ⟨y, MergedNeverBack.body_joinWait S.s t y hr1 hw1, hsame⟩
-    have hra : r.getD (taskIndex y.s.tasks t.id).1 default = a.s.tasks.getD (taskIndex y.s.tasks t.id).1 default := by
-      refine Classical.byContradiction fun hne => ?_
-      rcases hD _ hne with h | h
-      · exact h hold
-      · exact hnotdone h
+    have hDmono : ∀ i, r.getD i default ≠ a.s.tasks.getD i default →
+        ∃ u ∈ done ++ [t], (taskIndex a.s.tasks u.id).1 = i :=
+      fun i hi => by obtain ⟨u, hu, e⟩ := hD i hi; exact ⟨u, List.mem_append_left _ hu, e⟩
     have hkeep : ∀ y', KeepsMerged (MergedNeverBack.withTasks a r) y' →
         SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y y' → P (done ++ [t]) y' :=
-      fun y' hk hfr => ⟨r, hR, hDmono, hk, fun i hi =>
-        MergedNeverBack.joinWait_frame hfr (fun he => hi (by rw [he]; exact hra)) (hJ i hi), hother _ hfr⟩
-    have hlow : stepsPassed t = false → Low (MergedNeverBack.withTasks a r).s (taskIndex y.s.tasks t.id).1 := by
-      intro hp
-      have := TaskOK.low_of (hF.task (taskIndex S.s.tasks t.id).1) (by rw [hSt]; exact hp)
-      rw [hidxS, ← hidx] at this
-      intro hm
-      show stepsPassed (r.getD _ default) = false
-      rw [hra]
-      have h' := this (by show onMain (r0.getD _ default) = true; rw [hold, ← hra]; exact hm)
-      change stepsPassed (r0.getD _ default) = false at h'
-      rw [hold] at h'
-      exact h'
+      fun y' hk hfr => ⟨r, hR, hDmono, hk, hother _ hfr⟩
     obtain ⟨y', hb, hc⟩ := MergedNeverBack.settleBody_cases S.s t y
     refine ⟨y', hb, ?_⟩
     rcases hc with rfl | ⟨himp, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
-    · exact hsame
+    · exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+        hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
       · exact hkeep _ (KeepsMerged.rejoinAttester hy hm) (SettleFrame.rejoin_frame y _).1
       rcases (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).2 with heq | ⟨hi, -⟩
-      · rw [heq]; exact hsame
+      · rw [heq]
+        exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+          hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
       cases hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (firstAttesting (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default))).2
-      · rw [SettleAttest.rejoin_noop y _ hok']; exact hsame
+      · rw [SettleAttest.rejoin_noop y _ hok']
+        exact ⟨r, hR, hDmono, hy, fun u hu hud =>
+          hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
+      -- the task on main is rejoined: so is it in the reference
       have hfr := (SettleFrame.rejoin_frame y (taskIndex y.s.tasks t.id).1).1
       generalize hk : (taskIndex y.s.tasks t.id).1 = k at hm hi hok' hra hti hfr
+      have hT := hy.task k
       have hline : (y.s.tasks.getD k default).line = (a.s.tasks.getD k default).line := by
-        rw [← hra]; exact (core_eq (hy.task k).1.1).2.2
+        rw [← hra]; exact (core_eq hT.1.1).2.2
+      have hlt : (y.s.tasks.getD k default).line = t.line := by
+        have h2 := (hF.task (taskIndex S.s.tasks t.id).1).1.1
+        rw [hSt, hidxS, ← hidx, hk] at h2
+        exact hline.trans (core_eq h2).2.2.symm
       have himpA : implements (a.s.tasks.getD k default) = false := by
-        rw [← MergedNeverBack.implements_of_line hline]; exact hi
-      obtain ⟨hR', hk', htasks⟩ := MergedNeverBack.rejoin_onMain hR hy hti hra himpA hm hi hok'
-      refine ⟨_, hR', fun i hi' => ?_, hk', MergedNeverBack.joinWait_set hti htasks hJ,
-        hother _ (by rw [hk]; exact hfr)⟩
-      by_cases hik : i = k
-      · subst hik
-        exact Or.inr ⟨t, by simp, by rw [← hk, hidx]⟩
-      · have e : (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default = r.getD i default := by
-          simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
-        rw [e] at hi'
-        exact hDmono i hi'
-    · have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
+        rw [← MergedNeverBack.implements_of_line hline, MergedNeverBack.implements_of_line hlt]; exact himp
+      have htasks : (Workflow.rejoinAttester y k).s.tasks =
+          y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default)) := by
+        rw [SettleAttest.rejoin_full y k hi hok']; rfl
+      have hyl : y.s.tasks.length = r.length := hy.2.1
+      have hrk : k < r.length := by rw [← hyl]; exact hti
+      refine ⟨r.set k (SettleAttest.Rejoined (r.getD k default)), ⟨by simp [hR.1], fun i => ?_⟩, fun i hi' => ?_,
+        ⟨?_, ?_, fun i => ?_⟩, hother _ (by rw [hk]; exact hfr)⟩
+      · by_cases hik : i = k
+        · subst hik
+          right
+          refine ⟨himpA, ?_⟩
+          have e : (r.set i (SettleAttest.Rejoined (r.getD i default))).getD i default =
+              SettleAttest.Rejoined (r.getD i default) := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hrk, Option.getD_some]
+          rw [e, hra]
+        · have e : (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default = r.getD i default := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+          rw [e]
+          exact hR.2 i
+      · by_cases hik : i = k
+        · subst hik
+          refine ⟨t, by simp, ?_⟩
+          rw [← hk, hidx]
+        · have e : (r.set k (SettleAttest.Rejoined (r.getD k default))).getD i default = r.getD i default := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+          rw [e] at hi'
+          exact hDmono i hi'
+      · show ((r.set k _).map (·.id)).Nodup
+        have : (r.set k (SettleAttest.Rejoined (r.getD k default))).map (·.id) = r.map (·.id) := by
+          apply List.ext_getElem (by simp)
+          intro i h1 h2
+          simp only [List.getElem_map, List.getElem_set]
+          split
+          · rename_i he
+            subst he
+            simp [SettleAttest.Rejoined, List.getD_eq_getElem?_getD, hrk]
+          · rfl
+        rw [this]; exact hy.1
+      · show (Workflow.rejoinAttester y k).s.tasks.length = (r.set k _).length
+        rw [htasks]; simp [hyl]
+      · rw [htasks]
+        by_cases hik : i = k
+        · subst hik
+          have hyk : i < y.s.tasks.length := hti
+          have e : (y.s.tasks.set i (SettleAttest.Rejoined (y.s.tasks.getD i default))).getD i default =
+              SettleAttest.Rejoined (y.s.tasks.getD i default) := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_self hyk, Option.getD_some]
+          rw [e]
+          exact MergedNeverBack.taskOK_rejoined hT hm hrk
+        · have e : (y.s.tasks.set k (SettleAttest.Rejoined (y.s.tasks.getD k default))).getD i default =
+              y.s.tasks.getD i default := by
+            simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hik)]
+          rw [e]
+          exact MergedNeverBack.taskOK_set_ne hik (hy.task i)
+    · have hlow : Low (MergedNeverBack.withTasks a r).s (taskIndex y.s.tasks t.id).1 := by
+        have := TaskOK.low_of (hF.task (taskIndex S.s.tasks t.id).1) (by rw [hSt]; exact stepsPassed_running hrun)
+        rw [hidxS, ← hidx] at this
+        intro hm
+        show stepsPassed (r.getD _ default) = false
+        rw [hra]
+        exact this (by rw [← hra]; exact hm)
+      have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1.1
-        have h2 := (hF.task (taskIndex y.s.tasks t.id).1).1.1
-        rw [hSk] at h2
+        have h2 := (hF.task (taskIndex S.s.tasks t.id).1).1.1
+        rw [hSt, hidxS, ← hidx] at h2
         change core _ = core (r.getD _ default) at h1
-        change core _ = core (r0.getD _ default) at h2
         rw [hra] at h1
-        rw [hold] at h2
         exact (core_eq (h1.trans h2.symm)).2.2
       have hok' : (stepAt (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at»).2 = true := by
         rw [hat', Rows.stepAt_congr hline]; exact hok
       have hN : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line.length < 2 ^ 62 := by
-        have hla : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line =
-            (a.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line := by
-          rw [← hra]; exact (core_eq (hy.task _).1.1).2.2
-        rw [hla]
-        have hai : (taskIndex y.s.tasks t.id).1 < a.s.tasks.length := by
+        rw [hline]
+        have hli := (core_eq (hF.task (taskIndex S.s.tasks t.id).1).1.1).2.2
+        rw [hSt] at hli
+        rw [hli]
+        have hai : (taskIndex S.s.tasks t.id).1 < a.s.tasks.length := by
           have hyl : y.s.tasks.length = a.s.tasks.length := hy.2.1.trans hR.1
-          rw [← hyl]; exact hti
+          rw [hidxS, ← hidx, ← hyl]; exact hti
         exact hL _ (Rows.getD_mem hai)
-      exact hkeep _ (KeepsMerged.moveOn hy hti (hlow (stepsPassed_running hrun)) hok' hN)
-        (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
-  obtain ⟨r, hR, -, hk, hJ, -⟩ := hP
-  exact ⟨r, hR, hk, hJ⟩
-
-/-- **The settle of the attestations**, from a stepping the walk reached, the reference's lines shorter than `2 ^ 62`
-steps: the walk reaches its output from the reference with each task on main that the settle rejoined rejoined
-(`RejoinRef`), each other task as it was. The settle is the pass again until a pass is quiet
-(`settleRounds`); a task on main a pass rejoins runs and waits for its join after it, which no later clause reads, so
-it is rejoined once (`SettleInv`). -/
-theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
-    (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) :
-    ∃ r, MergedNeverBack.RejoinRef a.s.tasks r ∧
-      KeepsMerged (MergedNeverBack.withTasks a r) (settleAttestations x) := by
-  have h0 : MergedNeverBack.SettleInv a x :=
-    ⟨a.s.tasks, MergedNeverBack.RejoinRef.refl _, h.ref rfl, fun i hi => absurd rfl hi⟩
-  obtain ⟨r, hR, hk, -⟩ :=
-    SettleRepeat.settle_inv (MergedNeverBack.SettleInv a) (fun _ hx => MergedNeverBack.SettleInv.pass hL hx) x h0
+      exact hkeep _ (KeepsMerged.moveOn hy hti hlow hok' hN) (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
+  obtain ⟨r, hR, -, hk, -⟩ := hP
   exact ⟨r, hR, hk⟩
 
 end Workflow

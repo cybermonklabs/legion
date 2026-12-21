@@ -22,8 +22,8 @@ drift:
 - `stale_eq_gate`: a place is stale exactly where the merge waits for it (`GatePlace`), by construction.
 - `gate_places_rerun` (`GateRerun`): every place at which the gate reads attested inputs, before the merge, runs again.
 - `reruns_gated` (`RerunGated`): every place that runs again is one the merge waits for.
-- `resetApproval_reruns_reviewer` (`ResetRerunsReviewer`): a reset puts the reviewer's step among the task's reruns,
-  so the approval can read yes again.
+- `resetApproval_reruns_reviewer` (`ResetRerunsReviewer`): a reset at the merge puts the reviewer's step among the
+  task's reruns, so the approval can read yes again.
 
 On a plan without attestations the gate reads no attested inputs, the merge waits for the approval alone, and
 `stalePlaces` keeps the selection by type (`typedStalePlaces`). G4, no wait for ever at an approval that reads no
@@ -145,20 +145,17 @@ theorem reruns_gated : RerunGated stalePlaces := fun _ _ _ _ ha hp => (stale_eq_
 
 /-! ## The reviewer's step runs again -/
 
-/-- What `resetApproval` leaves of the task at `ti`, where the approval read yes: its reruns joined with `stale`. -/
-theorem resetApproval_reruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (hti : ti < st.s.tasks.length) (hyes : st.s.pullRequest.approval.yes = true) :
-    ((resetApproval st ti why stale).s.tasks.getD ti default).reruns = joinReruns (st.s.tasks.getD ti default) stale := by
-  have hg : (!st.s.pullRequest.approval.yes) = false := by simp [hyes]
-  unfold resetApproval
-  simp only [Id.run, Rows.id_pure, hg, Bool.false_eq_true, ↓reduceIte]
-  rw [Rows.tellMerger_tasks]
-  split
-  · rw [Rows.oweRerun_tasks]
-    dsimp only
-    rw [Rows.putTask_getD_same hti]
-  · dsimp only
-    rw [Rows.putTask_getD_same hti]
+/-- What `resetApproval` leaves of the task at `ti`, where the approval read yes and the task stood at its merge: its
+reruns joined with `stale`. Restated for Go 095e77b9 (`hstand`): a reset joins reruns only to a task standing at its
+merge. -/
+theorem resetApproval_reruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hti : ti < st.s.tasks.length) (hyes : st.s.pullRequest.approval.yes = true)
+    (hstand : standing (st.s.tasks.getD ti default) = Merging) :
+    ((resetApproval st ti why stale newCommit).s.tasks.getD ti default).reruns =
+      joinReruns (st.s.tasks.getD ti default) stale := by
+  rw [Rows.resetApproval_merging hyes hstand, Rows.rerunAgain_tasks]
+  dsimp only
+  rw [Rows.putTask_getD_same hti]
 
 theorem mem_joinReruns {t : Task} {stale : List Int64} {p : Int64}
     (hl : p ∈ placesFrom (fun _ => true) t.line 1) (hp : p ∈ stale) : p ∈ joinReruns t stale := by
@@ -169,15 +166,16 @@ theorem mem_joinReruns {t : Task} {stale : List Int64} {p : Int64}
 /-- On a plan that attests, a reset of the approval at the merge puts the approval's own step, the reviewer's, among the
 task's reruns where it is a step place before the merge: the merger merges only while the approval reads yes (A8), and
 only the reviewer's run again at the merge sets it to yes again (`reviewOn` at `reviewRerun`). `sel` is the stale
-selection `resetApproval` is given. Restated from S3's `EndedApprovalRerunsReviewer`: its "an approval record with a head
-that did not end" is "the approval reads yes", equal strength. -/
+that did not end" is "the approval reads yes", equal strength. Restated for Go 4d334b0d's `newCommit`: the reset is given
+the selection's own testing flag, as `resetOn` gives it. Restated for Go 095e77b9: the task stands at its merge
+(`standing t = Merging`), where alone a reset joins reruns. -/
 def ResetRerunsReviewer (sel : State → Task → Bool → List Int64) : Prop :=
   ∀ st ti why testing,
     let t := st.s.tasks.getD ti default
-    ti < st.s.tasks.length → st.s.attests = true → st.s.pullRequest.approval.yes = true →
+    ti < st.s.tasks.length → standing t = Merging → st.s.attests = true → st.s.pullRequest.approval.yes = true →
     rolePlace t Reviewer < mergePlace t →
     isStepPlace t (rolePlace t Reviewer) = true →
-    rolePlace t Reviewer ∈ ((resetApproval st ti why (sel st.s t testing)).s.tasks.getD ti default).reruns
+    rolePlace t Reviewer ∈ ((resetApproval st ti why (sel st.s t testing) testing).s.tasks.getD ti default).reruns
 
 /-- G4 on a plan that attests (INFRA-6532 R7; R13; A8): a reset runs the reviewer's step again, also where the gate
 reads no attested inputs there (before the last implementation step, of a type other than review, or of a task with no
@@ -185,8 +183,8 @@ implementation inputs: `S3Sheet.GateTie`'s finding, `Faults/StaleReviewerDropped
 theorem resetApproval_reruns_reviewer : ResetRerunsReviewer stalePlaces := by
   intro st ti why testing
   dsimp only
-  intro hti ha hyes hm hs
-  rw [resetApproval_reruns hti hyes]
+  intro hti hstand ha hyes hm hs
+  rw [resetApproval_reruns hti hyes hstand]
   exact mem_joinReruns (mem_places_of_stepAt (stepAt_ok hs)) ((stale_eq_gate ha).2 ⟨hm, hs, Or.inl rfl⟩)
 
 /-! ## G4 on both kinds of plan -/

@@ -3,28 +3,36 @@ import Cores.Workflow.PullRequestOwn
 /-!
 # Planted fault: the core trusts the engine's Own
 
-Today's core (`held.go:16-71` at daemon-cutover `1b239bf6bc1a`) acts on a pull request event wherever the engine's flag
+Today's core (`held.go:16-78` at daemon-cutover `878283a50af5`) acts on a pull request event wherever the engine's flag
 `p.Own` says the pull request is the task's own (`if !p.Own { return s, nil }`), and compares nothing itself.
-`trustedPullRequestEvent` is that function on an event the engine flagged own: the copy's `pullRequestEvent` without the
-derived gate. `trusting` is the copy at every other event, so it differs from the copy only where it means to.
+`trustedPullRequestEvent` is that function on an event the engine flagged own: the copy's `pullRequestEvent` (its
+`gatePull`, its tell of the merger off implementing, its guard on work on main, its end of the hold at a pull request
+that can change no more) without the derived gate. `trusting` is the copy at every other event, so it differs from the
+copy only where it means to.
 
 `control`: at `foreignNumber`, another pull request of the repository (`acme/widgets#8`) at the held completion's head,
-flagged own, the copy changes nothing and `trusting` moves task `a` on to testing. `refutes`: `trusting` does not meet
-`OwnOnly`, which the copy meets (`PullRequestOwn.own_only`); `refutes_rule`: nor `PullRequestEventRule`.
+flagged own, the copy changes nothing and `trusting` moves task `a` on to testing; at the task's own pull request at the
+same head, `trusting` is the copy. `refutes`: `trusting` does not meet `OwnOnly`, which the copy meets
+(`PullRequestOwn.own_only`); `refutes_rule`: nor `PullRequestEventRule`.
 -/
 
 namespace Workflow.Faults.PullRequestTrustsOwn
 
 open PullRequestRules PullRequestOwn
 
-/-- Today's `pullRequestEvent` on an event the engine flagged own: no gate of its own. -/
+/-- Today's `pullRequestEvent` on an event the engine flagged own: the copy's, with no gate of its own. -/
 def trustedPullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := p.pullRequest }
+  st := { st with s.pullRequest := gatePull s.pullRequest p }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+  if !found then
     return (st.s, [])
+  if standing (s.tasks.getD ti default) != Implementing then
+    st := tellMerger st ti
+    return (st.s, st.effects)
   let t := s.tasks.getD ti default
+  if stepsPassed t then
+    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])
@@ -71,14 +79,15 @@ theorem control :
     trusting ownHeld (pullOf (ownAt "h9") true) = step ownHeld (pullOf (ownAt "h9") true) := by
   decide +kernel
 
-/-- `trusting` does not meet `OwnOnly`: `foreignNumber` is not task `a`'s own, and `trusting` changes the state. -/
+/-- `trusting` does not meet `OwnOnly`: `foreignNumber`, an implementing gate's own event (no `cause`, S1's domain),
+is not task `a`'s own, and `trusting` changes the state. -/
 theorem refutes : ¬ OwnOnly trusting := fun h =>
-  control.2.2.2.2.1 ((h ownHeld foreignNumber rfl control.1).trans control.2.1.symm)
+  control.2.2.2.2.1 (((h ownHeld foreignNumber rfl control.1).1 rfl).trans control.2.1.symm)
 
 /-- `trusting` does not meet `PullRequestEventRule`: the copy meets it, the rule fixes the whole output, and the two
 differ at `foreignNumber`. -/
 theorem refutes_rule : ¬ PullRequestEventRule trusting := fun h =>
-  control.2.2.2.2.1 (rule_determines h pull_request_event_rule ownHeld foreignNumber rfl)
+  control.2.2.2.2.1 (rule_determines h pull_request_event_rule ownHeld foreignNumber rfl rfl)
 
 /-- info: 'Workflow.Faults.PullRequestTrustsOwn.trusting_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms trusting_other

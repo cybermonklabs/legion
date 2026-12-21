@@ -54,9 +54,15 @@ def worker (s : State) (r : Report) : String :=
 
 abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s r)
 
-/-- `current` (doc.go rule 9), as the copy tests it. -/
+/-- S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place while its task
+stands at its merge, as the copy tests it. -/
+abbrev rerun (s : State) (r : Report) : Bool :=
+  stands s r == Merging && (task s r).state == TaskRunning && place s r != (task s r).«at» &&
+    (task s r).reruns.head? == some (place s r) && (entryOf s r).2 && (entry s r).given
+
+/-- `current` (doc.go rule 9), as the copy tests it; since S3 also a rerun's report at its own place. -/
 abbrev current (s : State) (r : Report) : Bool :=
-  reported s r == stands s r && (stands s r != StepPhase || runsAt s StepPhase r.role)
+  reported s r == stands s r && (stands s r != StepPhase || runsAt s StepPhase r.role) || rerun s r
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
 abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s (task s r) (row s r) (entry s r) r
@@ -689,6 +695,68 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
       simp only [Current] at hc
       simp [hc, hs] at hx
 
+/-! ## The task's round (INFRA-6532 spec R7, revised 2026-12-19)
+
+`openRound`, `endRound` and `clearRound` write one field of one task, its `round` (the episode of its open round
+obligation), which no other rule reads: `RoundSet` says so of a list of tasks, and gives every other field. -/
+
+/-- `b` is `a` with at most the round of its task at `ti` written. -/
+def RoundSet (a b : List Task) (ti : Nat) : Prop := ∃ x, b = putTask a ti { a.getD ti default with round := x }
+
+theorem tasks_set_getD_self (l : List Task) (i : Nat) : l.set i (l.getD i default) = l := by
+  by_cases h : i < l.length
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some, List.set_getElem_self]
+  · exact List.set_eq_of_length_le (Nat.le_of_not_lt h)
+
+theorem RoundSet.refl (a : List Task) (ti : Nat) : RoundSet a a ti := by
+  refine ⟨(a.getD ti default).round, ?_⟩
+  show a = a.set ti (a.getD ti default)
+  exact (tasks_set_getD_self a ti).symm
+
+/-- Each task of `b` is `a`'s at the same index but for its round. -/
+theorem RoundSet.getD {a b : List Task} {ti : Nat} (h : RoundSet a b ti) (i : Nat) :
+    ∃ y, b.getD i default = { a.getD i default with round := y } := by
+  obtain ⟨x, rfl⟩ := h
+  by_cases hi : i = ti
+  · subst hi
+    by_cases hl : i < a.length
+    · exact ⟨x, by simp [putTask, List.getD_eq_getElem?_getD, hl]⟩
+    · refine ⟨(a.getD i default).round, ?_⟩
+      show (a.set i _).getD i default = a.getD i default
+      rw [List.set_eq_of_length_le (Nat.le_of_not_lt hl)]
+  · refine ⟨(a.getD i default).round, ?_⟩
+    show (a.set ti _).getD i default = a.getD i default
+    simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hi)]
+
+theorem RoundSet.length {a b : List Task} {ti : Nat} (h : RoundSet a b ti) : b.length = a.length := by
+  obtain ⟨x, rfl⟩ := h
+  simp [putTask]
+
+theorem RoundSet.ids {a b : List Task} {ti : Nat} (h : RoundSet a b ti) : b.map (·.id) = a.map (·.id) := by
+  obtain ⟨x, rfl⟩ := h
+  show (a.set ti { a.getD ti default with round := x }).map (·.id) = a.map (·.id)
+  conv => rhs; rw [← tasks_set_getD_self a ti]
+  rw [List.map_set, List.map_set]
+
+theorem RoundSet.trans {a b c : List Task} {ti : Nat} (h1 : RoundSet a b ti) (h2 : RoundSet b c ti) :
+    RoundSet a c ti := by
+  obtain ⟨x, rfl⟩ := h1
+  obtain ⟨y, rfl⟩ := h2
+  refine ⟨y, ?_⟩
+  unfold putTask
+  by_cases h : ti < a.length
+  · rw [List.set_set]
+    simp [List.getD_eq_getElem?_getD, h]
+  · simp only [List.set_eq_of_length_le (Nat.le_of_not_lt h)]
+
+theorem clearRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (clearRound st ti).s.tasks ti := ⟨0, rfl⟩
+
+theorem endRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (endRound st ti).s.tasks ti := by
+  unfold endRound
+  dsimp only
+  split
+  · exact ⟨0, rfl⟩
+  · exact RoundSet.refl _ _
 
 /-! ## A taken report -/
 
@@ -722,8 +790,13 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (moveOn st ti c n w)
   | returnWork {st : Stepping} (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (n : Notice)
       (w : StepRecord) : Reach s t r st → Reach s t r (returnWork st ti rt c reason n w)
-  | settleRound {st : Stepping} (ti : Nat) (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
-      (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row before at' c n w)
+  | settleRound {st : Stepping} (ti : Nat) (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
+      (w : StepRecord) : Reach s t r st → Reach s t r (settleRound st ti row by_ at' c n w)
+  | rerunPassed {st : Stepping} (ti : Nat) (place : Int64) (w : StepRecord) : Reach s t r st →
+      Reach s t r (rerunPassed st ti place w)
+  | clearReruns {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearReruns st ti)
+  | clearRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearRound st ti)
+  | endRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (endRound st ti)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Reach s t r st →
@@ -805,6 +878,10 @@ elab "reach_step" : tactic => do
     | some ``Workflow.moveOn => `(tactic| apply Reach.moveOn)
     | some ``Workflow.returnWork => `(tactic| apply Reach.returnWork)
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
+    | some ``Workflow.rerunPassed => `(tactic| apply Reach.rerunPassed)
+    | some ``Workflow.clearReruns => `(tactic| apply Reach.clearReruns)
+    | some ``Workflow.clearRound => `(tactic| apply Reach.clearRound)
+    | some ``Workflow.endRound => `(tactic| apply Reach.endRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
     | some ``Workflow.keepAttestations => `(tactic| apply Reach.keep)
@@ -1215,61 +1292,6 @@ theorem bind_forIn_opt {α γ δ : Type} {c : Bool × Stepping} {Q : δ → Prop
       (Id.run (forIn l init f) : Option (Bool × Stepping) × γ).1 = some c :=
     forIn_invariant l init f (fun p => p.1 = none ∨ p.1 = some c) h0 hs
   exact hk _ key
-
-/-! ## Computations that may err (`Option`) -/
-
-/-- Every result of an `Option` computation meets `I`. -/
-def Opt {α : Type} (I : α → Prop) (o : Option α) : Prop := ∀ x, o = some x → I x
-
-theorem opt_pure {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (pure a) := by
-  intro x hx
-  cases hx
-  exact h
-
-theorem opt_failure {α : Type} {I : α → Prop} : Opt I (failure : Option α) := by
-  intro x hx
-  cases hx
-
-theorem opt_some {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (some a) := by
-  intro x hx
-  cases hx
-  exact h
-
-theorem opt_bind {α β : Type} {I : β → Prop} {J : α → Prop} {m : Option α} {k : α → Option β}
-    (hm : Opt J m) (hk : ∀ a, J a → Opt I (k a)) : Opt I (m >>= k) := by
-  intro x hx
-  cases hm' : m with
-  | none => rw [hm'] at hx; cases hx
-  | some a => rw [hm'] at hx; exact hk a (hm a hm') x hx
-
-/-- A pass that errs (`failure`) has no result. -/
-theorem opt_failure_bind {α β : Type} {I : β → Prop} {k : α → Option β} : Opt I ((failure : Option α) >>= k) :=
-  opt_bind (J := fun _ => False) opt_failure fun _ hf => hf.elim
-
-theorem opt_ite {α : Type} {I : α → Prop} {c : Prop} [Decidable c] {a b : Option α} (ha : Opt I a)
-    (hb : Opt I b) : Opt I (if c then a else b) := by
-  split
-  · exact ha
-  · exact hb
-
-/-- A branch, each side under its condition. -/
-theorem opt_dite {α : Type} {I : α → Prop} {c : Prop} [Decidable c] {a b : Option α} (ha : c → Opt I a)
-    (hb : ¬ c → Opt I b) : Opt I (if c then a else b) := by
-  split
-  · rename_i hc; exact ha hc
-  · rename_i hc; exact hb hc
-
-/-- A loop in `Option` keeps an invariant each pass keeps, whether the pass goes on or stops. -/
-theorem opt_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Option (ForInStep β)) (I : β → Prop)
-    (h0 : I init) (hf : ∀ a ∈ l, ∀ b, I b → Opt (fun r => I r.value) (f a b)) : Opt I (forIn l init f) := by
-  induction l generalizing init with
-  | nil => exact opt_pure h0
-  | cons a l ih =>
-    rw [List.forIn_cons]
-    refine opt_bind (hf a List.mem_cons_self init h0) fun r hr => ?_
-    cases r with
-    | done b => exact opt_pure hr
-    | yield b => exact ih b hr fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
 
 /--
 What a round's approval writes: no effect, and nothing of the state but its attestations. The

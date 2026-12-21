@@ -487,6 +487,51 @@ theorem keeps_of_puts {B S : State} {x : String} (ht : S.tasks = B.tasks)
     rw [ht]
     exact hd
 
+/-- `keeps_of_puts` where the occupants are an entry's (`EntryAgents`): `x`'s occupant forgotten, then perhaps one of
+`x` put in (the start of a stale step forgets its task's running agent first, `oweRerun`). -/
+theorem keeps_of_entry {B S : State} {x : String} (ht : S.tasks = B.tasks)
+    (hk : S.runningAgentsKnown = B.runningAgentsKnown) (ha : S.ownArchitect = B.ownArchitect)
+    (hR : EntryAgents B.runningAgents S.runningAgents x) (ho : OwedBut B.owed S.owed x)
+    (hx : ∀ u ∈ B.tasks, u.id = x → ¬ Reserves B u) (h : AgentInv B) : AgentInv S := by
+  obtain ⟨⟨hk0, hsorted, hcov⟩, hap, hd⟩ := h
+  have hres : ∀ u : Task, Reserves S u ↔ Reserves B u := fun u => by
+    unfold Reserves
+    rw [claimOf_frame ha]
+  have hlive : ∀ u : Task, u.id ≠ x → (LiveTask S u ↔ LiveTask B u) := fun u hu => by
+    rw [liveTask_iff, liveTask_iff, owedAt_but ho u hu]
+  have hag : ∀ u : Task, u.id ≠ x → agentOf S u = agentOf B u := fun u hu => by
+    unfold agentOf startIdentity
+    rw [claimOf_frame ha, hk, hR.find? (fun y hy => by
+      have h0 : (y.task == u.id) = false := by rw [hy]; simpa using Ne.symm hu
+      simp only [h0, Bool.false_and])]
+  have hnot : ∀ u ∈ S.tasks, Reserves S u → u.id ≠ x := fun u hu hr hux =>
+    hx u (by rw [← ht]; exact hu) hux ((hres u).1 hr)
+  have hid : ∀ z, LiveId S z → z ≠ x ∧ LiveId B z := by
+    rintro z ⟨u, hu, huz, hl, hr⟩
+    have hux := hnot u hu hr
+    exact ⟨by rw [← huz]; exact hux, u, by rw [← ht]; exact hu, huz, (hlive u hux).1 hl, (hres u).1 hr⟩
+  refine ⟨⟨by rw [hk]; exact hk0, hR.sorted hsorted, ?_⟩, ?_, ?_⟩
+  · intro u hu hl hr
+    have hux := hnot u hu hr
+    obtain ⟨a, ha', hat, hac, hao⟩ := hcov u (by rw [← ht]; exact hu) ((hlive u hux).1 hl) ((hres u).1 hr)
+    exact ⟨a, hR.keep ha' (by rw [hat]; exact hux), hat, hac, by rw [hag u hux]; exact hao⟩
+  · intro a ha' b hb hab hac hbc hla hlb
+    obtain ⟨hax, hla'⟩ := hid _ hla
+    obtain ⟨hbx, hlb'⟩ := hid _ hlb
+    exact hap a (hR.mem ha' hax) b (hR.mem hb hbx) hab hac hbc hla' hlb'
+  · unfold C5Frames.DistinctTasks
+    rw [ht]
+    exact hd
+
+/-- `forgetRunningAgent` changes the running agents alone. -/
+theorem forget_s (q : Stepping) (task : String) :
+    (forgetRunningAgent q task).s = { q.s with runningAgents := (forgetRunningAgent q task).s.runningAgents } := by
+  unfold forgetRunningAgent
+  split
+  · rfl
+  · dsimp only
+    split <;> rfl
+
 /-- What the start of a stale step of the task `x` leaves of the fields the invariant reads, from `X`, before it puts
 an occupant in: the agents known, the architect and the running agents are `X`'s, and only starts of `x` are owed or
 withdrawn. -/
@@ -654,11 +699,19 @@ theorem oweRerun_keeps (st : Stepping) (ti : Nat) (why : String) (h : AgentInv s
         rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none] at hplace
         have hd0 : (default : Task).reruns = [] := rfl
         simp [hd0] at hplace
-      refine keeps_of_puts (B := st.s) (x := (st.s.tasks.getD ti default).id) rfl ?_ ?_ ?_ ?_ ?_ h
-      · exact (rerunStart_puts _ _ _ _ _).1
-      · exact (rerunStart_puts _ _ _ _ _).2.1
-      · exact (rerunStart_puts _ _ _ _ _).2.2.1
-      · exact (rerunStart_puts _ _ _ _ _).2.2.2
+      have hk : st.s.runningAgentsKnown = true := h.1.1
+      obtain ⟨p1, p2, p3, p4⟩ := rerunStart_puts (forgetRunningAgent st (st.s.tasks.getD ti default).id)
+        { st.s.tasks.getD ti default with «at» := place } (stepAt (st.s.tasks.getD ti default) place).1
+        (claimOf st.s (st.s.tasks.getD ti default) place) (rerunWords (st.s.tasks.getD ti default) why)
+      refine keeps_of_entry (B := st.s) (x := (st.s.tasks.getD ti default).id) rfl ?_ ?_ ?_ ?_ ?_ h
+      · exact p1.trans (by rw [forget_s])
+      · exact p2.trans (by rw [forget_s])
+      · rw [forget_runningAgents st _ hk] at p3
+        rcases p3 with e | ⟨v, hv, e⟩
+        · exact Or.inl e
+        · exact Or.inr ⟨v, hv, e⟩
+      · rw [forget_s] at p4
+        exact p4
       intro u hu hux hr
       rw [same_task h.2.2 hti hu hux] at hr
       simp only [Bool.and_eq_true] at hc

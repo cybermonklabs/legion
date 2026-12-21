@@ -34,12 +34,8 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
-  have hK := hA.kept
-  have hid := hA.ids
-  have hAc := hA.is_the_copy (by decide)
-  have hA0 : A.s.tasks.getD 0 default = { completeCase.s.tasks.getD 0 default with state := TaskDone, wait := "" } := by
-    rw [hAc]
-    decide +kernel
+  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
+  have hA0 := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have hlen : A.s.tasks.length = 1 := by
     have := congrArg List.length hid
     simp only [List.length_map] at this
@@ -84,8 +80,12 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     rw [ht, joinedTask_state, haS]
   have hD0 : returnLacking D = D :=
     returnLacking_none fun t ht => returnsLacking_state (by rw [hts t ht]; decide) (by rw [hts t ht]; decide)
+  have hO : oweCarriedReruns D = D := Rows.oweCarriedReruns_of_none D fun t ht => Or.inr (by
+    unfold standing
+    rw [hts t ht]
+    decide)
   have hT : ((settleWith id completeCase.s 0).1.tasks.getD 0 default).state = TaskPassed := by decide +kernel
-  rw [hS, hD0] at hT
+  rw [hS, hO, hD0] at hT
   have := hDt.symm.trans hT
   exact absurd this (by decide)
 

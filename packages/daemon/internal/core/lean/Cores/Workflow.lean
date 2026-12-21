@@ -217,18 +217,22 @@ import Cores.Workflow.Witnesses.HeldReview
 import Cores.Workflow.Faults.HeldReviewDropped
 import Cores.Workflow.ClarifyFailure
 import Cores.Workflow.Faults.ClarifySilent
+import Cores.Workflow.Faults.OnMainOutsideMoves
+import Cores.Workflow.Faults.LastRerunIdles
+import Cores.Workflow.Faults.CarriedRerunsIdle
 import Cores.Workflow.Witnesses.ClearedEntryReview
 import Cores.Workflow.Faults.ClearedEntryMoves
+import Cores.Workflow.Faults.RoundOnlyGate
+import Cores.Workflow.Faults.ReturnKeepsState
+import Cores.Workflow.Faults.SupersededRunDelivered
+import Cores.Workflow.Faults.HoldReasonDropped
+import Cores.Workflow.Faults.CommentAppDecides
+import Cores.Workflow.Faults.WaitingRerunUnlisted
+import Cores.Workflow.Faults.ReadEntryOfClaim
 import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound
 import Cores.Workflow.Faults.WaitsOutsideRound
-import Cores.Workflow.SettleFixpoint
-import Cores.Workflow.Witnesses.SettleAgain
-import Cores.Workflow.Faults.FinishOwed
-import Cores.Workflow.Faults.StaleJoinUnrejoined
-import Cores.Workflow.Faults.AttestationReleasable
-import Cores.Workflow.LackingOnce
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

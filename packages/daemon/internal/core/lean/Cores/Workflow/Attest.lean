@@ -33,6 +33,10 @@ def ToldInputHead : String := "attestation-input-told"
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
 def ToldLinkedUndecided : String := "linked-rejection-undecided"
+/-- The kind of the told record of a request for changes that names no failed input of a round that reads other than
+one input (`Review.lean`, `tellClarification`; the engine's processed kind of `clarifyAttestationFailure` at 3e5132c7,
+`workflow/attestation.go:649-667`). -/
+def ToldFailureClarification : String := "attestation-failure-clarification"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
@@ -437,11 +441,9 @@ shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -
 def onMainFailure (s : State) (failed : List String) : Bool :=
   !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
 
-/-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
-reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
-def returnsTask (t : Task) (row : Row) (r : Report) : Bool :=
-  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail ||
-    standing t == Reviewing && row.decision.state == DecisionChangesRequested
+/-- A test or configured step returns directly; the review round handles its own rejection on main. -/
+def returnsTask (t : Task) (_row : Row) (r : Report) : Bool :=
+  (standing t == Testing || standing t == StepPhase) && r.verdict == VerdictFail
 
 /-- `t`'s own pull request merged to main, and the current report `r` would send it back (`returnsTask`). LEGION's rule
 of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main, except to close it;
@@ -501,6 +503,8 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
+  else if r.role == Reviewer && fails && onMain t then
+    return ([], "", "")
   else if !late && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
@@ -512,6 +516,9 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
+  -- The read names the entry of the run the completion is of, as the route read it, not the entry the claim serves
+  -- (`r.entry`): a claim still on the entry before completes (Go `attestationOf`, `core/workflow/attest.go:631-635` at
+  -- CoreDeletions-2's 20f9ea3c; cf729ac2, INFRA-9239).
   if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
@@ -957,4 +964,7 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
+/-- The subject of the round obligation the composed route keys on a round effect of task `task` of `issue`
+(`core/workflow/doc.go:305`: "kind round, subject issue/task/role/round"), the role the reviewer's. -/
+def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/round"
 end Workflow

@@ -7,7 +7,6 @@ import Cores.Workflow.Rows.EnterExact
 import Cores.Workflow.SettleAttest
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.ProgressSettle
-import Cores.Workflow.SettleFixpoint
 
 /-!
 # The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
@@ -131,9 +130,9 @@ theorem joinCarried_ids (st : Stepping) : (joinCarried st).s.tasks.map (·.id) =
         b.s.tasks.map (·.id) := C5Frames.map_id_set rfl
     exact hids2.trans hb
 
-/-- The stepping the settle of the attestations leaves (`settleAttestations`): its pass (`settlePass`: the finish, then
-each task read once against the tasks the finish left) repeated until a pass changes nothing, so one more pass changes
-nothing (`settleFix_fixpoint`), which `fix_rule` reads. -/
+/-- The stepping the settle of the attestations leaves (`settleAttestations`): on #10082's copy one pass, the finish
+then each task read once against the tasks the finish left. Where one more pass would change its tasks, that is the
+SHARED stall `SettleUnfixed` (row "Settle fixpoint"); `fix_rule` reads the stepping where it would not. -/
 def settleFix (s : State) («at» : Core.Time) : Stepping := settleAttestations { s, effects := [], «at» := «at» }
 
 /-- The settle of the attestations meets the contract of the event (`Ok`): the input's lines on each task, among them. -/
@@ -544,18 +543,12 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
           · exact (hall j hj).2.2.1 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
         · exact (hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩
 
-/-! ## The settle of the attestations, read where one more pass changes nothing -/
+/-! ## The settle of the attestations, read where one more pass would change no task -/
 
 theorem settleFix_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     (settleFix s «at»).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ (settleFix s «at»).s.attests = s.attests ∧
       (settleFix s «at»).s.lingers = s.lingers :=
   ⟨(SettleFrame.settled_settle { s, effects := [], «at» := «at» } hN).2.2.1, (ok_settleFix s «at»).settings⟩
-
-/-- **One more pass of the settle changes nothing of the settle's stepping**: the settle repeats its pass until a pass
-changes nothing (`SettleFixpoint.settle_fixpoint`). -/
-theorem settleFix_fixpoint (s : State) («at» : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    settlePass (settleFix s «at») = settleFix s «at» :=
-  SettleFixpoint.settle_fixpoint { s, effects := [], «at» := «at» } hN
 
 theorem int64_succ_ne (x : Int64) : x + 1 ≠ x := by
   intro h
@@ -602,14 +595,14 @@ theorem movedOn_ne {st : Stepping} {k : Nat} {outT : Task} {effs : List Effect}
   obtain ⟨s', e', -, -, hB, hM, -, hD⟩ := h
   exact movesFrom_ne hM hB hr hD
 
-/-- **What the settle leaves of each task of its result** `Z`, where one more pass changes nothing (`hfix`,
-`settleFix_fixpoint`): a passed task whose attestation is complete would be made done, a task the rule rejoins (its
-first attesting place a step) would be rejoined, and a task the rule moves on would move, unless its merge's gate is
-read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gate. The gate is read on `Z` itself: a
-gate is read only for the task that merges (`GateRead`), the one merge (`hM`), so before it the pass moves no task, and
-the stepping it reaches the task with is the finish of `Z`, which makes no task done. -/
+/-- **What the settle leaves of each task of its result** `Z`, where one more pass would change no task (`hfix`, the
+negation of the SHARED stall `SettleUnfixed`): a passed task whose attestation is complete would be made done, a task
+the rule rejoins (its first attesting place a step) would be rejoined, and a task the rule moves on would move, unless
+its merge's gate is read and shut (`SettleAttest.settle_rule`); none of these holds but the shut gate. The gate is read
+on `Z` itself: a gate is read only for the task that merges (`GateRead`), the one merge (`hM`), so before it the pass
+moves no task, and the stepping it reaches the task with is the finish of `Z`, which makes no task done. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
-    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
+    (hl : Z.s.lingers = false) (hfix : (settleAttestations Z).s.tasks = Z.s.tasks)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
     (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
@@ -621,7 +614,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         SettleAttest.GateRead (Z.s.tasks.getD j default) ∧
           ¬ SettleAttest.GateOpen Z.s (Z.s.tasks.getD j default)) := by
   obtain ⟨m, -, hR⟩ := SettleAttest.settle_rule Z hN ha hl
-  have hout : ∀ k, (settlePass Z).s.tasks.getD k default = Z.s.tasks.getD k default := fun k => by
+  have hout : ∀ k, (settleAttestations Z).s.tasks.getD k default = Z.s.tasks.getD k default := fun k => by
     rw [hfix]
   -- no task the rule rejoins at its first attesting place
   have noRej : ∀ k, k < Z.s.tasks.length →
@@ -736,13 +729,8 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
       (endOverRuns (settleFix s «at») none)
     have g2 := ProgressSettle.joinCarried_grows (releaseHeldRetro (endOverRuns (settleFix s «at») none))
     have g3 := returnLacking_grows (settleInput s «at»)
-    obtain ⟨f, hf, hle⟩ := ((hb.grows g1).grows g2).grows g3
     rw [step_settle_effects] at hid
-    have := hid f hf
-    rw [Int64.lt_iff_toInt_lt] at this
-    rw [Int64.le_iff_toInt_le] at hle
-    simp at this hle
-    omega
+    exact (((hb.grows g1).grows g2).grows g3).false hid
   · exact ProgressSettle.releaseHeldRetro_inv hi
 
 /-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end and the release
@@ -782,8 +770,6 @@ theorem joinedTask_cases (t : Task) :
 #guard_msgs in #print axioms settleInput_contract
 /-- info: 'Workflow.Progress.Close.closeFact_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeFact_eq
-/-- info: 'Workflow.Progress.Close.settleFix_fixpoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleFix_fixpoint
 
 end Close
 end Progress

@@ -187,7 +187,8 @@ func TestLean_Faults_StartWhileBusy_refutes(t *testing.T) {
 
 var settleRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleRules",
 	"Workflow.settle_start_runs_end", "Workflow.settle_start_no_other_pass", "Workflow.settle_start_coverage",
-	"Workflow.settle_start_gen0_coverage", "Workflow.SettleRules.runsEnded_endOverRuns", "Workflow.SettleRules.runOver_iff")
+	"Workflow.settle_start_gen0_coverage", "Workflow.SettleRules.runsEnded_endOverRuns", "Workflow.SettleRules.runOver_iff",
+	"Workflow.SettleRules.rerun_run_kept")
 
 func TestLean_settle_start_runs_end(t *testing.T) {
 	settleRules.Check(t, "Workflow.settle_start_runs_end")
@@ -206,6 +207,33 @@ func TestLean_SettleRules_runsEnded_endOverRuns(t *testing.T) {
 }
 func TestLean_SettleRules_runOver_iff(t *testing.T) {
 	settleRules.Check(t, "Workflow.SettleRules.runOver_iff")
+}
+func TestLean_SettleRules_rerun_run_kept(t *testing.T) {
+	settleRules.Check(t, "Workflow.SettleRules.rerun_run_kept")
+}
+
+var rerunRunEnds = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunRunEnds",
+	"Workflow.Faults.RerunRunEnds.fires", "Workflow.Faults.RerunRunEnds.refutes",
+	"Workflow.Faults.RerunRunEnds.control", "Workflow.Faults.RerunRunEnds.control_here",
+	"Workflow.Faults.RerunRunEnds.control_settle", "Workflow.Faults.RerunRunEnds.control_left")
+
+func TestLean_Faults_RerunRunEnds_fires(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.fires")
+}
+func TestLean_Faults_RerunRunEnds_refutes(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.refutes")
+}
+func TestLean_Faults_RerunRunEnds_control(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control")
+}
+func TestLean_Faults_RerunRunEnds_control_here(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control_here")
+}
+func TestLean_Faults_RerunRunEnds_control_settle(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control_settle")
+}
+func TestLean_Faults_RerunRunEnds_control_left(t *testing.T) {
+	rerunRunEnds.Check(t, "Workflow.Faults.RerunRunEnds.control_left")
 }
 
 var settlePasses = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
