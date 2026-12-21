@@ -16661,6 +16661,12 @@ describe("the Dismissed window", () => {
       try {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
         const box = view.box();
+        if (!phone) {
+          // The test DOM does not load the utility stylesheet. Keep the real clipping ancestor
+          // so the last mark is scrolled in the Inbox column, not in the page behind it.
+          expect(box).toHaveClass("overflow-y-auto");
+          box.style.overflowY = "auto";
+        }
         const scroller = where === "page" ? box : window;
         const marked = dismissedId(41);
         // Measure each screen passed on the way down, so the redraw lands against measured rows
