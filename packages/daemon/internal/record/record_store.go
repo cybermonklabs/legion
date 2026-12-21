@@ -365,7 +365,11 @@ type Store interface {
 	// and its issue, open ones first, then the newest merge first, then in number order, repo
 	// compared without case, as rows alone.
 	PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
-	PullRequestClear(ctx context.Context, tx pgx.Tx, repo string, number int) (PullRequestClear, error)
+	// PullRequestOpening reads what an opened event of repo's pull request number needs before it
+	// records the pull request: the clock and retirement of its clear under repo or otherRepo, the
+	// other spelling of a renamed repository ("" for none), and whether issue's current task on
+	// branch still prepares that ref for new work (no event may claim it then).
+	PullRequestOpening(ctx context.Context, tx pgx.Tx, repo, otherRepo string, number int, issue, branch string) (PullRequestClear, bool, error)
 	// OpenPullRequests is every open pull request of the Dispatch project key project's issues.
 	OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error)
 	// OpenPullRequestsOnBase is every open pull request of repo recorded on the base branch base,
@@ -1241,6 +1245,8 @@ type Store interface {
 	// PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
 	// current generation, in one read; an issue with no plan rows at that generation has none.
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
+	// PlanTasksAt is every task row of issue's plan at generation, in task order, without the
+	// plan's steps or role prompts.
 	PlanTasksAt(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	// TaskActsOf reads every act of the project's current plans, by issue and task ID.
 	TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error)

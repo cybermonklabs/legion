@@ -40,18 +40,20 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	setup := func(t *testing.T, withPlan, member bool) (*pgxpool.Pool, *Admission, record.SlotBinding, record.Slot) {
 		t.Helper()
 		pool, admission := migratedPool(t), pwAdmission(t, 1)
-		kept := reviewedRoot(t, pool, work, 0)
+		var kept record.Slot
+		task := "default"
+		if withPlan {
+			kept = reviewedBindingEndsNamedTask(t, pool, work)
+			task = "a"
+		} else {
+			kept = reviewedRoot(t, pool, work, 0)
+		}
 		if member {
 			slotlessRoot(t, pool, pathsRoot, phase.Implementing, "in_progress", "A")
 			child := issue(t, pool, work)
 			child.Tree, child.Parent = pathsRoot, new(pathsRoot)
 			putIssue(t, pool, child)
 			seedMirrorChild(t, pool, work, "needs_review", pathsRoot)
-		}
-		task := "default"
-		if withPlan {
-			seedKeptSlotPlan(t, pool, work, 2, "implementer", "reviewer", "acceptance:owner")
-			task = "a"
 		}
 		competing(t, pool, competitor)
 		approve(t, pool, admission, work)
@@ -121,6 +123,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		}
 		assertSlots(t, pool, []record.Slot{kept})
 		assertBindingEndsStartHeld(t, pool, competitor)
+		finishNamedTaskJoin(t, pool, admission, work, 1, "a")
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 		if got := workerStarts(t, pool, work); len(got) != 0 {
 			t.Fatalf("starts after claiming the restarted first step = %v, want no starts past review", got)
@@ -147,13 +150,21 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		standsIn(t, pool, work, phase.Implementing, "the replacement first step needs an ordinary slot")
 		assertSlots(t, pool, []record.Slot{kept})
 		assertBindingEndsStartHeld(t, pool, competitor)
+		finishNamedTaskJoin(t, pool, admission, work, 1, "b")
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 
 		// Task b has no reviewer. Finishing its first step starts its retro on no slot. The
 		// completion comes from the claim that runs the step, the only one the step-worker fence
 		// takes (intake.StepWorkerFence).
+		const head = "head-43"
+		branch := claim.IssueBranch(work) + ".b"
+		pwApplied(t, pool, admission, "github", "replacement-pull-request", intake.PullRequestOpened{Repo: "acme/widgets",
+			Number: 43, Branch: branch, Base: "main", HeadSHA: head, UpdatedAt: fixedNow, ForCompletion: true})
+		if pr := bindingEndsPullRequest(t, pool, 43); pr.Task != "b" || pr.Branch != branch || pr.HeadSHA != head {
+			t.Fatalf("replacement pull request = task %s on %s at %s, want b on %s at %s", pr.Task, pr.Branch, pr.HeadSHA, branch, head)
+		}
 		accepted(t, pool, "replacement-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
-			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
+			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Task: "b", Commit: head,
 			Summary: "Implemented task b.", HandoffRecord: "implement-b", HandoffVersion: 1}, admission.engine, admission)
 		standsIn(t, pool, work, phase.Retro, "the replacement has no review or acceptance step")
 		assertEndedApproval(t, pool, work, "the replacement reached retro without a review")
@@ -325,6 +336,39 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			takesSlot(t, pool)
 		})
 	})
+}
+
+// reviewedBindingEndsNamedTask seeds a completed review on task a's fixed branch. Assign the
+// branch before placing a at review so the seed does not look like a pre-upgrade task.
+func reviewedBindingEndsNamedTask(t *testing.T, pool *pgxpool.Pool, key string) record.Slot {
+	t.Helper()
+	slot := slottedRoot(t, pool, key, phase.Admitted, "needs_review", "B", 0)
+	seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: new(1)})
+	root := issue(t, pool, key)
+	version, tasks, steps := ownersPlanRows(t, key, key, 1, record.PlanTask{State: record.TaskWaiting})
+	steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: 3, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"})
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := t.Context(), record.NewStore()
+		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			t.Fatalf("record the plan of %s: %v", key, err)
+		}
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"))
+		if want := claim.IssueBranch(key) + ".a"; err != nil || branch != want {
+			t.Fatalf("assign task a of %s branch %q (%v), want %q", key, branch, err, want)
+		}
+		pr := record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42, Branch: branch, HeadSHA: "head-42",
+			Generation: 1, State: record.PullRequestOpen, Base: "main", Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
+		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+			t.Fatalf("record task a's pull request of %s: %v", key, err)
+		}
+		if err := seedIssueAt(ctx, tx, records, root, phase.Reviewing); err != nil {
+			t.Fatalf("place task a of %s in reviewing: %v", key, err)
+		}
+	})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: roleToken(t, key, claim.RoleReviewer),
+		StepTask: "a", StepPlace: 2, Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1",
+		HandoffVersion: 1, CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
+	return slot
 }
 
 // assertLiveApproval reads the identity of the approval from the issue, including where it is

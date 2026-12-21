@@ -63,21 +63,21 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 	return pr
 }
 
-// A task that a later version removes closes its pull request, and its row goes in the version's
-// transaction. Task a runs its tester's step on the issue's branch, b stopped at its implementer's
-// step with its open pull request #2 on its own branch, and z, the task that merges, waits on
-// both. Version 2 removes b: one row closes #2 with the comment `Task b was removed from the plan.`,
-// and the record holds no row of #2. Version 3 adds b back: b is a new task, which starts on
-// a second branch, one the generation gave to no task before. GitHub's close of #2,
+// A task that a later version removes closes its pull request by number, and its row goes in the
+// version's transaction. Task a runs its tester's step on the issue's branch the fixture gives it,
+// b stopped at its implementer's step with its open pull request #2 on its own branch, and z, the
+// task that merges, waits on both. Version 2 removes b: one row closes #2 with the comment
+// `Task b was removed from the plan.`, and the record holds no row of #2. Version 3 adds b back:
+// b is a new task, which starts on its same branch, legion/LEGION-208.b. GitHub's close of #2,
 // which the row asked for, finds no row, before b's implementer opens #3 there and after it: it
 // moves no task, and writes no row of b and no outbox row; and once #3 is open, b's row holds #3.
+// A reopen of #2 also writes no pull request row.
 //
 // The fault it catches is a removed task's pull request left open on GitHub with its row in the
 // record (its control: writeVersion without closeRemovedPullRequests, so no row closes #2 and #2's
-// row stands). A fact of #2 reaches b added back only where b also took #2's branch again, since a
-// row is keyed by its branch and its task is read from that branch (record.PullRequest.Task); the
-// generation gives a branch name once (record.Store.AssignTaskBranch). The row that reaches
-// another task without that is the one on the issue's branch
+// row stands). A task's row must hold a pull request's branch for the pull request to be its own
+// (record.PullRequest.Task). The new b holds the same branch, but a fact of retired #2 still
+// cannot reach it. The issue's branch is exercised separately
 // (TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks).
 func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	t.Parallel()
@@ -152,6 +152,41 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 		t.Fatalf("the pull request of b added back = %+v, want the open #3", opened)
 	}
 	closeOf2("closed-2-again", time.Date(2026, 11, 17, 11, 0, 0, 0, time.UTC), opened)
+}
+
+func TestAnUnassignedTaskDoesNotClaimAnOldPullRequestOnItsPredictedBranch(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Testing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
+	records := record.NewStore()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"))
+		return err
+	})
+	apply := applyFacts(t, pool, engine)
+	a := keyed(t, "a", "", []string{"tester:a"})
+	mustTake(t, "version 2 removes b", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		a, keyed(t, "z", "", []string{"reviewer:z"}, "a"))))
+	mustTake(t, "version 3 adds b behind a", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		a, keyed(t, "b", "", []string{"implementer:b"}, "a"), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
+	waiting := tasksOf(t, pool, engine, root.Key)["b"]
+	if waiting.State != record.TaskWaiting || waiting.Branch != "" {
+		t.Fatalf("new task b = %+v, want an unassigned task waiting on a", waiting)
+	}
+	// No event of #2 arrived while the old task held the ref, so there is no retired-number row yet.
+	mustTake(t, "late first open of #2", apply("opened-2", intake.PullRequestOpened{
+		Repo: "sjawhar/legion", Number: 2, Branch: "legion/LEGION-208.b", Base: "main", HeadSHA: "head-from-old-task",
+		UpdatedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC),
+	}))
+	if got := pullRequestRows(t, pool, 2); got != 0 {
+		t.Errorf("the record holds %d rows of old #2 before the new task acquires the branch; want none", got)
+	}
 }
 
 // The row of a removed task's pull request goes whatever its state, so no task reads it as its

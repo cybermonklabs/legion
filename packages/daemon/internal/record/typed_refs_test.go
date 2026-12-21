@@ -212,20 +212,16 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		ofB := start(b, "b-run")
 		readsPullRequest("attempt 1 of a", newer, prA)
 		readsPullRequest("b's run", ofB, prB)
-		if _, err := tx.Exec(ctx, `update plan_tasks set branch = '' where issue = $1 and generation = $2 and task = $3`,
-			issue.Key, int64(issue.Generation), b.String()); err != nil {
-			t.Fatalf("take b's branch off its row: %v", err)
+		if _, ended, err := records.EndRun(ctx, tx, ofB, ""); err != nil || !ended {
+			t.Fatalf("end b's run: %t, %v", ended, err)
 		}
-		replaced, err := records.AssignTaskBranch(ctx, tx, b)
-		must(t, err)
-		if replaced == branchA || replaced == branchB {
-			t.Fatalf("b's next branch is %s, want one neither task held (a %s, b %s)", replaced, branchA, branchB)
-		}
-		prNow := pullRequest(44, replaced)
+		prB.State = record.PullRequestClosed
+		must(t, records.PutPullRequest(ctx, tx, prB))
+		prNow := pullRequest(44, branchB)
 		if got, err := records.PullRequestOfTask(ctx, tx, b); err != nil || got == nil || got.Number != prNow.Number {
-			t.Fatalf("PullRequestOfTask of b on its next branch = %+v, %v; want #%d", got, err, prNow.Number)
+			t.Fatalf("PullRequestOfTask after b's new pull request opened = %+v, %v; want #%d", got, err, prNow.Number)
 		}
-		readsPullRequest("b's run after b's next branch", ofB, prB)
+		readsPullRequest("b's ended run after a new pull request opened on the same branch", ofB, prB)
 	})
 }
 

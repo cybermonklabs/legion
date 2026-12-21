@@ -13,11 +13,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -271,7 +273,7 @@ func requestFields(t *testing.T, r *http.Request) map[string]string {
 // the task's row holds now (record.PlanTask.JoinAttempt), as the executor reads it without the
 // outbox: a row that joins a need reads its head and keeps it on the outbox's row (queue).
 func (rig *taskBranchRig) rowOf(generation uint64, id string) (record.OutboxRow, error) {
-	var attempt int
+	var payload record.TaskBranch
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := rig.records.Plan(ctx, tx, taskBranchIssue.Key, generation)
 		if err != nil {
@@ -281,12 +283,12 @@ func (rig *taskBranchRig) rowOf(generation uint64, id string) (record.OutboxRow,
 		if !ok {
 			return errors.New("the plan holds no task " + id)
 		}
-		attempt = task.JoinAttempt
+		payload = record.TaskBranch{Generation: generation, Task: id, Attempt: task.JoinAttempt, Allocation: task.BranchAllocation}
 		return nil
 	}); err != nil {
 		return record.OutboxRow{}, err
 	}
-	row, err := record.NewOutboxRow(taskBranchIssue.Key, record.TaskBranch{Generation: generation, Task: id, Attempt: attempt}, time.Now())
+	row, err := record.NewOutboxRow(taskBranchIssue.Key, payload, time.Now())
 	rig.nextRow++
 	row.ID = rig.nextRow
 	return row, err
@@ -339,23 +341,263 @@ func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 }
 
 func TestNextChangeReusesOnlyABranchWhoseHeadIsInItsStart(t *testing.T) {
+	t.Parallel()
 	for _, displaced := range []bool{false, true} {
 		name := "old head is in main"
 		if displaced {
 			name = "old head would be lost"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			reuseTaskRef(t, false, displaced)
 		})
 	}
 }
 
 func TestReaddedTaskStartsAtTheNewBaseOnItsOwnRef(t *testing.T) {
+	t.Parallel()
 	reuseTaskRef(t, true, false)
 }
 
-func reuseTaskRef(t *testing.T, removed, displaced bool) {
+func TestAReaddedTaskWithUnmergedWorkKeepsTheOldHeadAndTellsTheArchitect(t *testing.T) {
 	t.Parallel()
+	reuseTaskRef(t, true, true)
+}
+
+func TestReaddedTaskWithTwoNeedsKeepsItsJoin(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, twoNeeds...)
+	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
+	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.run(t, "d")
+	branch := rig.branch(t, "d")
+	join := branch + claim.JoinBranchSuffix
+	issue := taskBranchIssue
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		task := storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "d")
+		if err := rig.records.StopTask(ctx, tx, task, "removed"); err != nil {
+			return err
+		}
+		if err := rig.records.DeleteTasks(ctx, tx, issue.Key, issue.Generation, []string{"d"}); err != nil {
+			return err
+		}
+		rows, steps := plannedRows(2, twoNeeds)
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+		if err := rig.records.PutPlan(ctx, tx, version, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		task = storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "d")
+		if _, err := rig.records.AssignTaskBranch(ctx, tx, task); err != nil {
+			return err
+		}
+		if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		_, err := rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "d", time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if task := rig.task(t, "d"); task.Branch != branch || task.BranchAllocation == 0 {
+		t.Fatalf("new task d = %+v, want a new allocation of %s", task, branch)
+	}
+	serveTaskRefReuse(t, rig, false)
+	rig.run(t, "d")
+	if got, fresh := rig.github.Head(t, branch), rig.github.Head(t, join); got != fresh {
+		t.Errorf("d starts at %s, want the rebuilt join %s", got, fresh)
+	}
+	if got := rig.parents(t, rig.github.Head(t, branch)); !slices.Equal(got, []string{a, c}) {
+		t.Errorf("d's parents = %v, want a's %s and c's %s", got, a, c)
+	}
+}
+
+func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		join       bool
+		mergedPull bool
+		exactHead  bool
+		wantMove   bool
+		raceOpen   bool
+		retryList  bool
+		otherBase  bool
+	}{
+		{name: "squash records the exact old head", mergedPull: true, exactHead: true, wantMove: true},
+		{name: "squash records a different head", mergedPull: true},
+		{name: "squash records the exact head on another base", mergedPull: true, exactHead: true, otherBase: true},
+		{name: "a join ref with independent work holds", join: true},
+		{name: "an open races the conditional move", raceOpen: true, wantMove: true},
+		{name: "a failed post-move list resumes closing the interposed pull request", raceOpen: true, retryList: true, wantMove: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTaskBranchRig(t, plannedTask{id: "b"})
+			branch := rig.branch(t, "b")
+			if tc.join {
+				branch += claim.JoinBranchSuffix
+			}
+			git := fixturegit.Isolated(t, t.TempDir())
+			base := rig.github.Head(t, "main")
+			old := rig.github.Commit(t, branch, map[string]string{"work.txt": "old work\n"}, "old work")
+			if tc.raceOpen {
+				git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/main", old, base)
+			}
+			// Begin on a new need, or on the result of the squash, never on the old tip.
+			source := "main"
+			if tc.join {
+				source = "new-need"
+				git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+source, base)
+			}
+			start := rig.github.Commit(t, source, map[string]string{"work.txt": "new start\n"}, "new start")
+			var moved, closed, listFailed atomic.Bool
+			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /repos/acme/widgets/pulls":
+					if tc.raceOpen && moved.Load() {
+						if tc.retryList && listFailed.CompareAndSwap(false, true) {
+							w.WriteHeader(http.StatusServiceUnavailable)
+							return true
+						}
+						state := "open"
+						if closed.Load() {
+							state = "closed"
+						}
+						_, _ = fmt.Fprintf(w, `[{"number":43,"state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`, state, branch, start)
+						return true
+					}
+					if !tc.mergedPull {
+						return false
+					}
+					mergedHead := base
+					if tc.exactHead {
+						mergedHead = old
+					}
+					baseRef := "main"
+					if tc.otherBase {
+						baseRef = "release"
+					}
+					_, _ = fmt.Fprintf(w, `[{"number":42,"state":"closed","merged_at":"2026-12-20T00:00:00Z","head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}}}]`, branch, mergedHead, baseRef)
+				case "GET /repos/acme/widgets":
+					_, _ = io.WriteString(w, `{"node_id":"test-repo","full_name":"acme/widgets","default_branch":"main"}`)
+				case "POST /graphql":
+					var req struct {
+						Query     string         `json:"query"`
+						Variables map[string]any `json:"variables"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !strings.Contains(req.Query, "updateRefs") ||
+						req.Variables["beforeOid"] != old || req.Variables["afterOid"] != start || req.Variables["name"] != "refs/heads/"+branch ||
+						req.Variables["repositoryId"] != "test-repo" || req.Variables["force"] != true {
+						t.Errorf("unexpected conditional ref update %+v: %v", req, err)
+						w.WriteHeader(http.StatusBadRequest)
+						return true
+					}
+					git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, start, old)
+					moved.Store(true)
+					_, _ = io.WriteString(w, `{"data":{"updateRefs":{"clientMutationId":null}}}`)
+				case "GET /repos/acme/widgets/pulls/43":
+					_, _ = io.WriteString(w, `{"number":43,"state":"open"}`)
+				case "POST /repos/acme/widgets/issues/43/comments":
+					w.WriteHeader(http.StatusCreated)
+				case "PATCH /repos/acme/widgets/pulls/43":
+					closed.Store(true)
+					_, _ = io.WriteString(w, `{"number":43,"state":"closed"}`)
+				default:
+					return false
+				}
+				return true
+			})
+			issue := taskBranchIssue
+			github, repo, err := rig.runner.branchClient(t.Context(), issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, taskRefSource{branch: source})
+			if tc.retryList {
+				if err == nil || !listFailed.Load() || !moved.Load() {
+					t.Fatalf("first preparation answered %v, want the post-move list failure", err)
+				}
+				err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, taskRefSource{branch: source})
+			}
+			if (err == nil) != tc.wantMove {
+				t.Errorf("start of %s answered %v; want success=%v", branch, err, tc.wantMove)
+			}
+			want := old
+			if tc.wantMove {
+				want = start
+			}
+			if got := rig.github.Head(t, branch); got != want {
+				t.Errorf("ref %s = %s, want %s", branch, got, want)
+			}
+			if tc.raceOpen {
+				err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+					clear, _, err := rig.records.PullRequestOpening(ctx, tx, "acme/widgets", "", 43, "", "")
+					if err == nil && !clear.RetiredTask {
+						t.Error("pull request #43 opened in the ref move but the allocation did not retire its number")
+					}
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !closed.Load() {
+					t.Error("the old pull request opened during the ref move stayed open")
+				}
+			}
+		})
+	}
+}
+
+func TestAReAdmittedDefaultContinuesItsOwnOpenPullRequest(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "default"})
+	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
+	issue := taskBranchIssue
+	branch := rig.branch(t, "default")
+	rig.pullRequestsOnGitHub(t, &closingGitHub{}, branch)
+	old := rig.github.Head(t, branch)
+	issue.Generation, issue.ReadmittedGeneration, issue.ReadmittedSeq = 2, 2, 7
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, rig.records, issue); err != nil {
+			return err
+		}
+		if err := rig.records.CarryPlan(ctx, tx, issue.Key, 1, 2, false); err != nil {
+			return err
+		}
+		task := storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "default")
+		if _, err := rig.records.AssignTaskBranch(ctx, tx, task); err != nil {
+			return err
+		}
+		if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "default", time.Now()); err != nil {
+			return err
+		}
+		pull, err := rig.records.PullRequestOfTask(ctx, tx, task)
+		if err == nil && (pull == nil || pull.Number != 1) {
+			t.Errorf("the re-admitted task's pull request = %+v, want its original #1", pull)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := rig.queueAt(issue.Generation, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.execute(id); err != nil {
+		t.Fatalf("re-admitted default did not continue its own branch and pull request: %v", err)
+	}
+	if notices := rig.joinFailedNotices(t); len(notices) != 0 {
+		t.Errorf("notices = %v, want none", notices)
+	}
+	if got := rig.github.Head(t, branch); got != old || rig.pullRequestStates()[1] != "open" {
+		t.Errorf("re-admission moved %s to %s or closed its old pull request; want %s and #1 open", branch, got, old)
+	}
+}
+
+func reuseTaskRef(t *testing.T, removed, displaced bool) {
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
 	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
 	branch := rig.branch(t, "b")
@@ -365,7 +607,7 @@ func reuseTaskRef(t *testing.T, removed, displaced bool) {
 	}
 	git := fixturegit.Isolated(t, t.TempDir())
 	old := rig.github.Head(t, "main")
-	if removed {
+	if removed && !displaced {
 		git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, old)
 	} else {
 		old = rig.github.Commit(t, branch, map[string]string{"b.txt": "b\n"}, "b at generation 1")
@@ -455,6 +697,14 @@ func reuseTaskRef(t *testing.T, removed, displaced bool) {
 	if displaced {
 		if err == nil {
 			t.Error("the new start did not hold when the reused ref had unmerged work")
+		}
+		if err := rig.execute(id); err == nil {
+			t.Error("retry proceeded despite the ref still holding unmerged work")
+		}
+		notices := rig.joinFailedNotices(t)
+		if len(notices) != 1 || !strings.HasPrefix(notices[0], "architect: ") ||
+			!strings.Contains(notices[0], branch) || !strings.Contains(notices[0], old) || !strings.Contains(notices[0], "stop_task") {
+			t.Errorf("notices on two attempts = %v, want one to the architect naming ref %s, unmerged head %s and a remedy", notices, branch, old)
 		}
 	} else if err != nil {
 		t.Errorf("execute the branch row of task b of the next change: %v", err)

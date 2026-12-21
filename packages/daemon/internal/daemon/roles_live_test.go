@@ -88,7 +88,11 @@ func TestRolesLive(t *testing.T) {
 	var roles []config.Role
 	proof.step("checker-defined", func() { roles = l.checkerDefined(t) })
 	rig := newDeploymentRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, roles,
-		[]string{"Checker verifies widget output", "Prober answers without model", "Refusal names absent role"})
+		[]deploymentRoleIssue{
+			{"Checker verifies widget output", "a"},
+			{"Prober answers without model", "a"},
+			{"Refusal names absent role", "default"},
+		})
 	l.deploymentRolesRig = rig
 	l.reads = &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}
 	l.reads.mintReader("roles-reader")

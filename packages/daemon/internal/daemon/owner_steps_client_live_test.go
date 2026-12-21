@@ -63,6 +63,8 @@ import (
 // tester, so a failed tester's returnTo has an earlier step to name.
 var clientPlan = []string{"implementer", "tester"}
 
+const ownerStepsClientTask = "a"
+
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	reads       *stepRecordsLive
@@ -174,7 +176,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	var architectRegistered clientOutcome
 	l.check("control-client-plan-version-absent", func() {
 		l.on(planned)
-		plan = l.document("plan.md", planOf(clientPlan...))
+		plan = l.document("plan.md", planOfTask(ownerStepsClientTask, clientPlan...))
 		outcome := l.client(l.root, l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": planned, "artifactId": plan, "version": 2}, nil)
 		l.note("register_plan of version 2, which Dispatch does not hold, with the architect's grant: %s", outcome)
 		err := planTaken(outcome, clientPlan)
@@ -235,7 +237,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	var taken clientOutcome
 	l.check("control-client-return-to-refused", func() {
 		l.on(returnRefused)
-		l.givePlan(clientPlan...)
+		l.givePlanFor(ownerStepsClientTask, clientPlan...)
 		l.openGate(phase.Implementing)
 		l.implement()
 		tester := l.worker(claim.RoleTester)
@@ -272,7 +274,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// holdReason with the one value `escalated` and must carry no hold reason that contract added.
 	l.check("older-client-reads", func() {
 		l.on(older)
-		l.givePlan(clientPlan...)
+		l.givePlanFor(ownerStepsClientTask, clientPlan...)
 		l.openGate(phase.Implementing)
 		l.implement()
 		tester := l.worker(claim.RoleTester)
@@ -356,7 +358,7 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	// taken.
 	l.check("client-stop-task", func() {
 		l.on(stopped)
-		l.givePlan(clientPlan...)
+		l.givePlanFor(ownerStepsClientTask, clientPlan...)
 		l.openGate(phase.Implementing)
 		l.implement()
 		l.worker(claim.RoleTester).take()
@@ -395,9 +397,9 @@ func TestOwnerStepsClientLive(t *testing.T) {
 // newOwnerStepsClientLive boots the owner's rig of proof over issues issues of one project, which
 // runs as project says, on a Dispatch this checkout builds and a GitHub that serves liveRepo as a
 // real bare repository (serveRepository), with the person's CLI over the same rig (reads). Before
-// the boot each issue gets a commit on its branch there and a colocated jj clone at the path
-// workspace.Location gives it, standing on that branch, so each pull request, handoff and
-// completion of the run names that real commit.
+// the boot each issue gets a commit on its task's branch, a colocated jj clone at the path
+// workspace.Location gives it, and the task's working copy beside that clone. The task's copy
+// stands on that branch, so each pull request, handoff and completion names the same real commit.
 func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project config.Project) *ownerStepsClientLive {
 	t.Helper()
 	root := liveCLICheckout(t)
@@ -416,7 +418,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 	l.ownerStepsRig = rig
 	rig.github.serveRepository(origin)
 	for _, issue := range rig.issues {
-		branch := claim.IssueBranch(issue.key)
+		branch := claim.TaskBranch(issue.key, ownerStepsClientTask)
 		head := origin.Commit(t, branch, map[string]string{"implementation.txt": issue.key + "\n"}, "implement "+issue.key)
 		located, err := workspace.Location(rig.cfg.StateDir, ghrepo.MustParse(liveRepo), issue.key)
 		if err != nil {
@@ -428,8 +430,13 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 		l.fixture.Run(home, "jj", "git", "clone", "--colocate", origin.Dir(), located.Dir)
 		l.fixture.Run(located.Dir, "jj", "bookmark", "track", branch+"@origin")
 		l.fixture.Run(located.Dir, "jj", "new", branch+"@origin")
+		task, err := workspace.TaskLocation(located, branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.fixture.Run(located.Dir, "jj", "workspace", "add", "-r", branch+"@origin", task.Dir)
 		l.workspaces[issue.key] = located.Dir
-		l.note("%s's isolated working copy %s stands on %s at %s@origin", issue.key, located.Dir, head, branch)
+		l.note("%s's task working copy %s stands on %s at %s@origin", issue.key, task.Dir, head, branch)
 	}
 	rig.boot()
 	rig.registerArchitects()
@@ -461,7 +468,8 @@ func (l *ownerStepsClientLive) implement() {
 func (l *ownerStepsClientLive) openPullRequest(issue string) int {
 	t := l.t
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"title": issue, "head": claim.IssueBranch(issue), "base": "main", "body": "Dispatch: " + issue})
+	branch := claim.TaskBranch(issue, ownerStepsClientTask)
+	body, err := json.Marshal(map[string]string{"title": issue, "head": branch, "base": "main", "body": "Dispatch: " + issue})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,10 +491,14 @@ func (l *ownerStepsClientLive) openPullRequest(issue string) int {
 	return opened.Number
 }
 
-// standing is the commit issue's working copy stands on, `@-`, which its branch carries at origin.
+// standing is the commit issue's task working copy stands on, `@-`, which its branch carries at origin.
 func (l *ownerStepsClientLive) standing(issue string) string {
 	l.t.Helper()
-	return l.fixture.Run(l.workspaces[issue], "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	dir, err := workspace.TaskDir(l.workspaces[issue], claim.TaskBranch(issue, ownerStepsClientTask))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return l.fixture.Run(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id")
 }
 
 // hostChecks drives issue through host's own `legion` tool and phase reminder
@@ -529,7 +541,7 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	var head, report string
 	l.check("control-"+host+"-report-required", func() {
 		l.on(issue)
-		l.givePlan(clientPlan...)
+		l.givePlanFor(ownerStepsClientTask, clientPlan...)
 		l.openGate(phase.Implementing)
 		implementer = l.worker(claim.RoleImplementer)
 		implementer.take()

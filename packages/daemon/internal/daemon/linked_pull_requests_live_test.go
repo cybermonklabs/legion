@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -46,10 +45,11 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration and noRoundCountMigration: main holds none of them, the step-run fill reads
-// pull_requests.merged_as_own, which the rekey adds, the generation bounds check a column the step
-// runs add, the sign-off moment is a column of a table they make, and main's writers still name the
-// round counts. The daemon's boot applies all eight in version order, whose versions
+// signOffTimeMigration, noRoundCountMigration and fixedTaskBranchesMigration: main holds none of
+// them, the step-run fill reads pull_requests.merged_as_own, which the rekey adds, and writes
+// plan_branches.one_task, which the fixed branches drop. The generation bounds check a column the
+// step runs add, the sign-off moment is a column of a table they make, and main's writers still
+// name the round counts. The daemon's boot applies all nine in version order, whose versions
 // schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
@@ -57,34 +57,19 @@ const (
 // which AdmitClaim writes, among them).
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
-	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	widened := false
-	for _, migration := range all {
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
-			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration:
-			continue
+			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
+			fixedTaskBranchesMigration:
+			return true
 		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if migration.Version > math.MaxInt32 && !widened {
-				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-					return err
-				}
-				widened = true
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+		return false
+	}))
 }
 
 // linkInDispatch has a person link the walk's issue to pull request number of acme/deploy, which

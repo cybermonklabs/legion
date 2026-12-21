@@ -35,9 +35,12 @@ const coreRunnerMigration = 20261217084903
 // handoffReportMigration is the version of 20261217084902_phase_handoff_report. Its way back
 // re-adds phases.last_handoff and drops the two report columns, so the release before reads the
 // record it left. A rollback past the phase entry runs the ways back of the newer migrations first
-// (newest first); of those this fixture runs noRoundCountMigration's, which re-adds the round
-// counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
+// (newest first); of those this fixture runs fixedTaskBranchesMigration's to restore
+// plan_branches.one_task for the step-run replay, then noRoundCountMigration's, which re-adds the
+// round counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
 const handoffReportMigration = 20261217084902
+
+const phaseEntryRollbackMigrations = 10
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
 // header's last paragraph, the one transaction an operator runs, read from the embedded migration,
@@ -132,7 +135,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, version := range []int{noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
+	for _, version := range []int{fixedTaskBranchesMigration, noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
 		if _, err := pool.Exec(ctx, headerWayBack(t, version), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
 		}
@@ -289,12 +292,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// Each of no_round_count, core_runner, handoff_report, plan_run_generation_bounds, step_runs,
-	// task_held, claim_session_agent, reviewed_head and phase_entry deletes its own version, so the
-	// roll-forward must apply all nine again.
-	if recorded != len(allMigrations)-9 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the nine ways back each delete one version",
-			recorded, len(allMigrations)-9)
+	// Each of fixed_task_branches, no_round_count, core_runner, handoff_report,
+	// plan_run_generation_bounds, step_runs, task_held, claim_session_agent, reviewed_head and
+	// phase_entry deletes its own version, so the roll-forward must apply all ten again.
+	if recorded != len(allMigrations)-phaseEntryRollbackMigrations {
+		t.Fatalf("schema_version holds %d rows after the recovery, want %d after rolling back %d migrations",
+			recorded, len(allMigrations)-phaseEntryRollbackMigrations, phaseEntryRollbackMigrations)
 	}
 }
 
@@ -382,9 +385,9 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 9 {
-		t.Fatalf("the roll-forward applied %d migrations, want the nine rolled-back migrations run a second time: each way back deletes its version row",
-			applied)
+	if applied != phaseEntryRollbackMigrations {
+		t.Fatalf("the roll-forward applied %d migrations, want the %d rolled-back migrations run a second time",
+			applied, phaseEntryRollbackMigrations)
 	}
 	var entry int64
 	var entryTask string

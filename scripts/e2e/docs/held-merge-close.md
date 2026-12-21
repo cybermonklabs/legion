@@ -32,9 +32,9 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, and seeds one root R implementing on an open pull request with base `main`, holding its tree's slot, its design gate approved, its implementer's claim and its architect's claim mid-launch, both of which the boot relaunches.
 R's architect registers on its relaunch and reports ready as the session that writes each done, and the driver waits for the daemon's boot fact, until which a merge's move waits for the boot's read of the running issues' links.
-Seven children of R are recorded, one for each scenario, each handed to Legion at generation 1 with a plan of one task, `a`, whose steps are the implementer's and the reviewer's, on the child's own issue branch:
-the six held ones stand held from `admitted` for their stopped task at the status `todo`, holding no slot, task `a` stopped before its first step;
-f's child stands `implementing` at `in_progress` with a slot of its own, task `a` running at its implementer's step and its implementer's claim mid-launch.
+Seven children of R are recorded, one for each scenario, each handed to Legion at generation 1 with one task, `default`, whose implementer and reviewer steps use the child's own issue branch:
+the six held ones stand held from `admitted` at the status `todo`, holding no slot, with the task stopped before its first step;
+f's child stands `implementing` at `in_progress` with a slot of its own, the task running at its implementer's step and its implementer's claim mid-launch.
 No child has a pull request at the boot: each one's opens and merges as GitHub's envelopes say, the merge carrying its merge commit and GitHub's `merged_at`.
 The project's `production_check` is off, so a merged child's close waits for the checks of its Verification document alone, as the workflow's own tests of these scenarios set it.
 The Dispatch stand-in answers the results read of a's, b's, c's, e's and g's child with one `after_merge` check of the child's Verification document, compared with `main` at the child's merge commit, which has a pass for b and no result for the others, and answers that document's approval, its reviews and its version text as the close's read asks them.

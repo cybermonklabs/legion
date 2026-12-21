@@ -230,9 +230,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 			t.Fatalf("the two-task version 2 changed step runs to %v, want no starts or ends: %v", after, beforeStarts)
 		}
 
-		if !r.github.opened(r.number) {
-			r.github.open("legion/"+r.key, r.number)
-		}
+		r.openImplementerPullRequest(implementer.token)
 		r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 		holdsText(t, "two-task next reviewer", takeText(r.worker(claim.RoleReviewer)), two, one)
 	})
@@ -271,7 +269,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		holdsText(t, "stored implementer", stored, one, two)
 		sender := &workflowRuntime{pool: r.st.Pool(), records: r.records}
 		sent, _, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
-			supervise.Delivery{Task: stored, Phase: phase.Implementing, Generation: 1})
+			supervise.Delivery{Task: stored, PlanTask: "a", Phase: phase.Implementing, Generation: 1})
 		if err != nil {
 			t.Fatalf("the send-time read of the implementer's stored start task: %v", err)
 		}
@@ -292,9 +290,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		r.processEnds(fresh, "Resume")
 		r.reattach(fresh)
 		holdsText(t, "resumed implementer", takeText(fresh), two, one)
-		if !r.github.opened(r.number) {
-			r.github.open("legion/"+r.key, r.number)
-		}
+		r.openImplementerPullRequest(fresh.token)
 		r.finish(fresh, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 
 		reviewer := r.worker(claim.RoleReviewer)

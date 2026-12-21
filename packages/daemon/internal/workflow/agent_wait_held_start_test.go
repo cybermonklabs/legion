@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -15,11 +13,9 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // legacyWaitConversionStamp is the stamp of 20261218200127_legacy_agent_waits, the migration that
@@ -71,61 +67,24 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
-// poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
-// conversion of legacy waits left it: every embedded migration stamped below
-// legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It answers
-// a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the
-// deploy of this release: it applies what the binary embeds at or above that stamp.
-func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
+// poolWithoutLegacyWaitConversion is a database of its own with the current schema and the way
+// back of legacyWaitConversionStamp applied. The fixtures write through current record helpers,
+// which need the fixed-branch columns, but the legacy wait must be written with its mark at 0 as
+// 20261217084907_core_agent_wait left it. It answers a pool with migratedPool's legacy-mode runs,
+// and the store whose Migrate is the deploy that applies the conversion to the seeded wait.
+func poolWithoutLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
-	ctx := context.Background()
-	url := testdb.Database(t, "legion_workflow_deploy")
-	st, err := store.Open(ctx, url)
+	pool := migratedPool(t)
+	wayBack, err := migrations.WayBack(legacyWaitConversionStamp)
 	if err != nil {
-		t.Fatalf("open the store of the release before: %v", err)
+		t.Fatalf("read the way back of the legacy wait conversion: %v", err)
+	}
+	execSQL(t, pool, wayBack)
+	st, err := store.Open(t.Context(), pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store for the legacy wait conversion: %v", err)
 	}
 	t.Cleanup(st.Close)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	widened := false
-	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp {
-			break
-		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if migration.Version > math.MaxInt32 && !widened {
-				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-					return err
-				}
-				widened = true
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
-	if err := st.BuildClaimIndexes(ctx); err != nil {
-		t.Fatalf("build the claims' indexes: %v", err)
-	}
-	config, err := pg.PoolConfig(url)
-	if err != nil {
-		t.Fatalf("configure a pool on the store of the release before: %v", err)
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool on the store of the release before: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(ctx, "alter table run_retros alter column task_attestations set default false"); err != nil {
-		t.Fatalf("start the runs in legacy mode: %v", err)
-	}
 	return pool, st
 }
 
@@ -200,7 +159,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 
 	t.Run("the deploy over a wait the release before wrote", func(t *testing.T) {
 		t.Parallel()
-		pool, st := poolBeforeTheLegacyWaitConversion(t)
+		pool, st := poolWithoutLegacyWaitConversion(t)
 		engine, _ := waitEngine()
 		root := stepRoot(t, pool, phase.Implementing)
 		seedKeyed(t, pool, root.Key, root.Generation,
@@ -215,8 +174,8 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 			root.Key, int64(root.Generation)).Scan(&mark); err != nil || mark != 0 {
 			t.Fatalf("y's row reads mark %d (%v) before the deploy, want a wait for its agent with mark 0: the case is not seeded", mark, err)
 		}
-		if _, err := st.Migrate(t.Context()); err != nil {
-			t.Fatalf("deploy: %v", err)
+		if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
+			t.Fatalf("deploy applied %d migrations (%v), want the legacy wait conversion alone", applied, err)
 		}
 		s := committedCoreState(t, pool, engine, root.Key)
 		if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {

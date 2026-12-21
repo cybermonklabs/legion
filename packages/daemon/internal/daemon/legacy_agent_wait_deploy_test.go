@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,9 +25,11 @@ import (
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. The
+// fixture also applies the fixed task branch migration, whose columns the current plan readers and
+// writers need. Its Migrate is the deploy of this release: it applies what the binary embeds at or
+// above that stamp and the fixture has not already applied. A release that ships no conversion of
+// legacy waits does not write their obligations.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -40,27 +42,9 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	widened := false
-	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
-		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if migration.Version > math.MaxInt32 && !widened {
-				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-					return err
-				}
-				widened = true
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version >= legacyAgentWaitsMigration && migration.Version != fixedTaskBranchesMigration
+	}))
 	if err := st.BuildClaimIndexes(ctx); err != nil {
 		t.Fatalf("build the claims' indexes: %v", err)
 	}

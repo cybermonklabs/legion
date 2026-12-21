@@ -91,7 +91,9 @@ func ownersPlanRows(t *testing.T, key, root string, generation uint64, task reco
 // where it wrote one, with ownersPlanRows, and answers the plan as the store reads it back. A
 // running or stopped task of an issue the record holds at generation, not done, is placed by the
 // issue's own phase (seedIssueAt), not by task.Place, and a stopped one then takes task's
-// StoppedReason (record.Store.StopTask).
+// StoppedReason (record.Store.StopTask). A task that started holds its fixed branch, given at
+// generation, as this release's start writes it (record.Store.AssignTaskBranch), so a later run
+// reads no legacy holder of the issue's own branch.
 func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, task record.PlanTask) *record.StoredPlan {
 	t.Helper()
 	version, tasks, steps := ownersPlanRows(t, key, root, generation, task)
@@ -120,6 +122,17 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, generation, "a"), task.StoppedReason); err != nil {
 					t.Fatalf("seed the owner's stopped reason for %s: %v", key, err)
 				}
+			}
+		}
+		if task.State != record.TaskWaiting && (task.State != record.TaskStopped || task.Place.Started()) {
+			branch := plan.TaskBranch(key, "a")
+			if _, err := tx.Exec(ctx, `update plan_tasks set branch = $3 where issue = $1 and generation = $2 and task = 'a'`,
+				key, int64(generation), branch); err != nil {
+				t.Fatalf("give task a of %s its branch at generation %d: %v", key, generation, err)
+			}
+			if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch) values ($1, $2, $3) on conflict do nothing`,
+				key, int64(generation), branch); err != nil {
+				t.Fatalf("record the give of %s at generation %d: %v", branch, generation, err)
 			}
 		}
 	})
@@ -171,6 +184,31 @@ func workerStarts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 		}
 	}
 	return starts
+}
+
+// finishNamedTaskJoin supplies the outbox executor's successful join fact for a named task
+// with no inputs. The workflow must have assigned its fixed branch and queued this attempt.
+func finishNamedTaskJoin(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, generation uint64, id string) {
+	t.Helper()
+	stored := storedPlanAt(t, pool, key, generation)
+	task, ok := stored.TaskOf(id)
+	branch := claim.IssueBranch(key) + "." + id
+	if !ok || task.Branch != branch || task.State != record.TaskRunning || task.StepWait != record.StepWaitJoin || len(task.Needs) != 0 {
+		t.Fatalf("task %s of %s at generation %d = %+v, want it running on %s and waiting for a join with no inputs", id, key, generation, task, branch)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		queued, err := record.NewStore().TaskBranchQueued(t.Context(), tx, key, generation, id, task.JoinAttempt)
+		if err != nil || !queued {
+			t.Fatalf("branch row of task %s of %s at generation %d, attempt %d: queued %t (%v), want it queued", id, key, generation, task.JoinAttempt, queued, err)
+		}
+	})
+	fact := intake.TaskJoined{Issue: key, Generation: generation, Task: id, Branch: branch, Attempt: task.JoinAttempt,
+		Allocation: task.BranchAllocation, Head: "0123456789abcdef0123456789abcdef01234567"}
+	factID := fmt.Sprintf("join-%s-%d-%s-%d", key, generation, id, task.JoinAttempt)
+	result, err := applyRankedFact(t, t.Context(), pool, "outbox", factID, fact, admission.engine, admission)
+	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
+		t.Fatalf("apply %s = %+v (%v), want it taken", factID, result, err)
+	}
 }
 
 // stepRoles is the roles of the steps of task in stored, in their order.
@@ -442,6 +480,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
 
 			path.open(t, pool, admission)
+			finishNamedTaskJoin(t, pool, admission, pathsChild, 2, "a")
 
 			assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
 			assertPlanUnchanged(t, pool, pathsChild, 1, old)
@@ -467,6 +506,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
 
 		readmitAndOpen(t, pool, admission)
+		finishNamedTaskJoin(t, pool, admission, pathsRoot, 2, "a")
 
 		assertTakesOwnersPlan(t, pool, pathsRoot, pathsRoot, 2)
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
@@ -691,6 +731,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)
 				return
 			}
+			finishNamedTaskJoin(t, pool, admission, pathsChild, 2, "a")
 			assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
 			assertPlanUnchanged(t, pool, pathsChild, 0, waiting)
 			for _, got := range effects(t, pool) {
@@ -727,6 +768,7 @@ func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	})
 
 	readmitAndOpen(t, pool, admission)
+	finishNamedTaskJoin(t, pool, admission, pathsRoot, 2, "a")
 
 	left := storedPlanAt(t, pool, pathsRoot, 1)
 	if left == nil || len(left.Tasks) != 1 {

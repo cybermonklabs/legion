@@ -44,12 +44,14 @@ func TestEveryWayBackIsSQLThatPostgreSQLRuns(t *testing.T) {
 	runTheWaysBack(t, conn, 0, 0, "ACME")
 }
 
+const fixedTaskBranchesVersion = 20261221082259
+const fixedTaskBranchesRelease = "the release that gives tasks fixed branch names"
+
 func TestFixedTaskBranchMigrationPreservesNumberedBranches(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const version = 20261221082259
 	st := emptyStore(t)
-	migrateThrough(t, st, version-1)
+	migrateThrough(t, st, fixedTaskBranchesVersion-1)
 	if _, err := st.Pool().Exec(ctx, `
 		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 			values ('ACME-1', 1, 1, 'owner', 'plan', 'owner', now());
@@ -69,7 +71,7 @@ func TestFixedTaskBranchMigrationPreservesNumberedBranches(t *testing.T) {
 	}
 	up := func() {
 		t.Helper()
-		if got := migrateThrough(t, st, version); got != 1 {
+		if got := migrateThrough(t, st, fixedTaskBranchesVersion); got != 1 {
 			t.Fatalf("applied %d migrations, want the fixed task branch migration alone", got)
 		}
 		var hasColumn bool
@@ -83,7 +85,7 @@ func TestFixedTaskBranchMigrationPreservesNumberedBranches(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `insert into plan_branches (issue, generation, branch) values ('ACME-1', 2, 'legion/ACME-1.b')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, "fixed task branches"), pgx.QueryExecModeSimpleProtocol); err != nil {
+	if _, err := st.Pool().Exec(ctx, wayBackOf(t, fixedTaskBranchesVersion, fixedTaskBranchesRelease), pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("restore allocator schema: %v", err)
 	}
 	want := []string{"legion/ACME-1=true", "legion/ACME-1.a.2=false", "legion/ACME-1.b=false"}

@@ -97,7 +97,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - At its first start, a task takes `legion/<KEY>` if its id is `default`, or `legion/<KEY>.<task slug>` otherwise.
   An assigned branch, including a numbered branch or an existing pull request's branch, stays with its task.
-  Before using a retired ref for new work, the daemon checks that the new start preserves the old head and moves the ref only if its head still matches the one it checked.
+  A reused task ref can move only when the new start keeps its old work, a recorded merge head contains it, or its extra history is only joins and work held by the task's needs.
+  On the first preparation of a reused join ref, Legion rebuilds the join from the first need instead of carrying inputs from an earlier allocation; it stops if the ref has independent work.
+  A move is conditional on the tip Legion checked, so a push in the meantime stays on the ref.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.

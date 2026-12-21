@@ -28,7 +28,7 @@ Each session's reminder record is kept in a directory of its own, Oh My Pi's tra
 An Oh My Pi tool answers a refusal as its result's text, and the script reads the status and the code from its `failed with <status> <CODE>:`.
 
 Each issue has a real colocated jj clone at the path `workspace.Location` gives it under the run's temporary state directory.
-Its `legion/<issue>` bookmark tracks a local bare origin, and `@-` is the same real commit that the fake GitHub serves as the pull request's head.
+Beside it, task `a` has a working copy whose `legion/<issue>.a` bookmark tracks a local bare origin and whose `@-` is the commit the GitHub stand-in serves as the pull request's head.
 That pull request is served mergeable and clean, with no review, as the rig's own pull requests are (`servedPullRead`).
 Each Bun client runs in that issue's working copy under `fixturegit.Isolated`, with its own `LEGION_ISSUE`, `LEGION_WORKSPACE` and Dispatch session settings; `executePhaseOp` receives that environment, so its normal step-working-copy and task-directory checks still run.
 The implementer's and tester's reports name the commit read from `@-` as their `head`, and each completion carries its report, which the phase op's real `paneHandoffReport` sends with that head as the commit.

@@ -371,9 +371,8 @@ func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, iss
 		and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
 		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
 		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6
-		and coalesce((payload->>'allocation')::bigint, 0) = coalesce(
-			(select branch_allocation from plan_tasks where issue = $1 and generation = $2 and task = $3), 0))`,
-		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)
+		and coalesce((payload->>'allocation')::bigint, 0) = $7)`,
+		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry, read.Allocation).Scan(&queued)
 	if err != nil {
 		return false, fmt.Errorf("read whether the attestation read of task %s of %s is queued: %w", read.Task, issue, err)
 	}

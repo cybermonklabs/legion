@@ -589,7 +589,7 @@ func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRo
 		if plan == nil {
 			return "", false
 		}
-		return plan.TaskOfBranch(issue, row.pr.Repo, row.pr.Branch)
+		return plan.PullRequestTask(issue, row.pr.Repo, row.pr.Branch)
 	}
 	// onMergingBranch says whether row stands on the branch of the task that merges, or, of a
 	// generation with no plan rows, on the issue's own branch in its repository.

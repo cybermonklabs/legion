@@ -44,7 +44,11 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
 	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), roles,
-		[]string{"Running checker loses its role", "Implementer waits before dropped verifier", "Default walk finishes after restart"})
+		[]deploymentRoleIssue{
+			{"Running checker loses its role", "a"},
+			{"Implementer waits before dropped verifier", "a"},
+			{"Default walk finishes after restart", "default"},
+		})
 	running, waiting, byDefault := r.issues[0].key, r.issues[1].key, r.issues[2].key
 
 	r.on(running)

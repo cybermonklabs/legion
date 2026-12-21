@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// startTaskCopy gives the task of s its branch at its first step (record.Store.AssignTaskBranch).
+//
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's
 // working copy (standingPart) with no read of its own, and the move that follows reads the branch
@@ -32,7 +34,7 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	if !ok {
 		return fmt.Errorf("start the copy of task %s of %s: its plan holds no such task", task, issue.Key)
 	}
-	s.plan, s.walk.Branch = stored, row.BranchOf(issue.Key)
+	s.plan, s.walk.Branch, s.walk.BranchAllocation = stored, row.BranchOf(issue.Key), row.BranchAllocation
 	return nil
 }
 

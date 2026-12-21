@@ -25,6 +25,8 @@ import (
 // release made.
 const signOffWakeMigration = 20261206053940
 
+const fixedTaskBranchesMigration = 20261221082259
+
 // errMoveRolledBack is what rollsBack answers, which rolls back the fact it is applied beside.
 var errMoveRolledBack = errors.New("a later write of the move failed")
 
@@ -145,12 +147,14 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		sentBack(key)
 	}
 	// Unwind the run-owned schema first, newest first, as a rollback to the release before the
-	// sign-off migration does: the round counts' way back adds back the round columns the step
+	// sign-off migration does: the fixed task branches' way back restores plan_branches.one_task
+	// for the step-run replay, the round counts' way back adds back the round columns the step
 	// runs copy, the sign-off moment's way back drops the column it adds to the sign-offs the step
 	// runs keep, the generation bounds' way back puts back the step runs' check on step_starts, the
 	// legacy reviewer runs' way back deletes its version row alone, and the step-run way back copies
 	// run entries back onto the phases rows the backfill reads.
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	for _, version := range []int{fixedTaskBranchesMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration} {
 		newer, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatal(err)
@@ -181,8 +185,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 6 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts' drop", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 7 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the seven the ways back re-armed", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {

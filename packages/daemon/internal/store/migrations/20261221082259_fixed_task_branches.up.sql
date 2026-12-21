@@ -34,6 +34,7 @@ create table task_ref_starts (
     allocation bigint not null,
     branch text not null,
     head text not null,
+    checked boolean not null default false,
     written boolean not null default false,
     primary key (allocation, branch)
 );

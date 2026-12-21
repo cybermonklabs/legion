@@ -390,7 +390,8 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 //   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
 //     is the request's id and text;
 //   - a subject at admitted with a plan, or at a step's moment, starts its first phase as the
-//     waiting line starts it (Engine.StartFirstPhase), and each earlier step passes by its facts;
+//     waiting line starts it (Engine.StartFirstPhase). The walk applies the end of any pending
+//     join as the outbox would, then passes each earlier step by its facts;
 //   - at the owner's moment, a root at admission is started as admission starts it
 //     (Engine.StartArchitect), and the subject's catch-up is queued as its architect's launch
 //     queues it (QueueCatchUp).
@@ -466,8 +467,12 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		seedGate(t, pool, seeded)
 	}
 	if pr := req.PullRequest; pr != nil {
+		branch := claim.IssueBranch(req.Subject)
+		if req.Plan != nil {
+			branch = plan.TaskBranch(req.Subject, req.Plan.Task)
+		}
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: req.Subject, Repo: req.Repository, Number: pr.Number,
-			Branch: claim.IssueBranch(req.Subject), HeadSHA: pr.Head, Failing: []string{}})
+			Branch: branch, HeadSHA: pr.Head, Failing: []string{}})
 	}
 
 	walk := rigWalk{t: t, pool: pool, engine: engine, req: req}
@@ -477,6 +482,7 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	}
 	if subject.Phase == phase.Admitted && (req.Plan != nil || req.Moment == "step") {
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, subject, nil) })
+		joinsEnd(t, pool, engine, subject.Key)
 	}
 	for i, step := range req.Earlier {
 		walk.pass(i+1, step)

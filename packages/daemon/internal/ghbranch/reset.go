@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -44,10 +45,9 @@ type Result struct {
 // merge of the run in the issue's own repository), and mergedHead is the final head of that
 // merge's pull request. It reads the branch's ref, and moves it only where its tip is
 // mergedHead, or a commit mergedHead holds (GitHub's compare of the two answers `ahead`): the head
-// of another task's branch that the task that merges joined, as the issue's branch holds where the
-// first task to start was not the one that merges. Either tip holds nothing the merge left out. The
-// move is made with force, since a squash merge leaves the base on a commit that does not descend
-// from the merged head. A branch GitHub does not have is created at the base's head (Made). A
+// of another task's branch that the task that merges joined. Either tip holds nothing the merge
+// left out. The move is made with force, since a squash merge leaves the base on a commit that does
+// not descend from the merged head. A branch GitHub does not have is created at the base's head (Made). A
 // branch that already stands at the base's head, or at a commit that holds it (GitHub's compare of
 // the two answers `ahead`), is left as it stands (Stands), so a second call for the same change
 // writes nothing. Any other tip is left too (Left): it holds commits after the merge, which are
@@ -155,13 +155,24 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 	return result, nil
 }
 
-// StartAt advances a retired ref only if the proposed start contains its current tip.
+type RefStart struct {
+	// Head is the immutable start commit, not the branch that supplied it.
+	Head string
+	// MergedHeads are recorded pull request heads, not the squash commits made on the base.
+	MergedHeads []string
+	// CanDiscard is an optional proof for the exact tip when neither the start nor a merged head holds it.
+	CanDiscard func(ctx context.Context, tip string) (bool, error)
+}
+
+// StartAt advances a retired ref only if the new start or a recorded merged head holds the tip,
+// or CanDiscard proves that the extra commits can be replaced.
 // A concurrent update is left in place unless it already set the exact proposed head.
-func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, head string, rules *leakguard.RuleSet) (_ Result, err error) {
+func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch string, start RefStart, rules *leakguard.RuleSet) (_ Result, err error) {
 	defer func() { err = withRefusal(err) }()
 	if _, err := refOf(ctx, repo, branch, rules); err != nil {
 		return Result{}, err
 	}
+	head := start.Head
 	tip, created, err := startRef(ctx, github, repo, branch, head)
 	if err != nil {
 		return Result{}, err
@@ -175,9 +186,26 @@ func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo
 		result.Outcome = Stands
 		return result, nil
 	}
-	kept, err := Holds(ctx, github, repo, head, tip)
-	if err != nil || !kept {
-		return result, err
+	if !slices.Contains(start.MergedHeads, tip) {
+		kept, err := Holds(ctx, github, repo, head, tip)
+		if err != nil {
+			return result, err
+		}
+		for _, mergedHead := range start.MergedHeads {
+			if kept {
+				break
+			}
+			kept, err = Holds(ctx, github, repo, mergedHead, tip)
+			if err != nil {
+				return result, err
+			}
+		}
+		if !kept && start.CanDiscard != nil {
+			kept, err = start.CanDiscard(ctx, tip)
+		}
+		if err != nil || !kept {
+			return result, err
+		}
 	}
 	moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head)
 	switch {

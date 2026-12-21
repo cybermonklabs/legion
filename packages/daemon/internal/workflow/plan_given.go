@@ -264,7 +264,9 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	if refused := branchRefusals(fact.Issue, given.stored, given.tasks); len(refused) != 0 {
+	if refused, err := branchRefusals(ctx, tx, given); err != nil {
+		return givenVersion{}, nil, err
+	} else if len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	if violations := plan.NonMergingCheckBranches(fact.Issue, issueRepository(issue), fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
@@ -619,31 +621,51 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-func branchRefusals(key string, previous *record.StoredPlan, next []record.PlanTask) []plan.Refusal {
-	owners := make(map[string]string, len(next))
-	var refused []plan.Refusal
-	for _, task := range next {
-		branch := plan.TaskBranch(key, task.Task)
-		if previous != nil {
-			before, existed := previous.TaskOf(task.Task)
-			if existed {
-				if id, held := previous.AssignedTaskOfBranch(key, before.BranchOf(key)); held && id == task.Task {
-					continue
-				}
-			}
-			if holder, held := previous.AssignedTaskOfBranch(key, branch); held &&
-				slices.ContainsFunc(next, func(other record.PlanTask) bool { return other.Task == holder }) {
-				refused = append(refused, heldTaskBranch(task.Task, branch, holder))
-				continue
-			}
-		}
-		if holder := owners[branch]; holder != "" {
-			refused = append(refused, heldTaskBranch(task.Task, branch, holder))
-			continue
-		}
-		owners[branch] = task.Task
+func branchRefusals(ctx context.Context, tx pgx.Tx, given givenVersion) ([]plan.Refusal, error) {
+	key, generation := given.version.Issue, given.version.Generation
+	bare := claim.IssueBranch(key)
+	var bareHolder string
+	if given.stored != nil {
+		bareHolder, _ = given.stored.AssignedTaskOfBranch(key, bare)
 	}
-	return refused
+	readmitted := given.recorded && given.issue.Generation == generation && given.issue.ReadmittedGeneration == generation
+	type branchOwner struct {
+		task string
+		kept bool
+	}
+	owners := make(map[string]branchOwner, len(given.tasks))
+	var refused []plan.Refusal
+	for _, task := range given.tasks {
+		id := task.Task
+		var branch string
+		if before, ok := given.stored.TaskOf(id); ok {
+			branch = before.Branch
+			if branch == "" && bareHolder == id {
+				branch = bare
+			}
+		}
+		if branch == "" && readmitted {
+			var err error
+			branch, err = record.ReadmittedTaskBranch(ctx, tx, key, generation, id)
+			if err != nil {
+				return nil, fmt.Errorf("read the branch task %s of %s can keep at generation %d: %w", id, key, generation, err)
+			}
+		}
+		kept := branch != ""
+		if !kept {
+			branch = plan.TaskBranch(key, id)
+		}
+		holder, held := owners[branch]
+		switch {
+		case held && (holder.kept || !kept):
+			refused = append(refused, heldTaskBranch(id, branch, holder.task))
+			continue
+		case held:
+			refused = append(refused, heldTaskBranch(holder.task, branch, id))
+		}
+		owners[branch] = branchOwner{task: id, kept: kept}
+	}
+	return refused, nil
 }
 
 func heldTaskBranch(task, branch, holder string) plan.Refusal {
