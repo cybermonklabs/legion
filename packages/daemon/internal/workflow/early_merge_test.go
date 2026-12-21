@@ -68,14 +68,20 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 	}
 }
 
-// A reviewer's approval that stands on the head of a pull request that has already merged ends the
-// review round and moves the issue to accepting, in either order of the approval and the merge
-// (dispatch://INFRA-3738 R7). A merged pull request leaves the round nothing to wait on: GitHub
-// answers `unknown` for it for good, and the daemon never reads its state after the merge. So
-// each of those rows holds the merge state the record held before the merge, `blocked`, with no
-// check run on the head concluded, on which an open pull request's round would wait: only the
-// merge moves the issue. An approval after the merge moves it on the review. A merge after the
-// approval moves it on the merge itself, after the one pr-merged notice the merge sends.
+// A reviewer's approval that stands on the head of a pull request that has already merged ends no
+// review round by itself: the task's own work is on main, so no review on GitHub decides its step,
+// and the report of its reviewer alone does (INFRA-3570 spec v135, "A review round"; the workflow
+// core's githubDecides, which the engine reads in settleReview as githubDecides). An approval that
+// waits for no completion where GitHub decides waits for the reviewer's completion here, as the
+// core's settle waits for the report. So each row whose reviewer has not completed stands in
+// reviewing after its facts, the approval after the merge and the merge after the approval alike,
+// and the reviewer's completion then moves the issue to accepting (completes), as a pass does. A
+// merged pull request leaves the round nothing to wait on: GitHub answers `unknown` for it for good,
+// and the daemon never reads its state after the merge. So each of those rows holds the merge state
+// the record held before the merge, `blocked`, with no check run on the head concluded, on which an
+// open pull request's round would wait: only the merge, with the completion, moves the issue. A
+// merge after a completed approval moves it on the merge itself, after the one pr-merged notice the
+// merge sends.
 //
 // Each of those rows also carries GitHub's deletion of the merged branch, which a repository that
 // deletes a merged pull request's branch sends as a push from the head to no commit
@@ -144,28 +150,32 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		// head is the head the record ends at, and stuckBy the summary of its one review-stuck
 		// notice; each is checked only where it is set.
 		head, stuckBy string
+		// completes says the reviewer then completes (completion), on a row whose reviewer had not:
+		// the issue must move to accepting on it, the completion's phase-finished and owner-step told
+		// after notices.
+		completes bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, completes: true},
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
 		{name: "the approval, the branch's deletion, then the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, deletion, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
+			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, completes: true},
 		{name: "a merge at a head the record does not hold", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{mergeOfAnotherHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
 		{name: "a merged record holding the deletion push stored before the guard", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval},
-			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, held: storedDeletion(headOne), head: headOne},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, held: storedDeletion(headOne), head: headOne, completes: true},
 		{name: "a push from the merged head delivered before the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}, head: headOne},
+			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, head: headOne, completes: true},
 		{name: "a push to the branch after the merge, then the approval", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{pushFromHead, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, head: headOne},
+			want: phase.Reviewing, notices: []record.NoticeKind{}, head: headOne, completes: true},
 		{name: "an approval of another head on a merged record that holds a push", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			at: headTwo, pushes: storedDeletion(headTwo), reviewer: approved, facts: []intake.Fact{completion},
 			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, held: storedDeletion(headTwo), head: headTwo},
@@ -220,15 +230,31 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			if got := reviewStuckNotices(t, pool); tc.stuckBy != "" && (len(got) != 1 || got[0].Summary != tc.stuckBy) {
 				t.Fatalf("review-stuck notices %+v, want one written by %q", got, tc.stuckBy)
 			}
+			if !tc.completes {
+				return
+			}
+			if result := apply("completion", completion); result.Refusal != nil {
+				t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
+			}
+			if got := issuePhase(t, pool); got != phase.Accepting {
+				t.Fatalf("after the reviewer's completion the issue is in %s, want accepting: its report decides a step of work on main", got)
+			}
+			told := append(slices.Clone(tc.notices), "phase-finished", record.OwnerStepNotice)
+			if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, told) {
+				t.Fatalf("after the reviewer's completion notices %v, want %v", got, told)
+			}
 		})
 	}
 }
 
-// The two rules a merged pull request meets agree: an approval of its head ends the review round
-// and moves the issue to accepting, and the reviewer's move back before that approval, and the
-// architect's move back after it, are each refused BACKWARD_REFUSED, since a merged change never
-// moves back. Nothing a refusal leaves is counted or started: the issue stands where the approval
-// put it, the implementer has no pass, and the outbox holds the approval's notice alone.
+// The two rules a merged pull request meets agree: the review round of its task ends on its
+// reviewer's completion and moves the issue to accepting, and the reviewer's move back before that
+// completion, and the architect's move back after it, are each refused BACKWARD_REFUSED, since a
+// merged change never moves back. The review App's approval of its head between them moves nothing
+// by itself: the task's own work is on main, so the reviewer's report alone decides its step
+// (INFRA-3570 spec v135, "A review round"; githubDecides). Nothing a refusal leaves is counted or
+// started: the issue stands where the completion put it, the implementer has no pass, and the
+// outbox holds the completion's notices alone.
 func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -266,12 +292,20 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 	if result := apply("approval", approval); result.Refusal != nil {
 		t.Fatalf("the approval was refused: %+v", result.Refusal)
 	}
+	if got := issuePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after the approval the issue is in %s, want reviewing: no review on GitHub decides a step of work on main", got)
+	}
+	completion := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
+		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}
+	if result := apply("completion", completion); result.Refusal != nil {
+		t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
+	}
 	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("after the approval the issue is in %s, want accepting", got)
+		t.Fatalf("after the reviewer's completion the issue is in %s, want accepting", got)
 	}
 	back("architect-back", claim.RoleArchitect, phase.Accepting)
-	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
-		t.Fatalf("notices %v, want the approval's owner-step and phase-finished alone", got)
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{"phase-finished", record.OwnerStepNotice}) {
+		t.Fatalf("notices %v, want the completion's phase-finished and owner-step alone", got)
 	}
 }
 

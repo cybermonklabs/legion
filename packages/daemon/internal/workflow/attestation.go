@@ -527,6 +527,16 @@ func (e *Engine) failureOnMain(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return err == nil && len(back) == 0, err
 }
 
+// githubDecides is the workflow core's githubDecides (core/workflow/attest.go) over the record: a
+// review on GitHub, an approval or a request for changes, counts in the review step of the task s
+// walks, own being its round's own pull request, unless that task's own work is already on main
+// (ownWorkOnMain). Where it does not, the report of the step's agent alone decides the step
+// (INFRA-3570 spec v135, "A review round": "No review on GitHub decides a round or passes the
+// step"; LEGION's ruling of 2026-12-20 12:06Z).
+func (e *Engine) githubDecides(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (bool, error) {
+	return !ownWorkOnMain(s, own), nil
+}
+
 // rejectedAttestation is whether a pull request review that requests changes of task's step is
 // applied, on a plan that attests or for a task whose own work is on main. own is the round's own
 // pull request; rejected the pull request the issue links that the review rejected, nil for the

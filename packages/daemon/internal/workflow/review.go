@@ -1825,6 +1825,17 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
+		// Where GitHub does not decide the step (githubDecides false: the task's own work, or every
+		// input its step attests, is on main), the report of its agent alone decides it (INFRA-3570
+		// spec v135, "A review round"): an approval on GitHub, the reviewer's own included, passes
+		// nothing before the reviewer's completion, as the workflow core's settle waits for the
+		// report (core/workflow's settleAttestations). The completion is the core's to take; this
+		// round moves no step and reports no step of a join without it.
+		if !row.Completed() {
+			if decides, err := e.githubDecides(ctx, tx, s, pulls.own); err != nil || !decides {
+				return false, err
+			}
+		}
 		ready, err := e.approveAttestation(ctx, tx, s, row)
 		if err != nil || !ready {
 			return false, err
