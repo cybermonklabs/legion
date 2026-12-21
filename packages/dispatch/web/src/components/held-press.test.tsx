@@ -57,7 +57,13 @@ function Save({
           Save
         </button>
       ) : control === "choice" ? (
-        <input {...heldChoice(held, save)} aria-label="Save" checked={pending} type="checkbox" />
+        <input
+          {...heldChoice(held, save)}
+          aria-label="Save"
+          checked={pending}
+          disabled={disabled}
+          type="checkbox"
+        />
       ) : (
         <form
           onSubmit={(event) => {
@@ -117,6 +123,12 @@ test.each([
     "main",
   ],
   [
+    "heldChoice hands the focus on when the landing disables its box",
+    "choice",
+    "disabled at landing",
+    "main",
+  ],
+  [
     "heldChoice hands the focus on when its change takes its box away",
     "choice",
     "removed at press",
@@ -144,6 +156,18 @@ test.each([
     "heldOrDisabled hands the focus on when the landing disables its submit button",
     "submit",
     "disabled at landing",
+    "main",
+  ],
+  [
+    "heldOrDisabled hands the focus on when the landing takes its submit button away",
+    "submit",
+    "removed at landing",
+    "main",
+  ],
+  [
+    "heldOrDisabled hands the focus on when its press takes its submit button away",
+    "submit",
+    "removed at press",
     "main",
   ],
 ] as const)("%s", async (_name, control, loss, landmark) => {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
@@ -81,6 +81,73 @@ test("Retry hands the focus on when its press takes the error away", async () =>
     await userEvent.setup().keyboard("{Enter}");
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(back);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+  }
+});
+
+/** Retry sends a read whose answer takes the error line away. The disabled case keeps the line and
+ *  sets native `disabled` on Retry when the answer draws, since `retrying` never sets it. */
+function RetryLanding({
+  answer,
+  loss,
+}: {
+  answer: Promise<void>;
+  loss: "removed at landing" | "disabled at landing";
+}): ReactNode {
+  const [retrying, setRetrying] = useState(false);
+  const [done, setDone] = useState(false);
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (done && loss === "disabled at landing") {
+      const button = line.current?.querySelector("button");
+      if (button !== undefined && button !== null) button.disabled = true;
+    }
+  }, [done, loss]);
+  return (
+    <main>
+      <button type="button">Back</button>
+      <div ref={line}>
+        {!done || loss === "disabled at landing" ? (
+          <QueryError
+            message="References unavailable"
+            onRetry={() => {
+              setRetrying(true);
+              void answer.then(() => {
+                setRetrying(false);
+                setDone(true);
+              });
+            }}
+            retrying={retrying}
+          />
+        ) : null}
+      </div>
+    </main>
+  );
+}
+
+test.each([
+  ["Retry hands the focus on when the landing takes the error away", "removed at landing"],
+  ["Retry hands the focus on when the landing disables it", "disabled at landing"],
+] as const)("%s", async (_name, loss) => {
+  const answer = Promise.withResolvers<void>();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(<RetryLanding answer={answer.promise} loss={loss} />);
+  try {
+    const back = screen.getByRole("button", { name: "Back" });
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expect(document.activeElement).toBe(retry);
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    if (loss === "disabled at landing") expect(retry).toBeDisabled();
+    else expect(retry).not.toBeInTheDocument();
     expect(document.activeElement).toBe(back);
   } finally {
     disarm();
