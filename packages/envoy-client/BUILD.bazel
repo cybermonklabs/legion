@@ -17,6 +17,7 @@ _PACKAGE = glob(
     exclude = [
         "**/*.test.ts",
         "dist/**",
+        "dist-cli/**",
     ],
 )
 
@@ -347,6 +348,21 @@ filegroup(
         "scripts/build-dispatch-cli.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The Dispatch CLI bundled as the plugins ship it (`bun run build:dispatch-cli`, which runs
+# build-dispatch-cli.sh into dist-cli/), as a build output: the remote cache holds it, and the
+# daemon's tests run that dispatch.js with the pinned Bun (testbin.DispatchJS, which reads this
+# directory's rlocationpath in LEGION_TEST_DISPATCH_JS).
+bun_build(
+    name = "dispatch_js",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    out_dir = "dist-cli",
+    script = "build:dispatch-cli",
+    visibility = ["//packages/daemon:__subpackages__"],
 )
 
 # This tree's `dispatch` command bundle, dispatch_cli_bundle/dispatch.js: build-dispatch-cli.sh on
