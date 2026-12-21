@@ -50,10 +50,11 @@
 -- Its shared parts are not materialized, so a reader of one head's needs (cievents.Read's gave-up
 -- gap) reads only that head's rows through the record's head indexes.
 --
--- Three functions give the suite facts the needs share, as cievents.ShortOf counts them:
--- ci_suite_newest_attempt, the newest workflow-run attempt naming the suite; ci_suite_current,
--- whether the suite's completion is its newest attempt's; and ci_suite_short, whether a completed
--- suite holds fewer check runs of its newest attempt than its latest_check_runs_count.
+-- Three functions give the suite facts the needs share, and the record's reader serves the same
+-- two (cievents.Suite.Current and Short), so one rule decides both: ci_suite_newest_attempt, the
+-- newest workflow-run attempt naming the suite; ci_suite_current, whether the suite's completion is
+-- its newest attempt's; and ci_suite_short, whether a completed suite holds fewer check runs of its
+-- newest attempt than its latest_check_runs_count.
 --
 -- Columns dropped to nullable, not valid checks, a column with a constant default, functions and a
 -- view: catalog changes alone, reading and rewriting no row. The release before this one writes no
@@ -145,7 +146,7 @@ $$;
 -- Whether suite, completed with latest check runs, holds fewer check runs of its newest attempt
 -- (plan D5): every run the record holds where the newest attempt is 1 or none, else the runs placed
 -- in the newest attempt: by its workflow_job row's attempt, else by a listing's answer
--- (listed_attempt), as cievents.Head.Placed places them.
+-- (listed_attempt), as cievents.Head.Placed places them for the record's reader.
 create function ci_suite_short(suite bigint, latest integer) returns boolean language sql stable as $$
     select latest > count(*)
     from ci_check_runs r
