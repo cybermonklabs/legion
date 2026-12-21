@@ -249,7 +249,7 @@ const parallelProjects = [
       /on a phone an opened item's card body starts/,
       /on a phone with the keyboard up an opened item/,
       /on a phone the navigation is one tap away while the Inbox loads/,
-      /on a phone a narrowed Inbox shows its filter chips/,
+      /on a phone a narrowed Inbox counts its filters on Inbox options and shows the selections in Filter/,
       /on a phone emptying a search the address brought/,
       /on a phone an opened item's strip comes first in the focus order/,
       /on a phone f opens the search and h opens More/,

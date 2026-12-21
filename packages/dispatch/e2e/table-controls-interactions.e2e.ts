@@ -40,6 +40,7 @@ import {
   listOf,
   listTrigger,
   openFilterPanel,
+  openViewSection,
   pickFromList,
   rowControls,
 } from "./filters";
@@ -84,6 +85,7 @@ import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
   closeControlPanel,
+  inboxField,
   MORE_CHIPS,
   openIssuesTab,
   openSurface,
@@ -104,7 +106,6 @@ import {
   focusOutcome,
   focusPlace,
   seedRealStackSurfaces,
-  settledChipsLine,
   shownOf,
   sidewaysScrollers,
   WHEEL_STILL_FRAMES,
@@ -135,10 +136,8 @@ const NINE_NARROWINGS =
   "/?priority=P0,P1,P2&urgency=blocking,high,med&type=question,approval&project=CORE";
 
 // SLOW(>=2s): twenty-two seeded questions, read at three widths with and without nine narrowings.
-// R8: the chips stand in the bar's one line, which never grows. From 640 px of the bar's width
-// the line draws the chips that fit and one `+N more` for the rest; below it no chip stands in
-// the line, **Filter**'s badge says their number, and its panel lists every one.
-test("however many narrowings are on, the Inbox's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filter panel", async ({
+// The Inbox's bar never grows; Filter counts the values and its fields list the selected options.
+test("however many narrowings are on, the Inbox's bar stays one line and Filter lists every selected value", async ({
   page,
 }) => {
   await seedLongInbox();
@@ -166,47 +165,40 @@ test("however many narrowings are on, the Inbox's bar stays one line at every wi
     await expect(firstRow).toBeVisible();
     await showPhoneOptions(page);
     await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
-    // Filter's count was waited for above, so the bar is drawn, and its width follows the
-    // viewport this turn set at its top.
-    const width = await row.evaluate((node) => node.getBoundingClientRect().width);
-    let split: string;
-    if (width >= NARROW_BELOW) {
-      // One chip per narrowing, so nine chips: the ones the line has room for, each whole, and
-      // the rest in the panel its `+N more` opens.
-      const chips = await chipsInLineAndPanel(row, 9, at);
-      split = `${chips.line.length} chips in the line and ${chips.panel.length} behind +N more`;
-    } else {
-      // Below 640 px of the bar's width no chip stands in the line: the badge says their number,
-      // and the panel lists every one with its remove control.
-      if (isPhone(page)) {
-        await expect(row.getByRole("button", { name: "Inbox options" })).toHaveAttribute(
-          "aria-description",
-          "9 active filters"
-        );
-      } else {
-        await expect(trigger, `${at}: Filter's badge`).toHaveText("9");
-      }
-      await expect(
-        control(row, CONTROL.chip),
-        `${at}: chips stand in the narrow bar's line`
-      ).toHaveCount(0);
-      const panel = await openFilterPanel(page, main);
-      await expect(
-        panel.getByRole("button", { name: REMOVE_CHIP }),
-        `${at}: the Filter panel does not list the nine narrowings`
-      ).toHaveCount(9);
-      await closeControlPanel(main);
-      split = "no chip in the line, nine in the Filter panel";
+    if (isPhone(page)) {
+      await expect(row.getByRole("button", { name: "Inbox options" })).toHaveAttribute(
+        "aria-description",
+        "9 active filters"
+      );
     }
-    // Nothing in the bar scrolls sideways. The chips were read above from a settled line, so
-    // the boxes read here are the narrowed bar's.
+    await expect(control(row, CONTROL.chip), `${at}: a chip in the bar`).toHaveCount(0);
+    const panel = await openFilterPanel(page, main);
+    await expect(control(panel, CONTROL.chip), `${at}: a chip in Filter`).toHaveCount(0);
+    for (const [field, names] of [
+      ["priority", ["P0", "P1", "P2"]],
+      ["urgency", ["Blocking", "High", "Medium"]],
+      ["type", ["Question", "Approval"]],
+      ["project", ["CORE"]],
+    ] as const) {
+      const fieldTrigger = inboxField(panel, field);
+      await fieldTrigger.click();
+      const selected = listOf(fieldTrigger).getByRole("option", { selected: true });
+      await expect(selected, `${at}: the selected ${field} options`).toHaveCount(names.length);
+      for (const name of names) {
+        await expect(selected.getByText(name, { exact: true })).toBeVisible();
+      }
+      await fieldTrigger.click();
+    }
+    await closeControlPanel(main);
+    await hidePhoneOptions(page);
+    const width = await row.evaluate((node) => node.getBoundingClientRect().width);
     const scrolling = await row.evaluate(sidewaysScrollers);
     sideways.push(...scrolling.map((box) => `${at}: ${box}`));
     await resetScroll(page, firstRow);
     // The nine narrowings were read and the scroll reset above, so this is the narrowed layout.
     const narrowed = await topOf(firstRow);
     const where = `${at}, a ${Math.round(width)}px bar: nine narrowings moved the first item from ${Math.round(plain)}px to ${Math.round(narrowed)}px`;
-    readings.push(`${where}, with ${split}`);
+    readings.push(where);
     if (Math.abs(narrowed - plain) > 1) over.push(where);
   }
   await test.info().attach("first item with and without nine narrowings", {
@@ -215,8 +207,7 @@ test("however many narrowings are on, the Inbox's bar stays one line at every wi
   });
   // R8: the bar never grows, so no narrowing moves the first item, within 1 px.
   expect(over, over.join("; ")).toEqual([]);
-  // Nothing in the bar scrolls sideways, at any width: a chip the line has no room for is listed
-  // behind its `+N more`, never scrolled to.
+  // The count and Filter panel do not add horizontal scrolling to the bar.
   expect(sideways, `${sideways.join("; ")} scroll sideways in the Inbox's bar`).toEqual([]);
 });
 
@@ -330,34 +321,46 @@ const READING_WIDTHS = [
   { height: 664, width: 390 },
 ];
 
-/** Whether the Inbox's bar `row`, standing for the narrowings that are on, draws no chips line:
- *  in the phone layout, below the split width, where its chips are in Filter (`ControlRow`'s
- *  `phone`), and below 640 px of its own width, its narrow layout (R8). Read here, so a row that
- *  reads the chips line reads the wide layout alone, and the Filter panel, which lists every chip
- *  there, is read by `k-bar`. */
-async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
-  const page = row.page();
-  await showPhoneOptions(page);
-  await expect(
-    control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
-  ).toHaveAccessibleName(/^Filter · \d+$/);
-  // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
-  // its own width before it first paints: the width read here is the one it chose by.
+const OVERFLOW_BOARD_LABELS = Array.from(
+  { length: 17 },
+  (_, index) => `rollout-review-${String(index + 1).padStart(2, "0")}`
+);
+
+/** This Board keeps its one card under every label, so an empty layout cannot pass. */
+async function seedOverflowBoard(page: Page): Promise<void> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Rollout order" });
+  await patchIssue(issue.key, { labels: OVERFLOW_BOARD_LABELS, status: "todo" });
+  await openIssuesTab(page, "CORE", "Board");
+}
+
+/** Open the Board with `count` label chips and close the Filter panel the URL opens. */
+async function openBoardLabels(page: Page, count: number): Promise<Locator> {
+  const main = page.getByTestId("main-content");
+  const labels = OVERFLOW_BOARD_LABELS.slice(0, count).map((label) => `label=${label}`);
+  await page.goto(`/projects/CORE/issues?${labels.join("&")}`);
+  await expect(main.locator("[data-board-card]")).toHaveCount(1);
+  await closeControlPanel(main);
+  const row = controlRow(main);
+  await expect(control(row, CONTROL.panelTrigger)).toHaveAccessibleName(`Filter · ${count}`);
+  return row;
+}
+
+/** The Board still puts its chips inside Filter below the shared bar's width breakpoint. */
+async function boardChipsLeaveLine(row: Locator, where: string): Promise<boolean> {
+  // The caller waited for the narrowed board to draw at this fixed viewport.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
-  if (!isPhone(page) && width >= NARROW_BELOW) return false;
-  await expect(
-    control(row, CONTROL.chip),
-    `${where}: chips stand in the narrow bar's line`
-  ).toHaveCount(0);
+  if (width >= NARROW_BELOW) return false;
+  await expect(control(row, CONTROL.chip), `${where}: a chip in the narrow bar`).toHaveCount(0);
   return true;
 }
 
-// SLOW(>=2s): twenty-two seeded questions, the bar's keyboard order walked at five widths.
+// SLOW(>=2s): the Board's keyboard order walked at five widths.
 // WebKit: Tab walks the chips in the wide bar and in the overflow panel.
-test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with its whole name, at every width, and where no whole chip fits +N more stands alone and lists every chip @webkit", async ({
+test("a chip of the Board's bar that has keyboard focus is shown whole, with its whole name, in the line or behind +N more @webkit", async ({
   page,
 }) => {
-  await seedLongInbox();
+  await seedOverflowBoard(page);
   const row = controlRow(page.getByTestId("main-content"));
   const more = row.getByRole("button", { name: MORE_CHIPS });
   /** What the reader sees of the focused control the instant after a key, or null once the focus
@@ -400,10 +403,10 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
   for (const size of READING_WIDTHS) {
     const where = `${size.width}x${size.height}`;
     await page.setViewportSize(size);
-    await page.goto(NINE_NARROWINGS);
+    await openBoardLabels(page, 9);
     const shown = await functionInPage(page, shownOf);
     // Below 640 px of the bar's width no chip stands in its line (R8).
-    if (await chipsLeaveLine(row, where)) continue;
+    if (await boardChipsLeaveLine(row, where)) continue;
     // Nine chips, one per narrowing: the ones the chips line has room for, each whole, then the
     // ones its `+N more` lists in its panel - every one of them where the line has room for no
     // whole chip, so `+N more` stands alone (R8, `ControlRow`).
@@ -420,12 +423,9 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     );
     for (const label of cutInLine) cut.push(`${where}: the line draws "${label}" cut short`);
     // The Tab key walks the chips line's chips in their order, then `+N more`, which stands for
-    // the chips the line has no room for. The walk starts on the row's first control, its filter
-    // trigger: the Inbox's search box stands in its header line, above the row (R8).
-    await control(row, CONTROL.panelTrigger).first().focus();
+    // the chips the line has no room for. Start the walk on the Filter trigger.
+    await control(row, CONTROL.panelTrigger).focus();
     const walked: string[] = [];
-    // The page's own controls and the display menu, then the line's chips, `+N more` and Clear
-    // filters: twenty presses walk past the end of the row.
     for (let press = 0; press < 20; press++) {
       await page.keyboard.press("Tab");
       // The Tab moves the focus while the browser handles the press, and nothing in the row
@@ -465,6 +465,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
         panel,
         `${where}: Tab past the last chip of ${moreName} left its panel open`
       ).toHaveCount(0);
+      await expect(more, `${where}: focus did not return to ${moreName}`).toBeFocused();
     }
     expect(
       listed,
@@ -472,7 +473,7 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     ).toEqual(chips.panel);
     walks.push(`${where}: ${walked.join(", ")}; in its panel ${listed.join(", ")}`);
   }
-  await test.info().attach("the Inbox's chips walked by the Tab key", {
+  await test.info().attach("the Board's chips walked by the Tab key", {
     body: walks.join("\n"),
     contentType: "text/plain",
   });
@@ -484,61 +485,50 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
 });
 
 // SLOW(>=2s): twenty-two seeded questions, read at five widths.
-test("Clear filters stays in view in the Inbox's bar however many narrowings are on, wherever the bar is 640 px wide or wider, and is not drawn below", async ({
+test("the Inbox's Clear filters is wholly in view inside Filter, and nowhere else, at every width", async ({
   page,
 }) => {
   await seedLongInbox();
-  const row = controlRow(page.getByTestId("main-content"));
+  const main = page.getByTestId("main-content");
+  const trigger = control(rowControls(main), CONTROL.panelTrigger);
   const hidden: string[] = [];
   for (const size of READING_WIDTHS) {
     const where = `${size.width}x${size.height}`;
     await page.setViewportSize(size);
     await page.goto(NINE_NARROWINGS);
-    const clear = row.getByRole("button", { exact: true, name: "Clear filters" });
-    if (await chipsLeaveLine(row, where)) {
-      await expect(clear, `${where}: Clear filters stands in the narrow bar`).toHaveCount(0);
-      continue;
-    }
-    // One chip per narrowing, so nine chips: the ones the chips line has room for, each whole,
-    // and the rest behind its `+N more`.
-    await settledChipsLine(row, 9, where);
-    await expect(clear).toHaveCount(1);
+    await showPhoneOptions(page);
+    await expect(trigger).toHaveAccessibleName("Filter · 9");
+    const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
+    await expect(clear, `${where}: Clear filters outside the closed panel`).toHaveCount(0);
+    const panel = await openFilterPanel(page, main);
+    await expect(clear, `${where}: more than one Clear filters`).toHaveCount(1);
+    await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toBeInViewport({
+      ratio: 1,
+    });
     const shown = await functionInPage(page, shownOf);
-    // The nine chips and Clear filters were waited for above; how much of it shows is the reading.
+    // The entire Clear button is already in view, so this reads its settled bounds.
     const reading = await clear.evaluate((button, shown) => shown(button), shown);
     if (reading.shown < reading.width - 1) {
       hidden.push(
         `${size.width}x${size.height}: ${Math.round(reading.shown)} of Clear filters' ${Math.round(reading.width)}px are in view`
       );
     }
+    const clearInPanel = panel.getByRole("button", { exact: true, name: "Clear filters" });
+    await clearInPanel.press("Enter");
+    await expect(clear).toHaveCount(0);
+    await expect(trigger).toHaveAccessibleName("Filter");
+    await expect(inboxField(panel, "assignee")).toBeFocused();
   }
-  // R8: Clear filters stays in the bar wherever the bar is 640 px wide or wider, and it is the
-  // one press that takes nine narrowings off. A mouse's own wheel does not scroll a strip
-  // sideways, so a control scrolled out of view is one a pointer reader cannot find. Below 640 px
-  // no Clear filters is drawn: the reader takes the narrowings off in the Filter panel.
+  // A pointer reader must be able to see the whole control that clears the nine narrowings.
   expect(hidden, hidden.join("; ")).toEqual([]);
 });
 
-/** Seventeen narrowings over the long Inbox that keep all twenty-two of its items: its four
- *  priorities and four urgencies, five types, and four projects of which CORE holds them all (the
- *  address keeps three project keys no project has, EDGE, MESH and PIER, which match no row).
- *  Their chips are more than the chips line holds at any of `READING_WIDTHS`, so each width
- *  draws `+N more`. */
-const SEVENTEEN_NARROWINGS = `/?${[
-  "priority=P0,P1,P2,P3",
-  "urgency=blocking,high,med,low",
-  "type=question,decision,approval,comment,message",
-  "project=CORE,EDGE,MESH,PIER",
-].join("&")}`;
-
-// SLOW(>=2s): twenty-two seeded questions, the bar's chips read at five widths with the panel of
-// its +N more opened at each width its line draws chips, and a chip taken off from that panel.
+// SLOW(>=2s): the Board's bar read at five widths, and a chip removed by pointer.
 // WebKit: a pointer press focuses the first overflow chip and Escape returns focus to the trigger.
-// The pointer removes an overflow chip in the wide bar, where +N more is drawn.
-test("the Inbox's chips that the line has no room for are listed behind one +N more, each drawn once, and a pointer takes one off from its panel, at every width its line draws chips @webkit", async ({
+test("the Board's overflow chips are listed once behind one +N more, and a pointer takes one off from its panel @webkit", async ({
   page,
 }) => {
-  await seedLongInbox();
+  await seedOverflowBoard(page);
   const row = controlRow(page.getByTestId("main-content"));
   const more = row.getByRole("button", { name: MORE_CHIPS });
   const readings: string[] = [];
@@ -547,14 +537,14 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     await page.setViewportSize(size);
     // Where every chip fits the line no `+N more` is drawn: one chip, which every line holds.
     // Below 640 px of the bar's width no chip stands in its line at all (R8).
-    await page.goto("/?priority=P0");
-    if (await chipsLeaveLine(row, where)) continue;
+    await openBoardLabels(page, 1);
+    if (await boardChipsLeaveLine(row, where)) continue;
     await expect(
-      row.getByRole("button", { exact: true, name: "Remove Priority: P0 filter" })
+      row.getByRole("button", { exact: true, name: "Remove Label: rollout-review-01 filter" })
     ).toBeVisible();
     await expect(more, `${where}: one chip, which the line holds, draws +N more`).toHaveCount(0);
 
-    await page.goto(SEVENTEEN_NARROWINGS);
+    await openBoardLabels(page, 17);
     await expect(more, `${where}: seventeen chips draw no +N more`).toBeVisible();
     // `+N more` was waited for above, and the row draws it in the commit that draws the chips
     // beside it, so its name and the line's chips are read from one settled line.
@@ -585,32 +575,44 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
 
   // And a chip the panel lists is one a pointer takes off there, in place.
   await page.setViewportSize({ height: 800, width: 1280 });
-  await page.goto(SEVENTEEN_NARROWINGS);
+  await openBoardLabels(page, 17);
   await expect(more, "1280x800: seventeen chips draw no +N more").toBeVisible();
   await more.click();
   const panel = page.getByRole("dialog", { name: MORE_CHIPS });
-  const last = panel.getByRole("button", { exact: true, name: "Remove Project: PIER filter" });
-  await expect(
-    last,
-    "1280x800: the panel does not list the last chip, Project: PIER"
-  ).toBeVisible();
+  const last = panel.getByRole("button", {
+    exact: true,
+    name: "Remove Label: rollout-review-17 filter",
+  });
+  await expect(last, "1280x800: the panel does not list the last label chip").toBeVisible();
   await last.click();
-  await expect(last, "1280x800: pressing Project: PIER in the panel left it drawn").toHaveCount(0);
+  await expect(last, "1280x800: the removed label chip stayed in the panel").toHaveCount(0);
   await expect
-    .poll(() => new URL(page.url()).searchParams.get("project"), {
-      message: "1280x800: the address kept PIER in ?project=",
+    .poll(() => new URL(page.url()).searchParams.getAll("label"), {
+      message: "1280x800: only the last label should be removed from the address",
     })
-    .toBe("CORE,EDGE,MESH");
-  expect(
-    new URL(page.url()).searchParams.get("priority"),
-    "1280x800: the press took the priorities"
-  ).toBe("P0,P1,P2,P3");
+    .toEqual(OVERFLOW_BOARD_LABELS.slice(0, -1));
   // The panel still lists the chips before it, so the focus stays in the panel, on its last.
   await expect(
     panel.getByRole("button").last(),
-    "1280x800: the focus left the panel when Project: PIER was taken off"
+    "1280x800: the focus left the panel when its last label was taken off"
   ).toBeFocused();
-  readings.push("1280x800: Project: PIER taken off from the panel of +N more");
+  readings.push("1280x800: the last label chip was removed from the panel of +N more");
+
+  // The keyboard can reopen overflow and take off its first chip, moving focus to the next.
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("button").first()).toBeFocused();
+  await expect(panel.getByRole("button").nth(1)).toBeVisible();
+  // The first two mounted buttons are settled, so their chip names can be read together.
+  const [first, next] = await chipNames(panel);
+  if (first === undefined || next === undefined) {
+    throw new Error("the Board needs at least two chips in overflow for the keyboard removal");
+  }
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("button", { exact: true, name: first })).toHaveCount(0);
+  await expect(panel.getByRole("button", { exact: true, name: next })).toBeFocused();
   await test.info().attach("the row's chips and the panel of its +N more", {
     body: readings.join("\n"),
     contentType: "text/plain",
@@ -652,14 +654,9 @@ async function focusInRow(
   );
 }
 
-/** The two pages of R2 whose chips this row presses: the Inbox with nine narrowings on, which
- *  draw nine chips, and the project List with a label, its search text and its three flags on,
- *  of which the three flags and the label draw chips, four (the label is its column's filter,
- *  whose chip the row draws whether its column shows or not, and the text is its box).
- *  `chips` is how many chips each address draws, in the chips line and in the panel of its
- *  `+N more` together. */
+/** The project List's label, search text and three flags: the label and flags draw four chips,
+ *  in the bar and its overflow panel together. The text remains in the search box. */
 const CHIP_FOCUS_SURFACES = [
-  { chips: 9, name: "Inbox", path: NINE_NARROWINGS },
   {
     chips: 4,
     name: "project List",
@@ -667,7 +664,7 @@ const CHIP_FOCUS_SURFACES = [
   },
 ] as const;
 
-// SLOW(>=2s): two pages at two widths, every chip of each taken off from the keyboard.
+// SLOW(>=2s): Inbox fields and List chips cleared by keyboard at two widths.
 test("a chip taken off from the keyboard hands the focus to the next chip, then the previous, then the filter trigger, and Clear filters hands it to the trigger", async ({
   page,
 }) => {
@@ -684,16 +681,51 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
     { height: 664, width: 390 },
   ]) {
     await page.setViewportSize(size);
+    await page.goto(NINE_NARROWINGS);
+    await showPhoneOptions(page);
+    const inboxTrigger = control(rowControls(main), CONTROL.panelTrigger);
+    await expect(inboxTrigger).toHaveAccessibleName("Filter · 9");
+    const filter = await openFilterPanel(page, main);
+    let remaining = 9;
+    for (const [field, count, key] of [
+      ["project", 1, "Enter"],
+      ["type", 2, "Space"],
+      ["urgency", 3, "Enter"],
+      ["priority", 3, "Enter"],
+    ] as const) {
+      const opener = inboxField(filter, field);
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      const choices = listOf(opener);
+      const list = choices.getByRole("listbox");
+      const selected = list.getByRole("option", { selected: true });
+      await expect(selected).toHaveCount(count);
+      const clear = choices.getByRole("button", { exact: true, name: `Clear ${field}` });
+      await clear.focus();
+      await page.keyboard.press(key);
+      await expect(selected).toHaveCount(0);
+      remaining -= count;
+      await expect(inboxTrigger).toHaveAccessibleName(
+        remaining === 0 ? "Filter" : `Filter · ${remaining}`
+      );
+      await expect(field === "project" ? choices.getByRole("combobox") : list).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(opener).toBeFocused();
+      await expect(filter).toBeVisible();
+    }
+    await page.keyboard.press("Escape");
+    await expect(filter).toHaveCount(0);
+    await expect(inboxTrigger).toBeFocused();
+
     for (const surface of CHIP_FOCUS_SURFACES) {
       const where = `${surface.name} at ${size.width}x${size.height}`;
       // The List is the stored view from here on, so its address below opens on it.
-      if (surface.name === "project List") await openSurface(page, "project List", scene);
+      await openSurface(page, "project List", scene);
       await page.goto(surface.path);
       // A narrow bar puts removal controls in the Filter panel. Check both directions of
       // the focus transfer and remove the last chip to check the transfer to the first field.
       const barWidth = await row.evaluate((node) => node.getBoundingClientRect().width);
       if (barWidth < NARROW_BELOW) {
-        if (surface.name === "Inbox") await showPhoneOptions(page);
         const trigger = control(rowControls(main), CONTROL.panelTrigger);
         await expect(
           trigger,
@@ -1557,38 +1589,34 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
       );
     }
 
-    // `+N more` of the chips line, opened by Enter: its panel takes the focus onto its first chip,
-    // Escape hands it back to `+N more`, and a chip taken off in the panel by Enter hands it to
-    // the panel's chip now at its place. Below 640 px of the bar's width no chip stands in its
-    // line and no `+N more` is drawn (R8), so this is read in the wide bar alone.
-    if (!narrowAt) {
-      await page.goto(SEVENTEEN_NARROWINGS);
-      const more = row.getByRole("button", { name: MORE_CHIPS });
-      await expect(more, `${where}: seventeen narrowings draw no +N more`).toBeVisible();
-      const morePanel = page.getByRole("dialog", { name: MORE_CHIPS });
-      const firstInPanel = morePanel.getByRole("button").first();
-      await more.focus();
-      await page.keyboard.press("Enter");
-      await focusOn(where, "Enter on +N more", firstInPanel, "the panel's first chip");
-      await page.keyboard.press("Escape");
-      await expect(morePanel, `${where}: Escape left the panel of +N more open`).toHaveCount(0);
-      await focusOn(where, "Escape in the panel of +N more", more, "+N more");
-      await page.keyboard.press("Enter");
-      await focusOn(where, "Enter on +N more again", firstInPanel, "the panel's first chip again");
-      // The chip the Enter below takes off, read once the panel has handed it the focus above.
-      const taken = (await firstInPanel.getAttribute("aria-label")) ?? "";
-      await page.keyboard.press("Enter");
-      await expect(
-        morePanel.getByRole("button", { exact: true, name: taken }),
-        `${where}: Enter on "${taken}" in the panel of +N more left it drawn`
-      ).toHaveCount(0);
-      await focusOn(
-        where,
-        `Enter on "${taken}" in the panel of +N more`,
-        firstInPanel,
-        "the panel's chip now at its place"
-      );
-    }
+    // The compact Filter panel takes focus from its trigger and returns it on Escape.
+    // Clearing a field keeps the keyboard in that field's list, not on the page behind it.
+    await page.goto(NINE_NARROWINGS);
+    await showPhoneOptions(page);
+    const filterTrigger = control(rowControls(main), CONTROL.panelTrigger);
+    await expect(filterTrigger).toHaveAccessibleName("Filter · 9");
+    const filter = page.getByRole("dialog", { exact: true, name: "Filter" });
+    const priority = inboxField(filter, "priority");
+    await filterTrigger.focus();
+    await page.keyboard.press("Enter");
+    await focusOn(where, "Enter on Filter", priority, "the Priority field");
+    await page.keyboard.press("Escape");
+    await expect(filter).toHaveCount(0);
+    await focusOn(where, "Escape in Filter", filterTrigger, "Filter");
+    await page.keyboard.press("Enter");
+    await focusOn(where, "Enter on Filter again", priority, "the Priority field");
+    await priority.press("Enter");
+    const choices = listOf(priority);
+    const clear = choices.getByRole("button", { exact: true, name: "Clear priority" });
+    await clear.press("Enter");
+    await expect(choices.getByRole("option", { selected: true })).toHaveCount(0);
+    await expect(filterTrigger).toHaveAccessibleName("Filter · 6");
+    await focusOn(
+      where,
+      "Enter on Clear priority",
+      choices.getByRole("listbox"),
+      "Priority options"
+    );
 
     // The List's pager: Next pressed until the last page and Previous until the first, each
     // refused there rather than disabled, so the focus stays on the button pressed.
@@ -1920,10 +1948,8 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   ).toHaveCount(0);
   await expect(inboxTrigger, "Inbox: Tab from the panel's last control").toBeFocused();
 
-  // In a dialog: the Inbox drawer's View menu, whose last control is its last section's choice.
-  // The drawer's bar takes the narrow layout in every window 768 px wide or wider, where its
-  // display menu is an item of More (R8): the menu opens from that item, and Tab from its last
-  // choice puts the focus back on it, in More, which stays open under the menu it opened.
+  // In the drawer, open View's last section, then Tab out from its selected radio.
+  // View opens from More here; Tab returns focus to that item without closing More.
   await openIssuesTab(page, "CORE", "List");
   await expect(page.locator("[data-issue-row]").first()).toBeVisible();
   await peekTrigger(page).click();
@@ -1931,7 +1957,8 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
   await viewTrigger.click();
   const viewMenu = page.getByRole("dialog", { name: "View" });
   await expect(viewMenu).toHaveCount(1);
-  const lastChoice = viewMenu.getByRole("group").last().locator('input[type="radio"]:checked');
+  const order = await openViewSection(viewMenu, "Thread order");
+  const lastChoice = order.getByRole("radio", { checked: true });
   await tabOutOf(lastChoice);
   await expect(
     viewMenu,
@@ -4407,8 +4434,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
       await expect(options).toHaveAccessibleDescription("18 active filters");
       await showPhoneOptions(page);
     }
-    // The List's bar and the Inbox's are on the slots (R8): below 640 px of the bar's width no
-    // chip stands in its line, and the trigger's badge stands for every narrowing.
+    // Filter counts the narrowings; neither bar draws a chip here.
     await expect(
       control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
@@ -4428,7 +4454,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
         `${at}: the first row moved from ${Math.round(plain)} px to ${Math.round(top)} px, though the bar never grows`
       );
     }
-    // One read is the answer: the chips are drawn, and nothing redraws the row now.
+    // Filter's count has settled, so read the narrowed bar's boxes.
     const read = await row.evaluate((node) => {
       const box = node.getBoundingClientRect();
       const scrolls = [node, ...node.querySelectorAll<HTMLElement>("*")]
@@ -5330,54 +5356,24 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
-// INFRA-3135, round 25 (the tester's): the panel `+N more` opens lists the chips the line has no
-// room for in a box at most 20rem tall that scrolls what it cannot hold (`MORE_PANEL_CLASS`,
-// web/src/components/list/ControlRow.tsx:36, over `PANEL_FRAME`, web/src/components/PanelTrigger.tsx:12-13,
-// drawn at ControlRow.tsx:524-552). At 390x664 these eleven narrowings put ten chips in it, 528 px
-// of chips in a box 318 px tall, so the Tab key walks onto chips that start out of sight. Chromium
-// and WebKit scroll each chip the focus lands on wholly into the box. Firefox scrolls the panel to
-// 183 of the 210 px it can go and leaves the last chip, Waiting on you, 19 of its 44 px below the
-// box's bottom, the same 600 ms later (builds Jobs infra-3135-c2-h-wp7ns and infra-3135-c3-h-rjqps
-// at 683f1fdf). A keyboard reader then sees part of the chip Enter takes off, which round 13
-// failed. The earlier chip focus row walks the same panel by Tab but reads a chip's clip sideways
-// alone (`shownOf`), so a chip cut at the panel's bottom passes it.
-// On a narrow bar the removal controls are in Filter. Seed enough chips to require vertical
-// scrolling so the test catches clipping below the panel's visible edge.
-// Its engine: the clause of the `firefox` project that names this row (e2e/README.md, "The
-// Playwright configuration"): Firefox alone leaves the last chip cut; Chromium and WebKit scroll
-// it whole.
-// SLOW(>=2s): twenty-two seeded questions, ten narrowings, and the Filter panel walked chip by chip.
-test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox", async ({
+// Firefox can scroll a focused chip only partly into view. Use enough Board chips to force
+// vertical scrolling, and check all four edges of each focused chip against the visible panel.
+test("each chip the Tab key reaches in the Board's Filter panel is fully visible while the panel scrolls at 390 @firefox", async ({
   page,
 }) => {
-  await seedLongInbox();
+  await seedOverflowBoard(page);
   await page.setViewportSize({ height: 664, width: 390 });
-  const main = page.getByTestId("main-content");
-  const row = controlRow(main);
-  const trigger = control(rowControls(main), CONTROL.panelTrigger);
-  // Three priorities, three urgencies, two kinds, the one project and everyone's asks, a chip
-  // each, over the seventeen questions they keep in the needs-you section; neither the text nor
-  // the switch's choice draws one.
-  await page.goto(
-    "/?section=needs-you&q=Item&assignee=everyone&priority=P0,P1,P2&urgency=blocking,high,med&type=question,approval&project=CORE"
-  );
-  await showPhoneOptions(page);
-  expect(
-    await chipsLeaveLine(row, "390x664"),
-    "390x664: the Inbox's bar is 640 px wide or wider"
-  ).toBe(true);
-  await expect(
-    trigger,
-    "390x664: the trigger does not count the ten narrowings"
-  ).toHaveAccessibleName("Filter · 10");
-  // Opened from the keyboard, the panel takes the focus onto its first control, its first chip.
+  const row = await openBoardLabels(page, 11);
+  expect(await boardChipsLeaveLine(row, "390x664")).toBe(true);
+  const trigger = control(row, CONTROL.panelTrigger);
+  // Opened from the keyboard, the panel focuses its first chip.
   await trigger.focus();
   await page.keyboard.press("Enter");
   const panel = page.getByRole("dialog", { name: "Filter" });
   await expect(
     panel.getByRole("button", { name: REMOVE_CHIP }),
     "390x664: the Filter panel does not list every narrowing"
-  ).toHaveCount(10);
+  ).toHaveCount(11);
   // The count of listed chips was waited for above, so the names read here are the whole list.
   const listed = await chipNames(panel);
   const standing: {
@@ -5451,38 +5447,14 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
           `390x664: "${name}" holds the focus with ${out.join(" and ")} the panel's visible box (the chip at ${chip}, the box at ${box}, the panel scrolled ${scrolled} px)`,
         ];
   });
-  // R1, R8 and the keyboard's own promise in ControlRow.tsx: below 640 px every chip is one the
-  // Filter panel lists at its top and the Tab key reaches whole, so a keyboard reader sees which
-  // narrowing Enter takes off.
+  // A keyboard reader must see the entire chip their next Enter would remove.
   expect(cut, cut.join("; ")).toEqual([]);
 });
 
-// INFRA-3135, round 25 (the tester's; measured at 683f1fdf in builds Jobs
-// infra-3135-f-h-ch-2mcxd, infra-3135-f-h-fi-j5t4t and infra-3135-f-h-we-glhk8, again in
-// infra-3135-f-h2-ch-g4f2b, infra-3135-f-h2-fi-k2jtf and infra-3135-f-h2-we-spngw, and at 3fce6150
-// in infra-3135-f-b-ch-6v9q6, infra-3135-f-b-fi-scqg8 and infra-3135-f-b-we-mx5fq): on the Inbox at
-// 390x664, narrowed to its questions with threads waiting above them, the window scrolled 30 px
-// with the control row in sight, Enter on the only chip hands the focus to the Filter trigger
-// (components/list/ControlRow.tsx:438-439), and in the same commit the Inbox's anchor holds the
-// row nearest the list's centre in place once the window is scrolled at all
-// (features/shell/ViewportAnchor.tsx:541-549, mounted as `ListFrame`'s `ViewportAnchor`, in
-// `InboxBody`'s `ListFrame`) and scrolls the window by every row the
-// cleared narrowing draws above that row (ViewportAnchor.tsx:744-748). The window went from 30 px
-// to 797 px and the trigger stood at -668 px; Enter on Clear filters took it from 30 px to
-// 1,740 px, the trigger at -1,611 px.
-// This row, run at 683f1fdf in builds Job infra-3135-f-red-62spp over three threads, read 30 px
-// -> 1,269 px with the trigger at -1,140 px after either press (Firefox: 1,265.7 px, -1,137 px).
-// Chromium, Firefox and WebKit alike; with the window at 0 the anchor holds no row and the trigger
-// stays wholly in sight. A shared control's own press that lands the focus out of sight is a
-// failure of this pull request's controls (open-items.md, the rescue's removal, 2026-11-23 21:2xZ).
-// WebKit's own scroll anchoring adjusts a layout late (features/shell/ViewportAnchor.tsx:328-332),
-// beside the anchor's, so the row runs in WebKit as well as Chromium; Firefox moves as Chromium does.
-// The panel stays open after its last chip is removed. Check its first field after the list's
-// scroll settles so a later scroll cannot leave the focused control out of view.
-// Its engine: the clause of the `webkit` project that names this row (e2e/README.md, "The
-// Playwright configuration").
-// SLOW(>=2s): twenty-three seeded rows, and two presses at 390 px waiting out the list's redraw.
-test("taking off the Inbox's only narrowing by its chip in the Filter panel at 390 leaves the focus on a control in sight, with the window scrolled a little or not at all, and no Clear filters is drawn there @webkit", async ({
+// WebKit can adjust scroll anchoring after filters restore rows above the current item.
+// Check the focused control after the restored threads draw and the scroll settles.
+// SLOW(>=2s): twenty-three seeded rows and two field clears at 390 px.
+test("clearing the Inbox's only Type filter at 390 keeps keyboard focus in sight after the list redraws @webkit", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -5503,11 +5475,10 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
     await seedCommentThread(issue.key, `Unnarrowed ${index}: when does it run?`, "At 03:00.");
   }
   const main = page.getByTestId("main-content");
-  const row = controlRow(main);
   const trigger = control(rowControls(main), CONTROL.panelTrigger);
   const panel = page.getByRole("dialog", { name: "Filter" });
-  const chip = panel.getByRole("button", { name: REMOVE_CHIP });
-  const clear = row.getByRole("button", { exact: true, name: "Clear filters" });
+  const type = inboxField(panel, "type");
+  const clearAll = page.getByRole("button", { exact: true, name: "Clear filters" });
   const rows = page.locator("[data-inbox-row]");
   const threads = page.locator('[data-inbox-row^="reply:"]');
   /** What holds the keyboard focus: its name, its `data-control`, its top, and whether the
@@ -5549,7 +5520,7 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
     });
   const wrong: string[] = [];
   for (const offset of [30, 0]) {
-    const where = `Inbox at 390x664, the window at ${offset} px, Enter on the only chip`;
+    const where = `Inbox at 390x664, the window at ${offset} px, Enter on Clear type`;
     await page.goto("/?group=none&type=question");
     await showPhoneOptions(page);
     await expect(
@@ -5558,31 +5529,37 @@ test("taking off the Inbox's only narrowing by its chip in the Filter panel at 3
     ).toHaveAccessibleName("Filter · 1");
     await expect(rows.nth(12), `${where}: the list is no longer than the window`).toBeAttached();
     await expect(threads, `${where}: the narrowing lists a thread`).toHaveCount(0);
-    // R8: below 640 px of the bar's width no Clear filters stands beside the trigger.
-    expect(await chipsLeaveLine(row, where), `${where}: the bar is 640 px wide or wider`).toBe(
-      true
-    );
-    await expect(clear, `${where}: Clear filters stands in the narrow bar`).toHaveCount(0);
+    await expect(clearAll, `${where}: Clear filters outside the closed panel`).toHaveCount(0);
     await page.evaluate((top) => window.scrollTo(0, top), offset);
     // The trigger is focused where it stands, so the focus itself scrolls nothing; Enter opens
-    // the panel with the focus on its first control, the only chip.
+    // the panel with the focus on its first field.
     await trigger.evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
     await page.keyboard.press("Enter");
-    await expect(chip, `${where}: the Filter panel does not list the one narrowing`).toHaveCount(1);
-    await expect(chip, `${where}: the Filter panel opened with the focus elsewhere`).toBeFocused();
+    await expect(inboxField(panel, "priority"), `${where}: Filter's initial focus`).toBeFocused();
+    await expect(type.getByText("Question", { exact: true })).toBeVisible();
+    await type.press("Enter");
+    const choices = listOf(type);
+    const options = choices.getByRole("listbox", { name: "Type options" });
+    const clearType = choices.getByRole("button", { exact: true, name: "Clear type" });
+    await expect(options.getByRole("option", { name: /^Question,/, selected: true })).toBeVisible();
+    await expect(panel.getByRole("button", { exact: true, name: "Clear filters" })).toBeVisible();
+    await clearType.focus();
     // Where the window stands just before the press, read once it has held still after the
     // scroll and the open above; it is only reported, never branched on.
     const before = await settledScrollTop(page);
     await page.keyboard.press("Enter");
-    await expect(chip, `${where}: the narrowing stayed on`).toHaveCount(0);
+    await expect(options.getByRole("option", { selected: true })).toHaveCount(0);
+    await expect(clearAll).toHaveCount(0);
+    await expect(trigger).toHaveAccessibleName("Filter");
     await expect(threads, `${where}: the list did not draw the threads again`).toHaveCount(3);
     // The commit that drew the threads ran the panel's hand-off and the list's anchor in its
     // layout effects, so the window is read once it has held still after them; it is only
     // reported.
     await nextFrames(page);
     const after = await settledScrollTop(page);
-    // One read is the answer: the hand-off and the anchor ran in the commit waited for above,
-    // and the window has settled since, so nothing moves the focus or the page after this.
+    // The hand-off and list have settled, so this reads the keyboard focus they left.
+    await expect(options, `${where}: focus left the opened Type field`).toBeFocused();
+    // The settled options hold focus, so read their position after Type clears.
     const focus = await focusNow();
     if (!focus.inSight) {
       wrong.push(

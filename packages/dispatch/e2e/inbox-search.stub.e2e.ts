@@ -21,6 +21,7 @@ import {
   closeAssigneeFilter,
   inboxSearchBox,
   openAssigneeFilter,
+  openFilterFields,
   pickAssignee,
   searchInbox,
 } from "./inbox-filter";
@@ -462,19 +463,22 @@ test.describe("inbox search", () => {
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxSearchBox(page)).toHaveValue("lease");
 
-    const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
-    await expect(clear).toHaveText("Asks from Morning auditor×");
+    const panel = await openFilterFields(page);
+    const clear = panel.getByRole("button", { exact: true, name: "Remove agent filter" });
+    await expect(clear.getByText("Morning auditor", { exact: true })).toBeVisible();
     await clear.click();
 
-    await expect(
-      page.getByRole("button", { name: "Remove Asks from Morning auditor filter" })
-    ).toHaveCount(0);
+    await expect(panel).toBeVisible();
+    await expect(clear).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
     await expect(inboxSearchBox(page)).toHaveValue("lease");
     await expect(rows(page)).toHaveCount(2);
     await expect(inboxRow(page, scene.retryAskId)).toBeVisible();
     await expect(inboxRow(page, scene.leaseAskId)).toBeVisible();
     const address = new URL(page.url()).searchParams;
     expect(address.get("q")).toBe("lease");
+    expect(address.get("assignee")).toBe("everyone");
     expect(address.get("agent")).toBeNull();
   });
 

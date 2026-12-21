@@ -10,6 +10,7 @@
 # narrowing; then expectNoGrowth over them again, which narrows the priority page by its Unclaimed
 # flag instead and also reads the priorities page's two fault tabs.
 # k-bar: expectBarDesign over every page at every width, the phone's Inbox left out.
+# The Inbox and drawer check selected fields and a chip-free bar instead of chip overflow.
 # stub reads 1440x900 and 1280x800, and stub-phone its own viewport, iPhone 13's 390x664.
 # A state names what is on: no narrowing, the <N> narrowings narrowBar puts on, a page's own
 # narrowing, and an act after it ("<narrowing>, <act>"). A fault tab's states and the work
@@ -588,20 +589,13 @@ check	k-bar	stub	Inbox	1440x900	1 narrowings on	the bar stands for the narrowing
 check	k-bar	stub	Inbox	1440x900	1 narrowings on	the controls are drawn at the pointer's height
 check	k-bar	stub	Inbox	1440x900	1 narrowings on	the trigger's fill holds still
 check	k-bar	stub	Inbox	1440x900	1 narrowings on	the trigger is drawn on a fill
-check	k-bar	stub	Inbox	1440x900	1 narrowings on	the line draws no Clear filters	at rest	the bar takes the narrow layout
-check	k-bar	stub	Inbox	1440x900	1 narrowings on	Clear filters is the control after the trigger	at rest	the bar takes the wide layout
-check	k-bar	stub	Inbox	1440x900	1 narrowings on	Clear filters is in the trigger's group	at rest	the bar takes the wide layout
+check	k-bar	stub	Inbox	1440x900	1 narrowings on	the line draws no Clear filters
 check	k-bar	stub	Inbox	1440x900	6 narrowings on	the bar stands for the narrowings
 check	k-bar	stub	Inbox	1440x900	6 narrowings on	the controls are drawn at the pointer's height
 fork	k-bar	stub	Inbox	1440x900	6 narrowings on	the bar takes the narrow layout|the bar takes the wide layout
 check	k-bar	stub	Inbox	1440x900	6 narrowings on	the trigger's badge counts the narrowings	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox	1440x900	6 narrowings on	the narrow line holds no chip or Clear filters	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox	1440x900	6 narrowings on	the chips stand for the narrowings	6 narrowings on	the bar takes the wide layout
-fork	k-bar	stub	Inbox	1440x900	6 narrowings on	the line draws a +N more|the line draws no +N more	6 narrowings on	the bar takes the wide layout
-check	k-bar	stub	Inbox	1440x900	6 narrowings on	+N more opens its panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox	1440x900	6 narrowings on	+N more's panel lists the chips it holds	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox	1440x900	6 narrowings on	Escape shuts +N more's panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox	1440x900	6 narrowings on	each chip stands once	6 narrowings on	the bar takes the wide layout
+check	k-bar	stub	Inbox	1440x900	6 narrowings on	the line holds no chip
+check	k-bar	stub	Inbox	1440x900	6 narrowings on	the line draws no Clear filters
 check	k-bar	stub	Inbox	1440x900	6 narrowings on	the panel lists every narrowing with its remove control
 check	k-bar	stub	Inbox	1440x900	6 narrowings on	the panel shuts
 check	k-bar	stub	Inbox drawer	1440x900	no narrowing on	the primary pointer is the project's kind
@@ -632,13 +626,8 @@ check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the bar stands for the na
 check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the controls are drawn at the pointer's height
 fork	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the bar takes the narrow layout|the bar takes the wide layout
 check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the trigger's badge counts the narrowings	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the narrow line holds no chip or Clear filters	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the chips stand for the narrowings	6 narrowings on	the bar takes the wide layout
-fork	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the line draws a +N more|the line draws no +N more	6 narrowings on	the bar takes the wide layout
-check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	+N more opens its panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	+N more's panel lists the chips it holds	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	Escape shuts +N more's panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	each chip stands once	6 narrowings on	the bar takes the wide layout
+check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the line holds no chip
+check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the line draws no Clear filters
 check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the panel lists every narrowing with its remove control
 check	k-bar	stub	Inbox drawer	1440x900	6 narrowings on	the panel shuts
 check	k-bar	stub	project List	1440x900	no narrowing on	the primary pointer is the project's kind
@@ -894,20 +883,13 @@ check	k-bar	stub	Inbox	1280x800	1 narrowings on	the bar stands for the narrowing
 check	k-bar	stub	Inbox	1280x800	1 narrowings on	the controls are drawn at the pointer's height
 check	k-bar	stub	Inbox	1280x800	1 narrowings on	the trigger's fill holds still
 check	k-bar	stub	Inbox	1280x800	1 narrowings on	the trigger is drawn on a fill
-check	k-bar	stub	Inbox	1280x800	1 narrowings on	the line draws no Clear filters	at rest	the bar takes the narrow layout
-check	k-bar	stub	Inbox	1280x800	1 narrowings on	Clear filters is the control after the trigger	at rest	the bar takes the wide layout
-check	k-bar	stub	Inbox	1280x800	1 narrowings on	Clear filters is in the trigger's group	at rest	the bar takes the wide layout
+check	k-bar	stub	Inbox	1280x800	1 narrowings on	the line draws no Clear filters
 check	k-bar	stub	Inbox	1280x800	6 narrowings on	the bar stands for the narrowings
 check	k-bar	stub	Inbox	1280x800	6 narrowings on	the controls are drawn at the pointer's height
 fork	k-bar	stub	Inbox	1280x800	6 narrowings on	the bar takes the narrow layout|the bar takes the wide layout
 check	k-bar	stub	Inbox	1280x800	6 narrowings on	the trigger's badge counts the narrowings	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox	1280x800	6 narrowings on	the narrow line holds no chip or Clear filters	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox	1280x800	6 narrowings on	the chips stand for the narrowings	6 narrowings on	the bar takes the wide layout
-fork	k-bar	stub	Inbox	1280x800	6 narrowings on	the line draws a +N more|the line draws no +N more	6 narrowings on	the bar takes the wide layout
-check	k-bar	stub	Inbox	1280x800	6 narrowings on	+N more opens its panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox	1280x800	6 narrowings on	+N more's panel lists the chips it holds	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox	1280x800	6 narrowings on	Escape shuts +N more's panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox	1280x800	6 narrowings on	each chip stands once	6 narrowings on	the bar takes the wide layout
+check	k-bar	stub	Inbox	1280x800	6 narrowings on	the line holds no chip
+check	k-bar	stub	Inbox	1280x800	6 narrowings on	the line draws no Clear filters
 check	k-bar	stub	Inbox	1280x800	6 narrowings on	the panel lists every narrowing with its remove control
 check	k-bar	stub	Inbox	1280x800	6 narrowings on	the panel shuts
 check	k-bar	stub	Inbox drawer	1280x800	no narrowing on	the primary pointer is the project's kind
@@ -938,13 +920,8 @@ check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the bar stands for the na
 check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the controls are drawn at the pointer's height
 fork	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the bar takes the narrow layout|the bar takes the wide layout
 check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the trigger's badge counts the narrowings	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the narrow line holds no chip or Clear filters	6 narrowings on	the bar takes the narrow layout
-check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the chips stand for the narrowings	6 narrowings on	the bar takes the wide layout
-fork	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the line draws a +N more|the line draws no +N more	6 narrowings on	the bar takes the wide layout
-check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	+N more opens its panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	+N more's panel lists the chips it holds	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	Escape shuts +N more's panel	6 narrowings on	the line draws a +N more
-check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	each chip stands once	6 narrowings on	the bar takes the wide layout
+check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the line holds no chip
+check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the line draws no Clear filters
 check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the panel lists every narrowing with its remove control
 check	k-bar	stub	Inbox drawer	1280x800	6 narrowings on	the panel shuts
 check	k-bar	stub	project List	1280x800	no narrowing on	the primary pointer is the project's kind
@@ -1704,13 +1681,8 @@ check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the controls are dra
 check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the controls hold a 44x44 px touch area
 fork	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the bar takes the narrow layout|the bar takes the wide layout
 check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the trigger's badge counts the narrowings	3 narrowings on	the bar takes the narrow layout
-check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the narrow line holds no chip or Clear filters	3 narrowings on	the bar takes the narrow layout
-check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the chips stand for the narrowings	3 narrowings on	the bar takes the wide layout
-fork	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the line draws a +N more|the line draws no +N more	3 narrowings on	the bar takes the wide layout
-check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	+N more opens its panel	3 narrowings on	the line draws a +N more
-check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	+N more's panel lists the chips it holds	3 narrowings on	the line draws a +N more
-check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	Escape shuts +N more's panel	3 narrowings on	the line draws a +N more
-check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	each chip stands once	3 narrowings on	the bar takes the wide layout
+check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the line holds no chip
+check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the line draws no Clear filters
 check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the panel lists every narrowing with its remove control
 check	k-bar	stub-phone	Inbox drawer	390x664	3 narrowings on	the panel shuts
 check	k-bar	stub-phone	project List	390x664	no narrowing on	the primary pointer is the project's kind

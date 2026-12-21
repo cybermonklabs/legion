@@ -4,6 +4,8 @@
 // `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
 import type { Locator, Page } from "@playwright/test";
 
+import { openDisplayMenu } from "../../../packages/dispatch/e2e/filters";
+import { openFilterFields, showPhoneOptions } from "../../../packages/dispatch/e2e/inbox-filter";
 import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
 import type { Shot, ShotSet } from "./shot-runner";
 
@@ -352,10 +354,35 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
   }));
 });
 
+const inboxPanelShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) =>
+  (["Filter", "View"] as const).map((panel) => ({
+    alt: `The Inbox's ${panel} panel ${at.viewport === "phone" ? "on a phone" : `at ${at.suffix || "1440"} px`}.`,
+    id: `inbox-${panel.toLowerCase()}-${at.suffix || "1440"}`,
+    ready: async (page) => {
+      await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+    },
+    route: "/",
+    steps: async (page) => {
+      if (panel === "Filter") {
+        const filter = await openFilterFields(page);
+        await expect(filter.getByRole("button", { name: "Filter by priority" })).toBeVisible();
+      } else {
+        await showPhoneOptions(page);
+        const view = await openDisplayMenu(page);
+        await expect(view.getByRole("button", { name: "Sort by", exact: true })).toBeVisible();
+      }
+    },
+    theme: "light" as const,
+    viewport: at.viewport,
+    ...("size" in at ? { size: { height: 768, width: at.size.width } } : {}),
+  }))
+);
+
 const dispatch: ShotSet<DispatchWorkspace> = {
   set: "dispatch",
   seed: seedDispatchWorkspace,
   shots: [
+    ...inboxPanelShots,
     {
       id: "inbox",
       alt: "The Dispatch Inbox in two columns: compact questions and threads on the left, grouped by priority, and the selected question open in its document on the right.",

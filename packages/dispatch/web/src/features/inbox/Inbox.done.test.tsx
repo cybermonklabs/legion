@@ -164,9 +164,8 @@ function row(id: string): HTMLElement {
   return shortRow(id);
 }
 
-/** Beside the reading column, where the list draws its short rows and the bar its chips: the
- *  window at 1440 px, and the reads of the row the column picks by itself. Hands back what puts
- *  the window back. */
+/** Renders the short rows beside the reading column at 1440 px. Returns a function that restores
+ *  the viewport. */
 function besideTheColumn(): () => void {
   restores.push(
     mockIssueReads(),
@@ -267,7 +266,8 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
-test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+test("the Answered by field shows whose answers Done keeps, including those made through an approve token", async () => {
+  const user = userEvent.setup();
   const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
@@ -289,19 +289,26 @@ test("Answered by keeps the answers an agent made through the reader's approve t
     dismissed: [replyRow("c1", { dismissed_at: "2026-10-08T03:00:00Z" })],
   });
   restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
-  const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    expect(screen.getAllByText("Answered by: an agent").length).toBeGreaterThan(0);
+    for (const [kind, rows, label] of [
+      ["agent", ["ask-token"], "An agent, through your token"],
+      ["you", ["ask-1", "ask-plain"], "You"],
+    ] as const) {
+      const { unmount } = renderInbox(`/?show=done&answered_by=${kind}`);
+      try {
+        await waitFor(() => expect(rowIds()).toEqual([...rows]));
+        await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+        const panel = within(screen.getByRole("dialog", { name: "Filter" }));
+        const field = await panel.findByRole("button", { name: "Filter by answered by" });
+        expect(within(field).getByText(label)).toBeInTheDocument();
+        await user.click(field);
+        const choices = within(panel.getByRole("listbox", { name: "Answered by options" }));
+        expect(choices.getByRole("option", { selected: true })).toHaveTextContent(label);
+      } finally {
+        unmount();
+      }
+    }
   } finally {
-    unmount();
-  }
-  const you = renderInbox("/?show=done&answered_by=you");
-  try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-plain"]));
-    expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
-  } finally {
-    you.unmount();
     restoreViewport();
   }
 });
