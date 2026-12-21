@@ -175,6 +175,14 @@ filegroup(
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )
 
+# The port holder the copy runner's Job starts each Dispatch build under
+# (scripts/search-measure/copy_run_job.py's boot), which copy_run_job_test's stub servers run.
+filegroup(
+    name = "reads_scripts_search_measure",
+    srcs = ["held-port.py"],
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
