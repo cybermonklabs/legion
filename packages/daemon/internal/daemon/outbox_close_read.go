@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -166,20 +168,11 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 	return r.pullRequestOnGitHubIn(ctx, recorded, issue.Merge.Number)
 }
 
-// closeHeads is what the close read compares for an issue's unmerged heads: each task of the
-// issue's plan in force with a passed head, in plan order, and after it the task's held commit
-// where it has one (heldCommitOnMain), and the head of each merge of the issue's set in the issue's
-// own repository, its recorded merge's and each merged pull request's.
 type closeHeads struct {
-	passed []record.UnmergedHead
-	merged []string
+	candidates  []record.UnmergedHead
+	mergedHeads []string
 }
 
-// closeHeadsOf reads issue's closeHeads from the record in one read-only transaction: the plan at
-// the issue's generation (record.Store.Plan), the task's passed head (record.PlanTask.PassedHead),
-// its held commit (heldCommitOnMain), and the pull requests of its set
-// (record.Store.PullRequestSetsOf) that merged (record.IssueMerged). A merge of another repository
-// is left out: no task's head is in it.
 func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHeads, error) {
 	var heads closeHeads
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -195,14 +188,14 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 			}
 			for _, task := range plan.Tasks {
 				if task.PassedHead != "" {
-					heads.passed = append(heads.passed, record.UnmergedHead{Task: task.Task, Head: task.PassedHead})
+					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: task.PassedHead})
 				}
 				held, err := r.heldCommitOnMain(ctx, tx, task, phases)
 				if err != nil {
 					return err
 				}
 				if held != "" && held != task.PassedHead {
-					heads.passed = append(heads.passed, record.UnmergedHead{Task: task.Task, Head: held})
+					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: held})
 				}
 			}
 		}
@@ -210,21 +203,18 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		if err != nil {
 			return err
 		}
-		merges := []record.Merge{issue.Merge}
-		for i := range sets[issue.Key] {
-			if pull := sets[issue.Key][i]; record.IssueMerged(&pull) {
-				merges = append(merges, pull.MergeSnapshot())
+		keepHead := func(merge record.Merge) {
+			head := cmp.Or(merge.Head, merge.SHA)
+			if head != "" && merge.Merged() && r.sameRepository(merge.Repo, issue.Repo) && !slices.Contains(heads.mergedHeads, head) {
+				heads.mergedHeads = append(heads.mergedHeads, head)
 			}
 		}
-		for _, merge := range merges {
-			head := merge.Head
-			if head == "" {
-				head = merge.SHA
+		keepHead(issue.Merge)
+		pulls := sets[issue.Key]
+		for i := range pulls {
+			if record.IssueMerged(&pulls[i]) {
+				keepHead(pulls[i].MergeSnapshot())
 			}
-			if head == "" || !merge.Merged() || !r.sameRepository(merge.Repo, issue.Repo) || slices.Contains(heads.merged, head) {
-				continue
-			}
-			heads.merged = append(heads.merged, head)
 		}
 		return nil
 	})
@@ -241,7 +231,7 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 // issue's branch or merged at that commit, or the row holds no commit.
 func (r *outbox) heldCommitOnMain(ctx context.Context, tx pgx.Tx, task record.PlanTask, phases []record.PhaseRow) (string, error) {
 	pr, err := r.records.PullRequestRowOfTask(ctx, tx, task.ID)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
+	if err != nil || !record.IssueMerged(pr) {
 		return "", err
 	}
 	for _, row := range phases {
@@ -274,9 +264,7 @@ func (r *outbox) sameRepository(recorded, repository string) bool {
 	return strings.EqualFold(r.repositories.serving(one).String(), r.repositories.serving(other).String())
 }
 
-// readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot, and which
-// of heads' passed heads no merged head holds (readUnmergedHeads). Its primary-head supplement
-// always uses the recorded merge's head.
+// The primary-head supplement always uses the recorded merge's head.
 func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads closeHeads) (record.CheckReadAnswer, error) {
 	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
@@ -324,41 +312,45 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 // commit the pull request carried, however it merged. Each head with no merged head is unmerged
 // with no call. A failed compare fails the read, so the outbox reads again on its backoff.
 func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) ([]record.UnmergedHead, error) {
+	if len(heads.mergedHeads) == 0 {
+		return append([]record.UnmergedHead(nil), heads.candidates...), nil
+	}
 	var unmerged []record.UnmergedHead
 	var github githubrest.Client
 	var repository ghrepo.Repository
-	minted := false
-	reading := ctx
-	for _, passed := range heads.passed {
-		held := slices.Contains(heads.merged, passed.Head)
-		for _, merged := range heads.merged {
+	var reading context.Context
+	for _, candidate := range heads.candidates {
+		if slices.Contains(heads.mergedHeads, candidate.Head) {
+			continue
+		}
+		if reading == nil {
+			if r.tokens == nil {
+				return nil, errors.New("the outbox has no GitHub App token manager")
+			}
+			recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
+			if err != nil {
+				return nil, err
+			}
+			var cancel context.CancelFunc
+			reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
+			defer cancel()
+			repository = r.repositories.serving(recorded)
+			if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
+				return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+			}
+		}
+		held := false
+		for _, merged := range heads.mergedHeads {
+			var err error
+			if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
+				return nil, err
+			}
 			if held {
 				break
 			}
-			if !minted {
-				if r.tokens == nil {
-					return nil, errors.New("the outbox has no GitHub App token manager")
-				}
-				recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
-				if err != nil {
-					return nil, err
-				}
-				var cancel context.CancelFunc
-				reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
-				defer cancel()
-				repository = r.repositories.serving(recorded)
-				if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
-					return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
-				}
-				minted = true
-			}
-			var err error
-			if held, err = ghbranch.Holds(reading, github, repository, merged, passed.Head); err != nil {
-				return nil, err
-			}
 		}
 		if !held {
-			unmerged = append(unmerged, passed)
+			unmerged = append(unmerged, candidate)
 		}
 	}
 	return unmerged, nil

@@ -162,15 +162,7 @@ func TableOf(line []phase.Phase) []Row {
 	}
 	// The merger merges, and the merge is what ends merging: the daemon submits none and reads
 	// GitHub's merge of the pull request as the phase's own terminating fact, where the line holds
-	// the merge: the line of the task that merges. The merge enters verifying whatever the close
-	// waits for, and closes nothing itself: the issue waits there, on no slot and with no role,
-	// until the judge finds that the checks of its goal passed (judgeClose), which closes it out of
-	// verifying (guarantee 7b; Close.Doors.decide in the Lean model, whose fault MergeCloses is a
-	// merge that writes done). A line with no merge never reaches verifying, so it holds neither
-	// row. Each is from the merge and to it, where the merge leaves the task done. In verifying the
-	// task stays where it stands, done: at its merge after a merge, or where the end of a next
-	// change with no pull request left it (endChange); Walk.row reads an issue in verifying at the
-	// merge it waits on, whatever place the task stays at.
+	// the merge: the line of the task that merges.
 	if slices.Contains(line, phase.Merging) {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
 		rows = append(rows,
