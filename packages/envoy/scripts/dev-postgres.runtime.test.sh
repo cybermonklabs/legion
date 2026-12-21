@@ -208,8 +208,7 @@ printf 'PASS: reuse prints the URL and keeps the same running container, id and 
 
 # Refusal: the same image with both preloads and compression off, created without the prepared
 # setting, runs with PostgreSQL's default of no prepared transactions. This shell's PATH has no
-# wrapper, so docker here is the real one; .github/scripts/check-ci-images.sh reads the image a
-# `docker run` starts, and IMAGE_FROM there says where $loaded comes from.
+# wrapper, so docker here is the real one.
 owned+=("$old_container")
 docker run -d --name "$old_container" --cpus 2 --memory 2g \
   -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1::5432 "$loaded" \

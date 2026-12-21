@@ -663,17 +663,6 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
-# keep
-exports_files(
-    [
-        "dev-postgres.runtime.test.sh",
-        "dev-postgres.sh",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 # The forced-order runs of the daemon's and envoy's forced-order packages:
 # forced-order.sh copies nats-server out of the module cache, patches it with
 # internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
