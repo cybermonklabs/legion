@@ -161,7 +161,7 @@ func TestTheToolGivesModelsToArchitectsAlone(t *testing.T) {
 		}
 		prefix := fragment + " " + roles + " " + models
 		if !strings.HasPrefix(addressing, prefix) {
-			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's models fragment immediately after its addressing and the roles of its deployment:\n%q", launch.role, c.Issue, addressing, prefix)
+			t.Errorf("the addressing of the %s on %s is\n%q\nwant the daemon's models fragment immediately after its addressing and the step roles:\n%q", launch.role, c.Issue, addressing, prefix)
 		}
 		if launch.root && strings.Index(addressing, gate) < len(prefix) {
 			t.Errorf("the root architect's addressing lacks the daemon's design-gate fragment after its models fragment:\n%q", addressing)

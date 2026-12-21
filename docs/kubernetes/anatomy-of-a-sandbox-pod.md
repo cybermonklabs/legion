@@ -393,8 +393,8 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_HEAD` | the recorded head of the pull request of the role's own step's task, or of the issue's pull request if the role's agent runs no step. Only the reviewer and roles of type `review` that the issue's plan defines get this variable, and only when the daemon records a head | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head. Only roles that get `LEGION_REVIEW_HEAD` get this variable | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_HEAD` | for the reviewer and each plan role of type `review`, the recorded head of the pull request for the role's task, or of the issue's pull request if the agent runs no step; unset if the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_BASE` | for each role told `LEGION_REVIEW_HEAD`, the base tip from the same pull request record | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a role told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |

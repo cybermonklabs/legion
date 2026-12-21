@@ -1295,7 +1295,7 @@ func DeploymentRolesFragment(repository []stepplan.PlanRole) string {
 	for _, role := range builtin {
 		entries = append(entries, fmt.Sprintf("%s (%s)", role.Name, role.Type))
 	}
-	told := "The roles of this deployment, each with the type of its step: " + strings.Join(entries, ", ") +
+	told := "Legion's built-in step roles and their types: " + strings.Join(entries, ", ") +
 		"; and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
 	if len(repository) == 0 {
 		return told
@@ -1311,8 +1311,8 @@ func DeploymentRolesFragment(repository []stepplan.PlanRole) string {
 	return told + " The issue's repository defines: " + strings.Join(defined, ", ") + "."
 }
 
-// ModelsFragment is the sentence an owner is told after the roles of its deployment
-// (DeploymentRolesFragment), before the design gate's line and the production check's
+// ModelsFragment is the sentence an owner is told after its step roles (DeploymentRolesFragment)
+// and before the design gate and production check
 // (workerSpawnSpec): the models a role of its plan can name, the deployment's listed models
 // (config.Config.ListedModels) in their order, or, where it lists none, that a role of its plan
 // names none and starts on the default model.

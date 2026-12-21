@@ -103,8 +103,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(409, "HANDOFF_NOT_THE_STEPS_WORKER", notTheStepsWorkerWords(r.Claim, r.Role, s.Issue, worker))
 	}
 	// A report read against a run whose entry is below a start the core owes the task at that place
-	// and role is of a superseded run: the record holds no run of the owed start, whose start was
-	// refused for a role or model the deployment lost. It is refused, unspent.
+	// and role is of a superseded run: for example, a start can be refused for an unlisted model
+	// before it opens a run. The old report is refused, unspent.
 	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
 	}

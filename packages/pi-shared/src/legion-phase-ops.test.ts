@@ -1140,9 +1140,7 @@ test("a plan role's completion sends its verdict and the commit it stands on, an
   });
 });
 
-// The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
-// on the wire as the daemon's `returnTo`, as a failed completion's does; a move that names none
-// sends none.
+// Like a failed completion, a move back can choose a step by sending the wire field returnTo.
 test("request_backward_move sends return_to as returnTo", async () => {
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
   await expect(

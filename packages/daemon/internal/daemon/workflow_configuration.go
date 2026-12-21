@@ -27,11 +27,9 @@ func (w *workflowRuntime) useRankWake() {
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's review_on_github says whether a review of
 // the review App decides a round, its own project's default steps are what an issue whose
-// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
-// a step and each role of `roles`, each with its type, its model and its harness, and the listed
-// models) is the engine's, which a stored step takes the type of its role from, through
-// plan.RolesOf (the type the plan's own role gives, else the deployment's), and its own project's
-// declared experiments are what each issue the engine records is drawn for. hookPrompts are the
+// owner gives no plan runs, and the file's deployment lists built-in roles and available models.
+// A stored step takes its type from the plan's role definition or the built-in role (plan.RolesOf).
+// The project's declared experiments are what each issue the engine records is drawn for. hookPrompts are the
 // words boot read for the hooks that name a file (readBoot), which engineHooks puts in the place of
 // each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {

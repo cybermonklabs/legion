@@ -5266,7 +5266,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 // fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
 // first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
 // shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
-var fuzzSeeds = []uint64{6534, 6532, 6533, 6539, 6563, 6555, 6540, 6544}
+var fuzzSeeds = []uint64{6547, 6537, 6535, 6533, 6532, 6555, 6540, 6539}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
 	requireLean(f)

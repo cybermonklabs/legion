@@ -1,7 +1,8 @@
 # Operator configuration
 
 The Go coordinator's.
-Legion holds no provider or route. `legion.yaml` lists models in `models`; a role can select one in its plan block or repository file.
+Legion holds no provider or route.
+`legion.yaml` lists models in `models`; a role can select one in its plan block or repository file.
 Everything a pod's Oh My Pi needs to reach a model is the operator's, and the daemon hands the same pieces to every pod it runs:
 each issue's pod (every role of it alike) and the image probe's.
 
@@ -139,7 +140,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
   the [operator route README](../../deploy/kubernetes/operator-route/README.md) shows the line and what the command does.
 
-- **Each role's model** is the operator's, but for a role whose settings or plan name a model (`models`, below):
+- **Each role's model** is the operator's default, unless a role's plan block or repository file names a listed model:
   the `models.yml` and `overlay.yml` they keep in a directory of their own (for example `~/.local/state/legion-model-config`), which `deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>` writes into the ConfigMap `legion-operator-route` in namespace `legion`, with a server-side apply under its own field manager that forces conflicts:
   it takes the two keys over from any tool that wrote them before and names that tool's field manager on stderr.
   A tool that still declares the ConfigMap acts at its own next apply:

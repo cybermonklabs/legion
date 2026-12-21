@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -217,31 +216,27 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if s.repositoryRoles == nil {
 		unread = nil
 	}
-	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
-	// and the plan recorded and answered holds task ids, which every reader of a need reads. Both
-	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
-	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
-	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
-	// role of Legion's, or one the plan itself defines, a role of its repository's among them, is a
-	// role a step names. The plan is judged first with each role file still unread as a role whose
-	// type and model are unknown (plan.Deployment.Unread), so a cause of the plan's own is answered
-	// before GitHub is read and no check reads a model no file was read for; then again with the
-	// roles the files define, each file that defines none still unread beside its own reason.
+	// A refusal independent of the repository should not be masked by a failed file read.
+	// Until the files are read, their roles' types and models are unknown.
 	unreadJudged := s.deployment
 	unreadJudged.Unread = unread
 	if refusals := plan.Refusals(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	given, roleFiles, unresolved, ok := s.withRepositoryRoles(w, r, req.Issue, given, unread)
-	if !ok {
-		return
-	}
-	readJudged := s.deployment
-	readJudged.Unread = unresolved
-	if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
-		s.writeRefusal(w, r, intake.PlanRefused(refusals))
-		return
+	if len(unread) != 0 {
+		var roleFiles []plan.Refusal
+		var unresolved []string
+		given, roleFiles, unresolved, ok = s.withRepositoryRoles(w, r, req.Issue, given, unread)
+		if !ok {
+			return
+		}
+		readJudged := s.deployment
+		readJudged.Unread = unresolved
+		if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
+			s.writeRefusal(w, r, intake.PlanRefused(refusals))
+			return
+		}
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
@@ -292,11 +287,8 @@ func withPinnedRoles(given plan.Plan, pinned map[string]plan.PlanRole) (plan.Pla
 // the daemon's reason for each file that defines no role, in the order of names, and unresolved is
 // each such name, which the plan's judgment takes as a role it has not read
 // (plan.Deployment.Unread), so the refusal names the file and no role nobody defines. A read that
-// fails is answered 502 REPOSITORY_READ_FAILED and records nothing. No name reads none.
+// fails is answered 502 REPOSITORY_READ_FAILED and records nothing.
 func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan, names []string) (plan.Plan, []plan.Refusal, []string, bool) {
-	if len(names) == 0 {
-		return given, nil, nil, true
-	}
 	roles, refused, err := s.repositoryRoles(r.Context(), issue, names)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the role files of an issue's repository", "issue", issue, "roles", names)
@@ -329,11 +321,9 @@ func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, iss
 // A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a read of Dispatch as
 // planAt answers it, each recording nothing.
 //
-// It also answers pinned, the roles of the plan in force that a role file gave it (filePinned):
-// the roles the plan in force records that no block of the version in force defines, where given
-// is that version again or a later version of its document, the gives that reach the fact. It
-// reads the plan in force once for both, so the roles pinned are those of the plan the workflow
-// judges the give against.
+// For the same document at the same or a later version, roles from files come from the stored
+// plan, so editing a role file cannot change an already running task. The workflow alone decides
+// whether the version in force still bars a give.
 func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, map[string]plan.PlanRole, bool) {
 	stored, err := s.planInForce(r.Context(), issue, generation)
 	if err != nil {
@@ -363,11 +353,22 @@ func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, ge
 // blocks, the roles that version's own blocks define, bears: a role a role file gave the plan, by
 // name.
 func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
-	pinned := map[string]plan.PlanRole{}
+	if len(recorded) == 0 {
+		return nil
+	}
+	blockNames := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		blockNames[block.Name] = true
+	}
+	var pinned map[string]plan.PlanRole
 	for _, role := range recorded {
-		if !slices.ContainsFunc(blocks, func(block plan.PlanRole) bool { return block.Name == role.Name }) {
-			pinned[role.Name] = role
+		if blockNames[role.Name] {
+			continue
 		}
+		if pinned == nil {
+			pinned = make(map[string]plan.PlanRole)
+		}
+		pinned[role.Name] = role
 	}
 	return pinned
 }

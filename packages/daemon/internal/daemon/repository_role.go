@@ -113,13 +113,9 @@ type repositoryRoles struct {
 	listings map[string]roleListing
 }
 
-// roleListing is one listing of a branch's role files: the names of the roles they define at
-// commit, each file's size in bytes as GitHub lists it (sizes; a symlink's is the length of its
-// target's name, below any bound, so its file is read and held to the bound once read), whether
-// the listing holds as many entries as GitHub lists of a directory and so may leave files out
-// (full), and whether GitHub's 404 for the directory said neither that the commit holds no such
-// directory nor that GitHub knows no such commit (unsure), a listing none keeps
-// (definedRoleListing).
+// roleListing holds the role names and listed sizes at commit. A symlink's listed size is the
+// length of its target's name. A full listing may omit files; an unsure listing is not kept
+// because its 404 says neither that the directory is missing nor that the commit is unknown.
 type roleListing struct {
 	commit string
 	names  []claim.Role
@@ -182,14 +178,16 @@ func (h roleBranchHead) trusts(commit string, now time.Time) bool {
 // at that commit and each blob it read, by its sha: a later read at the same commit takes those
 // files rather than asking GitHub again, and a read at another commit takes each blob of a sha it
 // holds; and whether GitHub's 404 for the file said neither that the commit holds no such file nor
-// that GitHub knows no such commit (unsure), an answer no copy ever holds (keep).
+// that GitHub knows no such commit (unsure), an answer no copy ever holds (keep). A custom file
+// over the size limit is kept with tooLarge set and no text.
 type roleFile struct {
-	text   string
-	role   prompts.RepositoryRole
-	commit string
-	skills []api.RepositorySkillFile
-	blobs  map[string][]byte
-	unsure bool
+	text     string
+	role     prompts.RepositoryRole
+	commit   string
+	skills   []api.RepositorySkillFile
+	blobs    map[string][]byte
+	unsure   bool
+	tooLarge bool
 }
 
 // controllerRoleKey keeps the controller's last answer (repositoryRoles.controllerFile): the reads
@@ -329,15 +327,13 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 // copy kept from an earlier read: the plan records the role it defines, so a copy GitHub did not
 // answer for this read would record a file the repository may have changed since. Each is read
 // as the role it defines (prompts.ParseRepositoryRoleDefinition); a file the listing gives more
-// than prompts.MostRoleFileBytes is not read at all. A file GitHub answers missing, or that holds
-// no text, defines nothing. A file that defines no role is one refusal of the plan, keyed by its
-// name, naming the file, the repository, the commit and what is wrong; register_plan takes that
-// name as a role it has not read (plan.Deployment.Unread), so the plan's refusal names the file and
-// not a role nobody defines (api's withRepositoryRoles). A read that fails is the error, naming
-// the files or the file and the repository, and so is GitHub's answer, asked again, that it knows
-// no such commit, and a 404 that says neither that the commit holds no such file or directory nor
-// that GitHub knows no such commit, since the plan would then be judged on a guess; register_plan
-// answers each as one to retry.
+// than prompts.MostRoleFileBytes is not read at all, and each other read checks the bound. A file
+// that is missing or holds no text defines nothing. A malformed file is one refusal of the plan,
+// keyed by name and naming the file, repository, commit and what is wrong. register_plan uses that
+// reason rather than saying that nobody defines the role (plan.Deployment.Unread).
+// If GitHub still says it knows no such commit after the retry, the read fails and clears the
+// held commit for the caller's next request unless a push moved the head since. A 404 whose
+// message identifies neither a missing path nor an unknown commit also fails the read.
 func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	github, err := r.readClient(ctx, repo)
@@ -355,7 +351,7 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 		}
 		r.learnHead(repo, branch, commit)
 	}
-	listing, err := r.listRoleFilesAt(ctx, github, repo, commit)
+	listing, err := r.listRoleFilesAt(ctx, github, repo, branch, commit)
 	switch {
 	case err != nil:
 		return nil, nil, fmt.Errorf("read %s of %s: %w", strings.Join(paths, ", "), repo, err)
@@ -382,17 +378,22 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 		case roleFileMissing(err):
 			continue
 		case commitUnknown(err):
+			r.forgetHead(repo, branch, commit)
 			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
 				repositoryRolePath(role), repo, commit)
 		case is404:
 			return nil, nil, fmt.Errorf("read %s of %s at %s: GitHub's 404 says neither that the commit holds no such file nor that GitHub knows no such commit",
 				repositoryRolePath(role), repo, commit)
+		case errors.Is(err, errRoleFileTooLarge):
 		case err != nil:
 			return nil, nil, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
 		case text == "":
 			continue
 		}
-		definition, err := prompts.ParseRepositoryRoleDefinition(name, text)
+		var definition stepplan.PlanRole
+		if err == nil {
+			definition, err = prompts.ParseRepositoryRoleDefinition(name, text)
+		}
 		if err != nil {
 			refused[name] = stepplan.Refusal{Reason: fmt.Sprintf("%s of %s at %s defines no role: %v.", repositoryRolePath(role), repo, commit, err)}
 			continue
@@ -451,10 +452,15 @@ func (r *repositoryRoles) definedRoles(ctx context.Context, repo ghrepo.Reposito
 		if err != nil {
 			return nil, err
 		}
-		if file.text == "" {
+		if file.text == "" && !file.tooLarge {
 			continue
 		}
-		role, err := prompts.ParseRepositoryRoleDefinition(string(name), file.text)
+		var role stepplan.PlanRole
+		if file.tooLarge {
+			err = errRoleFileTooLarge
+		} else {
+			role, err = prompts.ParseRepositoryRoleDefinition(string(name), file.text)
+		}
 		if err != nil {
 			r.log.Warn("legion launch tells an owner no role of a repository role file that defines none",
 				"repo", repo.String(), "path", repositoryRolePath(name), "commit", file.commit, "err", err)
@@ -514,7 +520,7 @@ func (r *repositoryRoles) listRoleFiles(ctx context.Context, repo ghrepo.Reposit
 			return roleListing{}, err
 		}
 	}
-	return r.listRoleFilesAt(ctx, github, repo, commit)
+	return r.listRoleFilesAt(ctx, github, repo, branch, commit)
 }
 
 // mostListedEntries is the most entries GitHub's contents API lists of one directory: a listing
@@ -530,7 +536,7 @@ const mostListedEntries = 1000
 // directly. GitHub's 404 for a directory the commit does not hold (roleFileMissing) lists none,
 // and so does a 404 that says neither that nor that GitHub knows no such commit, which is unsure
 // and kept by no listing, as a role file's is (fetch). Any other refusal fails the read.
-func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, commit string) (roleListing, error) {
+func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, commit string) (roleListing, error) {
 	listing := roleListing{commit: commit, sizes: map[claim.Role]int{}}
 	var answer json.RawMessage
 	dir := "/contents/" + repositoryRolesDir + "?ref=" + url.QueryEscape(commit)
@@ -546,6 +552,7 @@ func (r *repositoryRoles) listRoleFilesAt(ctx context.Context, github githubrest
 	case roleFileMissing(err):
 		return listing, nil
 	case commitUnknown(err):
+		r.forgetHead(repo, branch, commit)
 		return roleListing{}, fmt.Errorf("list %s of %s at %s: GitHub answered that it knows no such commit, which may be one it does not serve yet",
 			repositoryRolesDir, repo, commit)
 	case is404:
@@ -712,7 +719,7 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 			if commit, err = readHead(ctx, github, repo, branch); err != nil {
 				return roleFile{}, err
 			}
-			text, err = github.GetRaw(ctx, roleFileAt(role, commit))
+			text, err = rawRoleFileAt(ctx, github, role, commit)
 		}
 	}
 	file := roleFile{commit: commit}
@@ -726,6 +733,8 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 		file.unsure = true
 		r.log.Warn("legion launch takes no repository role file, and keeps none, where GitHub's 404 for it says neither that the commit holds no such file nor that GitHub knows no such commit",
 			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", commit, "err", err)
+	case errors.Is(err, errRoleFileTooLarge):
+		file.tooLarge = true
 	case err != nil:
 		return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
 	default:
@@ -762,17 +771,31 @@ func (r *repositoryRoles) readCurrentHead(ctx context.Context, github githubrest
 	return readHead(ctx, github, repo, branch)
 }
 
-// readRoleFileAt is GitHub's answer for role's file at commit (githubrest.Client.GetRaw), asked
-// once more after roleFileRecheckWait where it says GitHub knows no such commit (commitUnknown).
+// readRoleFileAt retries once where GitHub says it knows no such commit, as it can right after a push.
 func (r *repositoryRoles) readRoleFileAt(ctx context.Context, github githubrest.Client, role claim.Role, commit string) (string, error) {
-	text, err := github.GetRaw(ctx, roleFileAt(role, commit))
+	text, err := rawRoleFileAt(ctx, github, role, commit)
 	if !commitUnknown(err) {
 		return text, err
 	}
 	if err := r.recheckWait(ctx); err != nil {
 		return "", err
 	}
-	return github.GetRaw(ctx, roleFileAt(role, commit))
+	return rawRoleFileAt(ctx, github, role, commit)
+}
+
+var errRoleFileTooLarge = fmt.Errorf("it is at least %d bytes, more than the %d a role file may hold",
+	prompts.MostRoleFileBytes+1, prompts.MostRoleFileBytes)
+
+func rawRoleFileAt(ctx context.Context, github githubrest.Client, role claim.Role, commit string) (string, error) {
+	path := roleFileAt(role, commit)
+	if stepplan.IsLegionName(string(role)) {
+		return github.GetRaw(ctx, path)
+	}
+	text, err := github.GetRawBounded(ctx, path, prompts.MostRoleFileBytes)
+	if errors.Is(err, githubrest.ErrRawTooLarge) {
+		return "", errRoleFileTooLarge
+	}
+	return text, err
 }
 
 // recheckWait waits roleFileRecheckWait, or answers ctx's error where ctx ends first.

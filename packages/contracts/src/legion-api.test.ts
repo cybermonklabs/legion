@@ -726,10 +726,7 @@ test("LegionOperatorClaimsResponse keeps a page's next cursor", () => {
   expect(LegionOperatorClaimsResponse.parse(final).next).toBeUndefined();
 });
 
-// The populated state golden holds LEGION-220 with a start of `checker` that waits for its pod,
-// built before the deployment defined the role (the daemon's populatedOutbox), and LEGION-208 with
-// none: each start parses as its role and the token of the claim it starts, and the issue no such
-// start waits on carries no key.
+// LEGION-220 has a pod made before its plan named the checker; LEGION-208 has no waiting start.
 test("a served issue keeps each start that waits for its pod, by its role and its claim", () => {
   const state = fixture("state.json");
   expect(droppedFromState(state)).toBeUndefined();

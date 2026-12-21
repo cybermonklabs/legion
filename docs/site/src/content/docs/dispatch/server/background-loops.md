@@ -13,7 +13,3 @@ One shared **PostgreSQL listener** per process delivers notifications to documen
 Features that need their own connection can still use a separate listener.
 
 [`internal/pglisten`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/pglisten) owns the shared listener.
-
-[Legion facts](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/legionfacts/consumer.go)
-uses those wakes to refresh the affected issues. A run can move the phase-work row for a step of
-a role the issue's plan defines. A failed run that sends its task back can also record a sent-back handoff.
