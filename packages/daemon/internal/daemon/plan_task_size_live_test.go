@@ -16,8 +16,8 @@
 // the version-16 build of the release before (6cece6d2631c, sizeV16Env), which stores plans holding
 // a size in its unit form; the ordinary build, this source with its manifest restricted to schema
 // 18, whose migrations run forward over what the older build stored; and the candidate writer,
-// this source with its manifest restricted to schema 19, before which this driver sets the
-// disposable store's block types to that version. Once the ordinary build boots,
+// this source with its manifest restricted to schema 19. Both install only what they can read
+// from the same migrated store. Once the ordinary build boots,
 // every read and write goes through this source's builds. The daemon's plan read of a version
 // (dispatch.HTTPClient.PlanDocument, versionBlockAnswer) reads each stored size too. The daemon is
 // the whole daemon, booted at the candidate writer over the owner-steps rig (ownerStepsRig), whose
@@ -184,9 +184,8 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		ordinaryKeepsAnchoredSize(doc, conn, key, anchored)
 
 		if !d.stop() {
-			t.Fatal("stop the ordinary build before raising its disposable store")
+			t.Fatal("stop the ordinary build before starting the candidate")
 		}
-		raiseSizeStore(t, conn, size.CreatableSince)
 		d.binary = writer
 		d.start()
 		requireSizeSchema(doc, size.CreatableSince)

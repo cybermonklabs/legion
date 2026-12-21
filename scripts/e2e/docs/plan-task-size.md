@@ -78,10 +78,7 @@ To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATC
 
 The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
 It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 18; from then on every read and write goes through this source's builds.
-The ordinary build installs the migrated store's schema at its own version.
-Later the driver stops that process, sets the disposable store's block-type versions to 19, and starts the candidate on the same database.
-It asserts that the candidate actually serves 19: changing only the embedded manifest is insufficient because the server installs its schema from the store.
-No creation bypass, test-only production setting or mutation control is part of the driver.
+The driver then stops that process and starts the candidate on the same migrated database. It verifies that the candidate serves schema 19. Each build installs the store's schema up to the version that build can read. The driver does not change the store's schema rows.
 
 ## Observations
 
