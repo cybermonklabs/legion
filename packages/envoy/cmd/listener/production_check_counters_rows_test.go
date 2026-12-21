@@ -400,17 +400,32 @@ func runAbsentRecordCounterRows(t *testing.T) {
 					r := newCounterTermRig(t, false)
 					const id = "ses_counter"
 					r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter"))
+					// The row goes around the registry, so its cache drops it only when the watch
+					// delivers the marker; a removal whose first read still found the cached row
+					// would send one Update the bucket refuses. A stream purge can remove a marker
+					// before the watch delivers it, so the wait comes before that purge.
+					cacheDropped := func() {
+						t.Helper()
+						testwait.Eventually(t, "the registry's cache to drop the removed row", func() bool {
+							_, cached := r.harness.registry.Cached(id)
+							return !cached
+						})
+					}
 					if state == "absent" {
 						if err := r.interests.Purge(id); err != nil {
 							t.Fatal(err)
 						}
+						cacheDropped()
 						// A purge is itself a marker. Delete the subject's messages at the stream
 						// so the leader genuinely finds no message for this key.
 						if err := r.client.JS().PurgeStream("KV_"+bus.InterestBucket, &nats.StreamPurgeRequest{Subject: "$KV." + bus.InterestBucket + "." + id}); err != nil {
 							t.Fatal(err)
 						}
-					} else if err := r.interests.Delete(id); err != nil {
-						t.Fatal(err)
+					} else {
+						if err := r.interests.Delete(id); err != nil {
+							t.Fatal(err)
+						}
+						cacheDropped()
 					}
 					if old {
 						r.stamp.Advance(session.KnownSessionRefreshAge + time.Millisecond)
@@ -471,8 +486,10 @@ func runAbsentRecordCounterRows(t *testing.T) {
 			return err
 		}
 		counterAdminDelete(t, r, id)
-		// The refollow's filter write asks for the rewrite of the session's entry off the route's
-		// goroutine, so the window waits for it.
+		// The server's copy reads from the leader as a message the server wrote, a record this
+		// build cannot decode, so the retry deletes it (deleteInterestAt), and the refollow then
+		// holds over the absent row, whose rewrite of the session's entry runs off the route's
+		// goroutine.
 		finishCounterRewrites(t, r)
 		if got := w.sent(1); got != 2 {
 			t.Errorf("the fenced write of the emptied row and its retry sent %d interest writes, want 2", got)
