@@ -36,7 +36,6 @@ type Population = {
  *  projects for such a target are the `--project=` names of that runner, and a target the index
  *  holds that is missing here fails the test rather than going unchecked. */
 const stepRunners: Record<string, string> = {
-  "//packages/dispatch:e2e_ask_card": "script:e2e:ask-card:run",
   "//packages/dispatch:e2e_cross_build_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
   "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
@@ -128,21 +127,27 @@ function readScripts(path: string): Record<string, string> {
 }
 
 /** The projects `.github/scripts/dispatch-browser-shard-suite.sh` runs for `lane` and `stack`:
- *  the `--project` names of that lane's `case` arm, split by the script's own rule that a
- *  `stub*` project is the stub stack's and every other project the real stack's. An arm the
- *  script does not hold is a reading of nothing, so it throws rather than answering an empty
- *  list. */
+ *  the `--project` names of its one `projects="..."` assignment, the full lane's, split by the
+ *  script's own rule that a `stub*` project is the stub stack's and every other project the real
+ *  stack's. The script runs the full lane alone, so another lane, an assignment the script does not
+ *  make exactly once, or one that names no project is a reading of nothing, and it throws rather
+ *  than answering an empty list. */
 function suiteProjects(script: string, lane: string, stack: string): string[] {
-  const arm = new RegExp(`\\n\\s*${lane}\\)([\\s\\S]*?);;`, "u").exec(script);
-  if (arm === null) {
+  if (lane !== "full") {
     throw new Error(
-      `dispatch-browser-shard-suite.sh holds no case arm for the ${lane} lane, so this test read ` +
-        "no project for it: the lane's name or the script's case statement changed"
+      `dispatch-browser-shard-suite.sh runs the full lane alone, so it holds no projects for the ${lane} lane`
     );
   }
-  const named = projectsNamed(arm[1] ?? "");
+  const assignments = [...script.matchAll(/^projects="([^"]*)"/gmu)];
+  if (assignments.length !== 1) {
+    throw new Error(
+      `dispatch-browser-shard-suite.sh assigns projects="..." ${assignments.length} times, not ` +
+        "once, so this test read no project for the full lane"
+    );
+  }
+  const named = projectsNamed(assignments[0]?.[1] ?? "");
   if (named.length === 0) {
-    throw new Error(`the ${lane} lane's case arm names no project, so this test read none`);
+    throw new Error("the full lane's projects assignment names no project, so this test read none");
   }
   return named.filter((project) =>
     stack === "stub" ? project.startsWith("stub") : !project.startsWith("stub")
