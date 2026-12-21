@@ -148,7 +148,7 @@ func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame)
 		return false, nil
 	}
 	for _, topic := range v.accepted {
-		if routing.Match(topic, item.OriginSubject) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, item.OriginSubject) }) {
 			return s.beforeCut(ctx, v, item)
 		}
 	}
@@ -257,20 +257,12 @@ func (s *Service) floor(ctx context.Context, v *mergedView, owner string) (uint6
 	return floor, nil
 }
 
-// directTo reports whether subject is a direct message of session sid: its agent subject under a
-// project or under none (contracts.AgentSubject), or in the old form, which names no project
-// (contracts.LegacyAgentSubject). A session id holds no dot, so the token after the project is the
-// whole of the session.
+// directTo reports whether subject is a direct message of session sid: the session's agent subject
+// in one of its forms (contracts.TopicForms), under a project key or NoProject
+// (contracts.AgentSubject), or in the old form, which names no project
+// (contracts.LegacyAgentSubject).
 func directTo(subject, sid string) bool {
-	rest, ok := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	if !ok {
-		return false
-	}
-	if rest == sid {
-		return true
-	}
-	_, session, ok := strings.Cut(rest, ".")
-	return ok && session == sid
+	return slices.Contains(contracts.TopicForms(subject), contracts.LegacyAgentSubject(sid))
 }
 
 // registration is a context's registration in force as its head names it, with its resolved pair

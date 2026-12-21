@@ -201,8 +201,10 @@ func (page *streamStatusPage) status() StreamStatus {
 // message it delivered (Delivered) and of the last below which every message is acknowledged
 // (AckFloor), and how it delivers: whether its readers pull from it (Pull), which they do from a
 // durable that names no deliver subject; whether it takes an explicit acknowledgement of each
-// message (AckExplicit); and its filters (FilterSubjects), its one filter_subject or each of its
-// filter_subjects in the order its configuration lists them, none for a durable of no filter.
+// message (AckExplicit); whether it delivers from the first message under its filter the stream
+// holds (DeliverAll), its deliver policy all; and its filters (FilterSubjects), its one
+// filter_subject or each of its filter_subjects in the order its configuration lists them, none
+// for a durable of no filter.
 type ConsumerState struct {
 	AckWait        time.Duration
 	MaxAckPending  int
@@ -212,6 +214,7 @@ type ConsumerState struct {
 	AckFloor       uint64
 	Pull           bool
 	AckExplicit    bool
+	DeliverAll     bool
 	FilterSubjects []string
 }
 
@@ -270,6 +273,7 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 		AckFloor:       info.AckFloor.Stream,
 		Pull:           info.Config.DeliverSubject == "",
 		AckExplicit:    info.Config.AckPolicy == jetstream.AckExplicitPolicy,
+		DeliverAll:     info.Config.DeliverPolicy == jetstream.DeliverAllPolicy,
 		FilterSubjects: filters,
 	}, nil
 }

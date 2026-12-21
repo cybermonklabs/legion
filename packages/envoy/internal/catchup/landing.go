@@ -95,10 +95,7 @@ func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, pat
 	if err != nil {
 		return landing{}, err
 	}
-	records, err := s.records()
-	if err != nil {
-		return landing{}, err
-	}
+	records := s.records
 	started := time.Now()
 	defer func() {
 		records.landingWaits.Inc([2]string{"path", string(path)})
@@ -315,10 +312,7 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 // answers true, at most landing_wait, and counts the wait under the collector's path. done is false
 // once landing_wait passed while ctx lasts.
 func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) (bool, error)) (done bool, err error) {
-	records, err := s.records()
-	if err != nil {
-		return false, err
-	}
+	records := s.records
 	started := time.Now()
 	defer func() {
 		records.landingWaits.Inc([2]string{"path", string(landingCollector)})

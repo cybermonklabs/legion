@@ -38,6 +38,15 @@ type headEpoch struct {
 	apiPrefix string
 }
 
+// maxHeadEpochs is the most epochs a landing hashes, from the epoch the bucket's restore began, or
+// the first, through the epoch ENVOY_NOTIFICATIONS's source names. The spec sets no bound, and this
+// one cannot refuse a real deployment: each epoch is one rebuild of the bucket's source consumer,
+// by a restore of either stream, and the window a head's records are read in holds far fewer. 1024
+// epochs is one rebuild a day for 2.8 years with no restore of the bucket, and costs a landing
+// 1024 SHA-256 sums and 8 KiB of hashes. A source past it names a consumer no history made: the
+// read fails naming that consumer, and the request answers unavailable, never a wrong landing.
+const maxHeadEpochs = 1024
+
 // errEpochChanged is a landing read under an epoch that both streams' recovery state, read again
 // after the record read, no longer gives: a restore came between, or one of the two reads was a
 // stale copy's, so the record decided under a history the streams may not hold.
@@ -103,8 +112,12 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	current.source, current.sourceNamed = sourced, named
 	last := first
 	if named {
-		if sourced < first {
+		switch {
+		case sourced < first:
 			return headEpoch{}, fmt.Errorf("%s sources %s through epoch %d, below the bucket's restore epoch %d", bus.Stream, contextRecordsStream, sourced, first)
+		case sourced-first >= maxHeadEpochs:
+			return headEpoch{}, fmt.Errorf("%s sources %s through the consumer %q, %d epochs from epoch %d, where a landing counts from, more than the %d a landing hashes",
+				bus.Stream, contextRecordsStream, headSourceConsumerPrefix+strconv.FormatUint(sourced, 10), sourced-first+1, first, maxHeadEpochs)
 		}
 		last = sourced
 	}
@@ -117,8 +130,9 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 
 // sourceEpoch is the newest epoch whose consumer ENVOY_NOTIFICATIONS sources the bucket's stream
 // through. A restore of either stream attaches the next epoch's consumer, and only a restore of
-// the bucket records that epoch in the bucket's recovery record. named is false when no source of
-// the bucket names a consumer.
+// the bucket records that epoch in the bucket's recovery record, which bounds it at
+// native.JSONSequenceMax; a consumer naming no epoch from 1 to that bound is refused. named is
+// false when no source of the bucket names a consumer.
 func sourceEpoch(sources []bus.StreamSource) (uint64, bool, error) {
 	var newest uint64
 	named := false
@@ -128,8 +142,8 @@ func sourceEpoch(sources []bus.StreamSource) (uint64, bool, error) {
 		}
 		raw, ok := strings.CutPrefix(source.Consumer, headSourceConsumerPrefix)
 		epoch, err := strconv.ParseUint(raw, 10, 64)
-		if !ok || err != nil || epoch == 0 {
-			return 0, false, fmt.Errorf("%s sources %s through the consumer %q, which names no epoch", bus.Stream, contextRecordsStream, source.Consumer)
+		if !ok || err != nil || epoch == 0 || epoch > native.JSONSequenceMax {
+			return 0, false, fmt.Errorf("%s sources %s through the consumer %q, which names no epoch from 1 to %d", bus.Stream, contextRecordsStream, source.Consumer, uint64(native.JSONSequenceMax))
 		}
 		newest, named = max(newest, epoch), true
 	}

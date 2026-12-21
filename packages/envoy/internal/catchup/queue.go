@@ -16,11 +16,6 @@ import (
 
 // The bounds of the work queue (topology.CatchupRequestsStream) and of a run.
 const (
-	// maxReaders is how many requests one replica runs at once: R1's 32 readers on each replica.
-	// The replica takes a request from the durable only with one of them free, so the durable's
-	// acknowledgement limit, 32 times the replica count, is never held by a replica that cannot run
-	// what it holds.
-	maxReaders = 32
 	// storeConfirmWait bounds the endpoint's store of a request, its retries included: a store the
 	// stream has not confirmed by then is answered unavailable.
 	storeConfirmWait = 10 * time.Second

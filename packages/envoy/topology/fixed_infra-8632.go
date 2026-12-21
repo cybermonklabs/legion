@@ -59,15 +59,17 @@ const (
 // attempt the service has already run stores nothing.
 const catchupRequestsDuplicates = 25 * time.Minute
 
-// catchupRequestsAckWait is the durable's acknowledgement wait: a running replica sends an
-// in-progress acknowledgement at least every third of it, so the server offers a stopped
-// replica's request again within 10 seconds of that replica's last one, inside the 15 seconds in
-// which a stopped replica's work must resume.
-const catchupRequestsAckWait = 10 * time.Second
+// CatchupRequestsAckWait is the durable's acknowledgement wait, and the longest the catch-up
+// service starts under: a running replica sends an in-progress acknowledgement at least every
+// third of it, so the server offers a stopped replica's request again within 10 seconds of that
+// replica's last one, inside the 15 seconds in which a stopped replica's work must resume.
+const CatchupRequestsAckWait = 10 * time.Second
 
-// catchupReadersPerReplica is how many readers each catch-up replica runs at once, so the durable
-// holds at most that many unacknowledged requests for each replica.
-const catchupReadersPerReplica = 32
+// CatchupReadersPerReplica is how many requests each catch-up replica runs at once, R1's 32
+// readers. A replica takes a request from the durable only with a reader free, so the durable,
+// which holds at most that many unacknowledged requests for each replica, is never held by a
+// replica that cannot run what it holds.
+const CatchupReadersPerReplica = 32
 
 // sessionPositionsRetention is how long envoy_session_positions keeps a key after its last write:
 // the bucket keeps one version of each key, so the age of that version is the time since the key
@@ -107,8 +109,8 @@ func CatchupRequestsFixedSettings(replicas int) Store {
 				AckPolicy:     nats.AckExplicitPolicy,
 				DeliverPolicy: nats.DeliverAllPolicy,
 				FilterSubject: CatchupRequestsSubjects,
-				MaxAckPending: catchupReadersPerReplica * replicas,
-				AckWait:       catchupRequestsAckWait,
+				MaxAckPending: CatchupReadersPerReplica * replicas,
+				AckWait:       CatchupRequestsAckWait,
 				// Unlimited delivery: a request the server stopped delivering after a finite
 				// count would stay unacknowledged on its context's one-message subject, which
 				// then refuses every later request of that context. A redelivered request older
@@ -116,10 +118,10 @@ func CatchupRequestsFixedSettings(replicas int) Store {
 				MaxDeliver: -1,
 				Replicas:   3,
 			},
-			Owner:  "INFRA-8632",
+			Owner:  "dispatch://INFRA-8632",
 			Source: "dispatch://INFRA-8632/spec#b-catchup-service (R1: one durable, the in-progress acknowledgement every third of an AckWait of at most 10 seconds, a pull only with a free reader); dispatch://INFRA-7053/spec, Client processing and catch-up (an acknowledgement limit of 32 times the replica count); unlimited delivery from dispatch://INFRA-8632/comment/5d6923b5-05cb-4340-96c4-79a8de936dbb, item 4; the 10-second AckWait from dispatch://INFRA-8632/comment/76a164c2-3b59-43d5-b725-beae0781e386",
 		}},
-		Owner:  "INFRA-8632",
+		Owner:  "dispatch://INFRA-8632",
 		Source: "dispatch://INFRA-8632/spec#b-catchup-service (R1: the work queue, each context's one-message subject that only the service writes, the duplicate window over Q, D and the answer's minute); dispatch://INFRA-7053/spec, Client processing and catch-up (one work-queue stream, a full stream answered unavailable); capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
@@ -143,7 +145,7 @@ func CatchupRetirementsFixedSettings() Consumer {
 			AckWait:       30 * time.Second,
 			MaxDeliver:    -1,
 		},
-		Owner:  "INFRA-8632",
+		Owner:  "dispatch://INFRA-8632",
 		Source: "dispatch://INFRA-8632/spec#b-catchup-records (R7: the pull durable catchup-retirements on ENVOY_NOTIFICATIONS, explicit acknowledgement, sole filter notifications.envoy.retire.*, MaxAckPending 1, AckWait 30 seconds and unlimited MaxDeliver; storage provisions it and the service checks it at start without creating or changing it)",
 	}
 }
@@ -178,7 +180,7 @@ func SenderBudgetFixedSettings() Store {
 	budget.AllowMsgTTL = true
 	return Store{
 		Stream: &budget,
-		Owner:  "INFRA-8632",
+		Owner:  "dispatch://INFRA-8632",
 		Source: "dispatch://INFRA-8632/spec#b-catchup-budget (R4); dispatch://INFRA-7053/spec, Sender budget (one compare-and-set record per sender in envoy_sender_budget, in the store account; each write carries a per-message TTL of two refill times, and the bucket allows message TTLs and places no subject delete marker), as dispatch://INFRA-8632/comment/84654f24-f0c7-43d8-bb68-6ffb8a1b3391 decides; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
@@ -208,7 +210,7 @@ func SessionPositionsFixedSettings() Store {
 	positions.AllowRollup = false
 	return Store{
 		Stream: &positions,
-		Owner:  "INFRA-8632",
+		Owner:  "dispatch://INFRA-8632",
 		Source: "dispatch://INFRA-7053/spec, Presence, positions and the legacy bridge (the bucket in the store account, refusing rollup headers and subject delete markers), and Statements of The Spec that change, row the-server-keeps-a-consumer-until-its-floor-is-recorded (native position records remain for 72 hours after their last write); capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }

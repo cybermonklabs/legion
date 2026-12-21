@@ -37,8 +37,8 @@ func requireCatchupFixedMetadata(t *testing.T, store topology.Store) {
 	if (store.Stream == nil) == (store.Bucket == nil) {
 		t.Fatalf("a fixed declaration sets a stream (%v) or a bucket (%v), not both or neither", store.Stream != nil, store.Bucket != nil)
 	}
-	if store.Owner != "INFRA-8632" || !strings.HasPrefix(store.Source, "dispatch://") || store.Limit != nil {
-		t.Fatalf("the fixed declaration of %s has owner %q, source %q and limit %v; want owner INFRA-8632, a dispatch:// source and no sized limit", store.Name(), store.Owner, store.Source, store.Limit)
+	if store.Owner != "dispatch://INFRA-8632" || !strings.HasPrefix(store.Source, "dispatch://") || store.Limit != nil {
+		t.Fatalf("the fixed declaration of %s has owner %q, source %q and limit %v; want owner dispatch://INFRA-8632, a dispatch:// source and no sized limit", store.Name(), store.Owner, store.Source, store.Limit)
 	}
 }
 
@@ -116,8 +116,8 @@ func TestCatchupRequestsFixedSettingsContract(t *testing.T) {
 			if len(store.Consumers) != 1 || !reflect.DeepEqual(store.Consumers[0].Config, durable) {
 				t.Fatalf("the queue's consumers are %+v, want the one durable %+v", store.Consumers, durable)
 			}
-			if consumer := store.Consumers[0]; consumer.Owner != "INFRA-8632" || !strings.HasPrefix(consumer.Source, "dispatch://") {
-				t.Fatalf("the queue's durable has owner %q and source %q, want owner INFRA-8632 and a dispatch:// source", consumer.Owner, consumer.Source)
+			if consumer := store.Consumers[0]; consumer.Owner != "dispatch://INFRA-8632" || !strings.HasPrefix(consumer.Source, "dispatch://") {
+				t.Fatalf("the queue's durable has owner %q and source %q, want owner dispatch://INFRA-8632 and a dispatch:// source", consumer.Owner, consumer.Source)
 			}
 		})
 	}

@@ -991,6 +991,36 @@ func TestDirectMailIsInTheView(t *testing.T) {
 	}
 }
 
+// Direct mail is the session's agent subject in a form contracts.TopicForms gives it: under a
+// project key or NoProject, or in the old form. A copy of notifications.agent.<token>.<sid> whose
+// token is neither, from after N's cut and stamped for X alone, is no direct mail and is not in
+// N's view, while the copies under a project and under NoProject are.
+func TestAnAgentSubjectUnderATokenThatIsNoProjectIsNoDirectMail(t *testing.T) {
+	v := newViewCase(t, replicaConfig{})
+	notProject := v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: contracts.AgentTopicPrefix + "lowercase." + rigSession, SourceSeq: v.cut + 1})
+	want := []uint64{
+		v.direct(v.x),
+		v.copyIn(v.x, catchuptest.SessionCopy{OriginSubject: contracts.AgentSubject(contracts.NoProject, rigSession), SourceSeq: v.cut + 1}),
+	}
+	if got := v.catchUp(0); !slices.Equal(got.handled, want) {
+		t.Errorf("N's merged view handled %v, want the direct mail under a project and under NoProject %v, not the copy under a token that is no project %d", got.handled, want, notProject)
+	}
+}
+
+// A copy of another mailbox from before N's cut, stamped for X alone, matches a topic N's
+// registration accepted in either of the topic's forms (contracts.TopicForms): N accepted one
+// issue's topic in the old form and another's in the form naming its project, and the copy of each
+// in its other form is in N's view, while the copy of a third issue is not.
+func TestATopicCopyBeforeTheCutMatchesItsAcceptedTopicInEitherForm(t *testing.T) {
+	v := newViewCase(t, replicaConfig{}, "notifications.dispatch.issue.INFRA-12.>", "notifications.dispatch.issue.INFRA.INFRA-13.>")
+	ofOldForm := v.topic(v.x, "notifications.dispatch.issue.INFRA.INFRA-12.comment.created", v.cut-1)
+	ofProjectForm := v.topic(v.x, "notifications.dispatch.issue.INFRA-13.comment.created", v.cut-1)
+	unaccepted := v.topic(v.x, "notifications.dispatch.issue.INFRA.INFRA-14.comment.created", v.cut-1)
+	if got, want := v.catchUp(0).handled, []uint64{ofOldForm, ofProjectForm}; !slices.Equal(got, want) {
+		t.Errorf("N's merged view handled %v, want the copy of each accepted topic in its other form %v, not the copy of an issue N did not accept %d", got, want, unaccepted)
+	}
+}
+
 // The merged view's copies come in mailbox stream order across the session's mailboxes, N's own and
 // two others, each frame chaining from the one before it.
 func TestMergedCopiesComeInMailboxStreamOrder(t *testing.T) {

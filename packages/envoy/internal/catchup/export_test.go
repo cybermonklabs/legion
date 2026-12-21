@@ -126,10 +126,7 @@ func FlushForTest(ctx context.Context, s *Service) error {
 // as an admit whose reading is missing or old does, and answers the bytes of s's ordinary writes that
 // no reading reflects after it.
 func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
-	records, err := s.records()
-	if err != nil {
-		return 0, err
-	}
+	records := s.records
 	if err := s.readAdmission(ctx, records); err != nil {
 		return 0, err
 	}
@@ -139,10 +136,7 @@ func AdmissionReadForTest(ctx context.Context, s *Service) (uint64, error) {
 // CountedForTest is the bytes of s's ordinary writes that no reading reflects, and how many of them
 // wait for their source or a read-back, with no reading taken.
 func CountedForTest(s *Service) (uint64, int, error) {
-	records, err := s.records()
-	if err != nil {
-		return 0, 0, err
-	}
+	records := s.records
 	records.awaitingMu.Lock()
 	defer records.awaitingMu.Unlock()
 	return records.admission.Unreflected(), len(records.awaiting), nil

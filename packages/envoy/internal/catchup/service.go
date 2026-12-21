@@ -31,6 +31,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -50,11 +52,6 @@ const (
 	// queueGroup is the queue group of every endpoint of every replica, so NATS hands each request
 	// to one replica.
 	queueGroup = "envoy-catchup"
-	// maxAckWait is the longest AckWait of the queue's durable the service runs under. A replica
-	// sends an in-progress acknowledgement every third of it while a request runs, so once the
-	// server has a stopped replica's last one it offers the request again within this time, inside
-	// the 15 seconds in which a stopped replica's work must resume.
-	maxAckWait = 10 * time.Second
 	// No event announces a newly provisioned store or a repaired route to NATS.
 	storeRetryWait = time.Second
 	// requestWait bounds each of Start's requests: a read of a store and the flush of the
@@ -124,10 +121,13 @@ type Service struct {
 	// recordIndex makes each search for a change id read only the head records stored since the
 	// subject's previous search.
 	recordIndex *recordIndex
+	// records is the replica's admission of its writes of envoy_context_records, the writes it
+	// awaits and their series (contextRecords), which New makes.
+	records *contextRecords
 	// readers holds one token for each request this replica runs, and for the one pull that waits
-	// for a request while a reader is free: at most maxReaders. The queue's consumption puts one in
-	// before each pull (bus.WithSlots) and takes it back once that request's outcome is sent, and a
-	// replay holds one for its read.
+	// for a request while a reader is free: at most topology.CatchupReadersPerReplica. The queue's
+	// consumption puts one in before each pull (bus.WithSlots) and takes it back once that request's
+	// outcome is sent, and a replay holds one for its read.
 	readers chan struct{}
 	// activeReaders counts the requests this replica runs now, for the active-reader gauge.
 	activeReaders atomic.Int64
@@ -221,7 +221,7 @@ func New(cfg Config) (*Service, error) {
 		retentionTTL:        retentionTTL,
 		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
 		passEvery:           collectionEvery,
-		readers:             make(chan struct{}, maxReaders),
+		readers:             make(chan struct{}, topology.CatchupReadersPerReplica),
 		recordIndex:         newRecordIndex(),
 		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
@@ -241,6 +241,11 @@ func New(cfg Config) (*Service, error) {
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
 		return s.owed.oldest(s.now())
 	})
+	records, err := newContextRecords(s)
+	if err != nil {
+		return nil, err
+	}
+	s.records = records
 	return s, nil
 }
 
@@ -412,8 +417,8 @@ type storeRead struct {
 // (takePageBytes), with the server's max_payload as the source limit of a stream that sets none,
 // and its durable catchup-retirements (retirementsDurable); the bucket envoy_context_records, which
 // holds every context's record and head; ENVOY_CATCHUP_REQUESTS and its durable, which the queue's
-// consumption pulls and whose AckWait, at most maxAckWait, paces each run's in-progress
-// acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
+// consumption pulls and whose AckWait, at most topology.CatchupRequestsAckWait, paces each run's
+// in-progress acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
 // envoy_sender_budget, whose stream must allow the per-message TTL every write of a sender's budget
 // record carries.
 func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
@@ -442,9 +447,9 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 			if err != nil {
 				return err
 			}
-			if durable.AckWait > maxAckWait {
+			if durable.AckWait > topology.CatchupRequestsAckWait {
 				return &startRefusal{fmt.Errorf("the durable %s of stream %s has AckWait %s, longer than %s: a replica acknowledges its progress every third of AckWait, so another replica would take a stopped replica's request later than the service's bound allows",
-					topology.CatchupRequestsDurable, topology.CatchupRequestsStream, durable.AckWait, maxAckWait)}
+					topology.CatchupRequestsDurable, topology.CatchupRequestsStream, durable.AckWait, topology.CatchupRequestsAckWait)}
 			}
 			return nil
 		}},
@@ -474,20 +479,22 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 // storage client: one read of the durable's info (bus.Client.ConsumerState), and never a create or
 // an update, since storage provisions the durable beside the queue's. A durable that does not exist
 // is bus.ErrNoConsumer, which the start waits out as it waits for every store. One that exists but
-// is not what the service takes the partition owners' retirement requests through refuses the
-// start, naming the durable and what it is: a pull durable that takes an explicit acknowledgement
-// of each request, filters on topology.CatchupRetirementsSubjects alone, holds one request in
-// flight (MaxAckPending 1) so retirements apply in order, waits 30 seconds for an acknowledgement
-// and redelivers without limit, so no retirement is dropped after failed attempts.
+// differs from topology.CatchupRetirementsFixedSettings, the durable the service takes the partition
+// owners' retirement requests through, refuses the start, naming the durable and how it delivers:
+// pulled, with an explicit acknowledgement, from the first request its filter holds, its filters,
+// MaxAckPending, AckWait and MaxDeliver.
 func retirementsDurable(ctx context.Context, store *bus.Client) error {
 	durable, err := store.ConsumerState(ctx, bus.Stream, topology.CatchupRetirementsDurable)
 	if err != nil {
 		return err
 	}
-	if !durable.Pull || !durable.AckExplicit || !slices.Equal(durable.FilterSubjects, []string{topology.CatchupRetirementsSubjects}) ||
-		durable.MaxAckPending != 1 || durable.AckWait != 30*time.Second || durable.MaxDeliver != -1 {
-		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires a pull durable with explicit acknowledgement, filter %s alone, MaxAckPending 1, AckWait 30s and unlimited MaxDeliver -1, which storage provisions and the service never creates or changes",
-			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.FilterSubjects, durable.MaxAckPending, durable.AckWait, durable.MaxDeliver, topology.CatchupRetirementsSubjects)}
+	want := topology.CatchupRetirementsFixedSettings().Config
+	pull, explicit, all := want.DeliverSubject == "", want.AckPolicy == nats.AckExplicitPolicy, want.DeliverPolicy == nats.DeliverAllPolicy
+	if durable.Pull != pull || durable.AckExplicit != explicit || durable.DeliverAll != all || !slices.Equal(durable.FilterSubjects, []string{want.FilterSubject}) ||
+		durable.MaxAckPending != want.MaxAckPending || durable.AckWait != want.AckWait || durable.MaxDeliver != want.MaxDeliver {
+		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, delivers from the first request %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires the durable storage provisions, pulled %t, taking an explicit acknowledgement %t, delivering from the first request %t, filtering on %s alone, with MaxAckPending %d, AckWait %s and MaxDeliver %d, and never creates or changes it",
+			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.DeliverAll, durable.FilterSubjects, durable.MaxAckPending, durable.AckWait, durable.MaxDeliver,
+			pull, explicit, all, want.FilterSubject, want.MaxAckPending, want.AckWait, want.MaxDeliver)}
 	}
 	return nil
 }

@@ -200,6 +200,9 @@ func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 		{"MaxDeliver 5", func(config *natsgo.ConsumerConfig) {
 			config.MaxDeliver = 5
 		}},
+		{"a deliver policy of new", func(config *natsgo.ConsumerConfig) {
+			config.DeliverPolicy = natsgo.DeliverNewPolicy
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
@@ -250,11 +253,11 @@ func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
 				t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)
 			}
 			if got := info.Config; got.FilterSubject != differing.FilterSubject || !slices.Equal(got.FilterSubjects, differing.FilterSubjects) ||
-				got.DeliverSubject != differing.DeliverSubject || got.AckPolicy != differing.AckPolicy ||
+				got.DeliverSubject != differing.DeliverSubject || got.AckPolicy != differing.AckPolicy || got.DeliverPolicy != differing.DeliverPolicy ||
 				got.MaxAckPending != differing.MaxAckPending || got.AckWait != differing.AckWait || got.MaxDeliver != differing.MaxDeliver {
-				t.Errorf("after the refused start the durable %s filters on %q %q, delivers to %q, takes acknowledgement %v and has MaxAckPending %d, AckWait %s and MaxDeliver %d; want it as made, %q %q, %q, %v, %d, %s and %d",
-					topology.CatchupRetirementsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverSubject, got.AckPolicy, got.MaxAckPending, got.AckWait, got.MaxDeliver,
-					differing.FilterSubject, differing.FilterSubjects, differing.DeliverSubject, differing.AckPolicy, differing.MaxAckPending, differing.AckWait, differing.MaxDeliver)
+				t.Errorf("after the refused start the durable %s filters on %q %q, delivers to %q, takes acknowledgement %v, delivers from %v and has MaxAckPending %d, AckWait %s and MaxDeliver %d; want it as made, %q %q, %q, %v, %v, %d, %s and %d",
+					topology.CatchupRetirementsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverSubject, got.AckPolicy, got.DeliverPolicy, got.MaxAckPending, got.AckWait, got.MaxDeliver,
+					differing.FilterSubject, differing.FilterSubjects, differing.DeliverSubject, differing.AckPolicy, differing.DeliverPolicy, differing.MaxAckPending, differing.AckWait, differing.MaxDeliver)
 			}
 		})
 	}
@@ -370,6 +373,31 @@ func TestStartRefusesAPageBoundBelowOneSourceAtTheDeployedLimit(t *testing.T) {
 	}
 	if err := catchuptest.New(t, cluster, catchup.PageBytesSetting+"="+strconv.FormatInt(budget, 10)).Start(testnats.Context(t)); err != nil {
 		t.Fatalf("the start with a page bound of the budget %d: %v", budget, err)
+	}
+}
+
+// A replica serves the series of its writes of envoy_context_records on /metrics from New, before
+// Start dials anything: its landing waits and their seconds, and its count of the owner retirement
+// requests it terminated undecoded.
+func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
+	service, err := catchup.New(catchup.Config{
+		Settings: catchup.Values{
+			NATSURLs: []string{"nats://127.0.0.1:4222"}, AnswerCredentialsFile: "answer.seed", StoreCredentialsFile: "store.seed",
+			HealthPort: 8080, ContextCap: 2, ClockSkew: time.Minute, ReadBound: time.Minute, MaxQueueAge: time.Minute,
+			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
+			NotificationsSoftLimit: 1 << 30, NotificationsReadingAge: time.Second, NotificationsWriterBytes: 1 << 20,
+		},
+		ProfileHistory: catchuptest.NewHistories(),
+	})
+	if err != nil {
+		t.Fatalf("make the catch-up service: %v", err)
+	}
+	recorder := httptest.NewRecorder()
+	service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, series := range []string{catchup.LandingWaitsSeries, catchup.LandingSecondsSeries, catchup.UndecodableRetirementsSeries} {
+		if !strings.Contains(recorder.Body.String(), "# TYPE "+series+" ") {
+			t.Errorf("the service not yet started serves no %s on /metrics:\n%s", series, recorder.Body.String())
+		}
 	}
 }
 
