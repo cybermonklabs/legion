@@ -47,6 +47,6 @@ export function goalRequest(issue: string, act: GoalAct): WriteRequest {
     return { method: "DELETE", path: `${path}?goal_id=${encodeURIComponent(act.goalId)}` };
   }
   return act.session === undefined
-    ? { method: "POST", path }
-    : { body: { session_id: act.session }, method: "POST", path };
+    ? { method: "PUT", path }
+    : { body: { session_id: act.session }, method: "PUT", path };
 }

@@ -89,15 +89,15 @@ function renderHeader() {
   return { client, show: (show: boolean) => view.rerender(tree(show)), user };
 }
 
-test("Legion start ignores a prior box pick and sends a bodyless POST", async () => {
+test("Legion start ignores a prior box pick and sends a bodyless PUT", async () => {
   let current: GoalFixture | null = null;
   let legion = false;
-  const posts: { body: string; contentType: string | null }[] = [];
+  const writes: { body: string; contentType: string | null }[] = [];
   answerRequests(
     http.get(ITEMS, () => planState({ current, legion })),
     http.get("/api/v1/agents", () => Response.json([plannerAgent()])),
-    http.post(GOAL, async ({ request }) => {
-      posts.push({ body: await request.text(), contentType: request.headers.get("content-type") });
+    http.put(GOAL, async ({ request }) => {
+      writes.push({ body: await request.text(), contentType: request.headers.get("content-type") });
       current = goal("legion-goal", null);
       return Response.json({ goal: current });
     })
@@ -111,12 +111,12 @@ test("Legion start ignores a prior box pick and sends a bodyless POST", async ()
   expect(screen.queryByRole("button", { name: pickNamed("Goal session") })).toBeNull();
   await user.click(start);
   await screen.findByRole("button", { name: "Stop goal" });
-  expect(posts).toEqual([{ body: "", contentType: null }]);
+  expect(writes).toEqual([{ body: "", contentType: null }]);
 });
 
-test("box start and Move goal each POST only the picked session", async () => {
+test("box start and Move goal each PUT only the picked session", async () => {
   let current: GoalFixture | null = null;
-  const posts: unknown[] = [];
+  const writes: unknown[] = [];
   answerRequests(
     http.get(ITEMS, () => planState({ current })),
     http.get("/api/v1/agents", () =>
@@ -125,9 +125,9 @@ test("box start and Move goal each POST only the picked session", async () => {
         plannerAgent({ session_id: "builder-session", title: "Builder" }),
       ])
     ),
-    http.post(GOAL, async ({ request }) => {
-      posts.push(await request.json());
-      current = goal("box-goal", posts.length === 1 ? "planner-session" : "builder-session");
+    http.put(GOAL, async ({ request }) => {
+      writes.push(await request.json());
+      current = goal("box-goal", writes.length === 1 ? "planner-session" : "builder-session");
       return Response.json({ goal: current });
     })
   );
@@ -146,7 +146,7 @@ test("box start and Move goal each POST only the picked session", async () => {
   await user.click(builder);
   await user.click(move);
   await waitFor(() => expect(screen.getByText("Goal holder:")).toHaveTextContent("Builder"));
-  expect(posts).toEqual([{ session_id: "planner-session" }, { session_id: "builder-session" }]);
+  expect(writes).toEqual([{ session_id: "planner-session" }, { session_id: "builder-session" }]);
 });
 
 test("a pending guarded stop stays held after remount and a conflict refreshes the goal", async () => {

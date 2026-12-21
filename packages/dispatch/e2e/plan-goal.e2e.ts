@@ -305,7 +305,7 @@ test("a person restarts and stops a Legion goal without picking a session", asyn
   await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
   await expect(body.getByRole("button", { name: /^Goal session/ })).toHaveCount(0);
   const starting = page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === path
+    (request) => request.method() === "PUT" && new URL(request.url()).pathname === path
   );
   await body.getByRole("button", { name: "Start goal" }).click();
   const start = await starting;
@@ -335,7 +335,7 @@ test("a person starts, moves and stops a box goal on an empty Plan", async ({ co
   await page.getByRole("option", { name: "Box Worker" }).click();
   const path = `/api/v2/issues/${issue.key}/goal`;
   const starting = page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === path
+    (request) => request.method() === "PUT" && new URL(request.url()).pathname === path
   );
   await body.getByRole("button", { name: "Start goal" }).click();
   expect((await starting).postDataJSON()).toEqual({ session_id: FIRST });
@@ -345,7 +345,7 @@ test("a person starts, moves and stops a box goal on an empty Plan", async ({ co
   await expect(page.getByRole("option", { name: "Box Worker" })).toHaveCount(0);
   await page.getByRole("option", { name: "Review Session" }).click();
   const moving = page.waitForRequest(
-    (request) => request.method() === "POST" && new URL(request.url()).pathname === path
+    (request) => request.method() === "PUT" && new URL(request.url()).pathname === path
   );
   await body.getByRole("button", { name: "Move goal" }).click();
   expect((await moving).postDataJSON()).toEqual({ session_id: NEXT });
