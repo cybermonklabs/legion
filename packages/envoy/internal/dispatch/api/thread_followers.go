@@ -14,12 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 )
 
 // Comment thread followers: the sessions a person's later replies in a comment thread reach on
 // their own topics. Every session that writes in a thread follows it, with no row of its own (the
-// outbox reads the thread's authors, threadreach.RecipientsQuery); these routes record a
+// outbox reads the thread's authors, recipients.Recipients); these routes record a
 // session's own choice beside that, on the thread's root comment (comment_thread_follows): to
 // leave the thread, so its replies stop reaching it, or to follow it again, or to follow a thread
 // it never wrote in. A later comment of the session in the thread rejoins it, as a reply to an ask
@@ -132,7 +132,7 @@ type threadFollowState struct {
 
 // following is whether the thread's replies reach the session by the thread itself: its choice
 // to follow, or a comment it wrote there that no later leave stands over. It is the outbox's rule
-// (threadreach.RecipientsQuery) without the credits of the thread's document and of the issue's
+// (recipients.Recipients) without the credits of the thread's document and of the issue's
 // spec, which a thread names no session by.
 func (state threadFollowState) following() bool {
 	if state.recorded && state.follows {
@@ -152,7 +152,7 @@ func (state threadFollowState) leaveStands() bool {
 // It takes no row lock: every writer of comment_thread_follows holds the thread owner's lock
 // (changeThreadFollower), so the row holds still until the caller commits. The walk down from the
 // root reads every comment of the thread to the depth the outbox's walk stops at
-// (threadreach.MaxDepth), legacy nested replies included.
+// (recipients.MaxDepth), legacy nested replies included.
 const threadFollowStateQuery = `
 	with recursive thread as (
 		select id, 0 as depth from comments where id = $1
@@ -175,7 +175,7 @@ const threadFollowStateQuery = `
 
 // threadRootOf climbs reply_to from commentID to the head of its thread, as the outbox's walk up
 // does: the root comment's id, or, where a comment of the chain is in an ask's thread, that ask's
-// id instead. Both are empty for a chain that reaches no root within threadreach.MaxDepth replies,
+// id instead. Both are empty for a chain that reaches no root within recipients.MaxDepth replies,
 // which only a cycle or a legacy chain deeper than the outbox reads can be.
 func threadRootOf(ctx context.Context, q queryer, commentID string) (root, askID string, err error) {
 	var rootID, ask *string
@@ -190,7 +190,7 @@ func threadRootOf(ctx context.Context, q queryer, commentID string) (root, askID
 		)
 		select (select id::text from up where reply_to is null order by depth limit 1),
 		       (select ask_id::text from up where ask_id is not null order by depth limit 1)
-	`, commentID, threadreach.MaxDepth).Scan(&rootID, &ask); err != nil {
+	`, commentID, recipients.MaxDepth).Scan(&rootID, &ask); err != nil {
 		return "", "", fmt.Errorf("find the thread of comment %s: %w", commentID, err)
 	}
 	if ask != nil {
@@ -203,11 +203,11 @@ func threadRootOf(ctx context.Context, q queryer, commentID string) (root, askID
 }
 
 // writeThreadRootless writes the 409 THREAD_ROOTLESS refusal of the comment commentID, whose
-// thread reaches no root comment within threadreach.MaxDepth replies (threadRootOf): the follow,
+// thread reaches no root comment within recipients.MaxDepth replies (threadRootOf): the follow,
 // the leave and the read of a thread's followers each refuse such a comment with it.
 func writeThreadRootless(w http.ResponseWriter, r *http.Request, commentID string) {
 	writeError(w, r, apicode.ThreadRootless, fmt.Sprintf(
-		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth))
+		"comment %s's thread has no root comment within %d replies above it", commentID, recipients.MaxDepth))
 }
 
 // setThreadFollow records that sessionID follows (follow) or left the thread rooted at root, in the
@@ -219,7 +219,7 @@ func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 	var state threadFollowState
 	var follows *bool
 	var since *time.Time
-	if err := tx.QueryRow(ctx, threadFollowStateQuery, root, sessionID, threadreach.MaxDepth).
+	if err := tx.QueryRow(ctx, threadFollowStateQuery, root, sessionID, recipients.MaxDepth).
 		Scan(&follows, &since, &state.lastWritten); err != nil {
 		return false, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
 	}
@@ -256,9 +256,9 @@ type commentThreadFollowers struct {
 // listCommentThreadFollowers answers GET /api/v1/comments/{id}/followers and GET
 // /api/v2/comments/{id}/followers: every session a person's later reply in the thread of the
 // comment {id} reaches by the thread itself, in the order the outbox reads them
-// (threadreach.RecipientsQuery), then, while the comment's issue has no route and no session
-// claimant, every other session the issue's spec credits (threadreach.HowSpec), less the sessions
-// whose leave of the thread stands (threadreach.LeavesQuery), each with its stored title
+// (recipients.Recipients), then, while the comment's issue has no route and no session
+// claimant, every other session the issue's spec credits (recipients.HowSpec), less the sessions
+// whose leave of the thread stands (recipients.Leaves), each with its stored title
 // (readCommentThreadFollowers). A comment of a project the caller does not read answers as one
 // that does not exist (readsProjectOf). A comment of an ask's thread is refused 409 ASK_THREAD, and
 // one whose thread reaches no root comment 409 THREAD_ROOTLESS, as the follow and the leave refuse
@@ -297,23 +297,32 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 }
 
 // commentIssueReachQuery reads the issue the thread rooted at $1 is on, that issue's route and its
-// session claimant (threadreach.IssueSessionClaimantSQL): what threadreach.ReachesSpecCredits
+// session claimant (recipients.IssueSessionClaimantSQL): what recipients.ReachesSpecCredits
 // decides from, as the outbox's batch read gives it a comment event's issue. Every comment of a
 // thread is on its root's issue, since a reply is held to its parent's owner (loadOwnedComment),
 // so the root answers for any comment of the thread. A thread on a project document is on no issue
 // and has no row.
 const commentIssueReachQuery = `
-	select i.key, i.route, ` + threadreach.IssueSessionClaimantSQL + `
+	select i.key, i.route, ` + recipients.IssueSessionClaimantSQL + `
 	from comments c
 	join issues i on i.key = c.issue_key
 	where c.id = $1
 `
 
+// The reads of one thread's followers, each from the thread's root ($1, a one-element uuid[]),
+// $2 being recipients.MaxDepth, and of one issue's spec credits ($1, a one-element text[]): the
+// outbox's own statements (loadCommentRecipients, loadThreadLeaves, loadPrimaryDocumentAuthors).
+var (
+	threadRecipientsQuery = recipients.Recipients("$1::uuid[]", "$2")
+	threadLeavesQuery     = recipients.Leaves("$1::uuid[]", "$2")
+	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
+)
+
 // readCommentThreadFollowers reads the followers of the thread rooted at root: the rows of
-// threadreach.RecipientsQuery in its order; then, where the thread's issue has no route and no
-// session claimant (commentIssueReachQuery, threadreach.ReachesSpecCredits), the sessions the
+// recipients.Recipients in its order; then, where the thread's issue has no route and no
+// session claimant (commentIssueReachQuery, recipients.ReachesSpecCredits), the sessions the
 // issue's spec credits that those rows do not name (specCredits); less the sessions of
-// threadreach.LeavesQuery, spec credits included, as the outbox leaves them out (threadLeave);
+// recipients.Leaves, spec credits included, as the outbox leaves them out (threadLeave);
 // then the stored title of each (delivery.ResolveSessionTitles). Each session is listed once, by
 // the first way that names it. The thread's recipients, its leaves and its issue's reach go in one
 // batch, each read from root; the spec's read follows it, since its issue and whether it runs at
@@ -325,7 +334,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	var route *string
 	thread := []string{root}
 	batch := &pgx.Batch{}
-	batch.Queue(threadreach.RecipientsQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadRecipientsQuery, thread, recipients.MaxDepth).Query(func(rows pgx.Rows) error {
 		var follower commentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
@@ -333,7 +342,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 		})
 		return err
 	})
-	batch.Queue(threadreach.LeavesQuery, thread, threadreach.MaxDepth).Query(func(rows pgx.Rows) error {
+	batch.Queue(threadLeavesQuery, thread, recipients.MaxDepth).Query(func(rows pgx.Rows) error {
 		var sessionID string
 		_, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 			left[sessionID] = true
@@ -350,7 +359,7 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, fmt.Errorf("read who follows the thread of comment %s: %w", root, err)
 	}
-	if issueKey != "" && threadreach.ReachesSpecCredits(route, claimant) {
+	if issueKey != "" && recipients.ReachesSpecCredits(route, claimant) {
 		var err error
 		if followers, err = specCredits(ctx, q, issueKey, followers); err != nil {
 			return nil, err
@@ -371,15 +380,15 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 	return followers, nil
 }
 
-// specCredits appends to followers, after them and in threadreach.PrimaryDocumentAuthorsQuery's
+// specCredits appends to followers, after them and in recipients.PrimaryDocumentAuthors'
 // order, each session the spec of issueKey credits that followers do not already name, as
-// threadreach.HowSpec: the statement the outbox reads them by (loadPrimaryDocumentAuthors).
+// recipients.HowSpec: the statement the outbox reads them by (loadPrimaryDocumentAuthors).
 func specCredits(ctx context.Context, q queryer, issueKey string, followers []commentThreadFollower) ([]commentThreadFollower, error) {
 	listed := make(map[string]bool, len(followers))
 	for _, follower := range followers {
 		listed[follower.SessionID] = true
 	}
-	rows, err := q.Query(ctx, threadreach.PrimaryDocumentAuthorsQuery, []string{issueKey})
+	rows, err := q.Query(ctx, specCreditsQuery, []string{issueKey})
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
 	}
@@ -387,7 +396,7 @@ func specCredits(ctx context.Context, q queryer, issueKey string, followers []co
 	if _, err := pgx.ForEachRow(rows, []any{nil, &sessionID}, func() error {
 		if !listed[sessionID] {
 			listed[sessionID] = true
-			followers = append(followers, commentThreadFollower{SessionID: sessionID, How: threadreach.HowSpec})
+			followers = append(followers, commentThreadFollower{SessionID: sessionID, How: recipients.HowSpec})
 		}
 		return nil
 	}); err != nil {

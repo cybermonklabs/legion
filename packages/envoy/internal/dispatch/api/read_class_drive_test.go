@@ -328,7 +328,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}/comments": {target: "/api/v1/issues/$issue/comments", statement: statementOf(`\bfrom\s+comment_watermarks\b`)},
 	"GET /api/v1/comments/{id}":         {target: "/api/v1/comments/$comment", statement: statementOf(`\bfrom\s+comment_mentions\s+where\s+comment_id\b`)},
 	"GET /api/v1/comments/{id}/blocks":  {target: "/api/v1/comments/$comment/blocks", statement: statementOf(`\bleft\s+join\s+comment_block_state\b`)},
-	// The thread's explicit follows, in the outbox's recipient read (threadreach.RecipientsQuery).
+	// The thread's explicit follows, in the outbox's recipient read (recipients.Recipients).
 	"GET /api/v1/comments/{id}/followers": {target: "/api/v1/comments/$comment/followers",
 		statement: statementOf(`\bjoin\s+comment_thread_follows\s+f\s+on\s+f\.comment_id\s*=\s*r\.id\s+and\s+f\.follows\b`)},
 	"GET /api/v1/comments/{id}/history": {target: "/api/v1/comments/$correctedComment/history", statement: statementOf(postHistoryStatement)},

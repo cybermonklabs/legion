@@ -8,13 +8,20 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// The batch's reads of comment recipients and of primary document authors, each over every id of
+// its kind ($1) at once; $2 is recipients.MaxDepth.
+var (
+	commentRecipientsQuery      = recipients.Recipients("$1::uuid[]", "$2")
+	primaryDocumentAuthorsQuery = recipients.PrimaryDocumentAuthors("$1::text[]")
+)
+
 // threadRecipient is one session a person's reply reaches by the reply's thread
-// (threadreach.RecipientsQuery): fromThread is whether the thread itself names it, a writer there or
-// an explicit follower, rather than a credit of its document alone (threadreach.HowDocument).
+// (recipients.Recipients): fromThread is whether the thread itself names it, a writer there or an
+// explicit follower, rather than a credit of its document alone (recipients.HowDocument).
 type threadRecipient struct {
 	sessionID  string
 	fromThread bool
@@ -23,10 +30,10 @@ type threadRecipient struct {
 // loadCommentRecipients reads, in one query for a whole batch (or for half of a refused one's ids,
 // when loadRecipients runs it again in halves), the sessions a person's reply under each comment
 // of commentIDs reaches on their own topics, keyed by that comment's id
-// (threadreach.RecipientsQuery). commentIDs are canonical uuids (validIDs): a reply_to that is no
+// (recipients.Recipients). commentIDs are canonical uuids (validIDs): a reply_to that is no
 // uuid names no comment and is never read. They are every session that wrote a comment in the
 // comment's thread (its root first, then each reply in the order it was written), then every
-// session the thread's document credits (threadreach.DocumentCreditsSQL; none when the thread is
+// session the thread's document credits (recipients.DocumentCreditsSQL; none when the thread is
 // on no document), then every session that follows the thread and is neither, each once and marked
 // fromThread unless the thread's document alone credits it.
 // A session that left the thread is read all the same and left out by the caller (threadLeave). A
@@ -39,19 +46,19 @@ func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []s
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
-	return loadThreadRecipients(ctx, db, "load comment recipients", threadreach.RecipientsQuery, commentIDs, threadreach.MaxDepth)
+	return loadThreadRecipients(ctx, db, "load comment recipients", commentRecipientsQuery, commentIDs, recipients.MaxDepth)
 }
 
 // loadPrimaryDocumentAuthors reads, in one query for a whole batch, the sessions the primary
-// document of each issue of issueKeys credits (threadreach.PrimaryDocumentAuthorsQuery, which the
+// document of each issue of issueKeys credits (recipients.PrimaryDocumentAuthors, which the
 // API's list of a thread's followers reads too), keyed by the issue's key: its creator first,
 // then each version's authors, each once. People, and session credits with no id, are left out
-// (threadreach.SessionCreditSQL). An issue with no primary document, or with no row, has no entry.
+// (recipients.SessionCreditSQL). An issue with no primary document, or with no row, has no entry.
 func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys []string) (map[string][]string, error) {
 	if len(issueKeys) == 0 {
 		return map[string][]string{}, nil
 	}
-	return loadKeyedSessions(ctx, db, "load primary document authors", threadreach.PrimaryDocumentAuthorsQuery, issueKeys)
+	return loadKeyedSessions(ctx, db, "load primary document authors", primaryDocumentAuthorsQuery, issueKeys)
 }
 
 // loadKeyedSessions runs query, one statement for a whole batch whose every row is a key and a
@@ -75,7 +82,7 @@ func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string
 
 // loadThreadRecipients runs query, loadCommentRecipients' one statement for a whole batch, whose
 // every row is a key, a session id and how that session follows the thread
-// (threadreach.RecipientsQuery), and returns each key's recipients in the order of its rows. The
+// (recipients.Recipients), and returns each key's recipients in the order of its rows. The
 // other two recipient reads carry no such mark and run through loadKeyedSessions. what names the
 // load in its error.
 func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
@@ -83,32 +90,32 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	recipients := map[string][]threadRecipient{}
+	threads := map[string][]threadRecipient{}
 	var key, sessionID string
 	// how is read as the driver's bytes, which no row copies into a string of its own: the
 	// comparison below is all this read needs of it.
 	var how pgtype.DriverBytes
 	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how}, func() error {
-		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != threadreach.HowDocument})
+		threads[key] = append(threads[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != recipients.HowDocument})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	return recipients, nil
+	return threads, nil
 }
 
 // takesPrimaryAuthors reports whether a person's comment event reaches the sessions of its issue's
 // primary document (addPrimaryDocumentAuthors): it is a comment.created, a comment.edited or a
 // comment.deleted, it notifies (only a person's comment does, events.Broker.Notify), it names an
 // issue, and that issue has no route and no session claimant (routing), either of which hears it
-// in their place (threadreach.ReachesSpecCredits, which the API's list of a thread's followers
+// in their place (recipients.ReachesSpecCredits, which the API's list of a thread's followers
 // asks too). The comment's thread does not matter.
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
 	kind := event.Type
 	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted") {
 		return false
 	}
-	return event.IssueKey != nil && threadreach.ReachesSpecCredits(routing.route, routing.claimant)
+	return event.IssueKey != nil && recipients.ReachesSpecCredits(routing.route, routing.claimant)
 }
 
 // takesClaimantRoute reports whether an event reaches the session that holds its issue's claim on

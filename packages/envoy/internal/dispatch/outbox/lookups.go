@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -449,15 +449,21 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
+// The batch's reads of ask followers, thread root authors, thread leaves, message authors and
+// document credits, each over every id of its kind ($1) at once; $2 is recipients.MaxDepth.
+var (
+	followersQuery              = recipients.Followers("$1::uuid[]")
+	rootCommentAuthorsQuery     = recipients.RootCommentAuthors("$1::uuid[]", "$2")
+	threadLeavesQuery           = recipients.Leaves("$1::uuid[]", "$2")
+	messageAuthorsQuery         = recipients.MessageAuthors("$1::uuid[]")
+	documentSessionAuthorsQuery = recipients.DocumentSessionAuthors("$1::uuid[]")
+)
+
 func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `
-		select ask_id::text, session_id from ask_followers
-		where ask_id = any($1::text[]::uuid[])
-		order by ask_id, since, session_id
-	`, ids)
+	rows, err := db.Query(ctx, followersQuery, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
@@ -473,27 +479,13 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 }
 
 // loadRootCommentAuthors reads, for every comment in ids, its thread root's author: the walk up its
-// reply_to chain to the comment humans reply under. comments.reply_to has no acyclicity
-// constraint, so the walk unions on the visited row and stops at threadreach.MaxDepth: a cycle
-// then finds no reply_to-is-null row and reports no root rather than spinning.
+// reply_to chain to the comment humans reply under (recipients.RootCommentAuthors), which stops at
+// recipients.MaxDepth, so a cycle reports no root rather than spinning.
 func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `
-		with recursive chain as (
-			select id as start, id, reply_to, author, 0 as depth
-			from comments where id = any($1::text[]::uuid[])
-			union
-			select h.start, c.id, c.reply_to, c.author, h.depth + 1
-			from comments c join chain h on c.id = h.reply_to
-			where h.depth < $2
-		)
-		select start::text, author
-		from chain
-		where reply_to is null
-		order by start, depth
-	`, ids, threadreach.MaxDepth)
+	rows, err := db.Query(ctx, rootCommentAuthorsQuery, ids, recipients.MaxDepth)
 	if err != nil {
 		return fmt.Errorf("load the batch's root comment authors: %w", err)
 	}
@@ -513,7 +505,7 @@ func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string,
 
 // loadThreadLeaves reads, in one statement for a whole batch (or for half of a refused one's ids,
 // when loadRecipients runs it again in halves), the sessions whose leave of the thread of each
-// comment in ids stands (threadreach.LeavesQuery), keyed by that comment's id. ids are canonical
+// comment in ids stands (recipients.Leaves), keyed by that comment's id. ids are canonical
 // uuids (validIDs): an id that is no uuid names no thread and has no entry. It is run as a
 // recipient read is (loadRecipients), so a stop that cancels it releases the events that asked it
 // rather than failing the batch.
@@ -521,14 +513,14 @@ func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
 	}
-	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadreach.LeavesQuery, ids, threadreach.MaxDepth)
+	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids, recipients.MaxDepth)
 }
 
 func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `select id::text, author from messages where id = any($1::text[]::uuid[])`, ids)
+	rows, err := db.Query(ctx, messageAuthorsQuery, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's message authors: %w", err)
 	}
@@ -543,19 +535,6 @@ func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, fou
 	}
 	return nil
 }
-
-const documentSessionAuthorsQuery = `
-	with documents as (
-		select id as key, id as artifact_id
-		from unnest($1::text[]::uuid[]) as id
-	),
-	credited as (` + threadreach.DocumentCreditsSQL + `)
-	select key::text, author->>'id'
-	from credited
-	where ` + threadreach.SessionCreditSQL + `
-	group by key, author->>'id'
-	order by key, min(rank)
-`
 
 func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {

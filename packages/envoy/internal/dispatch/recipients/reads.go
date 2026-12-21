@@ -1,23 +1,12 @@
-// Package threadreach holds the statements that read whom a person's later reply in a comment
-// thread reaches by the thread itself: the sessions that wrote in it, the sessions its document
-// credits and the sessions that follow it (RecipientsQuery), less the sessions whose leave of it
-// stands (LeavesQuery), and the bound every walk of a thread stops at (MaxDepth). It also holds
-// the rule by which a person's comment in any thread of an issue reaches the sessions the issue's
-// spec credits, while the issue has no route and no session claimant (ReachesSpecCredits, over
-// the claimant IssueSessionClaimantSQL reads), and the statement that reads those sessions
-// (PrimaryDocumentAuthorsQuery). The outbox runs them to deliver a reply
-// (internal/dispatch/outbox), and the API runs them to list a thread's followers (GET
-// /api/v1/comments/{id}/followers, internal/dispatch/api), so the list names what a reply reaches
-// by these rules. It imports neither package: the outbox's tests import the API.
-package threadreach
+package recipients
 
 // MaxDepth bounds every walk along comments.reply_to, up to a thread's root and down from it, so a
 // malformed cycle (comments.reply_to has no acyclicity constraint) ends at the bound rather than
 // spinning the recursive query.
 const MaxDepth = 32
 
-// How a session follows a thread: RecipientsQuery's third column names the first three, and the
-// API names HowSpec for a row of PrimaryDocumentAuthorsQuery that no row of RecipientsQuery names.
+// How a session follows a thread: Recipients' third column names the first three, and the API
+// names HowSpec for a row of PrimaryDocumentAuthors that no row of Recipients names.
 const (
 	// HowExplicit is a session whose recorded follow of the thread names it
 	// (comment_thread_follows.follows, the PUT of /api/v1/comments/{id}/followers/{session_id}),
@@ -29,9 +18,9 @@ const (
 	// HowDocument is a session the thread's document credits alone.
 	HowDocument = "document"
 	// HowSpec is a session the primary document (the spec) of the comment's issue credits and
-	// that none of the three above names (PrimaryDocumentAuthorsQuery). It is listed only while
-	// that issue has no route and no session claimant (ReachesSpecCredits), since delivery
-	// reaches it only then.
+	// that none of the three above names (PrimaryDocumentAuthors). It is listed only while that
+	// issue has no route and no session claimant (ReachesSpecCredits), since delivery reaches it
+	// only then.
 	HowSpec = "spec"
 )
 
@@ -43,8 +32,8 @@ const (
 // credits no one. A version's authors are a JSON array, or JSON null where a writer encoded a nil
 // list, which every Go reader of the column decodes as no authors; the CTE reads null the same way
 // rather than failing on jsonb_array_elements' refusal of a scalar. Every read of a document's
-// credits reads it (RecipientsQuery, PrimaryDocumentAuthorsQuery, and the outbox's read of a
-// document's credits), so a document credits the same sessions for each.
+// credits reads it (Recipients, PrimaryDocumentAuthors and DocumentSessionAuthors), so a document
+// credits the same sessions for each.
 const DocumentCreditsSQL = `
 	select d.key, a.created_by as author, array[1, 0, 0]::bigint[] as rank
 	from documents d
@@ -62,16 +51,17 @@ const DocumentCreditsSQL = `
 // so people are left out, and so is a session credit with no id, which has no topic either.
 const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id', '') <> ''`
 
-// RecipientsQuery reads the sessions a person's reply under each comment of $1 (a uuid[]) reaches
-// by the comment's thread, $2 being MaxDepth. Each row is the comment's id, a session's id and how
-// the session follows the thread (HowExplicit, HowWriter, HowDocument). The walk up (up) finds
-// each comment's thread root. comments.reply_to has no acyclicity constraint, so the walk unions on
-// the visited row and stops at the depth bound: a cycle then has no reply_to-is-null row and gives
-// no root, rather than spinning. The walk down (thread) reads every comment under that root, to the
-// same depth, for legacy nested rows. The thread's members are both walks' comments, so a cycle
-// still reaches the authors of the comments the walk up visited, the replied-to comment's among
-// them. The thread's document is the root's anchor's artifact, or the root's own artifact for a
-// comment on a whole project artifact, since a reply carries no anchor.
+// Recipients reads the sessions a person's reply under each comment of comments (a uuid[]
+// expression) reaches by the comment's thread, depth being MaxDepth. Each row is the comment's id,
+// a session's id and how the session follows the thread (HowExplicit, HowWriter, HowDocument). The
+// walk up (up) finds each comment's thread root. comments.reply_to has no acyclicity constraint,
+// so the walk unions on the visited row and stops at the depth bound: a cycle then has no
+// reply_to-is-null row and gives no root, rather than spinning. The walk down (thread) reads every
+// comment under that root, to the same depth, for legacy nested rows. The thread's members are
+// both walks' comments, so a cycle still reaches the authors of the comments the walk up visited,
+// the replied-to comment's among them. The thread's document is the root's anchor's artifact, or
+// the root's own artifact for a comment on a whole project artifact, since a reply carries no
+// anchor.
 //
 // The rows of one comment come in this order: every session that wrote a comment in the thread
 // (its root's writer first, then each reply's in the order it was written), then every session
@@ -81,19 +71,20 @@ const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id'
 // array[1, ...], and the group's min(rank) decides, so a session that is both comes out a writer.
 // A Postgres array is 1-indexed, so that first element is (min(rank))[1].
 //
-// A session that left the thread is still read here: LeavesQuery reads who left. People are left
-// out (SessionCreditSQL), and so is a comment that has no row.
-const RecipientsQuery = `
+// A session that left the thread is still read here: Leaves reads who left. People are left out
+// (SessionCreditSQL), and so is a comment that has no row.
+func Recipients(comments, depth string) string {
+	return `
 	with recursive
 	up as (
 		select c.id as key, c.id, c.reply_to, c.anchor, c.artifact_id, 0 as depth
 		from comments c
-		where c.id = any($1::uuid[])
+		where c.id = any(` + comments + `)
 		union
 		select u.key, c.id, c.reply_to, c.anchor, c.artifact_id, u.depth + 1
 		from up u
 		join comments c on c.id = u.reply_to
-		where u.depth < $2
+		where u.depth < ` + depth + `
 	),
 	roots as (
 		select key, id, coalesce((anchor->>'artifact_id')::uuid, artifact_id) as artifact_id
@@ -106,7 +97,7 @@ const RecipientsQuery = `
 		select t.key, c.id, t.depth + 1
 		from thread t
 		join comments c on c.reply_to = t.id
-		where t.depth < $2
+		where t.depth < ` + depth + `
 	),
 	members as (
 		select key, id from up
@@ -149,27 +140,29 @@ const RecipientsQuery = `
 	full join followed on followed.key = found.key and followed.session_id = found.session_id
 	order by 1, found.rank nulls last, followed.since, 2
 `
+}
 
-// LeavesQuery reads, for each comment of $1 (a uuid[]), the sessions whose leave of its thread
-// stands, $2 being MaxDepth; each row is the comment's id and a session's id. The walk up (up)
-// finds each comment's thread root, as RecipientsQuery's does, and a leave is a session's choice
-// recorded on that root (comment_thread_follows, the DELETE of
+// Leaves reads, for each comment of comments (a uuid[] expression), the sessions whose leave of
+// its thread stands, depth being MaxDepth; each row is the comment's id and a session's id. The
+// walk up (up) finds each comment's thread root, as Recipients' does, and a leave is a session's
+// choice recorded on that root (comment_thread_follows, the DELETE of
 // /api/v1/comments/{id}/followers/{session_id}) that no comment of the session in the thread, read
 // down from the root to the same depth, is later than: such a comment rejoins the thread, as a
 // reply to an ask follows the ask. The two times are written on one clock (clock_timestamp()), and
 // a tie keeps the leave, as the API reads it (threadFollowState.leaveStands). It reads no document
 // credit, so no row a credit read refuses can fail it.
-const LeavesQuery = `
+func Leaves(comments, depth string) string {
+	return `
 	with recursive
 	up as (
 		select c.id as key, c.id, c.reply_to, 0 as depth
 		from comments c
-		where c.id = any($1::uuid[])
+		where c.id = any(` + comments + `)
 		union
 		select u.key, c.id, c.reply_to, u.depth + 1
 		from up u
 		join comments c on c.id = u.reply_to
-		where u.depth < $2
+		where u.depth < ` + depth + `
 	),
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
@@ -186,7 +179,7 @@ const LeavesQuery = `
 			select c.id, b.depth + 1
 			from below b
 			join comments c on c.reply_to = b.id
-			where b.depth < $2
+			where b.depth < ` + depth + `
 		)
 		select 1
 		from below b
@@ -196,36 +189,40 @@ const LeavesQuery = `
 	)
 	order by 1, 2
 `
+}
 
 // IssueSessionClaimantSQL is the id of the session that holds the claim of the issue aliased i,
 // or the empty string where none does: an issue nobody claims, or one a person claims, since a
 // person has no Envoy topic. The outbox's batch read takes each event's claimant from it
-// (readBatchSQL), and the API reads the claim of a comment's issue through it to list the
-// thread's followers, so both decide ReachesSpecCredits over one reading of the claim.
+// (readBatchSQL), the write reads its event's claimant through it (Statement), and the API reads
+// the claim of a comment's issue through it to list the thread's followers, so all three decide
+// ReachesSpecCredits over one reading of the claim.
 const IssueSessionClaimantSQL = `coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, '')`
 
 // ReachesSpecCredits reports whether a person's comment on an issue reaches the sessions the
-// issue's primary document credits (PrimaryDocumentAuthorsQuery), given the issue's route and its
+// issue's primary document credits (PrimaryDocumentAuthors), given the issue's route and its
 // session claimant (IssueSessionClaimantSQL): only where the issue has neither, since the holder
 // of either hears the comment in their place. The outbox asks it of each comment event
-// (takesPrimaryAuthors), and the API asks it of the comment whose thread's followers it lists.
+// (takesPrimaryAuthors), and the API asks it of the comment whose thread's followers it lists; the
+// write's arm of those sessions asks it in SQL of the routing at the commit (Arms).
 func ReachesSpecCredits(route *string, claimant string) bool {
 	return claimant == "" && (route == nil || *route == "")
 }
 
-// PrimaryDocumentAuthorsQuery reads the sessions the primary document (the spec) of each issue of
-// $1 (a text[] of issue keys) credits (DocumentCreditsSQL). Each row is the issue's key and a
-// session's id: the document's creator first, then each version's authors, each once. People, and
-// session credits with no id, are left out (SessionCreditSQL). The documents are the issues'
-// primary artifacts (artifacts.is_primary, one per issue at most), so an issue with no primary
-// document has no row. The outbox runs it for the issues of a batch whose comments
+// PrimaryDocumentAuthors reads the sessions the primary document (the spec) of each issue of
+// issues (a text[] expression of issue keys) credits (DocumentCreditsSQL). Each row is the issue's
+// key and a session's id: the document's creator first, then each version's authors, each once.
+// People, and session credits with no id, are left out (SessionCreditSQL). The documents are the
+// issues' primary artifacts (artifacts.is_primary, one per issue at most), so an issue with no
+// primary document has no row. The outbox runs it for the issues of a batch whose comments
 // ReachesSpecCredits admits (loadPrimaryDocumentAuthors), and the API for the issue of a comment
 // whose thread's followers it lists (HowSpec).
-const PrimaryDocumentAuthorsQuery = `
+func PrimaryDocumentAuthors(issues string) string {
+	return `
 	with documents as (
 		select issue_key as key, id as artifact_id
 		from artifacts
-		where issue_key = any($1::text[]) and is_primary
+		where issue_key = any(` + issues + `) and is_primary
 	),
 	credited as (` + DocumentCreditsSQL + `)
 	select key, author->>'id'
@@ -234,3 +231,61 @@ const PrimaryDocumentAuthorsQuery = `
 	group by key, author->>'id'
 	order by key, min(rank)
 `
+}
+
+// DocumentSessionAuthors reads the sessions each document of artifacts (a uuid[] expression)
+// credits (DocumentCreditsSQL): each row is the document's id and a session's id, the creator
+// first, then each version's authors, each once. People, and session credits with no id, are left
+// out (SessionCreditSQL); an artifact that is not a document has no row.
+func DocumentSessionAuthors(artifacts string) string {
+	return `
+	with documents as (
+		select id as key, id as artifact_id
+		from unnest(` + artifacts + `) as id
+	),
+	credited as (` + DocumentCreditsSQL + `)
+	select key::text, author->>'id'
+	from credited
+	where ` + SessionCreditSQL + `
+	group by key, author->>'id'
+	order by key, min(rank)
+`
+}
+
+// Followers reads the followers of each ask of asks (a uuid[] expression): each row is the ask's
+// id and a session's id, each ask's in the order the sessions followed it.
+func Followers(asks string) string {
+	return `
+		select ask_id::text, session_id from ask_followers
+		where ask_id = any(` + asks + `)
+		order by ask_id, since, session_id
+	`
+}
+
+// RootCommentAuthors reads, for each comment of comments (a uuid[] expression), its thread root's
+// author: the walk up its reply_to chain to the comment humans reply under, depth being MaxDepth.
+// Each row is the comment's id and the root's author JSON. comments.reply_to has no acyclicity
+// constraint, so the walk unions on the visited row and stops at the depth bound: a cycle then
+// finds no reply_to-is-null row and gives no row rather than spinning.
+func RootCommentAuthors(comments, depth string) string {
+	return `
+		with recursive chain as (
+			select id as start, id, reply_to, author, 0 as depth
+			from comments where id = any(` + comments + `)
+			union
+			select h.start, c.id, c.reply_to, c.author, h.depth + 1
+			from comments c join chain h on c.id = h.reply_to
+			where h.depth < ` + depth + `
+		)
+		select start::text, author
+		from chain
+		where reply_to is null
+		order by start, depth
+	`
+}
+
+// MessageAuthors reads the author of each message of messages (a uuid[] expression): each row is
+// the message's id and its author JSON, and a message that does not exist has no row.
+func MessageAuthors(messages string) string {
+	return `select id::text, author from messages where id = any(` + messages + `)`
+}

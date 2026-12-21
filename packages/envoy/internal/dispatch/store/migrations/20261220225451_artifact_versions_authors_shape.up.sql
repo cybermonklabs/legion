@@ -2,7 +2,7 @@
 --
 -- artifact_versions.authors holds the actors a version credits, which the Go readers of a version
 -- decode into []model.Actor with json.Unmarshal (refs/graph.go, docs/mutation.go), and which
--- threadreach.DocumentCreditsSQL reads with jsonb_array_elements. This guard refuses every value
+-- recipients.DocumentCreditsSQL reads with jsonb_array_elements. This guard refuses every value
 -- of authors that json.Unmarshal into []model.Actor refuses, and a few shapes that Go accepts and
 -- no writer writes, so a value that no reader can decode cannot be stored.
 --

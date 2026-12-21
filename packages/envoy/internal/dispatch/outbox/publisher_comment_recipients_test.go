@@ -444,7 +444,7 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 }
 
 // breakDocumentCredits makes every version of the document artifactID names list its authors as a
-// JSON string, which threadreach.DocumentCreditsSQL's jsonb_array_elements refuses: every
+// JSON string, which recipients.DocumentCreditsSQL's jsonb_array_elements refuses: every
 // recipient query that reads the document's credits then fails, as a query failing in the store
 // does. The shape guard of artifact_versions.authors refuses that value, so it is dropped first,
 // in this test's own database alone.

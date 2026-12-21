@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -30,6 +32,12 @@ import (
 // and a type it takes are the pairs the list names, none more and none fewer, the route arm's
 // aside, which every notifying type takes.
 //
+// The arms need no database either: over the same walk, the arms recipients.Arms admits for each
+// type, actor and payload are the arms the lookup path takes under either routing, since the arms
+// read the routing in SQL at the commit, and the route arm is admitted exactly where the event
+// notifies and is not a targeted message. A reply whose reply_to is no uuid gets no arm that reads
+// it, as the lookups read no thread for it.
+//
 // The whole set appends every type, by four actors, through the broker on the two issues of one
 // fixture world (seedStaticWorld), and holds the rows each write recorded at its commit to what
 // the lookup path chooses for the same event once its mark and rows are gone: the same session
@@ -44,6 +52,10 @@ func TestEveryEventThatHadARecipientLookupWritesItsRecipientsAtCommit(t *testing
 	t.Run("the pairs", func(t *testing.T) {
 		t.Parallel()
 		walkThePairs(t)
+	})
+	t.Run("the arms", func(t *testing.T) {
+		t.Parallel()
+		walkTheArms(t)
 	})
 	t.Run("the whole set", func(t *testing.T) {
 		t.Parallel()
@@ -144,8 +156,8 @@ type namedPayload struct {
 }
 
 // pairPayloads are the payloads each type of the walk is sent with: one that names nothing a
-// route reads but the event's own id, each key a route reads, one at a time beside that id, and a
-// quiet one.
+// route reads but the event's own id, each key a route reads, one at a time beside that id, a
+// message's target among them, and a quiet one.
 func pairPayloads() []namedPayload {
 	const (
 		id       = "00000000-0000-0000-0000-00000000e001"
@@ -165,35 +177,41 @@ func pairPayloads() []namedPayload {
 		{"named_targets", with("named_targets", []any{"session:probe-answer-party", "role:probe-role"})},
 		{"previous_claim", with("previous_claim", map[string]any{"actor": map[string]any{"kind": "session", "id": "probe-previous-claimant"}})},
 		{"artifact_id", with("artifact_id", document)},
+		{"target", with("target", "session:probe-target")},
 		{"quiet", with("quiet", true)},
 	}
 }
 
-// walkThePairs runs selectEventDestinations over every type of contracts.DispatchEventTypes, by a
-// person and by an agent (an agent's child.* events among them), with each payload of
-// pairPayloads, on an issue routed to a session and claimed by another and on one neither routed
-// nor claimed, and holds the pairs it takes to recipientstest.Rows.
+// pairActors are the actors of the pairs' walk: a person, and an agent, whose child.* events are
+// the only ones of an agent that notify.
+var pairActors = []struct {
+	name  string
+	actor model.Actor
+}{
+	{"a person's", model.Actor{Kind: "user", ID: "alice"}},
+	{"an agent's", model.Actor{Kind: "session", ID: "probe-actor"}},
+}
+
+// pairRoutings are the two routings of the pairs' walk: an issue routed to a session and claimed
+// by another, and one neither routed nor claimed.
+var pairRoutings = []struct {
+	name    string
+	routing routing
+}{
+	{"routed to a session and claimed by another", routing{route: new("session:probe-route"), claimant: "probe-claimant"}},
+	{"neither routed nor claimed", routing{}},
+}
+
+// walkThePairs runs selectEventDestinations over every type of contracts.DispatchEventTypes, by
+// each of pairActors, with each payload of pairPayloads, under each of pairRoutings, and holds the
+// pairs it takes to recipientstest.Rows.
 func walkThePairs(t *testing.T) {
 	broker := events.NewBroker()
-	actors := []struct {
-		name  string
-		actor model.Actor
-	}{
-		{"a person's", model.Actor{Kind: "user", ID: "alice"}},
-		{"an agent's", model.Actor{Kind: "session", ID: "probe-actor"}},
-	}
-	routings := []struct {
-		name    string
-		routing routing
-	}{
-		{"routed to a session and claimed by another", routing{route: new("session:probe-route"), claimant: "probe-claimant"}},
-		{"neither routed nor claimed", routing{}},
-	}
 	taken := map[staticPair]string{}
 	for _, eventType := range contracts.DispatchEventTypes {
-		for _, actor := range actors {
+		for _, actor := range pairActors {
 			for _, variant := range pairPayloads() {
-				for _, routed := range routings {
+				for _, routed := range pairRoutings {
 					event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
 					event.Notify = broker.Notify(event)
 					walked := fmt.Sprintf("%s %s with %s, %s", actor.name, eventType, variant.name, routed.name)
@@ -229,6 +247,109 @@ func walkThePairs(t *testing.T) {
 	for _, pair := range sortedPairs(listed) {
 		if _, ok := taken[pair]; !ok {
 			t.Errorf("recipientstest.Rows lists %q, %s, which no event of the walk takes", listed[pair], pair)
+		}
+	}
+}
+
+// recipientRules are the model's rules as the write reads them, in SQL (recipients.Rules).
+var recipientRules = recipients.Rules{
+	MentionSession:      model.MentionSessionSQL,
+	MentionAbandoned:    model.MentionAbandonedSQL,
+	RoleRoutePattern:    model.RoleRoutePattern,
+	SessionRoutePattern: model.SessionRoutePattern,
+	PersonWordsTypes:    model.PersonWordsEventTypesSQL,
+}
+
+// writtenEvent is event as the write reads it (recipients.Event), its payload decoded from the
+// JSON its insert writes.
+func writtenEvent(t *testing.T, event model.Event) recipients.Event {
+	t.Helper()
+	raw, err := json.Marshal(event.Payload)
+	if err != nil {
+		t.Fatalf("encode the %s's payload: %v", event.Type, err)
+	}
+	payload, err := recipients.DecodePayload(raw)
+	if err != nil {
+		t.Fatalf("decode the %s's payload %s: %v", event.Type, raw, err)
+	}
+	return recipients.Event{
+		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
+		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID, Payload: payload,
+	}
+}
+
+// admittedArms is the route of each arm recipients.Arms admits for event, each value it binds a
+// parameter of its own.
+func admittedArms(t *testing.T, event model.Event) map[string]bool {
+	t.Helper()
+	bound := 0
+	bind := func(any) string {
+		bound++
+		return "$" + strconv.Itoa(bound)
+	}
+	routes := map[string]bool{}
+	for _, arm := range recipients.Arms(writtenEvent(t, event), recipientRules, bind) {
+		routes[arm.Route] = true
+	}
+	return routes
+}
+
+// walkTheArms holds the arms recipients.Arms admits for every type, actor and payload of the pairs'
+// walk to the arms selectEventDestinations takes for the same event under either of pairRoutings,
+// and to the route arm's own gate; then holds that a reply to an id that is no uuid gets no arm
+// that reads it.
+func walkTheArms(t *testing.T) {
+	broker := events.NewBroker()
+	for _, eventType := range contracts.DispatchEventTypes {
+		for _, actor := range pairActors {
+			for _, variant := range pairPayloads() {
+				event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
+				event.Notify = broker.Notify(event)
+				walked := fmt.Sprintf("%s %s with %s", actor.name, eventType, variant.name)
+				taken := map[string]bool{}
+				for _, routed := range pairRoutings {
+					item := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routed.routing}, delivered: map[string]struct{}{}}
+					selected, err := selectEventDestinations(item, probeLookup{})
+					if err != nil {
+						t.Fatalf("%s, %s: select its destinations: %v", walked, routed.name, err)
+					}
+					for _, dest := range selected.list {
+						if _, _, ok := staticAddressee(dest); ok {
+							taken[dest.route] = true
+						}
+					}
+				}
+				admitted := admittedArms(t, event)
+				for _, route := range slices.Sorted(maps.Keys(admitted)) {
+					if !taken[route] {
+						t.Errorf("%s: recipients.Arms admits arm %s, which the lookup path takes under neither routing", walked, route)
+					}
+				}
+				for _, route := range slices.Sorted(maps.Keys(taken)) {
+					if !admitted[route] {
+						t.Errorf("%s: the lookup path takes arm %s, which recipients.Arms does not admit", walked, route)
+					}
+				}
+				targeted := (eventType == "message.created" || eventType == "message.answered") && payloadString(event.Payload, "target") != ""
+				if want := event.Notify && !targeted; admitted["1"] != want {
+					t.Errorf("%s (notifies: %t, targeted: %t): recipients.Arms admits the route arm: %t, want %t",
+						walked, event.Notify, targeted, admitted["1"], want)
+				}
+			}
+		}
+	}
+	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+		event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: pairActors[0].actor,
+			Payload: map[string]any{"id": "00000000-0000-0000-0000-00000000e001", "reply_to": "not-a-uuid"}}
+		event.Notify = broker.Notify(event)
+		admitted := admittedArms(t, event)
+		for _, route := range []string{"4a", "4b"} {
+			if admitted[route] {
+				t.Errorf("a person's %s replying to an id that is no uuid gets arm %s, which would read that id as a uuid", eventType, route)
+			}
+		}
+		if !admitted["1"] {
+			t.Errorf("a person's %s replying to an id that is no uuid loses the route arm with the thread's", eventType)
 		}
 	}
 }
