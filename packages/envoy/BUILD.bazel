@@ -1,7 +1,6 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -598,21 +597,15 @@ go_code_rules_vet(
     tags = ["exclusive"],
 )
 
-# Unlike :go_tree, :go_source_tree covers Go tests, fixtures, and the nested infra module.
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":go_source_tree"],
-    name_suffixes = [".go"],
-)
-
-# The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads (:gofmt_files).
+# The module's tree for gofmt: bazel/go/gofmt-check.sh over every file gofmt reads, every *.go file
+# of the module's tree (:go_source_tree: unlike :go_tree, it holds Go tests, fixtures and the nested
+# infra module), so an edit to any other file leaves the check cached.
 # keep
 sh_binary(
     name = "gofmt_command",
     srcs = ["//bazel/go:gofmt-check.sh"],
     data = [
-        ":gofmt_files",
+        ":go_source_tree",
         "//:bazel_pins",
     ],
 )

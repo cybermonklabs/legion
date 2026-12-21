@@ -1,4 +1,3 @@
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
@@ -118,27 +117,18 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
-# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
-# leaves the check cached.
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":tree"],
-    name_suffixes = [".go"],
-)
-
 # Job test-arm64: the gofmt check of this module, which no other target formats:
 # gofmt -l tools, failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox,
-# over the module's Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work
-# holds go.work's Go version, which is that gofmt's.
+# over the module's Go files in its runfiles (:go_source_tree, every *.go file of the module's
+# tree, test files and testdata among them, so an edit to any other file leaves the check cached),
+# with the gofmt on PATH; //:go_work holds go.work's Go version, which is that gofmt's.
 # keep
 harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["tools"],
     data = [
-        ":gofmt_files",
+        ":go_source_tree",
         "//:go_work",
     ],
 )
