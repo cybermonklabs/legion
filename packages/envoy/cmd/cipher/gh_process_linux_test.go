@@ -134,6 +134,31 @@ func TestGhFinishesWithALeftoverOutputWriter(t *testing.T) {
 	}
 }
 
+func TestGhOutputReadHonorsAnInterruptBetweenReads(t *testing.T) {
+	t.Parallel()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	if _, err := writer.Write([]byte("ab")); err != nil {
+		t.Fatal(err)
+	}
+
+	output := ghOutputReader{pipe: reader}
+	output.setDrainDeadline(false)
+	var buf [1]byte
+	if n, err := output.Read(buf[:]); n != 1 || err != nil || buf[0] != 'a' {
+		t.Fatalf("first read = %d, %q, %v; want one byte a and no error", n, buf[0], err)
+	}
+	// Interrupt between reads, as when the copy is still writing the first byte to its caller.
+	output.setDrainDeadline(true)
+	if n, err := output.Read(buf[:]); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read after interrupt = %d, %v; want the expired deadline and no bytes", n, err)
+	}
+}
+
 // processRuns reports whether pid names a process that has not ended: one that answers signal 0
 // and is no zombie, which answers signal 0 until its new parent reaps it.
 func processRuns(pid int) bool {
