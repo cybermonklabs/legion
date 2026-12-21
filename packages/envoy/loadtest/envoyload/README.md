@@ -690,7 +690,7 @@ A replica whose program still runs when the run ends, as on a run that ended bef
 
 Each step lays out its sessions' contexts and the subject of each message so that each message of a family reaches the number of contexts its histogram drew, through that family's own routing class (`planNative` in `workload_native.go`).
 A topic family's message goes on a subject that exactly that many contexts follow; a GitHub event goes on a repository that exactly that many contexts follow and that the broker stand-in answers for the workload's project; direct mail and a sender notice go to a session with at least that many contexts, under a project that exactly that many of its contexts see.
-A family that fan-out copies nowhere is stored at its rate with no recipient.
+A family that fan-out copies nowhere is stored at its rate with no recipient, on a subject of that family that the run's ENVOY_NOTIFICATIONS stores: an exception on a team topic's exception lane, a resume or takeover record on its own lane, and the family no row of `bus.SubjectFamily` names (`other`) on the harness's own lane `notifications.load.>`, which the run's ENVOY_NOTIFICATIONS carries beside the provisioning table's row, as the listener run's stream does, and which fan-out classifies under no row.
 A draw that no context set can meet, or that is above the context cap, fails the step, naming it.
 The absent contexts are sessions of their own that read nothing, so each copy to them is retained, never received.
 `nativeLedger` (`recipients_native.go`) is the run's record of who may receive each stored message, from the registrations in force when it was stored, and the counts read it in place of the listener's ledger.

@@ -1052,11 +1052,14 @@ func nativeTopicSubject(family string, r, g int) string {
 	return "notifications." + family + ".load." + token
 }
 
-// nativeUnroutedSubject is a subject of family fan-out copies to no context.
+// nativeUnroutedSubject is a subject of family fan-out copies to no context, one the run's
+// ENVOY_NOTIFICATIONS stores (nativeNotificationsConfig). The stream carries the exception lanes of
+// direct mail and of team topics alone, so an exception reports a team topic's delivery; any other
+// family goes on the harness's own lane.
 func nativeUnroutedSubject(family, id string) string {
 	switch family {
 	case "envoy_exceptions":
-		return bus.ExceptionTopicPrefix + "load." + id
+		return bus.ExceptionTopicPrefix + "notifications.team.load." + id
 	case "envoy_resume":
 		return bus.SessionResumeSubjectPrefix + "load." + id
 	case "envoy_takeover":

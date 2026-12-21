@@ -156,13 +156,16 @@ func ApplyNativeSetup(ctx context.Context, connection NativeStoreConnections, se
 }
 
 // nativeNotificationsConfig is ENVOY_NOTIFICATIONS as the run provisions it, of identity: the
-// subjects of the provisioning table's row, kept for the delivery duplicate window, discarding new
-// writes at its byte limit, and refusing every delete and purge of a message and every message
-// TTL, so that no writer, fan-out among them, removes a source a reader still owes.
+// subjects of the provisioning table's row and the harness's own lane notifications.load.>, kept
+// for the delivery duplicate window, discarding new writes at its byte limit, and refusing every
+// delete and purge of a message and every message TTL, so that no writer, fan-out among them,
+// removes a source a reader still owes. The harness's lane, which the listener run's stream also
+// carries, holds the family no row names (nativeUnroutedSubject) and the recovery probes, and
+// fan-out classifies none of it, so copies it nowhere.
 func nativeNotificationsConfig(limits NativeStreamLimits, identity string) nats.StreamConfig {
 	return nats.StreamConfig{
 		Name:      bus.Stream,
-		Subjects:  nativeaccounts.NotificationsSubjects(),
+		Subjects:  append(nativeaccounts.NotificationsSubjects(), "notifications.load.>"),
 		Retention: nats.LimitsPolicy, MaxAge: contracts.DeliveryDuplicateWindow,
 		Duplicates: contracts.DeliveryDuplicateWindow, Discard: nats.DiscardNew,
 		Storage: nats.FileStorage, Replicas: 3, MaxBytes: limits.Notifications, Metadata: map[string]string{bus.StreamIDMetadataKey: identity},

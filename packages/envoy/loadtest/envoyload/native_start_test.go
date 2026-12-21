@@ -235,3 +235,31 @@ func TestTheNativeNotificationStreamRefusesDeletesPurgesAndTTLs(t *testing.T) {
 		t.Errorf("the notification stream is %+v, want deletes and purges denied, no message TTL, its byte limit and its identity", config)
 	}
 }
+
+// A native step stores each family's message in ENVOY_NOTIFICATIONS as the run provisions it,
+// under that family's own subjects: a subject no stream captures is answered with no response from
+// a stream, which ends the step.
+func TestEachFamilysNativeSubjectIsOneTheNotificationStreamStores(t *testing.T) {
+	t.Parallel()
+	routed, unrouted := 1, 0
+	schedule := Schedule{Sessions: []ProfileSession{{ID: 0, Contexts: 1}, {ID: 1, Contexts: 1}}}
+	for _, family := range bus.SubjectFamilies() {
+		recipients := &unrouted
+		if nativeRoutedFamily(family) {
+			recipients = &routed
+		}
+		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: family, FamilyRecipients: recipients})
+	}
+	if _, err := planNative(&schedule, 1); err != nil {
+		t.Fatal(err)
+	}
+	stored := nativeNotificationsConfig(NativeStreamLimits{Mailboxes: 1 << 20, Notifications: 2 << 20}, "stream-1").Subjects
+	for _, m := range schedule.Messages {
+		if !slices.ContainsFunc(stored, func(pattern string) bool { return bus.SubjectContains(pattern, m.Subject) }) {
+			t.Errorf("%s goes on %s, which none of ENVOY_NOTIFICATIONS' subjects %v captures", m.Family, m.Subject, stored)
+		}
+		if family := bus.SubjectFamily(m.Subject); family != m.Family {
+			t.Errorf("%s goes on %s, of family %s", m.Family, m.Subject, family)
+		}
+	}
+}
