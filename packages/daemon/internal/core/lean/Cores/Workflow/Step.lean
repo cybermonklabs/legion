@@ -1932,3 +1932,146 @@ def step (s : State) (e : Event) : State × List Effect :=
   else (s, [])
 
 end Workflow
+
+
+namespace Workflow
+
+namespace AwaitAgentRepeat
+
+private def runKeyCmp : Run → Run → Ordering :=
+  compareLex (compareOn (·.task)) (compareLex (compareOn (·.place))
+    (compareLex (compareOn (·.role)) (compareOn (·.entry))))
+
+def RunsOrdered (runs : List Run) : Prop := runs.Pairwise (fun a b => (runKeyCmp a b).isLE)
+
+instance (runs : List Run) : Decidable (RunsOrdered runs) := by unfold RunsOrdered; infer_instance
+
+end AwaitAgentRepeat
+
+open AwaitAgentRepeat (RunsOrdered)
+
+
+namespace GroupEpisode0
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "x" }
+
+/-- The checker, joined to the tester before it, under `x`. -/
+def checker : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", agent := "x", together := true }
+
+def implementer : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", agent := "x", implements := true }
+
+/-- `a` at its tester on `line`, `b` running its implementer under `x`, the last id `last`. -/
+def state (line : List LineStep) (last : Int64) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := last,
+    tasks := [{ (default : Task) with id := "a", line, «at» := 2, state := TaskRunning },
+              { (default : Task) with id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
+    runningAgents := [{ task := "b", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }] }
+
+/-- `a` in a group of the tester and the checker, from the last id -3. -/
+def grouped3 : State := state [planner, tester, checker] (-3)
+
+/-- `a` in no group, from the last id -1. -/
+def alone1 : State := state [planner, tester] (-1)
+
+/-- `a`'s tester start handed over. -/
+def hand : Event :=
+  NewAwaitAgent 300 { (default : Owe) with claim := "t", role := Tester, task := "a", place := 2, phase := Testing }
+
+/-- In the group, an `await_agent` of id 0 is the checker's: the head's has id -2. The old premise holds, the new one
+fails, and the second hand-off changes nothing. -/
+theorem witness :
+    (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0) ∧
+    (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.owe.place = 2 ∧ f.id ≠ 0) ∧
+    ¬ (∃ f ∈ (step grouped3 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0 ∧ f.owe.task = hand.agentStart.task ∧
+      f.owe.place = hand.agentStart.place) ∧
+    (step (step grouped3 hand).1 hand).2 = [] := by
+  decide +kernel
+
+/-- The control: in no group the old and the new premise both hold, and the second hand-off holds the start again. -/
+theorem control :
+    (∃ f ∈ (step alone1 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0) ∧
+    (∃ f ∈ (step alone1 hand).2, f.kind = EffectAwaitAgent ∧ f.id = 0 ∧ f.owe.task = hand.agentStart.task ∧
+      f.owe.place = hand.agentStart.place) ∧
+    (∃ f ∈ (step (step alone1 hand).1 hand).2, f.kind = EffectAwaitAgent ∨ f.kind = EffectOweTask) := by
+  decide +kernel
+end GroupEpisode0
+
+
+
+namespace GroupIdsBelow
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "z" }
+
+def checker : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "c", agent := "k", together := true }
+
+def verifier : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "verifier", claim := "v", agent := "y", together := true }
+
+def implementer : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", agent := "y", implements := true }
+
+/-- The checker's wait, from the event's time 300, of Episode `ep`. -/
+def checkerWait (ep : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 3, role := "checker", claim := "c", agent := "k", claimAgent := "c",
+    since := 300, episode := ep,
+    start := { (default : Owe) with claim := "c", role := "checker", task := "a", place := 3, phase := StepPhase } }
+
+/-- `a` at its tester, its checker waiting with Episode `ep`; `b` running its implementer under `y`; LastEffect 5. -/
+def state (ep : Int64) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := 5,
+    tasks := [
+      { (default : Task) with
+        id := "a", line := [planner, tester, checker, verifier], «at» := 2, state := TaskRunning },
+      { (default : Task) with
+        id := "b", line := [planner, implementer], «at» := 2, state := TaskRunning }],
+    agentWaiters := [checkerWait ep],
+    runningAgents := [{ task := "b", place := 2, agent := "y", claimAgent := "i", childrenHeld := false }] }
+
+/-- `a`'s tester start handed over. -/
+def hand : Event :=
+  NewAwaitAgent 300 { (default : Owe) with claim := "t", role := Tester, task := "a", place := 2, phase := Testing }
+
+/-- The checker's Episode 8 above LastEffect 5: the rest of the id contract holds, the hand-off holds a start, and
+the second hand-off writes effects. -/
+theorem witness :
+    0 ≤ (state 8).lastEffect.toInt ∧
+    (state 8).lastEffect.toInt + (state 8).owed.length + (state 8).agentWaiters.length +
+      2 * (groupOf ((state 8).tasks.getD (taskIndex (state 8).tasks hand.agentStart.task).1 default)).length <
+        2 ^ 63 - 1 ∧
+    ¬ (∀ w ∈ (state 8).agentWaiters, w.task = hand.agentStart.task → w.episode ≤ (state 8).lastEffect) ∧
+    (∃ f ∈ (step (state 8) hand).2, f.kind = EffectAwaitAgent) ∧
+    (step (step (state 8) hand).1 hand).2 ≠ [] := by
+  decide +kernel
+
+/-- The control: the checker's Episode 3, the whole id contract holds, and the second hand-off changes nothing. -/
+theorem control :
+    0 ≤ (state 3).lastEffect.toInt ∧
+    (state 3).lastEffect.toInt + (state 3).owed.length + (state 3).agentWaiters.length +
+      2 * (groupOf ((state 3).tasks.getD (taskIndex (state 3).tasks hand.agentStart.task).1 default)).length <
+        2 ^ 63 - 1 ∧
+    (∀ w ∈ (state 3).agentWaiters, w.task = hand.agentStart.task → w.episode ≤ (state 3).lastEffect) ∧
+    (∃ f ∈ (step (state 3) hand).2, f.kind = EffectAwaitAgent) ∧
+    step (step (state 3) hand).1 hand = ((step (state 3) hand).1, []) := by
+  decide +kernel
+end GroupIdsBelow
+
+
+/-- info: 'Workflow.GroupIdsBelow.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+
+#guard_msgs in #print axioms GroupIdsBelow.witness
+
+/-- info: 'Workflow.GroupIdsBelow.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+
+#guard_msgs in #print axioms GroupIdsBelow.control
+
+end Workflow
