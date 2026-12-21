@@ -911,24 +911,38 @@ theorem returnAttested_keeps {P Q : List (String × Int64)} {st : Stepping} (h :
 /-! ## `returnWork` -/
 
 theorem implementationBefore_step (t : Task) (last : Bool) :
-    ∀ (l : List LineStep) (p q : Int64), implementationBefore t last l p = some q → isStepPlace t q = true
-  | [], _, _, h => by simp [implementationBefore] at h
-  | step :: rest, p, q, h => by
+    ∀ (l : List LineStep) (p q : Int64), implementationBefore t last l p = some q → isStepPlace t q = true := by
+  intro l
+  induction l with
+  | nil => intro _ _ h; cases h
+  | cons step rest ih =>
+    intro p q h
     by_cases hp : p < t.«at»
     · by_cases hg : (step.implements && isStepPlace t p) = true
-      · have hs := (Bool.and_eq_true.mp hg).2
+      · have hs : isStepPlace t p = true := by
+          have hf := hg
+          simp only [Bool.and_eq_true] at hf
+          exact hf.2
         cases last
-        · have he : p = q := by simpa [implementationBefore, hp, hg] using h
+        · have he : p = q := by
+            simpa only [implementationBefore, hp, ↓reduceIte, hg, Bool.false_eq_true, Option.some_or,
+              Option.some.injEq] using h
           exact he ▸ hs
         · cases ht : implementationBefore t true rest (p + 1) with
           | none =>
-            have he : p = q := by simpa [implementationBefore, hp, hg, ht] using h
+            have he : p = q := by
+              simpa only [implementationBefore, hp, ↓reduceIte, hg, ht, Option.none_or, Option.some.injEq] using h
             exact he ▸ hs
           | some x =>
-            exact implementationBefore_step t true rest (p + 1) q (by simpa [implementationBefore, hp, hg, ht] using h)
-      · cases last <;>
-          exact implementationBefore_step t _ rest (p + 1) q (by simpa [implementationBefore, hp, hg] using h)
-    · simp [implementationBefore, hp] at h
+            apply ih (p + 1) q
+            simpa only [implementationBefore, hp, ↓reduceIte, hg, ht, Option.some_or] using h
+      · cases last
+        · apply ih (p + 1) q
+          simpa only [implementationBefore, hp, ↓reduceIte, hg, Bool.false_eq_true, Option.none_or] using h
+        · apply ih (p + 1) q
+          simpa only [implementationBefore, hp, ↓reduceIte, hg, Option.or_none] using h
+    · simp only [implementationBefore, hp, ↓reduceIte] at h
+      cases h
 
 theorem isStepPlace_step {t : Task} {p : Int64} (h : isStepPlace t p = true) : (stepAt t p).2 = true := by
   unfold isStepPlace at h
@@ -1139,8 +1153,8 @@ info: 'Workflow.ProgressEntry.returnAttested_true_keeps' depends on axioms: [pro
 #guard_msgs in #print axioms returnAttested_true_keeps
 /-- info: 'Workflow.ProgressEntry.returnAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnAttested_keeps
-/-- info: 'Workflow.ProgressEntry.firstImpl_step' depends on axioms: [propext] -/
-#guard_msgs in #print axioms firstImpl_step
+/-- info: 'Workflow.ProgressEntry.implementationBefore_step' depends on axioms: [propext] -/
+#guard_msgs in #print axioms implementationBefore_step
 /-- info: 'Workflow.ProgressEntry.isStepPlace_step' depends on axioms: [propext] -/
 #guard_msgs in #print axioms isStepPlace_step
 /-- info: 'Workflow.ProgressEntry.returnTarget_step' depends on axioms: [propext, Quot.sound] -/
