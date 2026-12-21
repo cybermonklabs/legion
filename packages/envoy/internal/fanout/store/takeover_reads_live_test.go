@@ -16,8 +16,10 @@ import (
 
 // A takeover's reads that wait on no other read's answer go out together, each two written before
 // either answer is read, on a link that adds fanouttest.TakeoverRoundTrip to each round trip: the
-// contender's opening reads of envoy_fanout's stream and the liveness bucket's; the copy writer's
-// five, the chains of recovery records of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and envoy_fanout,
+// contender's opening reads of envoy_fanout's stream and the liveness bucket's; its step-1 reads,
+// the owner key's read in envoy_fanout's leader's index, both fences' and the checkpoint's leader
+// reads, and ENVOY_NOTIFICATIONS' and ENVOY_MAILBOXES' information; the copy writer's five, the
+// chains of recovery records of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and envoy_fanout,
 // ENVOY_MAILBOXES' identity, and ENVOY_NOTIFICATIONS' first and last sequences, which the recovery
 // that follows takes with no read of its own (store.CopyWriter.Recover); the two reads of the
 // bucket's source epoch (store.ReadContextEpoch); and both readers' opening reads, each bucket
@@ -40,8 +42,15 @@ func TestATakeoverSendsItsIndependentReadsTogether(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquire partition %d: %v", p, err)
 	}
-	fanouttest.RequireSentTogether(t, "the contender's opening reads", fanouttest.Since(trace.Exchanges(), mark),
-		info(stateStream), info(fanouttest.LivenessStream))
+	acquired := fanouttest.Since(trace.Exchanges(), mark)
+	fanouttest.RequireSentTogether(t, "the contender's opening reads", acquired, info(stateStream), info(fanouttest.LivenessStream))
+	lastOn := func(stream, subject string) fanouttest.Request {
+		return fanouttest.Request{Subject: fanouttest.MessageGet(stream), Data: fanouttest.LastRead(subject)}
+	}
+	fanouttest.RequireSentTogether(t, "the contender's step-1 reads", acquired,
+		guardInfo(stateStream, stateSubject(store.OwnerKey(p))),
+		lastOn(bus.Stream, native.CopyFenceSubject(p)), lastOn(native.MailboxStream, native.MailboxFenceSubject(p)),
+		lastOn(stateStream, stateSubject(store.CheckpointKey(p))), info(bus.Stream), info(native.MailboxStream))
 
 	mark = trace.Mark()
 	cw, err := owner.CopyWriter(ctx, store.WriterConfig{ContextCap: contextCap})
