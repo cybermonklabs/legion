@@ -29,7 +29,7 @@ type projectControllerRecord struct {
 type projectControllerState struct {
 	projectControllerRecord
 	publishedSession *string
-	p0Enabled       bool
+	p0Enabled        bool
 }
 
 type projectControllerInput struct {
