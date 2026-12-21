@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -25,6 +26,16 @@ import (
 // (attributionFacts.historyKeys), the call slots a results computation puts on its context
 // (WithCallSlots), the histories one commit-pulls read reads side by side, the history deadline
 // a results read arms (WithHistoryDeadline), and the line a Delivery read writes of its calls.
+
+// testCallPool is the size of the pool of calls a test's call slots take from beside their cap
+// (withCallSlots): the process's 64 results calls, which a cap of one read never reaches.
+const testCallPool = 64
+
+// withCallSlots is ctx carrying a cap of limit calls over a pool of testCallPool of its own, as a
+// results computation's context carries its cap over the process's pool (WithCallSlots).
+func withCallSlots(ctx context.Context, limit int) context.Context {
+	return WithCallSlots(ctx, make(chan struct{}, testCallPool), limit)
+}
 
 // longHistory is pull request number of repo as serveHistory serves it: 300 commits from a base of
 // its own, past the 250 GitHub lists, so its read lists 3 pages and compares 2, the 161st commit
@@ -477,12 +488,12 @@ func TestAHistoryStoppedAtItsDeadlineStaysIncompleteForTheRequest(t *testing.T) 
 }
 
 // TestEachTryOfAPageTakesACallSlot: a page read on a context that carries call slots
-// (WithCallSlots) takes one for each try, for that try alone: with one slot, a second read waits
-// while the first's try is under way and asks once it ends, and a wait whose context ends answers
-// that context's error.
+// (WithCallSlots) takes one for each try, for that try alone: with a cap of one, a second read
+// waits while the first's try is under way and asks once it ends, and a wait whose context ends
+// answers that context's error.
 func TestEachTryOfAPageTakesACallSlot(t *testing.T) {
 	t.Parallel()
-	ctx := WithCallSlots(t.Context(), 1)
+	ctx := withCallSlots(t.Context(), 1)
 	trying := make(chan struct{})
 	release := make(chan struct{})
 	first := make(chan error, 1)
@@ -522,6 +533,75 @@ func TestEachTryOfAPageTakesACallSlot(t *testing.T) {
 		t.Fatalf("the first read: %v", err)
 	}
 	testwait.Receive(t, "the second try to ask once the first ended", second)
+}
+
+// TestACancelledWaitGivesBackWhatItTook: a call takes its read's cap first and the process's pool
+// second (takeCallSlot), so a read's calls that wait for its cap hold none of the pool, and a wait
+// whose context ends gives back what it took. One that ends while it holds the cap and waits for
+// the pool, which another read filled, and one that ends while it waits for the cap, which its own
+// read filled, each leave both counts holding only the calls taken before it, and both are empty
+// once those are given back.
+func TestACancelledWaitGivesBackWhatItTook(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// pool is the size of the pool and limit the waiting read's cap; own and other are the
+		// calls the waiting read and another read on the same pool took before the wait.
+		pool, limit, own, other int
+		// holding is the calls of the cap the wait holds while it waits.
+		holding int
+	}{
+		{name: "a wait for the pool", pool: 1, limit: 2, other: 1, holding: 1},
+		{name: "a wait for the cap", pool: 2, limit: 1, own: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				pool := make(chan struct{}, row.pool)
+				read, other := WithCallSlots(t.Context(), pool, row.limit), WithCallSlots(t.Context(), pool, row.pool)
+				limit := read.Value(callSlotsKey{}).(callSlots).limit
+				var releases []func()
+				take := func(ctx context.Context, count int) {
+					for range count {
+						release, err := takeCallSlot(ctx)
+						if err != nil {
+							t.Fatalf("take a call before the wait: %v", err)
+						}
+						releases = append(releases, release)
+					}
+				}
+				take(read, row.own)
+				take(other, row.other)
+				waiting, giveUp := context.WithCancel(read)
+				answered := make(chan error, 1)
+				go func() {
+					release, err := takeCallSlot(waiting)
+					if err == nil {
+						release()
+					}
+					answered <- err
+				}()
+				synctest.Wait()
+				if len(limit) != row.own+row.holding || len(pool) != row.own+row.other {
+					t.Fatalf("while the wait waits, the cap holds %d calls and the pool %d, want %d and %d", len(limit), len(pool), row.own+row.holding, row.own+row.other)
+				}
+				giveUp()
+				if err := <-answered; !errors.Is(err, context.Canceled) {
+					t.Fatalf("the wait whose context ended answered %v, want context.Canceled", err)
+				}
+				if len(limit) != row.own || len(pool) != row.own+row.other {
+					t.Fatalf("after the ended wait the cap holds %d calls and the pool %d, want %d and %d: the wait kept what it took",
+						len(limit), len(pool), row.own, row.own+row.other)
+				}
+				for _, release := range releases {
+					release()
+				}
+				if len(limit) != 0 || len(pool) != 0 {
+					t.Fatalf("once every call is given back the cap holds %d and the pool %d, want both empty", len(limit), len(pool))
+				}
+			})
+		})
+	}
 }
 
 // commitPullsHistories serves on fake the pull requests of one commit of repo, each with its
@@ -620,7 +700,7 @@ func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
 			}
 			return false
 		}, histories()...)
-		pulls, err := NewAttributor().ReadCommitPulls(WithCallSlots(ctx, 8), pool, fake.newHoldingClient(), &CommitMessageReads{}, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
+		pulls, err := NewAttributor().ReadCommitPulls(withCallSlots(ctx, 8), pool, fake.newHoldingClient(), &CommitMessageReads{}, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
 		if err != nil {
 			t.Fatalf("read the commit's pull requests: %v", err)
 		}
@@ -668,7 +748,7 @@ func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
 		}
 		answered := make(chan answer, 1)
 		go func() {
-			pulls, err := NewAttributor().ReadCommitPulls(WithCallSlots(ctx, 8), pool, fake.newHoldingClient(), &CommitMessageReads{}, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
+			pulls, err := NewAttributor().ReadCommitPulls(withCallSlots(ctx, 8), pool, fake.newHoldingClient(), &CommitMessageReads{}, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
 			answered <- answer{pulls, err}
 		}()
 		testwait.Receive(t, "the second history's rate limit", limited)
@@ -702,7 +782,7 @@ func TestAReadWithNoRequestMemoReadsItsHistoriesInTurn(t *testing.T) {
 		ctx      context.Context
 		messages *CommitMessageReads
 	}{
-		{"call slots and no request memo", WithCallSlots(ctx, 8), nil},
+		{"call slots and no request memo", withCallSlots(ctx, 8), nil},
 		{"a request memo and no call slots", ctx, &CommitMessageReads{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

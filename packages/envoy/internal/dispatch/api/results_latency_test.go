@@ -23,10 +23,13 @@ import (
 
 // Both rows measure the real ten-second HTTP client contract, so they run without parallel
 // package load. Twelve independent 1100 ms fetches cost the old serial route over thirteen
-// seconds; eight workers need two rounds. The response is read in full under the client deadline.
+// seconds; eight workers need two rounds. Each row holds its read to eight calls
+// (server.resultsCallSlots), the width it counts. The response is read in full under the client
+// deadline.
 func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 	// Not parallel: this test measures the ten-second HTTP client deadline.
 	handler, database, served, github := readThroughGitHub(t, parityRepo)
+	served.resultsCallSlots = 8
 	clock := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "LCP", parityRepo, "Historical commits")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
@@ -97,6 +100,7 @@ func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 		}
 		return http.StatusOK, "diverged"
 	}, nil)
+	served.resultsCallSlots = 8
 	clock := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "LCB", parityRepo, "Historical branch comparisons")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityDefaultBranchCheck)
@@ -247,7 +251,8 @@ func (c *latencyCalls) exact(t *testing.T, keys []string) {
 }
 
 // A held batch proves concurrency by arrival order rather than a wall-clock speed threshold.
-// Cancellation releases every held fetch and leaves no claims for work never applied.
+// Cancellation releases every held fetch and leaves no claims for work never applied. Each read is
+// held to eight calls (server.resultsCallSlots), the batch the row waits for.
 func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {
@@ -265,6 +270,7 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			} else {
 				handler, database, served, github = readThroughGitHub(t, parityRepo)
 			}
+			served.resultsCallSlots = 8
 			clock := standingResultsClock(served)
 			issue := issueInRepository(t, handler, "CAN", parityRepo, "Cancel prefetch")
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)

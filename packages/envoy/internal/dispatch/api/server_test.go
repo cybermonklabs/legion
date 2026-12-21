@@ -296,9 +296,9 @@ type testServerOptions struct {
 	// is a server whose Attributor holds none and reads every history from GitHub. Two servers a
 	// test builds as one process's pass one memo to both.
 	commitHistories *delivery.CommitHistories
-	// resultsCallSlots is how many GitHub calls one results computation keeps in flight
-	// (server.resultsCallSlots); zero keeps production's resultsReadConcurrency. A case that shows
-	// what the slots bound passes 1.
+	// resultsCallSlots is the cap of the process's results calls one results computation keeps in
+	// flight (server.resultsCallSlots); zero keeps production's resultsReadCallCap. A case that
+	// shows what the cap bounds passes 1.
 	resultsCallSlots int
 	// resultsHistoryDeadline is how long a results read's history reads may run
 	// (server.resultsHistoryDeadline); zero keeps production's resultsHistoryTimeout. A case that

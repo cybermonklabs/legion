@@ -18,8 +18,9 @@ import (
 )
 
 // cutShortCommits is how many results each test records, each at a commit of its own that no
-// stored head names: more than one read's worth of side-by-side fetches (resultsReadConcurrency)
-// beyond the answers a test lets through.
+// stored head names: more than one read's worth of side-by-side fetches beyond the answers a test
+// lets through, for a read held to resultsReadConcurrency calls (server.resultsCallSlots), as each
+// test that cuts a read after that many asks holds it.
 const cutShortCommits = 17
 
 // cutShortHolds is the asks a GitHub stand-in holds: each is announced on held, by its commit or
@@ -140,6 +141,7 @@ func cutShortIssue(t *testing.T, handler http.Handler, served *server, project s
 func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 	t.Parallel()
 	handler, _, served, fake := readThroughGitHub(t, parityRepo)
+	served.resultsCallSlots = resultsReadConcurrency
 	standingResultsClock(served)
 	issue, _, _ := cutShortIssue(t, handler, served, "GONE")
 	github := newCutShortGitHub(t, issue, 0)
@@ -164,6 +166,7 @@ func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
 	// (deadlineResults).
 	standIn := newReadThroughStandIn(t, parityRepo)
 	first, database, firstServed := standIn.process(t, nil)
+	firstServed.resultsCallSlots = resultsReadConcurrency
 	clock := standingResultsClock(firstServed)
 	issue, commits, ids := cutShortIssue(t, first, firstServed, "CUT")
 	github := newCutShortGitHub(t, issue, resultsReadConcurrency)
@@ -219,8 +222,9 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	standIn := newReadThroughStandIn(t, parityRepo)
 	pair := newParityIdentity(t, standIn.pem)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: standIn.pem},
-		githubAPIBase: standIn.upstream,
+		app:              &auth.AppConfig{ClientID: "Iv1.test", PEM: standIn.pem},
+		githubAPIBase:    standIn.upstream,
+		resultsCallSlots: resultsReadConcurrency,
 	})
 	rig.broker.Says(parityWriterToken, pair.writing)
 	rig.broker.Says(parityReadOnlyToken, pair.narrowed)

@@ -894,22 +894,36 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 // around the mint's own error, so the read that failed is the mint and not the repository's.
 var ErrTokenMint = errors.New("mint installation token")
 
-// repositoryDefaultBranch is the name of repoFull's default branch, read through the App.
+// repositoryDefaultBranch is the name of repoFull's default branch, read through the App. The
+// read takes a call of the call slots ctx carries for its length (takeCallSlot), the token mint
+// before it none.
 func repositoryDefaultBranch(ctx context.Context, client *githubapp.Client, repoFull string) (string, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return "", err
 	}
+	release, err := takeCallSlot(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	return client.DefaultBranch(ctx, token, owner, repo)
 }
 
 // askGitHubCommitOnBranch asks the App whether sha is on branch of repoFull. It is the read
 // ApplyCommitOnBranch makes when nothing stored answers, and PrefetchDefaultBranchCommit makes
-// ahead of it, named for the call it spends so it cannot be mistaken for ApplyCommitOnBranch.
+// ahead of it, named for the call it spends so it cannot be mistaken for ApplyCommitOnBranch. The
+// compare takes a call of the call slots ctx carries for its length (takeCallSlot), the token mint
+// before it none.
 func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (bool, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return false, err
 	}
+	release, err := takeCallSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	return client.CommitOnBranch(ctx, token, owner, repo, branch, sha)
 }

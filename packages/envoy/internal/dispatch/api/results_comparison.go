@@ -541,7 +541,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 		carry = &c.carried
 	}
 	reads := make([]*delivery.BranchComparison, len(keys))
-	fetchSideBySide(ctx, len(keys), nil, func(fetchCtx context.Context, index int) {
+	fetchSideBySide(ctx, c.server.callSlots(), len(keys), nil, func(fetchCtx context.Context, index int) {
 		key := keys[index]
 		reads[index] = c.server.branches.PrefetchDefaultBranchCommit(
 			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub,
@@ -555,14 +555,14 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	}
 }
 
-// fetchSideBySide runs fetch for each index below count, at most resultsReadConcurrency at once,
-// each on a hold mark of its own. It fetches no index refused answers true for, which it asks at
-// the index's start, before the pool guard; none the pool guard refuses; and none once ctx has
-// ended. Where ended is not nil, it is called for each index once its fetch has returned or the
-// index was passed over, so a caller can use each fetch as it lands.
-func fetchSideBySide(ctx context.Context, count int, refused func(index int) bool, fetch func(ctx context.Context, index int), ended func(index int)) {
+// fetchSideBySide runs fetch for each index below count, at most limit at once, the computation's
+// cap of calls (server.callSlots), each on a hold mark of its own. It fetches no index refused
+// answers true for, which it asks at the index's start, before the pool guard; none the pool guard
+// refuses; and none once ctx has ended. Where ended is not nil, it is called for each index once
+// its fetch has returned or the index was passed over, so a caller can use each fetch as it lands.
+func fetchSideBySide(ctx context.Context, limit, count int, refused func(index int) bool, fetch func(ctx context.Context, index int), ended func(index int)) {
 	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(resultsReadConcurrency)
+	group.SetLimit(limit)
 	next := 0
 	for ; next < count && groupCtx.Err() == nil; next++ {
 		index := next
@@ -1095,7 +1095,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	fetching, answers := poolguard.ForConcurrentWorker(ctx), c.answers.Clone()
 	go func() {
 		defer close(fetches.done)
-		fetchSideBySide(fetching, len(reads), refused, func(fetchCtx context.Context, index int) {
+		fetchSideBySide(fetching, c.server.callSlots(), len(reads), refused, func(fetchCtx context.Context, index int) {
 			read := &reads[index]
 			read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
 				fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, answers, read.repo, read.sha, c.server.resultsNow())

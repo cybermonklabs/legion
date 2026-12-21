@@ -601,11 +601,11 @@ func sideBySidePass(index int) string {
 // 250 GitHub lists, at one result commit, whose sources name no issue, so each one's
 // attribution reads its whole history. Their comparisons are held at GitHub as they arrive: the
 // second and third histories arrive while the first is held, so the read reads them side by side,
-// and the calls in flight at once never pass resultsReadConcurrency, also where eight result
-// commits each list the three, whose histories the read then reads once each. The control is a
-// computation of one call slot: one call is in flight at once, the first comparison holds it, and
-// the histories stop at the results history deadline, each writing its line with the deadline's
-// cause, so the read answers not known.
+// and the calls in flight at once never pass the computation's cap (resultsReadCallCap), also where
+// eight result commits each list the three, whose histories the read then reads once each. The
+// control is a computation of a cap of one call: one call is in flight at once, the first
+// comparison holds it, and the histories stop at the results history deadline, each writing its
+// line with the deadline's cause, so the read answers not known.
 func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -649,7 +649,7 @@ func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 			for index := range row.commits {
 				rig.wantStands(t, read, "k1", sideBySidePass(index), model.CommitOtherCommit)
 			}
-			rig.histories.wantPeak(t, len(numbers), resultsReadConcurrency)
+			rig.histories.wantPeak(t, len(numbers), resultsReadCallCap)
 			made := rig.histories.snapshot()
 			for _, number := range numbers {
 				if got := made[historyRoute(parityCompare, number)]; got != 2 {

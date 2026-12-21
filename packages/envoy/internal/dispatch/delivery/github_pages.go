@@ -96,39 +96,66 @@ func appendPage[Item any](items, page []Item) []Item {
 // callSlotsKey is the key of the call slots a context carries (WithCallSlots).
 type callSlotsKey struct{}
 
-// WithCallSlots is ctx carrying slots call slots, a delivery value the api's results computation
-// installs: every page a delivery read on ctx asks (askGitHubPage) takes one for each of its tries,
-// for the length of that try alone, so the reads of one computation, side by side or not, keep at
-// most slots calls to GitHub in flight, and the connections the client takes for its rate-limit
-// ledger before each call with them. No slot is held across a wait between tries or another
-// goroutine's work, and a wait for one ends when its context does.
-func WithCallSlots(ctx context.Context, slots int) context.Context {
-	return context.WithValue(ctx, callSlotsKey{}, make(chan struct{}, slots))
+// callSlots is what WithCallSlots puts on a context: pool, the calls the whole process shares, and
+// limit, the one computation's cap, a count of its own beside it.
+type callSlots struct {
+	pool, limit chan struct{}
+}
+
+// WithCallSlots is ctx carrying call slots, a delivery value the api's results computation
+// installs: pool, the process's shared calls, and a cap of limit calls of the computation's own.
+// Every GitHub call a delivery read on ctx makes for the computation takes one of each for the
+// length of that call alone (takeCallSlot): each try of a page (askGitHubPage), a branch compare
+// (askGitHubCommitOnBranch), a holds compare (Branches.CommitHolds) and a read of a repository's
+// default branch (repositoryDefaultBranch). So the reads of one computation, side by side or not,
+// keep at most limit calls to GitHub in flight, those of every computation on pool no more than
+// pool holds, and the connections the client takes for its rate-limit ledger before each call
+// with them. No call is held across a wait between tries or another goroutine's work, and a wait
+// for one ends when its context does.
+func WithCallSlots(ctx context.Context, pool chan struct{}, limit int) context.Context {
+	return context.WithValue(ctx, callSlotsKey{}, callSlots{pool: pool, limit: make(chan struct{}, limit)})
 }
 
 // hasCallSlots reports whether ctx carries call slots (WithCallSlots).
 func hasCallSlots(ctx context.Context) bool {
-	_, carries := ctx.Value(callSlotsKey{}).(chan struct{})
+	_, carries := ctx.Value(callSlotsKey{}).(callSlots)
 	return carries
 }
 
-// takeCallSlot takes one of the call slots ctx carries, waiting for one while every one is taken,
-// and answers its release; a context that carries none takes nothing. A wait whose ctx ends takes
-// no slot and answers ctx's cause, and a slot taken as ctx ends is given back before it answers.
+// takeCallSlot takes a call of the call slots ctx carries, its cap's first and then the pool's, so
+// a call that waits for its computation's cap holds none of the pool, waiting while every one is
+// taken, and answers the release of both; a context that carries none takes nothing. A wait whose
+// ctx ends takes neither and answers ctx's cause: what it took of the cap is given back.
 func takeCallSlot(ctx context.Context) (func(), error) {
-	slots, _ := ctx.Value(callSlotsKey{}).(chan struct{})
-	if slots == nil {
+	slots, carries := ctx.Value(callSlotsKey{}).(callSlots)
+	if !carries {
 		return func() {}, nil
 	}
+	if err := takeCall(ctx, slots.limit); err != nil {
+		return nil, err
+	}
+	if err := takeCall(ctx, slots.pool); err != nil {
+		<-slots.limit
+		return nil, err
+	}
+	return func() {
+		<-slots.pool
+		<-slots.limit
+	}, nil
+}
+
+// takeCall takes one of calls, waiting while every one is taken. A wait whose ctx ends takes none
+// and answers ctx's cause, and a call taken as ctx ends is given back before it answers.
+func takeCall(ctx context.Context, calls chan struct{}) error {
 	select {
-	case slots <- struct{}{}:
+	case calls <- struct{}{}:
 		if ctx.Err() != nil {
-			<-slots
-			return nil, context.Cause(ctx)
+			<-calls
+			return context.Cause(ctx)
 		}
-		return func() { <-slots }, nil
+		return nil
 	case <-ctx.Done():
-		return nil, context.Cause(ctx)
+		return context.Cause(ctx)
 	}
 }
 

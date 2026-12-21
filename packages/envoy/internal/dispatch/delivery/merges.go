@@ -233,7 +233,8 @@ func (a HoldAnswer) String() string {
 // the lowercased one an issue's repository is stored under. The error is GitHub's failure beside
 // HoldUnknown, and nil beside every other answer: the results read names it as the cause of a
 // result it leaves not known, and the attribution step reads from it whether the failure is the
-// pair's (pairFailure), asking GitHub nothing more.
+// pair's (pairFailure), asking GitHub nothing more. The compare takes a call of the call slots ctx
+// carries for its length (takeCallSlot), a results computation's, the token mint before it none.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
@@ -249,7 +250,7 @@ func (c *Branches) CommitHolds(
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
-		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+		holds, err = askCommitHolds(ctx, client, token, owner, repo, commit, merge)
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
@@ -262,6 +263,17 @@ func (c *Branches) CommitHolds(
 	}
 	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
 	return holdAnswerOf(holds), nil
+}
+
+// askCommitHolds is GitHub's compare of commit with merge in owner/repo (CommitHolds), on a call
+// of the call slots ctx carries, taken for the compare's length.
+func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {
+	release, err := takeCallSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
 }
 
 // pairFailure reports whether err, the failure CommitHolds answers beside HoldUnknown, is the

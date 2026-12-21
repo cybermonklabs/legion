@@ -59,7 +59,8 @@ func (s *server) ciReadBound(ctx context.Context) (context.Context, context.Canc
 
 // ciHeadReadConcurrency is how many heads' check runs one results read reads at one time: the
 // number the reconcile reads pull requests with (delivery's reconcilePartialConcurrency), so an
-// issue with eleven open pull requests takes two rounds within the one ciReadDeadline.
+// issue with eleven open pull requests takes two rounds within the one ciReadDeadline. Each head's
+// read takes one of the process's results calls besides (readCIRuns).
 const ciHeadReadConcurrency = 8
 
 // ciCheckRunPages bounds the pages of one head's check runs, a hundred runs a page, as
@@ -500,8 +501,9 @@ type ciHeadRead struct {
 }
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
-// time, all under one ciReadDeadline: a head whose read did not end by then answers its error,
-// and every other head keeps its own answer. Each answer is at the index of its head.
+// time, all under one ciReadDeadline: a head whose read did not end by then, its wait for one of
+// the process's results calls included, answers its error, and every other head keeps its own
+// answer. Each answer is at the index of its head.
 func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) []ciHeadRead {
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
@@ -650,8 +652,10 @@ func ciRepoScopeOf(repo string) string {
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,
-// under one ciReadDeadline, and answers one run of each name in names (ciRunReplaces): the run of
-// the highest id, since GitHub keeps every attempt of a run and the newest decides
+// under one ciReadDeadline, on one of the process's results calls (server.resultsCalls), which it
+// takes after its token mint and waits for on that bound, never the request's, so a full pool costs
+// the read its own deadline at most. It answers one run of each name in names (ciRunReplaces): the
+// run of the highest id, since GitHub keeps every attempt of a run and the newest decides
 // (classify.mergeAttemptSets in the daemon keeps one name's run the same way), except that a run
 // of ci-ok's from contracts.CIOKEvidenceEnd on never takes the place of one from before it. A row
 // whose repository is no name GitHub allows
@@ -680,6 +684,11 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 	if err != nil {
 		return nil, fmt.Errorf("mint an installation token: %w", err)
 	}
+	release, err := s.resultsCalls().take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	newest := make(map[string]*ciRun)
 	err = s.deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
 		for i := range runs {

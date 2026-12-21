@@ -408,8 +408,9 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
-			// One more commit than a read fetches at once, so at least one discovery starts after
-			// the first ones have all reached GitHub.
+			// One more commit than a read held to resultsReadConcurrency calls fetches at once, so at
+			// least one discovery starts after the first ones have all reached GitHub.
+			rig.served.resultsCallSlots = resultsReadConcurrency
 			commits := make([]string, resultsReadConcurrency+1)
 			for index := range commits {
 				commits[index] = fmt.Sprintf("%040x", 0xc100+index)

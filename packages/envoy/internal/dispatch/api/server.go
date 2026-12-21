@@ -176,6 +176,12 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
+	// resultsCalls is the process's pool of results calls (resultsCallPool), which NewDeps makes
+	// once, as it makes Architecture: every results computation and check-run read of a server on
+	// these Deps takes its GitHub calls from it, the results server's and the merge bot's gate
+	// reader's (NewGateReader) alike, since both are given copies of the one Deps. Deps built
+	// otherwise hold none, and each server on them makes its own (server.resultsCalls).
+	resultsCalls *resultsCallPool
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
@@ -717,6 +723,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHubConnections:        connections,
 		GitHubOAuth:              input.GitHubOAuth,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
+		resultsCalls:             newResultsCallPool(),
 		Attributor:               delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos).WithCommitHistories(input.CommitHistories),
 		MergeWindowRepos:         input.MergeWindowRepos,
 		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
