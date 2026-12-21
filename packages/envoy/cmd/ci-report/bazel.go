@@ -81,7 +81,7 @@ type bazelInvocation struct {
 	problems []targetProblem
 }
 
-func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
+func readBazelResults(directory, unit, commit string, members []citarget.GroupMember) (bazelInvocation, error) {
 	bep, err := os.Open(filepath.Join(directory, "bep.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return bazelInvocation{}, errNoBuildEvents
@@ -232,7 +232,7 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 	if len(records) == 0 && len(summaries) == 0 {
 		return invocation, nil
 	}
-	input := citarget.TargetReportInput{Commit: commit, Unit: unit, Configuration: citarget.ConfigurationKey(strings.Join(configurations, " ")), Invocation: filepath.Base(filepath.Clean(directory)), Records: records, Summaries: summaries}
+	input := citarget.TargetReportInput{Commit: commit, Unit: unit, Configuration: citarget.ConfigurationKey(strings.Join(configurations, " ")), Invocation: filepath.Base(filepath.Clean(directory)), Members: members, Records: records, Summaries: summaries}
 	if len(caseFailures) > 0 {
 		// Missing cases must not hide a known non-pass at the same commit.
 		for i := range records {

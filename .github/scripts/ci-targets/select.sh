@@ -16,6 +16,8 @@ if [ "$route" = pull_request ]; then
   base=$(cat "$out/base.txt")
   .github/scripts/ci-targets/impacted.sh "$base" "$out/impacted.txt"
   impacted=(--impacted "$out/impacted.txt" --base "$base")
+elif [ "$route" = group ] && [ "$GITHUB_EVENT_NAME" = push ] && [ "${DISPATCH_STAGING_MEMBERS:-}" = true ]; then
+  impacted=(--base "$(cat "$out/base.txt")")
 fi
 bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$out/ci-executed.json"
 times=()

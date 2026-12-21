@@ -217,7 +217,13 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 // RunFailuresOf is FailedTargets' rule over one attempt's jobs, shared with ci-ok's check of its
 // own run (merge-bot-check untouched). uploaded is called at most once, and only when a job
 // failed; read only for a job that its failed-target file explains.
+// For staging the caller's scratch slice is compacted to exclude the advisory selection relay.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) ([]byte, error)) (mergebot.RunFailures, error) {
+	if staging {
+		jobs = slices.DeleteFunc(jobs, func(job delivery.FetchedJob) bool {
+			return job.Name == mergebot.SelectionReportJob
+		})
+	}
 	var failed []delivery.FetchedJob
 	cancelled := 0
 	verdictName := mergebot.CIOKCheck

@@ -72,6 +72,7 @@ permissions:
 # why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
+  DISPATCH_STAGING_MEMBERS: ${{ vars.DISPATCH_STAGING_MEMBERS }}
 
 jobs:
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
@@ -217,7 +218,8 @@ jobs:
   # why: .github/actions/dispatch-results/README.md#the-selection-report
   selection-report:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.decision == 'check' && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request' || (github.event_name == 'push' && vars.DISPATCH_STAGING_MEMBERS == 'true')) }}
+    continue-on-error: true
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:

@@ -1,14 +1,21 @@
 package citarget
 
-// TargetReportInput is one bounded invocation batch. Identity is deliberately
-// absent: the server obtains it from the reporting credential and check run.
+// GroupMember identifies the pull request and exact head tested in a staging commit.
+type GroupMember struct {
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+}
+
+// TargetReportInput is one bounded invocation batch. The server verifies the run identity
+// independently of the body. Members, when present, are validated staging observations.
 type TargetReportInput struct {
-	Commit        string    `json:"commit" required:"true"`
-	Unit          string    `json:"unit" required:"true"`
-	Configuration string    `json:"configuration" required:"true"`
-	Invocation    string    `json:"invocation" required:"true"`
-	Records       []Record  `json:"records"`
-	Summaries     []Summary `json:"summaries"`
+	Commit        string        `json:"commit" required:"true"`
+	Unit          string        `json:"unit" required:"true"`
+	Configuration string        `json:"configuration" required:"true"`
+	Invocation    string        `json:"invocation" required:"true"`
+	Members       []GroupMember `json:"members,omitempty"`
+	Records       []Record      `json:"records"`
+	Summaries     []Summary     `json:"summaries"`
 }
 
 // SelectionTargetInput supplies tested-graph membership and tags. Selection is
@@ -31,14 +38,14 @@ type SelectionReportInput struct {
 	Reached        []string               `json:"reached" required:"true" nullable:"false"`
 	NotSelected    []string               `json:"not_selected" required:"true" nullable:"false"`
 	Producer       *SelectionProducer     `json:"producer,omitempty" required:"true"`
+	Members        []GroupMember          `json:"members,omitempty"`
 }
 
 // SelectionProducer is the job that wrote a selection snapshot, in that job's own words: its job
-// id, its own check run, and the run and the attempt it ran in. ci.yaml's targets job writes it,
-// and its selection-report job sends the snapshot unchanged. Dispatch reads CheckRunID alone, to
-// ask GitHub for that check run's job, and takes the job, the run and the attempt from GitHub's
-// record, never from these words; the other three let a reader of the artifact see which run
-// and attempt wrote it.
+// id, its own check run, and the run and the attempt it ran in. ci.yaml's targets job writes it.
+// The selection-report job sends the snapshot and can attach the staging member list.
+// Dispatch asks GitHub for CheckRunID's job, run and attempt. The other fields let people
+// identify the producer when they read the artifact.
 type SelectionProducer struct {
 	Job        string `json:"job"`
 	CheckRunID int64  `json:"check_run_id" required:"true"`

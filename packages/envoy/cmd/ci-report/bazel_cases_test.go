@@ -187,7 +187,7 @@ func TestGoResultAssociationsKeepIdentityAndErrors(t *testing.T) {
 			bep.WriteString(lastMessageEvent)
 			writeFile(t, filepath.Join(directory, "bep.json"), bep.String())
 			writeFile(t, filepath.Join(directory, "test-results.jsonl"), records.String())
-			loaded, err := readBazelResults(directory, "checks", otherSHA)
+			loaded, err := readBazelResults(directory, "checks", otherSHA, nil)
 			if row.badIndex {
 				if err == nil || !strings.Contains(err.Error(), row.want) || len(loaded.batches) != 0 || len(loaded.problems) != 0 {
 					t.Fatalf("invalid shared index gave %+v, %v; want whole invocation refused with %q", loaded, err, row.want)
