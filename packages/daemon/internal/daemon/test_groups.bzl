@@ -1240,6 +1240,7 @@ GROUPS = [
         "TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite",
         "TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite",
         "TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot",
+        "TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff",
         "TestARestartWithoutARoleStopsItsTasksAndBoots",
         "TestAResultNotificationReadsNoAgentTotals",
         "TestARoleThePlanDefinesRunsWithItsPromptAndModel",
