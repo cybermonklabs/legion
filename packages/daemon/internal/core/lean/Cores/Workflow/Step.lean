@@ -348,7 +348,7 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
       if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
       break
   if mark then
-    st := { st with s.evidence := markReturned st.s.evidence id why.task why.place }
+    st := { st with s.evidence := markReturned st.s.evidence st.s.tasks id why.task why.place }
   return st
 
 /-- The receipt the marked return writes touches the evidence alone: its tasks and effects are the return's. -/

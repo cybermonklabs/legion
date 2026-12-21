@@ -181,29 +181,33 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
       failed := failed ++ [id]
   return failed
 
-/-- Go's `receiptKey`: what a fail's row keeps of the return of it, the entry and join attempt the fail was of and
-whether that fail returned the work it names (`record.Receipt` writes the same value). -/
-def receiptKey (entry attempt : Int64) (returned : Bool) : String :=
-  s!"{entry}:{attempt}:{if returned then "returned" else "none"}"
+/-- Go's `receiptKey`: what a fail's row keeps of the return of it, the entry and join attempt the fail was of,
+whether that fail returned the work it names, and the gap of that work as it stood then (`Task.passGap`), which no
+return of this release moves (`record.Receipt` writes the same value). -/
+def receiptKey (entry attempt : Int64) (returned : Bool) (gap : Int64) : String :=
+  s!"{entry}:{attempt}:{if returned then "returned" else "none"}:{gap}"
 
 /-- What a fail's `returnedFor` says of the return made for it, read against the entry and join attempt the row stands
-at: `returned` where its receipt says that fail returned the work it names, `noReturn` where it says the fail returned
-nothing, and `unknown` where there is no record of it (a row a release before the receipt's migration wrote, whose
-real returns left no receipt) or the receipt's identity is not the row's, so it answers another fail: a daemon of
-that release writes its own entry, attempt and report over a row and keeps the receipt as it stands. Every reading of
-the receipt goes through here. -/
+at and the gap of the input it names: `returned` where its receipt says that fail returned the work it names,
+`noReturn` where it says the fail returned nothing, and `unknown` where there is no record of it (a row a release
+before the receipt's migration wrote, whose real returns left no receipt) or the receipt answers another fail or a
+return that receipt never saw. Two writers leave such a value: a daemon of that release writes its own entry, attempt
+and report over a row and keeps the receipt as it stands, and its rejection returns the input through that same row,
+raising the task's count alone, which moves the gap. A return of this release, another attester's or a restart's,
+raises the count and the shadow together and moves no gap, so the receipt stands through it. Every reading of the
+receipt goes through here. -/
 inductive ReturnRecord where
   | returned
   | noReturn
   | unknown
   deriving DecidableEq, Repr, Inhabited
 
-def returnRecordOf (v : Option String) (entry attempt : Int64) : ReturnRecord :=
+def returnRecordOf (v : Option String) (entry attempt gap : Int64) : ReturnRecord :=
   match v with
   | none => .unknown
   | some s =>
-    if s == receiptKey entry attempt true then .returned
-    else if s == receiptKey entry attempt false then .noReturn
+    if s == receiptKey entry attempt true gap then .returned
+    else if s == receiptKey entry attempt false gap then .noReturn
     else .unknown
 
 /-- Go's `returnedFailure` (`core/workflow/attest.go` at infra-6532/t-g1-wom-p2-mig a4c2beb5): whether an input the
@@ -218,7 +222,7 @@ again. -/
 def returnedFailure (s : State) (t : Task) (place entry : Int64) : Bool :=
   (failedInputs s t place entry).any fun id =>
     let (a, ok) := evidenceOf s.evidence id t.id place
-    ok && returnRecordOf a.returnedFor a.entry a.attempt != ReturnRecord.noReturn
+    ok && returnRecordOf a.returnedFor a.entry a.attempt (taskOf s.tasks id).1.passGap != ReturnRecord.noReturn
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
@@ -226,11 +230,27 @@ def putAttestation (evidence : List Attestation) (a : Attestation) : List Attest
   else put evidence a fun x y =>
     (compare x.task y.task).then <| (compare x.attester y.attester).then (compare x.position y.position)
 
+/-- Go stamps a fail with no receipt of its own as it writes the row (`putAttestation`, which takes the input's gap):
+the writer of a fail is the one that knows what the return of it did, and without the stamp the row would read as one
+of no record, which joins the task again where a request for changes stands beside it (`returnedFailure`), the
+reading that takes nothing back wrongly. A pass and a read return nothing and keep no receipt. The copy's
+`putAttestation` is read by proofs of several other modules (LEGION's choice of 2026-12-21), so the copy stamps here,
+at each site that writes evidence through it; the rule and every state either holds are the same. -/
+def stampFail (tasks : List Task) (a : Attestation) : Attestation :=
+  if a.verdict == VerdictFail && (a.returnedFor == none || a.returnedFor == some "") then
+    { a with returnedFor := some (receiptKey a.entry a.attempt false (taskOf tasks a.task).1.passGap) }
+  else a
+
 /-- Go's `markReturned`: the evidence of `input` by `attester` at `place` keeps the receipt of the return it made
-(`returnedFor`, the key of its own entry and join attempt), leaving every other field of it as it stands. -/
-def markReturned (evidence : List Attestation) (input attester : String) (place : Int64) : List Attestation :=
+(`returnedFor`, the key of its own entry and join attempt and the input's gap, which this return does not move),
+leaving every other field of it as it stands. -/
+def markReturned (evidence : List Attestation) (tasks : List Task) (input attester : String) (place : Int64) :
+    List Attestation :=
   let (a, ok) := evidenceOf evidence input attester place
-  if ok then putAttestation evidence { a with returnedFor := some (receiptKey a.entry a.attempt true) } else evidence
+  if ok then
+    putAttestation evidence
+      { a with returnedFor := some (receiptKey a.entry a.attempt true (taskOf tasks input).1.passGap) }
+  else evidence
 
 def putTold (told : List Told) (m : Told) : List Told :=
   put told m fun x y => (compare x.kind y.kind).then (compare x.key y.key)
@@ -814,7 +834,7 @@ def lateReviewReport (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
 def keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) : Stepping := Id.run do
   let mut st := st
   for a in kept do
-    st := { st with s.evidence := putAttestation st.s.evidence a }
+    st := { st with s.evidence := putAttestation st.s.evidence (stampFail st.s.tasks a) }
   if r.read.head == "" then
     return st
   let mut t := st.s.tasks.getD ti default

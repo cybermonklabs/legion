@@ -454,7 +454,7 @@ def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) (other : Na
   let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
                                   attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                   verdict := VerdictFail, report := row.record }
-  return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
+  return (true, { st with s.evidence := putAttestation st.s.evidence (stampFail st.s.tasks failedAt) })
 
 /-- The engine's `waitAttestation` (`attestation.go:331-345`): the task's step waits for its attestation; nothing
 else of the core's is written (no owed start withdrawn, no occupant forgotten: FactNext §5 item 1). -/
@@ -595,7 +595,7 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) (named : List St
       failure
     let returned := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
     st := { st with s.tasks := putTask st.s.tasks ii returned }
-    st := { st with s.evidence := markReturned st.s.evidence id t.id t.«at» }
+    st := { st with s.evidence := markReturned st.s.evidence st.s.tasks id t.id t.«at» }
     st := engineEnter (arrived st) ii
   return st
 
@@ -1555,10 +1555,10 @@ round came to (`settleByReport`). -/
 
 /-- `a` passed at `a1`; `m`'s read of it at `m1`, of its review's run at entry 1 and its join attempt 1. The record
 stamped it as it wrote the row, so it keeps the record of this fail that no return was made for it
-(`receiptKey 1 1 false`). -/
+(`receiptKey 1 1 false 0`, its gap, which no return of this release moves). -/
 def readOfA : Attestation :=
   { task := "a", attester := "m", position := 1, entry := 1, attempt := 1, sourceHead := "a1", readHead := "m1",
-    verdict := VerdictRead, report := "rec-rev", returnedFor := some (receiptKey 1 1 false) }
+    verdict := VerdictRead, report := "rec-rev", returnedFor := some (receiptKey 1 1 false 0) }
 
 /-- `a`, the one input `m` attests, on main, `m`'s reviewer completed with verdict pass, its read of `a` kept. -/
 def readReported : State :=
@@ -1652,7 +1652,7 @@ theorem handler_mixed_fail_on_main :
     ((reviewHandler mixedFail 200 comment).1.tasks.getD 1 default).state = TaskRunning ∧
     ((reviewHandler mixedFail 200 comment).1.tasks.getD 1 default).pass = 1 ∧
     (evidenceOf (reviewHandler mixedFail 200 comment).1.evidence "b" "m" 1).1.returnedFor =
-      some (receiptKey 1 1 true) ∧
+      some (receiptKey 1 1 true 0) ∧
     (evidenceOf (reviewHandler mixedFail 200 comment).1.evidence "a" "m" 1).1.returnedFor = failOfA.returnedFor := by
   decide +kernel
 
@@ -1810,26 +1810,35 @@ def passBesideRequest : Row := { failBesideRequest.rows.getD 0 default with verd
 def returnedBesideRequest : State :=
   { failBesideRequest with
     evidence := failBesideRequest.evidence.map fun a =>
-      { a with returnedFor := some (receiptKey a.entry a.attempt true) } }
+      { a with returnedFor := some (receiptKey a.entry a.attempt true 0) } }
 
 /-- **The case of a request beside a round that returned nothing** (78aa5bad, its receipt at a4c2beb5, the receipt's
 identity at 8fcf4e27; LEGION 2026-12-21): `a` never went back for the failure its evidence holds, and that fail keeps
-the record of this fail that no return was made for it (`receiptKey 1 1 false`), so the evidence is GitHub's own and
+the record of this fail that no return was made for it (`receiptKey 1 1 false 0`), so the evidence is GitHub's own and
 nothing is to be read again: the core's settle reads no rejection from the request, and the explicit pass stands.
-Three controls: `a` went back for that failure, which its fail keeps the receipt of, and the request rejects as
+Five controls: `a` went back for that failure, which its fail keeps the receipt of, and the request rejects as
 before, joining `m` again for a fresh read of `a`'s head; a row of no record (a release before the receipt wrote it)
-rejects by the rule of that release; and a record of another fail's identity, which a daemon of that release left
-behind when it wrote its own entry over the row, reads as no record and rejects likewise. Before 78aa5bad fail
-evidence alone made the request a rejection. -/
+rejects by the rule of that release; a record of another fail's identity, which a daemon of that release left behind
+when it wrote its own entry over the row, reads as no record and rejects likewise; and so does a record of a gap no
+longer `a`'s, which only that release's rejection leaves, raising `a`'s count alone (88d72711). A return of this
+release, another attester's or a restart's, raises the count and the shadow together and moves no gap, so the record
+stands through it and the request still rejects nothing: `a` at a count of 2 and a gap of 0 keeps its record. Before
+78aa5bad fail evidence alone made the request a rejection. -/
 theorem settle_request_returned :
     rowRejects failBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = false ∧
+    rowRejects { failBesideRequest with
+      tasks := [{ inputAOnBase with pass := 2 }, failBesideRequest.tasks.getD 1 default] }
+      (failBesideRequest.tasks.getD 1 default) passBesideRequest = false ∧
     rowRejects returnedBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
     rowRejects { failBesideRequest with
       evidence := failBesideRequest.evidence.map fun a => { a with returnedFor := none } }
       (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
     rowRejects { failBesideRequest with
       evidence := failBesideRequest.evidence.map fun a =>
-        { a with returnedFor := some (receiptKey (a.entry + 1) a.attempt false) } }
+        { a with returnedFor := some (receiptKey (a.entry + 1) a.attempt false 0) } }
+      (failBesideRequest.tasks.getD 1 default) passBesideRequest = true ∧
+    rowRejects { failBesideRequest with
+      tasks := [{ inputAOnBase with passGap := 1 }, failBesideRequest.tasks.getD 1 default] }
       (failBesideRequest.tasks.getD 1 default) passBesideRequest = true := by
   decide +kernel
 

@@ -512,6 +512,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.ReadComparedKnown)
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
+	w.Int64(t.PassGap)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -523,7 +524,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		JoinUnqueued: r.Bool(),
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
-		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64()}
+		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(),
+		PullNumber: r.Int64(), PassGap: r.Int64()}
 	return t
 }
 
@@ -546,7 +548,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadCompared:            leancodec.MarkList(at+22, t.ReadCompared, MarkInput),
 		ReadComparedKnown:       leancodec.MarkBool(at+23, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
-		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber)}
+		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
+		PassGap:                 leancodec.MarkInt64(at+26, t.PassGap)}
 }
 
 func PutInput(w *leancodec.Writer, i workflow.Input) {

@@ -64,9 +64,10 @@ structure MergerReceipt where
 
 /-- `workflow.Attestation` (`attest.go`). `returnedFor` is Go's `ReturnedFor` with its `ReturnedKnown`: what the row
 keeps of the return of this fail (INFRA-6532 t-g1-wom). `none` is no record, which only a release before the
-receipt's migration wrote (`ReturnedKnown` false); `some (receiptKey entry attempt returned)` is the record of that
-fail, under the identity of the fail it answers, which the record stamps on every row it writes and a return of the
-fail writes as returned. A value of another identity answers another fail and reads as no record. -/
+receipt's migration wrote (`ReturnedKnown` false); `some (receiptKey entry attempt returned gap)` is the record of
+that fail, under the identity of the fail it answers and the gap of its input, which the record stamps on every row
+it writes and a return of the fail writes as returned. A value of another identity, or of another gap, answers
+another fail or a return the receipt never saw, and reads as no record. -/
 structure Attestation where
   task : String
   attester : String
@@ -252,6 +253,12 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  /-- The count of returns of the task a release before the receipt's migration made alone (`Task.PassGap`, Go
+  88d72711; the record's `pass` less its `pass_shadow`). The loader reads it, and no step of this release writes a
+  count that moves it, since the record raises the shadow with every `pass` this release writes. A fail's receipt
+  keeps it (`receiptKey`), and a receipt whose gap is not the task's now answers a return that release made alone
+  (`returnRecordOf`). -/
+  passGap : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

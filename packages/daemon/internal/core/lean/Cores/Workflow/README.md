@@ -155,13 +155,16 @@ The core's settle reads a request for changes beside a report that decided the s
 the step failed on this attempt went back for it (`returnedFailure` in `rowRejects`, Go 78aa5bad, LEGION 2026-12-21;
 `settle_request_returned`): fail evidence of a round that returned nothing is GitHub's, and an explicit pass stands.
 A fail keeps the record of the return of it (`Attestation.returnedFor`, Go a4c2beb5's `ReturnedFor` with its
-`ReturnedKnown`, under the identity of the fail it answers since 8fcf4e27), which the record stamps as it writes the
-row and a return writes as returned (`markReturned`); `returnRecordOf` reads a value against the row's entry and
-attempt as a return made, no return, or no record, the last for a row of no record and for a record of another
-identity, both by the rule before the receipt. Go stamps the negative inside `putAttestation`, which takes the
-input's count for it; the copy stamps it at each site that writes evidence through `putAttestation`, since the copy's
-`putAttestation` is read by proofs of several other modules. The rule and every state either holds are the same, and
-the leancopy comparison is the check of that.
+`ReturnedKnown`, under the identity of the fail it answers since 8fcf4e27 and the gap of its input since 88d72711),
+which the record stamps as it writes the row and a return writes as returned (`markReturned`); `returnRecordOf` reads
+a value against the row's entry and attempt and the input's gap as a return made, no return, or no record, the last
+for a row of no record, for a record of another identity, and for one of another gap, all three by the rule before
+the receipt. The gap (`Task.passGap`, the record's `pass` less its `pass_shadow`) counts the returns a release before
+that migration made alone; the loader reads it and no step of this release writes a count that moves it, so a return
+of this release, another attester's or a restart's, leaves the record standing. Go stamps the negative inside
+`putAttestation`, which takes the input's gap; the copy stamps it at each site that writes evidence through
+`putAttestation` (`stampFail`), since the copy's `putAttestation` is read by proofs of several other modules. The
+rule and every state either holds are the same, and the leancopy comparison is the check of that.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.

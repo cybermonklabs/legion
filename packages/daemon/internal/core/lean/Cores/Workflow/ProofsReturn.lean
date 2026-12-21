@@ -792,7 +792,7 @@ def returnWhy (s : State) (t : Task) (row : Row) (id : String) : FailedInput :=
 /-- The receipt a return keeps on its input's fail (`markReturned`), as a write of its own: the evidence alone. The
 walks of the return step over it by name. -/
 def markedEvidence (st : Stepping) (id attester : String) (place : Int64) : Stepping :=
-  { st with s.evidence := markReturned st.s.evidence id attester place }
+  { st with s.evidence := markReturned st.s.evidence st.s.tasks id attester place }
 
 @[simp] theorem markedEvidence_effects (st : Stepping) (id attester : String) (place : Int64) :
     (markedEvidence st id attester place).effects = st.effects := rfl

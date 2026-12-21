@@ -117,7 +117,7 @@ def lateState : State :=
     rows := [reviewerRow],
     evidence := [{ (default : Attestation) with
                    task := "a", attester := "c", position := 1, entry := 1, attempt := 1, sourceHead := "a1",
-                   readHead := "c1", verdict := VerdictFail, returnedFor := some (receiptKey 1 1 true) }] }
+                   readHead := "c1", verdict := VerdictFail, returnedFor := some (receiptKey 1 1 true 0) }] }
 
 /-- The reviewer's report of that review, at `c1`, naming no task. -/
 def lateReport : Report :=

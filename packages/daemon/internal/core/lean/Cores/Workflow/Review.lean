@@ -414,7 +414,7 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
                                  verdict := VerdictPass, report := row.record }]
   let mut st := st
   for a in approvals do
-    st := { st with s.evidence := putAttestation st.s.evidence a }
+    st := { st with s.evidence := putAttestation st.s.evidence (stampFail st.s.tasks a) }
   return (true, st)
 
 /-- The pull request a rejected round names and the head of the decision that rejected it: the linked pull request at
@@ -476,7 +476,7 @@ def rejectedAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Steppin
   let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
                                   attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                   verdict := VerdictFail, report := row.record }
-  return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
+  return (true, { st with s.evidence := putAttestation st.s.evidence (stampFail st.s.tasks failedAt) })
 
 /-- What a rejection of `t`'s round that returns nothing tells `t`'s reviewer, `other` the round's linked pull request
 (`Round.other`, 0 for `t`'s own): the kind of its told record and the tasks the request fails. Every task the rejection
