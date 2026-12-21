@@ -143,7 +143,6 @@ export function useGoingBar(input: CardInput) {
   return {
     answer,
     answersOff: enabled && configured === false,
-    canAsk,
     recordPaintedAnswer,
     stoppable,
     stopAnswer: () => {

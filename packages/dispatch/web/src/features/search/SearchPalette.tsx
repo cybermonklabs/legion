@@ -94,10 +94,10 @@ import { useBarScope } from "./useBarScope";
 import { useGoingBar } from "./useGoingBar";
 import { useTieredSearch } from "./useTieredSearch";
 
-// Load the answer renderer only for a question, while the card waits for the typing pause.
-const readAnswerPanel = () =>
-  import("../going/card/AnswerPanel").then(({ AnswerPanel }) => ({ default: AnswerPanel }));
-const AnswerPanel = lazy(readAnswerPanel);
+// The renderer belongs to the answer, not to opening or typing in the search bar.
+const AnswerPanel = lazy(() =>
+  import("../going/card/AnswerPanel").then(({ AnswerPanel }) => ({ default: AnswerPanel }))
+);
 
 const emptyResults: SearchResult[] = [];
 const emptyProjects: Project[] = [];
@@ -709,9 +709,6 @@ function PaletteDialog({
     project: filters.project ?? "",
     words: searchText,
   });
-  useEffect(() => {
-    if (answerCard.canAsk) void readAnswerPanel().catch(() => undefined);
-  }, [answerCard.canAsk]);
   const stopAnswer = answerCard.stoppable
     ? () => {
         answerCard.stopAnswer();
