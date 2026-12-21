@@ -2938,6 +2938,26 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
+    name: "dispatch_goal_measures",
+    example: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" },
+    description:
+      "Read six lists of goal and owner-item history as JSON: removals, late waits, unconfirmed drops, hand-offs, early local ends and items open at a goal's end. " +
+      "Give a UTC window. You can limit the read to an issue, a project, or both. The report lists only issues you can read.",
+    arguments: (z) => ({
+      from: z.string({ min: 1 }).describe("Inclusive start as an RFC3339 UTC timestamp."),
+      to: z.string({ min: 1 }).describe("Exclusive end as an RFC3339 UTC timestamp, after from."),
+      issue: z
+        .string({ min: 1 })
+        .describe("Limit the report to this issue key, such as DSP-1.")
+        .optional(),
+      project: z
+        .string({ min: 1 })
+        .describe("Limit the report to this project key, such as DSP.")
+        .optional(),
+    }),
+    strict: true,
+  },
+  {
     name: "dispatch_spec_form",
     example: { issue: "DSP-1" },
     description:

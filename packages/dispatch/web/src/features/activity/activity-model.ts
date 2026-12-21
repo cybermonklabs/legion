@@ -311,6 +311,8 @@ function describe(
       return "ended a goal";
     case "goal.stopped":
       return "stopped a goal";
+    case "goal.wake":
+      return "sent a goal wake";
     case "message.answered":
       return "answered a message";
     case "message.edited":

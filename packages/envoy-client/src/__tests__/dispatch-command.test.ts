@@ -552,6 +552,7 @@ describe("the dispatch command surface", () => {
         "goal read",
         "goal start",
         "goal stop",
+        "goal-measures",
         "handoff-read",
         "handoff-write",
         "issue blocker add",

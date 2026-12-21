@@ -95,6 +95,9 @@ type Deps struct {
 	// roles.Buckets for both, reading on Publisher's connection.
 	RoleClaims roles.ClaimStore
 	Sessions   roles.SessionLookup
+	// WakeSessionGone reads one item holder from Envoy's registry. A failed read is not a
+	// reason to route the wake to the goal holder.
+	WakeSessionGone func(context.Context, string) (bool, error)
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
@@ -358,7 +361,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			deps.lanes.release(owner)
 		}
 	}()
-	resolvedRoles, err := resolveDestinations(ctx, deps, events)
+	resolvedRoles, err := resolveDestinations(ctx, deps, events, holder)
 	if err != nil {
 		return batchResult{}, err
 	}
@@ -1117,7 +1120,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // It answers the roles it resolved for those attempts, which the batch's own role routes read
 // rather than resolving again (resolveRoleHolders): a comment routed to the role it mentions
 // names one role on both roads.
-func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
+func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent, holder uuid.UUID) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
 	want := newWanted()
 	for _, event := range events {
@@ -1136,7 +1139,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		}
 		event.item = item
 		resolvable = append(resolvable, event)
-		_, _ = eventDestinations(ctx, deps, event, want)
+		if event.event.Type != goalWakeEvent {
+			_, _ = eventDestinations(ctx, deps, event, want)
+		}
 	}
 	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
@@ -1152,7 +1157,13 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
-		to, err := eventDestinations(ctx, deps, event, found)
+		var to *destinations
+		var err error
+		if event.event.Type == goalWakeEvent {
+			to, err = resolveGoalWake(ctx, deps, event, holder)
+		} else {
+			to, err = eventDestinations(ctx, deps, event, found)
+		}
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
@@ -1332,7 +1343,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
-	if events.RecordsOnly(event.Type) {
+	if events.RecordsOnly(event.Type) || event.Type == goalWakeEvent {
 		return d, nil
 	}
 	_, collecting := look.(*wanted)

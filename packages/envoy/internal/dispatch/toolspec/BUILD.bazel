@@ -41,6 +41,7 @@ go_library(
         "dispatch_tool_dispatch_finding_generated.go",
         "dispatch_tool_dispatch_follow_generated.go",
         "dispatch_tool_dispatch_followers_generated.go",
+        "dispatch_tool_dispatch_goal_measures_generated.go",
         "dispatch_tool_dispatch_goal_read_generated.go",
         "dispatch_tool_dispatch_goal_start_generated.go",
         "dispatch_tool_dispatch_goal_stop_generated.go",

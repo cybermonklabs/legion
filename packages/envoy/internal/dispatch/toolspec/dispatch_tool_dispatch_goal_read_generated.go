@@ -6,7 +6,7 @@ package toolspec
 import "encoding/json"
 
 var tool_dispatch_goal_read = dispatchToolEntry{
-	next: &tool_dispatch_spec_form,
+	next: &tool_dispatch_goal_measures,
 	tool: DispatchTool{
 		Name:        "dispatch_goal_read",
 		Description: "Read the issue's goal and plan items as JSON, including done, dropped and removed items.",

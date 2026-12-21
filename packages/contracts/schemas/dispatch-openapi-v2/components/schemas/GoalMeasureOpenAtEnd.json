@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "end_reason": {
+      "type": "string"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "goal_id": {
+      "type": "string"
+    },
+    "holder_session": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "waiting"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "item_id",
+    "block_id",
+    "revision",
+    "goal_id",
+    "holder_session",
+    "state",
+    "ended_at",
+    "end_reason"
+  ],
+  "type": "object"
+}

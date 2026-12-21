@@ -1373,6 +1373,7 @@ export const QUESTION_MAP_RULES: Record<
   "goal.moved": "none",
   "goal.ended": "none",
   "goal.stopped": "none",
+  "goal.wake": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",

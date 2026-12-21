@@ -114,6 +114,7 @@ var unchangingTypes = map[string]string{
 	"goal.moved":                                "moving a goal changes its holder, not searchable text",
 	"goal.ended":                                "ending a goal changes issue state, not searchable text",
 	"goal.stopped":                              "stopping a goal changes issue state, not searchable text",
+	"goal.wake":                                 "a goal wake records a wait event, not searchable text",
 	"child.added":                               "a child issue is its parent's state, not its text",
 	"child.removed":                             "a child issue is its parent's state, not its text",
 	"child.status":                              "a child's status is its parent's state, not its text",

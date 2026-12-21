@@ -63,6 +63,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueItems: (client) => client.getIssueItems("DSP-1"),
   listPlanUpdates: (client) => client.listPlanUpdates("DSP-1"),
   getIssueGoal: (client) => client.getIssueGoal("DSP-1"),
+  getGoalMeasures: (client) =>
+    client.getGoalMeasures({ from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" }),
   getSessionGoals: (client) => client.getSessionGoals("session-1"),
   startGoal: (client) => client.startGoal("DSP-1", { session_id: "session-1" }),
   stopGoal: (client) => client.stopGoal("DSP-1", "goal-1"),

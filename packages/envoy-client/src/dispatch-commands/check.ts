@@ -87,6 +87,7 @@ const issueFreeTools: Readonly<Record<string, true>> = {
   dispatch_deploys: true,
   dispatch_merge_bot_shadow: true,
   dispatch_merge_bot_staging: true,
+  dispatch_goal_measures: true,
   // A session's own conversation belongs to no issue, so the call names the session instead.
   dispatch_send_to_agent: true,
   dispatch_architecture_sync: true,

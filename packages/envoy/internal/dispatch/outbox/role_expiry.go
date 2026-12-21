@@ -266,7 +266,7 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 	if err != nil {
 		return nil, err
 	}
-	if goalLifecycleEvent(record.EventType) {
+	if privateGoalEvent(record.EventType) {
 		// A public receipt or issue message would disclose a delivery addressed only to the goal holder.
 		slog.Warn("dispatch outbox: a goal event was not delivered to its role",
 			"event_id", record.EventID, "event_type", record.EventType, "role", record.Role,

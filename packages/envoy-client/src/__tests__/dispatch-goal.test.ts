@@ -51,6 +51,16 @@ const ITEMS = {
 };
 const LOCAL_END = { session_id: SESSION, kind: "drop" as const, host_goal_id: "host-goal-1" };
 const LAST_END = { goal_id: "goal-1", ...LOCAL_END, recorded_at: AT };
+const MEASURES_PATH = "/api/v2/goal-measures";
+const REPORT_END = "2026-01-02T00:00:00Z";
+const MEASURES = {
+  removals: [],
+  late_waits: [],
+  unconfirmed_drops: [],
+  hand_offs: [],
+  early_local_ends: [{ ...LAST_END, issue: ISSUE }],
+  open_at_end: [],
+};
 
 interface Sent {
   method: string;
@@ -87,6 +97,15 @@ beforeAll(() => {
           return Response.json({ goal: active ? GOAL : null });
         }
         if (method === "GET" && path === `${ISSUE_ROOT}/items`) return Response.json(ITEMS);
+        if (method === "GET" && url.pathname === MEASURES_PATH) {
+          if (url.searchParams.get("from") === "tomorrow") {
+            return Response.json(
+              { code: "INVALID_QUERY", error: "from must be RFC3339 UTC" },
+              { status: 400 }
+            );
+          }
+          return Response.json(MEASURES);
+        }
         if (method === "PUT" && path === ROUTE) return Response.json({ goal: GOAL });
         if (method === "DELETE" && url.pathname === ROUTE) {
           if (interrupted) {
@@ -123,11 +142,15 @@ beforeEach(() => {
   stateDir = makeDirectory();
 });
 
-async function run(...argv: string[]) {
+function run(...argv: string[]) {
+  return runCLI("goal", ...argv);
+}
+
+async function runCLI(...argv: string[]) {
   let stdout = "";
   let stderr = "";
   const code = await runDispatchCli(
-    ["goal", ...argv],
+    argv,
     {
       HOME: stateDir,
       DISPATCH_URL: server.url.origin,
@@ -225,6 +248,45 @@ test("goal read prints the objective with closed owner items", async () => {
   expect(JSON.parse(result.stdout)).toEqual(ITEMS);
   expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
     { method: "GET", path: `${ISSUE_ROOT}/items` },
+  ]);
+});
+
+test("goal-measures sends the requested window and filters and prints only its JSON report", async () => {
+  const result = await runCLI(
+    "goal-measures",
+    "--from",
+    AT,
+    "--to",
+    REPORT_END,
+    "--issue",
+    ISSUE,
+    "--project",
+    "DSP"
+  );
+  expect(result.code, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual(MEASURES);
+  expect(requests).toEqual([
+    {
+      method: "GET",
+      path: `${MEASURES_PATH}?from=2026-01-01T00%3A00%3A00Z&to=2026-01-02T00%3A00%3A00Z&issue=DSP-1&project=DSP`,
+      key: null,
+      contentType: null,
+      body: "",
+    },
+  ]);
+});
+
+test("goal-measures requires both bounds and surfaces an invalid window refusal", async () => {
+  const missing = await runCLI("goal-measures", "--from", AT);
+  expect(missing.code).toBe(2);
+  expect(missing.stdout).toContain("--to");
+  expect(requests).toEqual([]);
+
+  const invalid = await runCLI("goal-measures", "--from", "tomorrow", "--to", REPORT_END);
+  expect(invalid.code).not.toBe(0);
+  expect(invalid.stdout + invalid.stderr).toContain("from must be RFC3339 UTC");
+  expect(requests.map(({ path }) => path)).toEqual([
+    `${MEASURES_PATH}?from=tomorrow&to=2026-01-02T00%3A00%3A00Z`,
   ]);
 });
 

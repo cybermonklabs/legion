@@ -48,6 +48,7 @@ func (startup *startupState) configureWakes() {
 	}
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
+	goalWakes := listenerHub.Wake(docs.GoalWakesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
 	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
@@ -113,6 +114,7 @@ func (startup *startupState) configureWakes() {
 		gitHubAuthority:      gitHubAuthorityWake,
 		excerpts:             excerptsWake,
 		editNotices:          editNoticesWake,
+		goalWakes:            goalWakes,
 		events:               eventsWake,
 		checkStates:          checkStatesWake,
 		factsEvents:          factsEventsWake,

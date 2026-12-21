@@ -2391,6 +2391,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "goal.moved": event("goal.moved", {}, { notify: false }),
   "goal.ended": event("goal.ended", {}, { notify: false }),
   "goal.stopped": event("goal.stopped", {}, { notify: false }),
+  "goal.wake": event("goal.wake", {}, { notify: false }),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },

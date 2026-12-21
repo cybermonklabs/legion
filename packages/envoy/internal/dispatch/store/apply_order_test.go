@@ -742,6 +742,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"dispatch_goal_local_ends.kind": {meets: "dispatch_goal_local_ends_kind_check, a local complete or drop", literal: "'drop'"},
+	"plan_goal_wait_inputs.kind": {meets: "plan_goal_wait_inputs_kind_check", literal: "'issue'"},
+	"plan_goal_wakes.revision":   {meets: "plan_goal_wakes_revision_check", literal: "1"},
 	"plan_owner_items": {
 		meets: "plan_owner_items_state_check and plan_owner_items_wait_facts, a timed wait and an open item",
 		rows: []map[string]string{

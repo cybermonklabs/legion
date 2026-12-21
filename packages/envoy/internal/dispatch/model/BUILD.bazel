@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "model",
     srcs = [
+        "goal_wake.go",
         "goals.go",
         "kept_delivery.go",
         "model.go",
