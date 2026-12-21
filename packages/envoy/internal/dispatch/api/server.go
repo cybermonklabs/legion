@@ -1454,7 +1454,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Query(decoder, handler)
 	}
 	if route.RequiresSeenProject {
-		handler = s.withinSeenProjectIssueList(handler)
+		handler = s.withinSeenProject(handler)
 	}
 	if len(route.OAuthScopes) > 0 {
 		// Ahead of the keyed layer and the project and session checks, so the row's own

@@ -140,8 +140,8 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	return r, true
 }
 
-// withinSeenProjectIssueList applies the project sight rule to a route whose key is the project.
-func (s *server) withinSeenProjectIssueList(next http.HandlerFunc) http.HandlerFunc {
+// withinSeenProject applies the project sight rule to a route whose key is the project.
+func (s *server) withinSeenProject(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r, ok := s.readsDocumentProjectOf(w, r, projectPathKey, func(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, errProjectNotFound())

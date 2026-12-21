@@ -539,7 +539,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 }
 
 // QueueResolve is Resolve in the read's existing batch. The viewer is ready for the callbacks
-// of later statements in the same batch.
+// of later statements in the same batch. Do not use it in a historical batch: project access is current.
 func QueueResolve(batch *pgx.Batch, actor model.Actor, viewer *model.Viewer) error {
 	args, err := resolveArgs(actor, viewer)
 	if err != nil {
