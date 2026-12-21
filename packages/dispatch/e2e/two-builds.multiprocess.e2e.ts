@@ -677,6 +677,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `/delivery?${deliveryWindow}`,
     },
+    {
+      route: "/delivery",
+      shows: (page) => [page.getByTestId("delivery-pr-list")],
+      url: `/delivery?${deliveryWindow}&mode=list`,
+    },
     { route: "/pipeline", shows: (page) => [heading(page, "Pipeline")], url: "/pipeline" },
     {
       // The walk is signed in as alice (`signIn` below), and alice is who `seedEveryRoute`

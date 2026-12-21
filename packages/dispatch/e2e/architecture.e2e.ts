@@ -213,9 +213,7 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
 });
 
 for (const tab of ["Architecture", "Documents", "Issues Board"] as const) {
-  test(`Project ${tab} fetches the table only after opening Issues List`, async ({
-    browser,
-  }) => {
+  test(`Project ${tab} fetches the table only after opening Issues List`, async ({ browser }) => {
     const { login } = await seedArchitecture();
     const context = await asUser(browser, "alice");
     const page = await context.newPage();
