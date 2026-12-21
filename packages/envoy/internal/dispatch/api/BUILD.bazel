@@ -852,6 +852,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/going",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
