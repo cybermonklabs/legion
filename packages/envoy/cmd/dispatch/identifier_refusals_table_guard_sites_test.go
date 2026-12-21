@@ -226,9 +226,24 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 			owes = s
 		}
 		readiness := s.windowReadiness(t, func(t *testing.T, label string) {
-			r4AwaitDuePasses(t, s, label, identifierSettleReadyLead(nested, bound))
-			if w.stack != nil {
-				w.readyRead = r4AwaitListenerReady(t, w.stack, label, r4ListenerReadyLead(t, w.stack, label, nested, bound))
+			lead := identifierSettleReadyLead(nested, bound)
+			passes, err := identifierSettleUntilSignInStands(lead, func() {
+				r4AwaitDuePasses(t, s, label, lead)
+				if w.stack != nil {
+					w.readyRead = r4AwaitListenerReady(t, w.stack, label, r4ListenerReadyLead(t, w.stack, label, nested, bound))
+				}
+			}, func() (time.Duration, bool, error) {
+				if lead <= 0 || s.Creds.PersonCookie == nil {
+					return 0, false, nil
+				}
+				left, err := s.signInConfirmationLapse(context.Background())
+				return left, true, err
+			})
+			if err != nil {
+				t.Fatalf("%s R4 window %s: %v", s.Role, label, err)
+			}
+			if passes > 1 {
+				t.Logf("sign-in-resettle: role=%s case=%s label=%q passes=%d", s.Role, t.Name(), label, passes)
 			}
 		})
 		readiness.nested = nested
@@ -273,6 +288,32 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 		w.fronts = w.readFronts(t, ctx)
 	}
 	return w
+}
+
+// identifierSettleUntilSignInStands runs settle, the settle that readies a window, and then reads
+// how long until the sign-in confirmation of the stack's person lapses (lapse, ok false where no
+// person signed in by cookie or the settle has no lead), settling again while it lapses within
+// lead: a wait settle makes after its own reading of the confirmation, for a compaction or a
+// listener_ready report, can bring the lapse inside the window's bound by the time the window
+// opens (r4RequireOpeningFacts). The next settle waits for that lapse and refreshes it
+// (signInConfirmationBusy), and a refreshed confirmation stands for an hour, so the second pass
+// ends it; a third that still finds it lapsing within lead fails, naming the lapse. It answers how
+// many passes it ran.
+func identifierSettleUntilSignInStands(lead time.Duration, settle func(), lapse func() (time.Duration, bool, error)) (int, error) {
+	const passes = 3
+	for pass := 1; ; pass++ {
+		settle()
+		left, ok, err := lapse()
+		if err != nil {
+			return pass, err
+		}
+		if !ok || !identifierSignInConfirmationOwed(left, lead) {
+			return pass, nil
+		}
+		if pass == passes {
+			return pass, fmt.Errorf("the person's sign-in confirmation still lapses in %s, within the settle's lead %s, after %d settles", left.Round(time.Millisecond), lead, passes)
+		}
+	}
 }
 
 // r4AwaitDuePasses first gives every project of s's database its meaning vector partition, as the

@@ -1050,6 +1050,70 @@ func TestIdentifierSignInLapseReadsTheAgeAsDispatchDoes(t *testing.T) {
 	}
 }
 
+// TestIdentifierSettleUntilSignInStandsRefreshesALapseALaterWaitBroughtNear holds the R4 window's
+// settle loop (identifierSettleUntilSignInStands) on a stand-in clock, with a 30 s lead and a 20 s
+// window: the confirmation lapses 35 s out, so the settle's own reading owes nothing, and a 25 s
+// wait the settle then makes, for a listener_ready report, leaves it 10 s. Settled once, as
+// openR4Window did, the window's opening check fails naming that lapse. With the loop, the second
+// pass waits for the lapse and refreshes it once, and the opening check passes. A confirmation that
+// no refresh renews fails the loop on its third pass, named.
+func TestIdentifierSettleUntilSignInStandsRefreshesALapseALaterWaitBroughtNear(t *testing.T) {
+	t.Parallel()
+	const lead, bound, later = 30 * time.Second, 20 * time.Second, 25 * time.Second
+	for _, c := range []struct {
+		name    string
+		loop    bool
+		renews  bool
+		opening string
+		failed  string
+	}{
+		{name: "settled once", loop: false, renews: true, opening: "the person's sign-in confirmation lapses in 10s, inside the window's bound 20s"},
+		{name: "settled until the confirmation stands", loop: true, renews: true},
+		{name: "a refresh that renews nothing", loop: true, renews: false, failed: "still lapses in"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now, confirmed := time.Duration(0), 35*time.Second-identifierSignInConfirmationAge
+			lapse := func() time.Duration { return identifierSignInLapseOf(now - confirmed) }
+			refreshes := 0
+			settle := func() {
+				for passes := 0; identifierSignInConfirmationOwed(lapse(), lead) && passes < 4; passes++ {
+					if left := lapse(); left > 0 {
+						now += left
+						continue
+					}
+					refreshes++
+					if c.renews {
+						confirmed = now
+					}
+				}
+				now += later
+			}
+			read := func() (time.Duration, bool, error) { return lapse(), true, nil }
+			if !c.loop {
+				settle()
+			} else if passes, err := identifierSettleUntilSignInStands(lead, settle, read); c.failed != "" {
+				if err == nil || !strings.Contains(err.Error(), c.failed) {
+					t.Fatalf("a confirmation no refresh renews must fail the loop, named: passes=%d err=%v", passes, err)
+				}
+				return
+			} else if err != nil || passes != 2 {
+				t.Fatalf("the loop must end on its second pass: passes=%d err=%v", passes, err)
+			}
+			err := identifierSignInLapseInWindow("T", lapse(), bound)
+			if c.opening != "" {
+				if err == nil || !strings.Contains(err.Error(), c.opening) {
+					t.Fatalf("control: a window settled once must fail its opening check naming the lapse: %v", err)
+				}
+				t.Logf("control (settled once): %v", err)
+				return
+			}
+			if err != nil || refreshes != 1 {
+				t.Fatalf("a window settled until the confirmation stands must open: refreshes=%d err=%v", refreshes, err)
+			}
+		})
+	}
+}
+
 // identifierFakeLog is a process log a test writes.
 type identifierFakeLog struct {
 	mu   sync.Mutex
