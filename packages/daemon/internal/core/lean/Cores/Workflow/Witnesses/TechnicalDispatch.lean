@@ -95,6 +95,22 @@ theorem deferred_report_needs_suffix :
     out.2.map (·.kind) = [EffectOpen, EffectReadMergeState, EffectClose] := by
   decide +kernel
 
+/-- A draft observation is not a close fact. Sending it through the old gate would end the
+hold, or overwrite the pull request on a passed task. A real close still ends the hold. -/
+theorem technical_observation_does_not_end_or_record_a_hold :
+    let p := { observation CauseDraftObserved with
+      pullRequest := { (observation "").pullRequest with state := PullRequestClosed } }
+    let actual := step held (NewPullRequest 300 p)
+    let ordinary := step held (NewPullRequest 300 { p with cause := "" })
+    let oldDispatch := pullRequestEvent held 300 p
+    let passed := { held with tasks := held.tasks.map (fun t => { t with state := TaskPassed }) }
+    let actualPassed := step passed (NewPullRequest 300 p)
+    let oldPassed := pullRequestEvent passed 300 p
+    actual.1.tasks = held.tasks ∧ actual.1.owed = [] ∧ actual.1.agentWaiters = [] ∧
+    (oldDispatch.2.any fun f => f.kind == EffectEndStep) = true ∧ ordinary = oldDispatch ∧
+    actualPassed.1.pullRequest = passed.pullRequest ∧ oldPassed.1.pullRequest.state = PullRequestClosed := by
+  decide +kernel
+
 /-- A repeat refusal keeps a technical wait that would be withdrawn if this path ran the
 taken-report suffix. -/
 theorem repeated_receipt_does_not_run_report_suffix :
