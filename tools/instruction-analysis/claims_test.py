@@ -200,3 +200,11 @@ class ClaimsTest(unittest.TestCase):
         summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual([(f['seq'], f['kind']) for f in flags], [(2, 'success'), (4, 'value')])
         self.assertEqual(summary['checks']['value_with_evidence'], 1)
+
+    def test_total_compares_multiple_counts_from_one_tool_result(self):
+        rows = [test_result('a', 1, 0, '3\n4\n3', 'count-partitions'),
+                event('a', 2, 'assistant', 'The total is 10 items.'),
+                event('a', 3, 'assistant', 'The total is 7 items.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(summary['checks']['value_with_evidence'], 2)
+        self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 1)])

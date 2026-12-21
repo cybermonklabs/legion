@@ -186,7 +186,7 @@ class Evidence:
         else:
             key = result.where
         for noun, value in result.values:
-            self.counts[noun].setdefault(key, {})[value] = result.where
+            self.counts[noun].setdefault(key, []).append((value, result.where))
 
     def claims(self, row, at, checked):
         where = Location.at(row)
@@ -226,17 +226,17 @@ class Evidence:
                     count_rows = {key: series for key, series in count_rows.items()
                                   if isinstance(key, str) and scope[1] in key.split()}
                 elif count_rows and not is_total:
-                    last = max(count_rows, key=lambda key: max(loc.seq for loc in count_rows[key].values()))
+                    last = max(count_rows, key=lambda key: count_rows[key][-1][1].seq)
                     count_rows = {last: count_rows[last]}
                 checked['value_candidates'] += 1
                 if count_rows:
                     checked['value_with_evidence'] += 1
-                    actual = {value: location for series in count_rows.values() for value, location in series.items()}
-                    expected = tuple(actual)
-                    if is_total and len(count_rows) > 1 and all(len(series) == 1 for series in count_rows.values()):
-                        expected = (sum(next(iter(series)) for series in count_rows.values()),)
+                    observed = [item for series in count_rows.values() for item in series]
+                    expected = tuple(dict.fromkeys(value for value, _ in observed))
+                    if is_total and len(observed) > 1:
+                        expected = (sum(value for value, _ in observed),)
                     if claimed not in expected:
-                        locations = tuple(dict.fromkeys(loc for series in count_rows.values() for loc in series.values()))
+                        locations = tuple(dict.fromkeys(loc for _, loc in observed))
                         yield Flag(where, at, 'value', noun, locations, claimed, expected)
             for found in EQUATION.finditer(sentence):
                 if NEGATED.search(sentence[:found.start()]):
@@ -249,7 +249,7 @@ class Evidence:
                     continue
                 needed = {first, *(value for _, value in terms)}
                 operands = {value: loc for rows in self.counts.values() for series in rows.values()
-                            for value, loc in series.items() if value in needed}
+                            for value, loc in series if value in needed}
                 if operands.keys() != needed:
                     continue
                 checked['value_with_evidence'] += 1
