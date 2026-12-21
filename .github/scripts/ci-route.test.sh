@@ -550,12 +550,15 @@ class Routes(unittest.TestCase):
         return evaluated_env({"env": {"WITH_BAZEL_DIFF": setup["env"]["WITH_BAZEL_DIFF"]}},
                              Evaluator({"inputs": {**inputs, "bazel-diff": given}}))["WITH_BAZEL_DIFF"] == "true"
 
-    @staticmethod
-    def selection_calls(document, case):
+    SELECT = SCRIPTS / "ci-targets/select.sh"
+
+    @classmethod
+    def selection_calls(cls, document, case, select=None, live=False):
         """The commands targets' select step runs on this case's route, each with its arguments
-        (printf %q): the step's own script, run with stand-ins for bazel, impacted.sh and targets.py
-        that record their arguments, over a base of b's. $RUNNER_TEMP and $GITHUB_WORKSPACE stand
-        for their directories."""
+        (printf %q): the step's own run, which runs select.sh (select: a planted copy of its text),
+        with stand-ins for bazel, impacted.sh, live-times.sh and targets.py that record their
+        arguments, over a base of b's; live: the live-times.sh stand-in writes a table, as a fetch
+        that found one does. $RUNNER_TEMP and $GITHUB_WORKSPACE stand for their directories."""
         step = next(step for step in document["jobs"]["targets"]["steps"]
                     if step.get("name") == "Select each leg's tests from the graph")
         with tempfile.TemporaryDirectory(prefix="ci-route-select-") as directory:
@@ -564,13 +567,20 @@ class Routes(unittest.TestCase):
             (runner / "ci-targets").mkdir(parents=True)
             (runner / "route").write_text(f"{case.route}\n")
             (runner / "ci-targets/base.txt").write_text("b" * 40 + "\n")
-            for stand_in in ("bin/bazel", "workspace/.github/scripts/ci-targets/impacted.sh",
-                             "workspace/.github/scripts/ci-targets/targets.py"):
+            record = '#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n'
+            for stand_in, text in (("bin/bazel", record), ("workspace/.github/scripts/ci-targets/impacted.sh", record),
+                                   ("workspace/.github/scripts/ci-targets/targets.py", record),
+                                   ("workspace/.github/scripts/ci-targets/live-times.sh",
+                                    record + ('echo "{\\"targets\\": {}}" > "$2"\n' if live else "")),
+                                   ("workspace/.github/scripts/ci-targets/select.sh",
+                                    cls.SELECT.read_text() if select is None else select)):
                 path = root / stand_in
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('#!/usr/bin/env bash\n{ printf %s "${0##*/}"; printf " %q" "$@"; echo; } >> "$CALLS"\n')
+                path.write_text(text)
                 path.chmod(0o755)
-            env = {**case.environment(), **evaluated_env(step, Evaluator(case.context(document))),
+            # The run's token (GH_TOKEN, github.token) is for live-times.sh, a stand-in here.
+            tokenless = {**step, "env": {name: value for name, value in (step.get("env") or {}).items() if name != "GH_TOKEN"}}
+            env = {**case.environment(), **evaluated_env(tokenless, Evaluator(case.context(document))),
                    "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "CALLS": str(root / "calls"),
                    "RUNNER_TEMP": str(runner), "GITHUB_WORKSPACE": str(workspace)}
             ran = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=workspace, env=env,
@@ -584,16 +594,18 @@ class Routes(unittest.TestCase):
         # On a pull request that is no draft, whatever its gate decides, targets checks the route,
         # warns about changelog fragments, sets up Bazel with its Go SDK as the host go and with
         # bazel-diff, lists the targets the change impacts against the base with impacted.sh,
-        # selects from that list (the reached fast tests and the targets build builds) and keeps the
-        # selection. A merge group's sets up Bazel without bazel-diff and selects with no impacted
-        # list.
+        # fetches the live test times, selects from that list (the reached fast tests and the
+        # targets build builds) and keeps the selection. A merge group's sets up Bazel without
+        # bazel-diff and selects with no impacted list. Where the fetch found a live table, the
+        # selection reads it (--times); where it found none, the checked-in table alone.
         document = load(CI_TEXT)
         selection = ["Set up Bazel", "Select each leg's tests from the graph", "Keep the selection for the legs and ci-ok"]
         bazel = next(step for step in document["jobs"]["targets"]["steps"] if step.get("name") == "Set up Bazel")
         self.assertEqual(bazel["with"].get("host-go"), "true")
         base, out = "b" * 40, "$RUNNER_TEMP/ci-targets"
+        fetch = f"live-times.sh fetch {out}/live-times.json"
         impacted = [f"impacted.sh {base} {out}/impacted.txt",
-                    "bazel run //tools/bazelci/cmd/ci-executed -- --workspace $GITHUB_WORKSPACE",
+                    "bazel run //tools/bazelci/cmd/ci-executed -- --workspace $GITHUB_WORKSPACE", fetch,
                     f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
                     f"--impacted {out}/impacted.txt --base {base} --out {out}"]
         pulls = [case for case in CASES if case.event == "pull_request" and not case.draft]
@@ -612,16 +624,24 @@ class Routes(unittest.TestCase):
         self.assertNotIn("Warn about added changelog fragments", ran)
         self.assertFalse(self.bazel_diff(document, group))
         self.assertEqual(self.selection_calls(document, group),
-                         [impacted[1], f"targets.py select --route group --job '' --execution {out}/ci-executed.json --out {out}"])
-        # The controls: Set up Bazel without bazel-diff, and a select step that lists no impacted
-        # targets on a pull request, are each named.
+                         [impacted[1], fetch, f"targets.py select --route group --job '' --execution {out}/ci-executed.json --out {out}"])
+        self.assertEqual(self.selection_calls(document, group, live=True),
+                         [impacted[1], fetch, f"targets.py select --route group --job '' --execution {out}/ci-executed.json "
+                                              f"--times {out}/live-times.json --out {out}"])
+        # The controls: Set up Bazel without bazel-diff, a select step that lists no impacted
+        # targets on a pull request, and one that passes no live table it fetched, are each named.
         pull = next(case for case in CASES if case.name == "pull request")
         self.assertFalse(self.bazel_diff(mutate(("bazel-diff: ${{ github.event_name == 'pull_request' }}",
                                                  "bazel-diff: ${{ github.event_name == 'merge_group' }}")), pull))
-        skipped = mutate(('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then'))
-        self.assertEqual(self.selection_calls(skipped, pull),
-                         [impacted[1], f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
-                                       f"--out {out}"])
+        text = self.SELECT.read_text()
+        for planted in ('if [ "$route" = pull_request ]; then', 'times=(--times "$out/live-times.json")'):
+            self.assertEqual(text.count(planted), 1, planted)
+        skipped = text.replace('if [ "$route" = pull_request ]; then', 'if [ "$route" = group ]; then')
+        self.assertEqual(self.selection_calls(document, pull, select=skipped),
+                         [impacted[1], fetch, f"targets.py select --route pull_request --job '' --execution {out}/ci-executed.json "
+                                              f"--out {out}"])
+        unread = text.replace('times=(--times "$out/live-times.json")', 'times=()')
+        self.assertNotIn("--times", " ".join(self.selection_calls(document, group, select=unread, live=True)))
 
     def test_a_manifest_or_a_condition_that_disagrees_is_caught(self):
         module = targets_module()
@@ -3168,7 +3188,8 @@ class Gate(unittest.TestCase):
         gate = jobs["gate"]
         self.assertEqual(list(jobs)[0], "gate")
         self.assertEqual(gate["permissions"], {"contents": "read", "pull-requests": "read", "actions": "write"})
-        self.assertEqual(jobs["targets"]["permissions"], {"contents": "read"})
+        # targets reads Actions only for the live test times (select.sh), and writes nothing.
+        self.assertEqual(jobs["targets"]["permissions"], {"contents": "read", "actions": "read"})
         self.assertNotIn("needs", jobs["targets"])
         self.assertEqual({job: jobs[job]["needs"] for job in (*TEST_JOBS, "build")},
                          {job: ["gate", "targets"] for job in (*TEST_JOBS, "build")})
@@ -3180,7 +3201,7 @@ class Gate(unittest.TestCase):
         tokened = [(name, step.get("id") or step.get("name")) for name, job in jobs.items()
                    for step in job.get("steps") or [] if "GH_TOKEN" in (step.get("env") or {})]
         self.assertIn(("gate", "gate"), tokened)
-        self.assertNotIn("targets", {name for name, _ in tokened})
+        self.assertEqual({step for name, step in tokened if name == "targets"}, {"select"})
         self.assertEqual([step for step in jobs["targets"]["steps"] if "no-tests" in str(step.get("run", ""))], [])
         # The gate starts on every pull_request run, a draft's too, and on no other route.
         for case in CASES:
