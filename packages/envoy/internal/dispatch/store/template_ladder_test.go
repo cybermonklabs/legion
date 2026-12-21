@@ -9,10 +9,12 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +35,7 @@ func ladderOver(t *testing.T, admin url.URL, set fstest.MapFS) *templateLadder {
 	}
 	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
 	t.Cleanup(func() {
-		if err := ladder.dropAll(admin); err != nil {
+		if err := ladder.dropAll(admin, testdb.TeardownDeadline(time.Now())); err != nil {
 			t.Errorf("drop the ladder's templates: %v", err)
 		}
 	})
@@ -150,7 +152,7 @@ func TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop(t *testing.T) {
 	if got := databasesNamed(t, admin, name); got != 1 {
 		t.Fatalf("control: before the drop the server holds %d databases named %s, want 1", got, name)
 	}
-	if err := ladder.dropAll(admin); err != nil {
+	if err := ladder.dropAll(admin, testdb.TeardownDeadline(time.Now())); err != nil {
 		t.Fatalf("drop the ladder's templates: %v", err)
 	}
 	if got := databasesNamed(t, admin, name); got != 0 {
@@ -162,7 +164,7 @@ func TestTheLadderDropLeavesNoTemplateAndNamesOneItCannotDrop(t *testing.T) {
 	unreachable.made = []string{recorded}
 	refusing := admin
 	refusing.Host = "127.0.0.1:1"
-	err := unreachable.dropAll(refusing)
+	err := unreachable.dropAll(refusing, testdb.TeardownDeadline(time.Now()))
 	if err == nil || !strings.Contains(err.Error(), recorded) {
 		t.Errorf("the drop on a server that refuses the connection returned %v, want an error naming %s", err, recorded)
 	}

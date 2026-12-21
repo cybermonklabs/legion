@@ -233,7 +233,7 @@ func secondReadRunner(w *workflowRuntime) *outbox {
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
 		followHead:             w.followHead,
 		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
-		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now}
+		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // runSecondReads makes one attempt, with runner's clock at now, of each second read of CAPTURE-1

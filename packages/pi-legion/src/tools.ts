@@ -119,6 +119,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "escalate",
     "sign_off",
     "report_defect",
+    "submit_review",
     "withdraw_defect",
     "close_root",
     "rerun_child",
@@ -139,6 +140,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "declare_wait",
     "read_build",
     "report_defect",
+    "submit_review",
   ],
   controller: [
     "read_build",
@@ -678,6 +680,19 @@ function toolSchema(pi: PiApi): unknown {
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
+    report: phaseOp.report,
+    event: phaseOp.event,
+    body: phaseOp.body,
+    comments: phaseOp.comments,
+    // submit_review's pull request is an object naming repo and number, assign_review's a number.
+    // Oh My Pi's pi.zod builds no union of the two, so the field takes any value here and each
+    // operation holds it to its own form: the phase ops' parse, and assign_review's check below.
+    pull_request: z
+      .unknown()
+      .describe(
+        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
+      )
+      .optional(),
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -750,18 +765,11 @@ function toolSchema(pi: PiApi): unknown {
         "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
-    // assign_review's repository and pull request, each required and checked before its grant is
-    // minted, beside `head`, the phase ops' own field.
+    // assign_review's repository, required and checked before its grant is minted.
     repo: z
       .string()
       .describe(
         "assign_review's repository: the reviewer's issue's own repository, as owner/name, which holds the pull request"
-      )
-      .optional(),
-    pull_request: z
-      .number()
-      .describe(
-        "assign_review's pull request: its number in repo. head is its full 40-character lower-case head commit"
       )
       .optional(),
   });
@@ -1034,6 +1042,7 @@ export function createLegionTool(deps: {
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
+        PHASE_OP_SENTENCES.submitReview +
         "withdraw_defect (issue, defect, reason) is the owning architect's: it takes back a defect of an issue you own, by the id " +
         "report_defect answered, saying why. The daemon refuses it from any other caller (DEFECT_WITHDRAW_NOT_OWNER), for a defect it " +
         "does not hold (DEFECT_NOT_FOUND), for a check's own defect (DEFECT_IS_A_CHECK), for one a merged change carries " +

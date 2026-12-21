@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -108,6 +107,54 @@ func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
 			ready, err = database.SearchIndexesReady(t.Context())
 			if err != nil || !ready {
 				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
+			}
+		})
+	}
+}
+
+// hnswIndexesOfEmbeddings is the name of each HNSW index of embeddings in database, valid or not,
+// in order.
+func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	var names []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+		where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&names); err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	return names
+}
+
+// Every registration schema, storetest's fresh head (Open) and the upgraded databases
+// processestest builds, ends without the indexes this release retires, as a booted server leaves a
+// database once it serves: migration 0072 builds embeddings_cosine on each, and the harness drops
+// it after its migrations (store.Store.RetireIndexes). The HNSW indexes of embeddings are the three
+// per-kind graphs alone. The control rebuilds the graph on another copy of the same template, as a
+// rollback's rebuild does, and reads it there, so a reading that could not see the graph fails.
+func TestEveryRegistrationSchemaHoldsNoRetiredIndex(t *testing.T) {
+	t.Parallel()
+	perKind := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+	for _, sc := range registrationSchemaCases() {
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			control := sc.open(t)
+			for _, statement := range store.RetiredIndexRebuildsForTest() {
+				if _, err := control.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("rebuild %q on the control: %v", statement, err)
+				}
+			}
+			if got, want := hnswIndexesOfEmbeddings(t, control), []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
+				t.Fatalf("the control with the graph rebuilt holds the HNSW indexes %q; want %q", got, want)
+			}
+			database := sc.open(t)
+			if got := hnswIndexesOfEmbeddings(t, database); !slices.Equal(got, perKind) {
+				t.Fatalf("the HNSW indexes of embeddings are %q; want the per-kind graphs alone, %q", got, perKind)
+			}
+			for _, name := range store.RetiredIndexes() {
+				var stands bool
+				if err := database.Pool.QueryRow(t.Context(), "select to_regclass($1) is not null", name).Scan(&stands); err != nil || stands {
+					t.Fatalf("the retired index %s stands: %t, %v; want it gone", name, stands, err)
+				}
 			}
 		})
 	}
@@ -533,14 +580,11 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 // and says neither that it passed nor that it skipped.
 //
 // It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set: neither DISPATCH_TEST_DATABASE_URL nor the variable
-// DISPATCH_TEST_DATABASE_URL_FROM names is set. A run without a test database need not have psql,
-// and without psql the script exits with "psql is required" before the check runs.
+// database is set (storetest.SkipWithoutDatabase). A run without a test database need not have
+// psql, and without psql the script exits with "psql is required" before the check runs.
 func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
 	t.Parallel()
-	if from := os.Getenv(storetest.DatabaseURLFromEnv); os.Getenv(storetest.DatabaseURLEnv) == "" && (from == "" || os.Getenv(from) == "") {
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
-	}
+	storetest.SkipWithoutDatabase(t)
 	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
 	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
 	t.Logf("unreachable database:\n%s", out)

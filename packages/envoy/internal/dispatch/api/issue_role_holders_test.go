@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -929,9 +929,8 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 		}
 	}
 	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
-		var refusal *pgconn.PgError
-		if err := insert(role, "ses-x"); !errors.As(err, &refusal) || refusal.Code != "23514" {
-			t.Errorf("the table answered the role %q with %v, want its check refusing it (23514)", role, err)
+		if err := insert(role, "ses-x"); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+			t.Errorf("the table answered the role %q with %v, want its check refusing it (%s)", role, err, pgerrcode.CheckViolation)
 		}
 	}
 }

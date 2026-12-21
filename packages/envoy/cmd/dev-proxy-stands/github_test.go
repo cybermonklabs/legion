@@ -3,24 +3,31 @@
 // The GitHub stand as this command serves it: --installation-permissions, what each installation
 // of the App holds, and the wiring of the stand-in package's one GitHub (proxyrulestest.GitHubStand,
 // whose own tests hold its routes) at the plain github stand and the github-tls stand. Each row
-// runs the real compiled binary, as the local stack's check scripts do.
+// runs the real compiled binary, as the local stack's check scripts do, but the one that moves a
+// token past its expiry: it serves the stands in this process on a fake clock, which a binary
+// cannot be given.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -96,6 +103,167 @@ func TestTheInstallationPermissionsFlagRefusesWhatItCannotRead(t *testing.T) {
 				t.Errorf("the command said %q; want it to name %q", output, c.want)
 			}
 		})
+	}
+}
+
+// TestStandTokenLifetimeIsTheFlag: --github-token-lifetime is how long each installation token
+// the GitHub stand mints lasts, which a check shortens to make the broker mint a scope's token
+// again within a run; with no flag a token lasts an hour, GitHub's own; and a lifetime that is
+// none is a usage error, exit 2, before any stand is served. The report names where the stand's
+// git repositories go and where its calls are read back.
+func TestStandTokenLifetimeIsTheFlag(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		args []string
+		want time.Duration
+	}{
+		{"the flag", []string{"--github-token-lifetime", "5m30s"}, 5*time.Minute + 30*time.Second},
+		{"no flag", nil, time.Hour},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			out := startStands(t, append([]string{"--dir", t.TempDir(), "--installation", "acme=7"}, c.args...)...)
+			asked := time.Now()
+			status, body := mintAt(t, out.Stands[standGitHub].URL, 7, `{"repositories":["widget"],"permissions":{"contents":"read"}}`)
+			var minted struct {
+				ExpiresAt time.Time `json:"expires_at"`
+			}
+			if err := json.Unmarshal([]byte(body), &minted); err != nil || status != http.StatusCreated {
+				t.Fatalf("the token request answered %d %s (%v); want 201 and an expiry", status, body, err)
+			}
+			if lasts := minted.ExpiresAt.Sub(asked); lasts < c.want-30*time.Second || lasts > c.want+30*time.Second {
+				t.Errorf("the token lasts %s; want %s", lasts, c.want)
+			}
+			if info, err := os.Stat(out.GitHubGitRoot); err != nil || !info.IsDir() || out.GitHubCallsURL == "" {
+				t.Errorf("the report names git root %q (%v) and calls %q; want a directory and a route", out.GitHubGitRoot, err, out.GitHubCallsURL)
+			}
+		})
+	}
+	cmd := exec.CommandContext(testwait.Context(t), buildStands(t), "--dir", t.TempDir(), "--github-token-lifetime", "0s")
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != exitUsageError || !strings.Contains(string(output), "--github-token-lifetime 0s is no lifetime") {
+		t.Errorf("--github-token-lifetime 0s exited %v and said %q; want exit %d naming the lifetime", err, output, exitUsageError)
+	}
+}
+
+// TestAStandTokenIsRefusedPastItsLifetime: --github-token-lifetime is how long each installation
+// token the GitHub stand mints lasts (its usage text and packages/envoy/scripts/README.md), so a
+// token is answered while its expires_at is ahead and refused 401 once it has passed, as GitHub
+// refuses an installation token past its hour with "Bad credentials". A stand that honors a token
+// past its expiry cannot show a proof that a broker kept serving a token GitHub would refuse. The
+// stands run on a fake clock the row moves to a second before the token's expires_at and a second
+// past it, so no row waits a lifetime out.
+func TestAStandTokenIsRefusedPastItsLifetime(t *testing.T) {
+	t.Parallel()
+	const lifetime = 3 * time.Second
+	start := time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC)
+	clk := clocktest.New(start)
+	out := serveStands(t, options{
+		dir: t.TempDir(), addresses: standFlags{flagName: "--address"}, hosts: hostFlags{},
+		installations: map[string]int64{"acme": 7}, permissions: map[string]map[string]string{},
+		googleLifetime: time.Hour, githubLifetime: lifetime, githubNow: clk.Now,
+		awsKeyID: defaultAWSKeyID, awsSecretKey: defaultAWSSecretKey,
+		recordsAddress: "127.0.0.1:0", askAnsweredBy: defaultAskAnsweredBy,
+	})
+	plain := out.Stands[standGitHub].URL
+	status, body := mintAt(t, plain, 7, `{"repositories":["widget"],"permissions":{"contents":"read"}}`)
+	var minted struct {
+		Token     string    `json:"token"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	if err := json.Unmarshal([]byte(body), &minted); err != nil || status != http.StatusCreated || minted.Token == "" {
+		t.Fatalf("the token request answered %d %s (%v); want 201, a token and an expiry", status, body, err)
+	}
+	if want := start.Add(lifetime); !minted.ExpiresAt.Equal(want) {
+		t.Fatalf("the token minted at %s expires at %s; want %s, the lifetime on from the stand's clock",
+			start.Format(time.RFC3339), minted.ExpiresAt.Format(time.RFC3339), want.Format(time.RFC3339))
+	}
+	clk.Set(minted.ExpiresAt.Add(-time.Second))
+	if status, body := callGitHub(t, http.DefaultClient, plain, http.MethodGet, "/repos/acme/widget", minted.Token); status != http.StatusOK {
+		t.Fatalf("the read at %s, before the token's expires_at %s, answered %d %s; want 200",
+			clk.Now().Format(time.RFC3339), minted.ExpiresAt.Format(time.RFC3339), status, body)
+	}
+	clk.Set(minted.ExpiresAt.Add(time.Second))
+	status, body = callGitHub(t, http.DefaultClient, plain, http.MethodGet, "/repos/acme/widget", minted.Token)
+	if status != http.StatusUnauthorized {
+		t.Errorf("the read at %s, after the token's expires_at %s, answered %d %s; want 401, as GitHub refuses an installation token past its lifetime",
+			clk.Now().Format(time.RFC3339), minted.ExpiresAt.Format(time.RFC3339), status, body)
+	}
+}
+
+// serveStands serves the stands o names in this process, as the command does once it has read its
+// flags, answers the report serve printed, and stops them when the row ends. It is for a row whose
+// stands run on a clock the row moves, which the compiled binary cannot be given.
+func serveStands(t *testing.T, o options) report {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stderr := &strings.Builder{}
+	done := make(chan int, 1)
+	go func() {
+		code := serve(ctx, o, w, stderr)
+		_ = w.Close()
+		done <- code
+	}()
+	var out report
+	var decodeErr error
+	testwait.Returns(t, "serve's JSON report", func() {
+		decodeErr = json.NewDecoder(r).Decode(&out)
+	})
+	if decodeErr != nil {
+		stop()
+		code := testwait.Receive(t, "serve to end once stopped", done)
+		_ = r.Close()
+		t.Fatalf("read serve's JSON: %v (serve ended %d)\n%s", decodeErr, code, stderr.String())
+	}
+	t.Cleanup(func() {
+		stop()
+		testwait.Receive(t, "serve to end once its context is cancelled", done)
+		_ = r.Close()
+	})
+	return out
+}
+
+// TestAStandBoundToAnAddressNamesItInItsCertificate: a stand --address binds to an address of
+// its own is reached there by IP literal, as S is by the GitHub stand's redirect of a job's log,
+// so its certificate names that address beside the names --host gives it; a stand bound nowhere
+// in particular names none.
+func TestAStandBoundToAnAddressNamesItInItsCertificate(t *testing.T) {
+	t.Parallel()
+	out := startStands(t, "--dir", t.TempDir(), "--address", "s=127.0.0.42:0", "--host", "s=s.airlock.test")
+	read := func(name string) *x509.Certificate {
+		t.Helper()
+		data, err := os.ReadFile(out.Stands[name].CertFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, _ := pem.Decode(data)
+		if block == nil {
+			t.Fatalf("the %s stand's certificate file holds no PEM block", name)
+		}
+		certificate, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return certificate
+	}
+	addresses := func(certificate *x509.Certificate) []string {
+		var named []string
+		for _, ip := range certificate.IPAddresses {
+			named = append(named, ip.String())
+		}
+		return named
+	}
+	if s := read(standS); !slices.Contains(addresses(s), "127.0.0.42") || !slices.Contains(s.DNSNames, "s.airlock.test") {
+		t.Errorf("S's certificate names %v and %v; want 127.0.0.42 among the addresses and s.airlock.test among the names", addresses(s), s.DNSNames)
+	}
+	if t2 := read(standT); slices.Contains(addresses(t2), "127.0.0.42") {
+		t.Errorf("T's certificate names %v; want no address --address gave another stand", addresses(t2))
 	}
 }
 

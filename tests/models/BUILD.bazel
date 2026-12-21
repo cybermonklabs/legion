@@ -2,18 +2,24 @@ load("//bazel/sh:defs.bzl", "step_test")
 
 # The files the manifest names beside this package's own, which the models command reads to
 # validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer.
+# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
+# by their packages' all_files.
 _MANIFEST_READS = [
     ":tree",
     "//.github/actions/install-model-tools:all_files",
     "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
+    "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/internal/cipher/proxyrules:tree",
     "//packages/envoy/internal/dispatch/api:all_files",
+    "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/dispatch/legion:all_files",
     "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
     "//packages/envoy/internal/dispatch/processes:all_files",
     "//packages/envoy/internal/dispatch/store:all_files",
     "//packages/envoy/internal/fold:all_files",
+    "//packages/envoy/internal/mergestate:all_files",
+    "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/modelreplay/fixturelock:tree",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -48,6 +54,10 @@ step_test(
         "dispatch-fence",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
+        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
+        "stall-notice-envoy/go-tests",
+        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
+        "stall-notice-envoy/quint",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
     tags = ["no-sandbox"],
@@ -64,12 +74,29 @@ exports_files(
     ],
 )
 
+# The stall-notice-envoy files internal/mergestate's tests read: the model and its instances,
+# which the replays run, the namespace trace module the canonical-discovery replay runs, and the
+# README and the manifest, which the README check compares.
+# keep
+filegroup(
+    name = "stall_notice_envoy",
+    srcs = [
+        "manifest.json",
+        "stall-notice-envoy/README.md",
+        "stall-notice-envoy/namespace_replay.qnt",
+        "stall-notice-envoy/stall_notice_envoy.qnt",
+        "stall-notice-envoy/stall_notice_envoy_checks.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+)
+
 # The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )

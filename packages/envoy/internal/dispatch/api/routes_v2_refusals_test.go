@@ -161,13 +161,15 @@ func TestV2Refusals(t *testing.T) {
 // {session_id} (ruling A), the {owner}/{repo} of the app-installation and forward-merge reads
 // (ruling A), of the snippet read and of a PUT that creates the repository row, the {id} of a
 // plan's PUT, which creates the plan whatever id it names (a plan write names its whole identity,
-// so no plan is missing to it), a mark's {kind}, and the {key} of a raise of the Legion fence
-// (routeRow.RaisesFence), which answers no caller a 404: a missing project is the project check's
-// 403 PROJECT_SCOPE to the daemon's token, which names one project, and the raise's caller check's
-// 403 FENCE_WRITER to every other caller, as the subtest "a raise of a missing project's fence is
-// 403 to every caller" holds. The snippet read answers a repository no project of the reader's
-// names 200 with no snippet, as it answers every link it draws no lines of, so that no answer tells
-// a reader which repositories Dispatch's projects name (github_snippet.go).
+// so no plan is missing to it), the key below the issue of an attestation's PUT, which creates the
+// attestation whatever key it names for the same reason, a mark's {kind}, and the {key} of a raise
+// of the Legion fence (routeRow.RaisesFence), which answers no caller a 404: a missing project is
+// the project check's 403 PROJECT_SCOPE to the daemon's token, which names one project, and the
+// raise's caller check's 403 FENCE_WRITER to every other caller, as the subtest "a raise of a
+// missing project's fence is 403 to every caller" holds. The snippet read answers a repository no
+// project of the reader's names 200 with no snippet, as it answers every link it draws no lines
+// of, so that no answer tells a reader which repositories Dispatch's projects name
+// (github_snippet.go).
 // The {id} of a deploy run names a run Dispatch mirrors from the deployment's deploy repository,
 // which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
 func namesAStoredObject(route apiRoute, wildcard string) bool {
@@ -179,6 +181,8 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 		route.Method == http.MethodPut):
 		return false
 	case wildcard == "id" && route.Method == http.MethodPut && strings.HasSuffix(route.Pattern, "/plans/{id}"):
+		return false
+	case wildcard != "key" && route.Method == http.MethodPut && strings.Contains(route.Pattern, "/attestations/{generation}/"):
 		return false
 	case wildcard == "kind" && strings.Contains(route.Pattern, "/marks/{kind}/{id}"):
 		return false

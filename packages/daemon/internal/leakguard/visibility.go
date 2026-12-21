@@ -740,8 +740,9 @@ func (g *Guard) tellTLSTimeout(host string, event tlstimeout.Event) {
 }
 
 // OwnerNotServedError is the refusal `legion gh` makes of a call naming a repository of Owner, an
-// owner the project's gh bundle under OwnersDir holds no directory for (ghroute's ownerDir): the
-// role's GitHub App is not installed on Owner, so no directory of the bundle is Owner's own.
+// owner the project's gh bundle under OwnersDir holds no directory for (ghroute's ownerDir): no
+// repository of the role's claim is of Owner, or the role's GitHub App is not installed on Owner,
+// so no directory of the bundle is Owner's own.
 // `legion gh` prints it after `legion gh: `, alone, and exits 2, and the GhRead of `legion gh` and
 // `legion leak-check` answers it alone (Options.GhRead). It is exported because the guard reads
 // exactly that answer to its REST read as such an owner (Guard.unservedOwner,
