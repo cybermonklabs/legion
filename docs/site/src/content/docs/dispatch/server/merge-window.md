@@ -310,7 +310,7 @@ A run still in progress, one that concluded otherwise, or none at the head leave
 Its checks then count as in review mode, but for the approval check itself, which the window reads by its App rather than from the CI record, which keys runs by name alone.
 A pull request in the merge queue stays ready by its place there in both modes.
 
-The conflict worker returns both `forward_merge_only` and `base_merges_only` for each pair it is asked about; the window asks it about no approval, and the merge bot reads the answers for an owner's acceptance and for a person's order.
+The conflict worker returns both `forward_merge_only` and `base_merges_only` for each pair it is asked about; the window asks it about no approval, and Dispatch reads the answers for an owner's acceptance.
 The former accepts only clean base merges with their clean trees; the latter accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit.
 A two-parent commit beside a base commit the branch already holds brings nothing in, and both fields accept it only where it records the branch's own tree, so it hides no edit.
 
