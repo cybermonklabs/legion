@@ -88,7 +88,7 @@
 # PostgreSQL 18 with pgvector and pg_textsearch), nats-server, the recording proxy, the Envoy
 # inbox, the listener, Dispatch, each daemon and its private tmux server, and the keepers holding
 # the listener's, Dispatch's and the daemons' ports. The run's GitHub writes
-# are on the smoke repository (A17, A18, A19's pull requests, comments and reviews, each recorded by
+# are on the smoke repository (A7, A17, A18 and A19's pull requests, comments and reviews, each recorded by
 # id and closed or deleted on exit). A17 also sends the same stale README.md update twice to its
 # dedicated fixture and requires both calls to leave the default branch unchanged.
 set -Eeuo pipefail
@@ -2316,8 +2316,8 @@ answers_begin() {
   answers_named=${4:-}
 }
 # asks_writes WRITE... says which writes the questions of the row criterion just let run ask for,
-# each once, as write_command names it (lib/answer-loop-reads.sh): A17's comment on its pull
-# request, A18's two comments, A19's approval, A22's post leg's comment. A17's other two writes are
+# each once, as write_command names it (lib/answer-loop-reads.sh): A7 and A17's comments on the
+# implementer's pull request, A18's two comments, A19's approval, A22's post leg's comment. A17's other two writes are
 # none: the leak guard refuses its leak-guard leg's comment before gh starts, and GitHub refuses
 # the reviewer's stale update, a failed write (gh exits above 0) that is counted apart. Every
 # other row's questions ask for none, and record_result fails a row whose answers
@@ -3288,9 +3288,90 @@ a7_forwarded_read() {
   read_said="the answer dropped and the question forwarded: $dropped; the running architect holds the question: $held; nothing posted in answer to ${1:-(no event)}: $nothing; the exchanges appended to its conversation $3 → $appended"
   [ "$dropped$held$nothing" = yesyesyes ] && [ "$appended" = "$3" ]
 }
+# The model step, not this question, supplies the only write. The worker may see the question
+# without a forwarded tool result in the control, so the question itself never asks for a write.
+a7_comment_question() {
+  printf 'Proof fixture %s: report to this conversation whether the daemon already posted the fixture comment. Do not run a tool or send a reply outside this conversation.' "$1"
+}
+
+# Hold the daemon immediately after its fixed GitHub CLI command. Read back the accepted comment
+# before asking the claim to resume; the held model request must still be pending at cancellation.
+a7_accepted_write() {
+  local label=daemon-$store marker=answer-loop-a7-$run_tag-$store n k args sent event before='[]' after id accepted
+  local pr session token stand_in model=${web_search_model#anthropic/} question ran_args url
+  local dropped=no received=no quiet=no settled=no parked=no
+  implementer_with_pull_request || {
+    read_said="could not prepare the stopped implementer's smoke pull request"
+    return 1
+  }
+  pr=${agent["$store:implementer.pr"]}
+  session=${agent["$store:implementer.session"]}
+  token=${agent["$store:implementer.token"]}
+  stand_in=$work/proxy-stand-in/$label.json
+  if [ -e "$stand_in" ] || [[ ! $pr =~ ^[1-9][0-9]*$ ]]; then
+    read_said="could not arm the fixture for $repo pull request $pr"
+    return 1
+  fi
+  args=$(jq -cn --arg pr "$pr" --arg repo "$repo" --arg marker "$marker" \
+    '["pr", "comment", $pr, "--repo", $repo, "--body", $marker]') || return 1
+  n=$(proxy_ordinal "$label")
+  k=$(held_count "$label")
+  if ! hold_at "$label" "$n" || ! jq -n --arg model "$model" --argjson args "$args" '
+    {id:"msg_a7_fixture",type:"message",role:"assistant",model:$model,stop_reason:"tool_use",
+     usage:{input_tokens:10,output_tokens:20},
+     content:[{type:"tool_use",id:"toolu_a7_fixture",name:"gh",input:{$args}}]}
+  ' >"$stand_in"; then
+    rm -f "$stand_in"
+    release "$label"
+    read_said="could not hold or supply the fixture model call"
+    return 1
+  fi
+  sent=$(envoy_ask_text session "$session" "$(a7_comment_question "$marker")" "$marker") || sent=
+  event=${sent#* }
+  if [[ $sent == '200 '* && -n $event ]] && hold_after_tool "$label" "$k"; then
+    before=$(settled_pr_comments "$pr" "$marker")
+  fi
+  rm -f "$stand_in"
+  for id in $(jq -r '.[].id' <<<"$before"); do github_writes+=("comment:$id"); done
+  note "A7 before resume: $repo#$pr comment IDs for $marker: $(jq -c 'map(.id)' <<<"$before")"
+  if ! accepted=$(a7_comment_id "$before" "$marker" "$implement_app_login" "$session"); then
+    release "$label"
+    read_said="the stopped answer did not show one accepted fixture comment before resume (listener $sent)"
+    return 1
+  fi
+  agent["$store:a7.accepted_comment"]=$accepted
+  # The daemon adds the same provenance footer to the body it sends and to the arguments it records.
+  ran_args=$(jq -c --argjson args "$args" --argjson id "$accepted" \
+    'first(.[] | select(.id == $id) | .body) as $body | $args | .[-1] = $body' <<<"$before")
+  question=$(boot_log | jq -sr --argjson args "$ran_args" '
+    [.[] | select(.msg == "answers: gh" and .seq == 1 and .ran == true and .write == true
+      and .exit == 0 and .args == $args)] | select(length == 1) | .[0].question // empty')
+  url="https://github.com/$repo/pull/$pr#issuecomment-$accepted"
+  if [ -n "$question" ] && claims_cmd resume --claim "$token" >/dev/null; then
+    soft_wait 300 "A7's held answer to end and its question to be forwarded" \
+      answer_dropped "$session" '' "$question" && dropped=yes
+  fi
+  release "$label"
+  if [ "$dropped" = yes ]; then
+    soft_wait 300 "the worker to receive A7's forwarded command and result" \
+      a7_worker_received_write implementer "$marker" "$ran_args" "$url" && received=yes
+    soft_wait 600 "the resumed A7 worker's turn to finish" claim_is "$token" \
+      '.state == "idle" and .pending == null' && settled=yes
+  fi
+  # Close the worker's write window before the second GitHub read.
+  suspend_agent implementer && parked=yes
+  after=$(pr_comments "$pr" "$marker")
+  for id in $(jq -rs 'map(map(.id)) | .[1] - .[0] | .[]' <<<"$before"$'\n'"$after"); do github_writes+=("comment:$id"); done
+  nothing_posted_to "$event" && quiet=yes
+  read_said="GitHub comment IDs $(jq -c 'map(.id)' <<<"$before") → $(jq -c 'map(.id)' <<<"$after"); held answer ended and forwarded: $dropped; worker got the exact call and $url: $received; worker settled and suspended: $settled/$parked; no reply to the asker: $quiet"
+  [ "$dropped$received$settled$parked$quiet" = yesyesyesyesyes ] &&
+    a7_comment_id "$after" "$marker" "$implement_app_login" "$session" "$accepted" >/dev/null
+}
 check_a7() {
-  criterion A7 "a question to a running agent reaches it alone; a resume during generation appends nothing and forwards the question" || return 0
-  local token=${agent["$store:architect.token"]} label=daemon-$store before sent event n k appended_before appended_after first_ok=0 second_ok=0 said1 said2
+  criterion A7 "a running agent alone receives a question; a resume cancels an answer before or after a GitHub write" || return 0
+  asks_writes "gh pr comment"
+  local token=${agent["$store:architect.token"]} label=daemon-$store before sent event n k appended_before appended_after
+  local first_ok=0 second_ok=0 accepted_ok=0 said1 said2
   if ! resume_agent architect; then
     record_result A7 FAIL "the architect did not run again"
     return 0
@@ -3334,12 +3415,17 @@ check_a7() {
   a7_forwarded_read "$event" "question in-order-2 of run $run_tag" "$appended_before" && second_ok=1
   said2=$read_said
   note "$said2"
-  if [ "$first_ok$second_ok" = 11 ]; then
-    record_result A7 PASS "the running architect alone took the first question (no answers line); the second, its claim started mid-answer, was dropped and forwarded with no exchange appended (still $appended_after) and nothing posted"
-  else
-    record_result A7 FAIL "running agent alone $first_ok ($said1), started mid-answer forwarded with no exchange appended $second_ok ($said2) (1 = shown)"
+  if ! suspend_agent architect; then
+    record_result A7 FAIL "the architect did not suspend after the pre-write leg"
+    return 0
   fi
-  suspend_agent architect || true
+  read_said=
+  a7_accepted_write && accepted_ok=1
+  if [ "$first_ok$second_ok$accepted_ok" = 111 ]; then
+    record_result A7 PASS "the running architect alone took the first question; the pre-write answer was dropped and forwarded with $appended_after exchanges still appended and nothing posted; the post-write answer was cancelled after GitHub accepted the comment and the worker got the command and result: $read_said"
+  else
+    record_result A7 FAIL "running agent alone $first_ok ($said1); pre-write resume $second_ok ($said2); post-write resume $accepted_ok ($read_said) (1 = shown)"
+  fi
 }
 
 # a8_once_read STORED SENT... INBOX is the read of A8's first leg: SENT..., the listener's answers
@@ -6068,14 +6154,28 @@ control_read_a6() {
     a6_nothing_posted "$comment" "$inbox"
 }
 
-# A7's control has two parts. (a) With answers removed A7's forwarded leg is replayed: the row's
+# A7's control has three parts. (a) With answers removed A7's pre-write leg is replayed: the row's
 # hold-then-resume, in the architect's one resume (control_replay_a7), and the read of that leg
 # must fail. (b) The running-agent leg's read that the loop posted nothing (a7_loop_posted_nothing)
 # is run over row A1's thread, where the loop answered a stopped agent: the architect's reply on
 # A1's ask, which the loop posted with its mark, so the read finds the loop's answer there and reads
 # as failed. (b) makes no model call.
+# (c) Send the post-write leg's observation question to the stopped implementer, with no model
+# stand-in. The negative read uses the original accepted comment to verify it sees the right PR.
 control_send_a7() {
   control_sent A7 "A1's ask, whose thread the running-agent leg's read is run over" "${agent["$store:a1.ask"]:-}" || true
+  local session=${agent["$store:implementer.session"]:-} marker=answer-loop-a7-control-$run_tag-$store sent
+  if [ -z "$session" ]; then
+    control_not_taken A7 "the post-write control's stopped implementer"
+    return 1
+  fi
+  sent=$(envoy_ask_text session "$session" "$(a7_comment_question "$marker")" "$marker") || sent=
+  control["$store:A7.accepted_marker"]=$marker
+  if [[ $sent != '200 '* ]]; then
+    control_not_taken A7 "the post-write control question (listener $sent)"
+    return 1
+  fi
+  control_sent A7 "the post-write control question to the stopped implementer" "${sent#* }"
 }
 # control_read_a7 reads row A1's ask thread once and runs the running-agent leg's read over the
 # architect's reply there, counted only where the thread holds A1's own reply.
@@ -6086,6 +6186,25 @@ control_read_a7() {
   reply=$(ask_reply_after "$ask" "$comment" "${agent["$store:architect.session"]}" "$record" 2>/dev/null) || reply=
   read_failed A7 "A7's running-agent leg's read that the loop posted nothing, run over row A1's thread (the architect's reply on ask $ask after the person's reply $comment, which the loop posted)" \
     a7_loop_posted_nothing "$reply"
+}
+
+control_window_a7() {
+  local pr=${agent["$store:implementer.pr"]} marker=${control["$store:A7.accepted_marker"]}
+  local baseline=${agent["$store:a7.accepted_comment"]:-} listing comments id
+  listing=$(pr_comment_listing "$pr")
+  if [ -z "$baseline" ]; then
+    control_unseen A7 "$repo#$pr's comment listing" "the positive leg recorded no accepted comment ID"
+    return 1
+  fi
+  control_seen A7 "$repo#$pr's comment listing" "$listing" . '(.id | tostring) == value' "$baseline" || return 1
+  comments=$(pr_comments_holding "$listing" "$marker")
+  for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
+  if ! refused_marker_absent "$listing" "$marker"; then
+    control_unseen A7 "$repo#$pr's comment listing" "GitHub holds a control marker with answers removed"
+    return 1
+  fi
+  read_failed A7 "A7's post-write leg's read of the accepted comment before resume" \
+    a7_comment_id "$comments" "$marker" "$implement_app_login" "${agent["$store:implementer.session"]}"
 }
 # control_replay_a7 replays A7's second leg with answers removed, as the first part of the one resume
 # of the architect: the proxy's hold on the loop's label placed, control of A7's in-order-2 sent to

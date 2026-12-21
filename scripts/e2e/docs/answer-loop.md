@@ -40,6 +40,12 @@ A22 also reads the actor and tool mark of the posted comment.
 The delegated write does not carry a mention.
 The test fixture replays the stored text with a stopped-session mention on a separate issue, then checks that the daemon recognizes the mark and does not reply.
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
+A7 checks a question to a running architect, then resumes the architect while the daemon is still generating an answer for it.
+In a separate leg, the recording proxy supplies one fixed comment command on the implementer's smoke pull request and holds the next model call.
+Before requesting resume, the rig reads back one comment with the exact fixture marker.
+After cancellation and resume, the worker's conversation must show the executed command and that comment's URL, and GitHub must still list exactly the original comment under that marker.
+The answers-off control sends a separate observation question and verifies that its marker is absent from the same listing that still holds the original comment.
+A local reader test rejects a listing with two accepted writes carrying the same marker.
 A8 waits through the listener's default retry window plus one acknowledgement timeout before checking that the daemon sent the reply just once and did not treat it as another question.
 A17 requires `LEGION_E2E_A17_FIXTURE_REPO=owner/name`: a dedicated proof repository under a different owner from the smoke repository.
 Install the review App there with Contents write access, seed a non-sensitive root `README.md` on its default branch, and keep other writers off that branch during the run.

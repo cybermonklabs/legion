@@ -469,6 +469,55 @@ func TestEachQuestionReadsTheAskingRolesChainsAgain(t *testing.T) {
 	}
 }
 
+const chainResponseCreated = "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"gpt-5.2\",\"output\":[]}}\n\n"
+const chainJudgeRoles = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, openai/gpt-5.2"
+const chainVisionNativeRoles = `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2","plan":"anthropic/claude-haiku-5-5,anthropic/claude-sonnet-5-5","judge":"` + chainJudgeRoles + `"}`
+
+type answerChainCase struct {
+	name, chains, roles, model string
+	nativeRoles, inherited     bool
+	firstFailure               func(*testing.T, http.ResponseWriter)
+	withoutFallback            bool
+}
+
+func TestAnAnswerUsesTheNextModelAfterAProviderFailureAndPostsItsReply(t *testing.T) {
+	t.Parallel()
+	// Use a configured provider without discovery so the negative controls can require
+	// zero HTTP requests to that endpoint, not just zero model completions.
+	const chain = `{"openai/gpt-5.2":["transport-fallback/claude-sonnet-5-5"]}`
+	var cases []answerChainCase
+	for _, failure := range []struct {
+		name string
+		send func(*testing.T, http.ResponseWriter)
+	}{
+		{"http_503", func(t *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if _, err := io.WriteString(w, `{"error":{"type":"server_error","message":"The provider is unavailable."}}`); err != nil {
+				t.Errorf("write the HTTP 503 response: %v", err)
+			}
+		}},
+		{"dropped_stream", func(t *testing.T, w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Flush a valid opening event, then close before the declared body length
+			// and before any terminal event. This is not a clean SSE EOF or an error event.
+			w.Header().Set("Content-Length", fmt.Sprint(len(chainResponseCreated)+1024))
+			if _, err := io.WriteString(w, chainResponseCreated); err != nil {
+				t.Errorf("write the opening event: %v", err)
+			}
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("flush the opening event before the connection closes: %v", err)
+			}
+		}},
+	} {
+		cases = append(cases,
+			answerChainCase{name: failure.name + "/with_chain", chains: chain, roles: `{}`, model: "claude-sonnet-5-5", firstFailure: failure.send},
+			answerChainCase{name: failure.name + "/without_chain", chains: `{}`, roles: `{}`, model: "claude-sonnet-5-5", firstFailure: failure.send, withoutFallback: true},
+		)
+	}
+	testAnswerChain(t, cases)
+}
+
 // TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply answers the stopped
 // tester through the engine and the pinned Oh My Pi, and the stand-in of the session's model
 // refuses the answer's first call. Each case's overlay gives the session's model a chain to a
@@ -504,19 +553,13 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 	t.Parallel()
 	const plain = `"openai/gpt-5.2": ["anthropic/claude-haiku-5-5"]`
 	const spaced = `" openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]`
-	const answered = " answered the stopped tester."
-	const judge = "anthropic/claude-haiku-5-5, anthropic/claude-sonnet-5-5, openai/gpt-5.2"
-	const visionNativeRoles = `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2","plan":"anthropic/claude-haiku-5-5,anthropic/claude-sonnet-5-5","judge":"` + judge + `"}`
-	for _, tc := range []struct {
-		name, chains, roles, model string
-		nativeRoles, inherited     bool
-	}{
+	testAnswerChain(t, []answerChainCase{
 		{name: "an ordinary chain", chains: `{"openai/gpt-5.2": ["anthropic/claude-sonnet-5-5"]}`, roles: `{}`, model: "claude-sonnet-5-5"},
 		{name: "plain key before spaced key", chains: "{" + plain + ", " + spaced + "}", roles: `{}`, model: "claude-haiku-5-5"},
 		{name: "spaced key before plain key", chains: "{" + spaced + ", " + plain + "}", roles: `{}`, model: "claude-sonnet-5-5"},
 		{
 			name: "a vision role's chain", chains: `{"vision": ["anthropic/claude-haiku-5-5"]}`,
-			roles: `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2","plan":["anthropic/claude-haiku-5-5","anthropic/claude-sonnet-5-5"],"smol":null,"judge":"` + judge + `"}`,
+			roles: `{"default":"anthropic/claude-sonnet-5-5","vision":"openai/gpt-5.2","plan":["anthropic/claude-haiku-5-5","anthropic/claude-sonnet-5-5"],"smol":null,"judge":"` + chainJudgeRoles + `"}`,
 			model: "claude-haiku-5-5", nativeRoles: true,
 		},
 		{
@@ -524,11 +567,17 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 			roles: `{"default":"unused-default/model-a","plan":"openai/gpt-5.2"}`,
 			model: "claude-haiku-5-5", inherited: true,
 		},
-	} {
+	})
+}
+
+func testAnswerChain(t *testing.T, cases []answerChainCase) {
+	t.Helper()
+	const answered = " answered the stopped tester."
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newChainWiring(t)
-			var firstCalls, secondCalls, defaultCalls atomic.Int32
+			var firstCalls, secondCalls, secondRequests, defaultCalls atomic.Int32
 			first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if req.Method == http.MethodGet && req.URL.Path == "/v1/models" {
 					w.Header().Set("Content-Type", "application/json")
@@ -547,12 +596,17 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 				if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Model != "gpt-5.2" {
 					t.Errorf("restored session model request = %+v, %v, want model B gpt-5.2", body, err)
 				}
+				if tc.firstFailure != nil {
+					tc.firstFailure(t, w)
+					return
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"in_progress\",\"model\":\"gpt-5.2\",\"output\":[]}}\n\n"+
+				_, _ = io.WriteString(w, chainResponseCreated+
 					"event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":1,\"status\":\"failed\",\"model\":\"gpt-5.2\",\"output\":[],\"error\":{\"code\":\"invalid_request_error\",\"message\":\"The first model refuses this request.\"},\"usage\":{\"input_tokens\":1,\"output_tokens\":0,\"total_tokens\":1,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n")
 			}))
 			t.Cleanup(first.Close)
 			second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				secondRequests.Add(1)
 				if req.Method == http.MethodGet && req.URL.Path == "/v1/models" {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, `{"data":[]}`)
@@ -601,24 +655,29 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 				unusedRoutes = "  unused-default:\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: " + unused.URL + "\n    models:\n      - {id: model-a, name: Unused default A, reasoning: false, maxTokens: 4000}\n"
 				unusedEndpoint = config.AnswerEndpoint{BaseURL: unused.URL, Credential: config.AnswerCredential{File: key}}
 			}
+			fallbackProvider, modelCalls := config.AnswerProvider("anthropic"), 2
+			if tc.firstFailure != nil {
+				fallbackProvider, modelCalls = "transport-fallback", 8
+			}
+			fallbackPrefix := string(fallbackProvider) + "/"
 			models := "providers:\n" +
 				"  openai:\n    api: openai-responses\n    apiKey: stand-in-key\n    baseUrl: " + first.URL + "/v1\n    models:\n      - {id: gpt-5.2, name: First, reasoning: false, maxTokens: 4000}\n" +
-				"  anthropic:\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: " + second.URL + "\n    models:\n" +
+				"  " + string(fallbackProvider) + ":\n    api: anthropic-messages\n    apiKey: stand-in-key\n    baseUrl: " + second.URL + "\n    models:\n" +
 				"      - {id: claude-sonnet-5-5, name: Second, reasoning: false, maxTokens: 4000}\n" +
 				"      - {id: claude-haiku-5-5, name: Other second, reasoning: false, maxTokens: 4000}\n" + unusedRoutes
 			routes := writeChainWiringFile(t, r.dir, "models.yml", models)
 			r.cfg.Answers = &config.Answers{
 				RoutesFile: routes,
 				Providers: map[config.AnswerProvider]config.AnswerEndpoint{
-					"openai":    {BaseURL: first.URL + "/v1", Credential: config.AnswerCredential{File: key}},
-					"anthropic": {BaseURL: second.URL, Credential: config.AnswerCredential{File: key}},
+					"openai":         {BaseURL: first.URL + "/v1", Credential: config.AnswerCredential{File: key}},
+					fallbackProvider: {BaseURL: second.URL, Credential: config.AnswerCredential{File: key}},
 				},
 				Prices: map[string]config.AnswerPrice{
-					"openai/gpt-5.2":              {Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3},
-					"anthropic/claude-sonnet-5-5": {Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1},
-					"anthropic/claude-haiku-5-5":  {Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1},
+					"openai/gpt-5.2":                     {Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3},
+					fallbackPrefix + "claude-sonnet-5-5": {Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1},
+					fallbackPrefix + "claude-haiku-5-5":  {Input: 1, Output: 5, CacheWrite: 1.25, CacheRead: 0.1},
 				},
-				Bounds: config.AnswerBounds{Answer: 2 * time.Minute, ModelCalls: 2, OutputTokens: 4000, GHCall: time.Second, GHCalls: 1, GHOutputChars: 1000},
+				Bounds: config.AnswerBounds{Answer: 2 * time.Minute, ModelCalls: modelCalls, OutputTokens: 4000, GHCall: time.Second, GHCalls: 1, GHOutputChars: 1000},
 			}
 			if tc.inherited {
 				r.cfg.Answers.Providers["unused-default"] = unusedEndpoint
@@ -651,7 +710,7 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 			if tc.nativeRoles {
 				probe := writeChainWiringFile(t, r.dir, "observe-model-roles.ts", chainModelRolesProbe)
 				agentNativeRoles = r.nativeModelRoles(t, []string{own}, models, probe, startAnswer)
-				requireChainJSON(t, "agent native model roles", agentNativeRoles, json.RawMessage(visionNativeRoles))
+				requireChainJSON(t, "agent native model roles", agentNativeRoles, json.RawMessage(chainVisionNativeRoles))
 				if firstCalls.Load() != 0 || secondCalls.Load() != 0 {
 					t.Fatalf("the no-session observer made model calls: first %d, second %d; want none", firstCalls.Load(), secondCalls.Load())
 				}
@@ -690,34 +749,65 @@ func TestARefusedAnswerUsesTheNextModelOfTheAskingRolesChainAndPostsItsReply(t *
 			requests := make(chan answer.Request, 1)
 			loop := r.loop(t, func(ctx context.Context, req answer.Request) (answer.Reply, error) {
 				requests <- req
-				return engine.Answer(ctx, req)
+				reply, err := engine.Answer(ctx, req)
+				if tc.firstFailure != nil {
+					t.Logf("engine outcome: kind=%s fault=%s detail=%q calls=%d err=%v", reply.Kind, reply.Fault, reply.Detail, reply.Calls, err)
+				}
+				return reply, err
 			}, func(cfg *answerloop.Config) {
 				cfg.Dispatch = dispatch.New(client.URL, dispatch.BearerTransport("test", nil))
 			})
-			receiveAnswerQuestion(t, loop, r.c, "refused-first-model")
+			const question = "try-the-first-model"
+			receiveAnswerQuestion(t, loop, r.c, question)
 			text := tc.model + answered
-			testwait.Eventually(t, "the fallback model's answer posted", func() bool {
-				id := answerloop.QuestionID(r.c.Project, "dispatch:refused-first-model", string(r.c.Token))
+			testwait.Eventually(t, "the daemon settles the answer", func() bool {
+				id := answerloop.QuestionID(r.c.Project, "dispatch:"+question, string(r.c.Token))
 				q, found, err := r.st.Question(t.Context(), id)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if found && q.State == store.QuestionPassedOn {
-					t.Fatalf("the answer was passed on instead of answered: %+v\n%s", q, r.log.String())
-				}
-				if !found || q.State != store.QuestionPosted {
+				if !found {
 					return false
 				}
-				if q.ReplyText != text {
-					t.Fatalf("posted answer = %q, want %s's %q for the chains %s", q.ReplyText, tc.model, text, tc.chains)
+				switch q.State {
+				case store.QuestionPassedOn:
+					if tc.withoutFallback {
+						return true
+					}
+					t.Fatalf("the answer was passed on instead of answered (primary calls %d, fallback model calls %d): %+v\n%s", firstCalls.Load(), secondCalls.Load(), q, r.log.String())
+				case store.QuestionPosted:
+					if tc.withoutFallback || q.ReplyText != text {
+						t.Fatalf("unexpected posted answer %q with chains %s", q.ReplyText, tc.chains)
+					}
+					return true
 				}
-				return true
+				return false
 			})
-			if body := testwait.Receive(t, "the fallback model's reply posted to Dispatch", posted); !strings.Contains(body, text) {
-				t.Fatalf("Dispatch post = %s, want %s's %q", body, tc.model, text)
+			if firstCalls.Load() == 0 {
+				t.Fatal("no request reached the primary model; the fixture did not exercise its failure")
 			}
-			if firstCalls.Load() != 1 || secondCalls.Load() != 1 {
-				t.Fatalf("model calls: first %d, fallback %d; want one refusal and one reply from %s", firstCalls.Load(), secondCalls.Load(), tc.model)
+			if tc.withoutFallback {
+				if got := secondRequests.Load(); got != 0 {
+					t.Errorf("fallback endpoint received %d HTTP requests without a chain; want none", got)
+				}
+				// The loop can post its own failure notice before it passes the question on.
+				select {
+				case body := <-posted:
+					if strings.Contains(body, text) {
+						t.Errorf("Dispatch post contains the fallback model's reply without a chain: %s", body)
+					}
+				default:
+				}
+			} else {
+				if body := testwait.Receive(t, "the fallback model's reply posted to Dispatch", posted); !strings.Contains(body, text) {
+					t.Fatalf("Dispatch post = %s, want %s's %q", body, tc.model, text)
+				}
+				if secondCalls.Load() != 1 {
+					t.Fatalf("fallback model calls = %d; want one reply from %s", secondCalls.Load(), tc.model)
+				}
+			}
+			if tc.firstFailure == nil && firstCalls.Load() != 1 {
+				t.Fatalf("primary model calls = %d; want one refusal", firstCalls.Load())
 			}
 			if defaultCalls.Load() != 0 {
 				t.Fatalf("model A's endpoint got %d requests, want none while restored model B falls back to C", defaultCalls.Load())

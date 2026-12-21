@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { renderInbound } from "../../../packages/envoy-client/src/delivery";
 import {
   expectNoMissingHelpers,
   nameMissingHelpers,
@@ -394,10 +395,12 @@ host.describe("the daemon's log, boot by boot", () => {
       session: "s-arch",
       state: "forwarded",
     };
-    const dropped = (lines: object[]) =>
-      run(`answer_dropped s-arch ${shq(JSON.stringify(lines))}`).code;
+    const dropped = (lines: object[], question = "") =>
+      run(`answer_dropped s-arch ${shq(JSON.stringify(lines))} ${shq(question)}`).code;
     expect(dropped([ended, forwarded, forwarded])).toBe(0);
     expect(dropped([ended, refused, forwarded])).toBe(0);
+    expect(dropped([ended, forwarded], "q-a7")).toBe(0);
+    expect(dropped([ended, forwarded], "q-other")).toBe(1);
     // The gate's line alone moved nothing to forwarded.
     expect(dropped([ended, refused])).toBe(1);
     // A forward before the answer ended, of another question, or of another session.
@@ -5369,6 +5372,72 @@ a7_alone_read '200 event-never' never-said-by-the-architect 0`).code
     ).toBe(1);
   });
 
+  test("A7 accepted comment reader rejects zero and repeated writes", () => {
+    const marker = "answer-loop-a7-4242-files";
+    const sameBody = `${marker}\n\n<!-- legion: {"session":"session-implementer"} -->`;
+    const impostor = { id: 73, user: "legion-implementer[bot]", body: `Not ${marker}` };
+    const accepted = { id: 81, user: "legion-implementer[bot]", body: sameBody };
+    const check = (comments: unknown, before = "") =>
+      read(
+        `a7_comment_id ${shq(JSON.stringify(comments))} ${shq(marker)} 'legion-implementer[bot]' session-implementer ${shq(before)}`
+      );
+    // The second write creates a different GitHub comment ID even though the bodies are identical.
+    const repeated = { ...accepted, id: 82 };
+    expect(check([impostor])).toEqual({ code: 1, text: "" });
+    expect(check([impostor, accepted, repeated])).toEqual({ code: 1, text: "" });
+    expect(check([impostor, accepted])).toEqual({ code: 0, text: "81" });
+    expect(check(null)).toEqual({ code: 1, text: "" });
+    expect(check([impostor, accepted], "81")).toEqual({ code: 0, text: "81" });
+    expect(check([impostor, repeated], "81")).toEqual({ code: 1, text: "" });
+    expect(check([impostor, accepted, repeated], "81")).toEqual({ code: 1, text: "" });
+    expect(check([{ ...accepted, user: "someone-else" }])).toEqual({ code: 1, text: "" });
+  });
+
+  test("A7 resumed worker must receive the matching gh call and accepted comment URL", () => {
+    const marker = "answer-loop-a7-4242-files";
+    const prefix = [
+      `A question reached you while you were stopped, from the fixture:\n\nReport ${marker}.`,
+      "Answer it there yourself. The daemon's answer loop already ran these tool calls for it; do not repeat a write:",
+    ].join("\n\n");
+    const body = `${marker}\n\n<!-- legion: {"session":"session-implementer"} -->`;
+    const argv = ["pr", "comment", "123", "--repo", "sjawhar/legion-smoke", "--body", body];
+    const call = `1. gh ${JSON.stringify(argv).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")}`;
+    const url = "https://github.com/sjawhar/legion-smoke/pull/123#issuecomment-81";
+    const card = (text: string) => ({
+      type: "custom_message",
+      customType: "envoy-message",
+      content: renderInbound(
+        JSON.stringify({
+          event_id: "event-a7",
+          source: "agent",
+          source_event_id: "agent.event-a7",
+          topic: "notifications.role.claim-implementer",
+          dedupe_key: "agent.event-a7",
+          issued_at: 1,
+          payload_summary: "A question for the implementer",
+          payload: JSON.stringify({ kind: "agent-question", text }),
+          trace_id: "trace-a7",
+        }),
+        "session-implementer"
+      ).content,
+    });
+    const check = (...entries: object[]) => {
+      const file = join(dir, "a7-forwarded.jsonl");
+      writeFileSync(file, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+      return run(
+        `agent[files:implementer.file]=${shq(file)}
+a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))} ${shq(url)}`
+      ).code;
+    };
+    expect(check(card(`${prefix}\n\n${call}\noutcome unknown`))).toBe(1);
+    expect(check(card(`${prefix}\n\n${call}\n${url}0`))).toBe(1);
+    expect(check(card(`${prefix}\n\n2. dispatch ["other"]\n${url}`))).toBe(1);
+    expect(check(card(`${prefix}\n\n${call.replace('"123"', '"321"')}\n${url}`))).toBe(1);
+    expect(check(card(`${prefix}\n\n${call}\nerror: ${url}`))).toBe(1);
+    expect(check(card(prefix), card(`${call}\n${url}`))).toBe(1);
+    expect(check(card(`${prefix}\n\n${call}\n${url}`))).toBe(0);
+  });
+
   test("A10 signed leg requires the session signature and the persisted reply in the resumed request", () => {
     const evidenceDir = join(dir, "a10-signed-evidence");
     const event = "e1";
@@ -7135,6 +7204,30 @@ control_read_a7`
       expect(a7(`printf '{"replies":[{"id":"reply-other"}]}\\n'`)).toMatch(
         /^A7 control FAIL: .*: a listing of 1 entry holding no reply-person/
       );
+    });
+
+    test("A7 post-write control needs the known comment and rejects any control write", () => {
+      const baseline = { id: 81, body: "answer-loop-a7-4242-files" };
+      const controlMarker = "answer-loop-a7-control-4242-files";
+      const a7 = (listing: unknown) =>
+        verdict(
+          "A7",
+          `${rig("control_window_a7")}
+agent[files:a7.accepted_comment]=81
+agent[files:implementer.pr]=123
+agent[files:implementer.session]=session-implementer
+control[files:A7.accepted_marker]=${shq(controlMarker)}
+implement_app_login='legion-implementer[bot]'
+smoke_gh() { printf '%s\\n' ${shq(JSON.stringify(listing))}; }
+control_window_a7 || true`
+        );
+      expect(a7(null)).toMatch(/^A7 control FAIL: .*no listing at all/);
+      expect(a7([])).toMatch(/^A7 control FAIL: .*an empty listing/);
+      expect(a7([{ id: 82, body: "other" }])).toMatch(/^A7 control FAIL: .*holding no 81/);
+      expect(a7([baseline])).toMatch(/^A7 control PASS: .*accepted comment before resume/);
+      expect(
+        a7([baseline, { id: 82, body: controlMarker }, { id: 83, body: controlMarker }])
+      ).toMatch(/^A7 control FAIL: .*control marker/);
     });
 
     // A7's forwarded question, A12's reply out of form and A18's resume leg: the control places a reply

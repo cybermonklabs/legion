@@ -41,12 +41,61 @@ function agentRowName(legion: Locator, sessionId: string): Locator {
   return legion.locator(collaboratorRowNameSelector(sessionId));
 }
 
+const expectedCollaboratorIdentities = [
+  "person:alice",
+  "person:bob",
+  "person:carol",
+  "person:dave",
+  `session:${oldImplementer}`,
+  `session:${liveTester}`,
+  `session:${newReviewer}`,
+  `session:${oldReviewer}`,
+].sort();
+
+async function collaboratorIdentities(tab: Locator): Promise<string[]> {
+  await expect(tab.getByRole("region", { name: "People" })).toBeVisible();
+  return tab.locator("[data-collaborator]").evaluateAll((names) =>
+    names
+      .map((name) => {
+        const session = name.querySelector("[data-agent-name]");
+        return session
+          ? `session:${session.getAttribute("data-agent-name")}`
+          : `person:${name.textContent?.trim()}`;
+      })
+      .sort()
+  );
+}
+
+function expectCompleteCollaboratorIdentities(actual: string[]): void {
+  expect(actual, "complete collaborator identities").toEqual(expectedCollaboratorIdentities);
+}
+
+test("the complete collaborator comparison rejects a fixture missing only the ask answer", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture("without-answer");
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issueKey}/collaborators`);
+    const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+    const actual = await collaboratorIdentities(tab);
+    expect(actual).toEqual(expectedCollaboratorIdentities.filter((id) => id !== "person:dave"));
+    expect(() => expectCompleteCollaboratorIdentities(actual)).toThrow(
+      /complete collaborator identities/
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
 // itself, so under `iphone` it would start from the wrong layout.
 test("the Collaborators tab lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
-  const { issueKey } = await seedCollaboratorsFixture();
+  const { issueKey } = await seedCollaboratorsFixture("complete");
   const alice = await asUser(browser, "alice");
 
   try {
@@ -57,12 +106,21 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
       "true"
     );
 
-    // People, with how each of them worked the issue.
-    const people = page.getByRole("region", { name: "People" });
-    await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
-      "assignee"
-    );
-    await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText("posted");
+    const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+    expectCompleteCollaboratorIdentities(await collaboratorIdentities(tab));
+
+    const people = tab.getByRole("region", { name: "People" });
+    for (const [login, reason] of [
+      ["alice", "assignee"],
+      ["bob", "posted"],
+      ["carol", "claimed"],
+      ["dave", "answered"],
+    ] as const) {
+      const row = people.getByRole("listitem").filter({
+        has: page.getByText(login, { exact: true }),
+      });
+      await expect(row.getByText(reason, { exact: true })).toBeVisible();
+    }
 
     // The Legion agents, by role in workflow order (`LEGION_ROLES`), each role's newest first.
     const legion = page.getByRole("region", { name: "Legion agents" });
@@ -91,6 +149,13 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
       `replaced by Legion reviewer · ${issueKey}`
     );
     await expect(rowOf(newReviewer).locator("[data-replaced-by]")).toHaveCount(0);
+
+    for (const sessionId of [oldImplementer, liveTester, newReviewer, oldReviewer]) {
+      await expect(agentRowName(legion, sessionId).getByRole("link")).toHaveAttribute(
+        "href",
+        `/agents/${sessionId}/live`
+      );
+    }
 
     // Each agent's running state, as the agents registry has it: the tester is live, and every
     // session the listener has lost reads as stopped.

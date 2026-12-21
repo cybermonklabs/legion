@@ -79,9 +79,9 @@ newest_question() {
   boot_log | jq -s -r --arg s "$1" --arg st "$2" \
     '[.[] | select(.msg == "answers: question" and .session == $s and .state == $st) | .question] | last // ""'
 }
-# answer_dropped SESSION [LINES]: this boot's log (LINES, a listing of it, boot_listing; read now
-# where not given) holds, for SESSION, an answer the daemon ended (`answers: the answer ended with
-# nothing posted; …` with fault `ended`: the claim started while the answer ran, and Engine.End
+# answer_dropped SESSION [LINES [QUESTION]]: the boot log (LINES if supplied) holds, for SESSION
+# and optionally QUESTION, an answer the daemon ended (`answers: the answer ended with nothing
+# posted; …` with fault `ended`: the claim started while the answer ran, and Engine.End
 # ended it, posting nothing) and, after that line, the same question moved to `forwarded`, the move
 # every forward logs (Loop.forward's move, logState). A7 requires both, for the same question. The
 # later pass forwards it on one of two paths: it finds the claim running before any answer starts
@@ -92,11 +92,12 @@ newest_question() {
 answer_dropped() {
   local lines=${2:-}
   [ -n "$lines" ] || lines=$(boot_listing)
-  jq -e --arg s "$1" '
+  jq -e --arg s "$1" --arg question "${3:-}" '
     [.[]? | objects] as $lines
     | any(range(0; $lines | length) as $i | $lines[$i]
         | select(.msg == "answers: the answer ended with nothing posted; the question waits for a later pass"
-          and .fault == "ended" and .session == $s and .question != null)
+          and .fault == "ended" and .session == $s and .question != null
+          and ($question == "" or .question == $question))
         | .question as $q
         | any($lines[$i + 1:][]; .msg == "answers: question" and .state == "forwarded" and .session == $s and .question == $q);
       .)' <<<"$lines" >/dev/null
@@ -1665,6 +1666,45 @@ one_comment_by() {
   jq -e --arg login "$2" --arg s "$3" \
     'type == "array" and length == 1 and .[0].user == $login and (.[0].body | contains("\"session\":\"" + $s + "\""))' \
     <<<"${1:-null}" >/dev/null 2>&1
+}
+# a7_comment_id COMMENTS MARKER LOGIN SESSION [BEFORE]: one exact marker line, from the
+# implement App with this session's footer. After resume, require the very same GitHub comment ID.
+a7_comment_id() {
+  local exact
+  exact=$(jq -ce --arg marker "$2" '
+    select(type == "array" and $marker != "")
+    | map(select((.body // "" | split("\n")[0]) == $marker))
+  ' <<<"${1:-null}" 2>/dev/null) || return 1
+  one_comment_by "$exact" "$3" "$4" || return 1
+  jq -er --arg before "${5:-}" '
+    .[0].id | select(type == "number" and . > 0) | tostring
+    | select($before == "" or . == $before)
+  ' <<<"$exact" || return 1
+}
+
+# a7_worker_received_write ROLE MARKER ARGV URL: the resumed worker's Envoy card must include
+# both the exact completed command (including the daemon's footer) and GitHub's comment URL.
+# A plain delivery of the original question also contains MARKER but is not the forwarded payload.
+a7_worker_received_write() {
+  local text
+  text=$(conversation_text "$1") || return 1
+  jq -Rse --arg marker "$2" --argjson args "$3" --arg url "$4" '
+    def card_content:
+      if .type == "custom_message" and .customType == "envoy-message" then .content
+      elif .type == "message" and .message.role == "custom" and .message.customType == "envoy-message" then .message.content
+      else empty end
+      | if type == "array" then .[] | select(.type == "text") | .text else strings end;
+    "The daemon'\''s answer loop already ran these tool calls for it; do not repeat a write:" as $heading
+    | any(split("\n")[] | fromjson? | card_content
+      | split("\n") | select(index("    kind: agent-question") != null) | .[]
+      | select(startswith("    text: ")) | ltrimstr("    text: ") | fromjson? | strings;
+      split($heading)
+      | length == 2 and (.[0] | startswith("A question reached you while you were stopped,") and contains($marker))
+        and (.[1] | split("\n") as $lines
+          | any(range(0; ($lines | length) - 1); . as $i
+            | ($lines[$i] | startswith("1. gh ") and ((ltrimstr("1. gh ") | fromjson?) == $args))
+              and $lines[$i + 1] == $url)))
+  ' <<<"$text" >/dev/null
 }
 # refused_marker_absent LISTING REFUSED: GitHub answered a listing of the pull request's comments
 # (pr_comment_listing), and none of its comments holds REFUSED, the run's refusal marker: the part

@@ -18,6 +18,8 @@ import { CONTROL } from "../web/src/components/control-names";
 import type { AgentGroup } from "../web/src/features/agents/agent-groups";
 import { issueProject } from "../web/src/lib/issue-key";
 import {
+  answerAsk,
+  claimIssue,
   createAgentMessage,
   createAsk,
   createComment,
@@ -27,6 +29,7 @@ import {
   patchIssue,
   putIssueRoleHolders,
   replyToMessageDelivery,
+  userHeaders,
 } from "./api";
 import { control, controlRow, openFilterPanel } from "./filters";
 import { harnessPorts } from "./harness-ports";
@@ -454,8 +457,12 @@ export interface CollaboratorsFixture {
  *  pair a publication named, in the stored set or in a change's (`issue.role_holders_changed`),
  *  each started when Dispatch first recorded it, so the implementer the last set leaves out is
  *  listed too — and each role token from the issue's key, so the live tester's token is the one
- *  the listener lists it under (`issueRoleToken`). */
-export async function seedCollaboratorsFixture(): Promise<CollaboratorsFixture> {
+ *  the listener lists it under (`issueRoleToken`). Membership rows also seed Carol's claim and
+ *  Bob's ask to Dave. The control opens the same ask but omits Dave's answer; other callers
+ *  retain the original conversation. */
+export async function seedCollaboratorsFixture(
+  membership?: "complete" | "without-answer"
+): Promise<CollaboratorsFixture> {
   await createProject({ key: "E2E", name: "Collaborators" });
   const issue = await createIssue({
     project: "E2E",
@@ -466,6 +473,23 @@ export async function seedCollaboratorsFixture(): Promise<CollaboratorsFixture> 
   await patchIssue(issueKey, { assignee: "alice" });
   await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
   await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
+
+  if (membership !== undefined) {
+    await claimIssue(issueKey, { login: "carol" });
+    await userHeaders("dave");
+    const ask = await createAsk(
+      issueKey,
+      { asked_of: "dave", question: "Is the release ready?" },
+      { login: "bob" }
+    );
+    if (membership === "complete") {
+      await answerAsk(
+        ask.id,
+        { expected_edited_at: null, text: "Yes, the release is ready." },
+        { login: "dave" }
+      );
+    }
+  }
 
   await publishRoleHolderHistory(issueKey);
   await patchIssue(issueKey, { status: "done" }, { login: "bob" });
