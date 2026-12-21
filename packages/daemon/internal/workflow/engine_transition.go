@@ -71,9 +71,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	}
 	row, ok := w.row(at, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
-	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf). A step with no step before it has no row of its fail at all, and stops the same
-	// way (returnsUnnamed).
+	// the step its plan reads, or, where no step before it can take the work, runs again at its own
+	// place as one return (returnOf). A step with no step before it has no row of its fail at all,
+	// and runs again the same way (returnsUnnamed).
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
@@ -81,7 +81,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	// An attesting task has no implementation step of its own. Return only the inputs its
-	// report failed, before the ordinary same-task return can stop it.
+	// report failed, before the ordinary same-task return can run its step again.
 	attesting := len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0
 	if handoff.StepTask == w.Task && handoff.StepPlace > 0 {
 		attesting = attesting || len(s.plan.AttestedInputs(w.Task, handoff.StepPlace)) > 0
@@ -89,17 +89,16 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
 		return e.returnAttested(ctx, tx, s, trigger, handoff)
 	}
-	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
+	row, again, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
 		return err
 	}
-	if stops {
-		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
-	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
-	movedBack := w.MovesBack(row)
+	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back. A
+	// failed step that runs again at its own place is a return too: it counts its pass, and its new
+	// entry is marked moved back, as the workflow core's return to the same place marks it.
+	movedBack := again || w.MovesBack(row)
 	if at == phase.Merging && movedBack {
 		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
