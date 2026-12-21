@@ -94,59 +94,62 @@ var sharedFiles = []string{
 	"internal/contracts/verdict_app_test.go",
 }
 
+// TestTheLintCoversEveryDispatchPackageOfTheRepository reads the checkout's module
+// (repositoryRoot), so tables_repository_test runs it, the one target that holds the module's
+// files; TestTheLintCoversEveryDispatchPackage holds the same rules over fixture trees.
+func TestTheLintCoversEveryDispatchPackageOfTheRepository(t *testing.T) {
+	root := repositoryRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, PackageDir, LintPackagesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed := strings.Fields(string(data))
+	generated, err := LintPackages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// go list takes most of this subtest's time, so it runs beside the reads below, which
+	// change nothing in the checkout; its assertions wait for the subtest's end.
+	eachPatternLoads := startEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
+	lint := readLintLists(t, root)
+	for _, list := range []struct {
+		name     string
+		patterns []string
+	}{{"lint-packages.txt", committed}, {"LintPackages", generated}} {
+		if problems := lint.problems(list.patterns); len(problems) > 0 {
+			t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
+		}
+	}
+	for _, pattern := range lintRoots {
+		if !slices.Contains(generated, pattern) {
+			t.Errorf("LintPackages() = %v, want %s among them", generated, pattern)
+		}
+	}
+
+	for _, dropped := range []struct{ pattern, dir string }{
+		{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
+		{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
+	} {
+		if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
+			t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
+		}
+	}
+	differences, err := SameCoverage(root, without(committed, "./going/..."), generated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(differences, startsWith(EnvoyTree+"/going:")) {
+		t.Errorf("SameCoverage(lint-packages.txt without ./going/..., LintPackages()) = %v, want %s/going named", differences, EnvoyTree)
+	}
+	swapped := slices.Clone(committed)
+	swapped[0], swapped[1] = swapped[1], swapped[0]
+	if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
+		t.Errorf("SameCoverage(lint-packages.txt, the same with two lines swapped) = %v, %v, want none", differences, err)
+	}
+	eachPatternLoads()
+}
+
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
-	t.Run("repository", func(t *testing.T) {
-		root := repositoryRoot(t)
-		data, err := os.ReadFile(filepath.Join(root, PackageDir, LintPackagesFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		committed := strings.Fields(string(data))
-		generated, err := LintPackages(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// go list takes most of this subtest's time, so it runs beside the reads below, which
-		// change nothing in the checkout; its assertions wait for the subtest's end.
-		eachPatternLoads := startEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
-		lint := readLintLists(t, root)
-		for _, list := range []struct {
-			name     string
-			patterns []string
-		}{{"lint-packages.txt", committed}, {"LintPackages", generated}} {
-			if problems := lint.problems(list.patterns); len(problems) > 0 {
-				t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
-			}
-		}
-		for _, pattern := range lintRoots {
-			if !slices.Contains(generated, pattern) {
-				t.Errorf("LintPackages() = %v, want %s among them", generated, pattern)
-			}
-		}
-
-		for _, dropped := range []struct{ pattern, dir string }{
-			{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
-			{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
-		} {
-			if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
-				t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
-			}
-		}
-		differences, err := SameCoverage(root, without(committed, "./going/..."), generated)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.ContainsFunc(differences, startsWith(EnvoyTree+"/going:")) {
-			t.Errorf("SameCoverage(lint-packages.txt without ./going/..., LintPackages()) = %v, want %s/going named", differences, EnvoyTree)
-		}
-		swapped := slices.Clone(committed)
-		swapped[0], swapped[1] = swapped[1], swapped[0]
-		if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
-			t.Errorf("SameCoverage(lint-packages.txt, the same with two lines swapped) = %v, %v, want none", differences, err)
-		}
-		eachPatternLoads()
-	})
-
 	t.Run("mixed note", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.CopyFS(root, os.DirFS(testcheckout.In(t, "testdata/lint-packages"))); err != nil {
@@ -597,19 +600,22 @@ func goOutput(ctx context.Context, dir, name string, args ...string) ([]byte, er
 	return out, nil
 }
 
-func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
-	t.Run("repository", func(t *testing.T) {
-		set, problems := inventoryProblems(t, os.DirFS(repositoryRoot(t)), inventoryLists{outside: outsidePaths, shared: sharedFiles})
-		problems = append(problems, set.OrderProblems()...)
-		if len(problems) > 0 {
-			var lines []string
-			for _, p := range problems {
-				lines = append(lines, p.Message)
-			}
-			t.Errorf("%d problems:\n%s", len(problems), strings.Join(lines, "\n"))
+// TestEveryDispatchPackageOfTheRepositoryBelongsToOneModule reads the checkout's module
+// (repositoryRoot), so tables_repository_test runs it, the one target that holds the module's
+// files; TestEveryDispatchPackageBelongsToOneModule holds the same rules over fixture trees.
+func TestEveryDispatchPackageOfTheRepositoryBelongsToOneModule(t *testing.T) {
+	set, problems := inventoryProblems(t, os.DirFS(repositoryRoot(t)), inventoryLists{outside: outsidePaths, shared: sharedFiles})
+	problems = append(problems, set.OrderProblems()...)
+	if len(problems) > 0 {
+		var lines []string
+		for _, p := range problems {
+			lines = append(lines, p.Message)
 		}
-	})
+		t.Errorf("%d problems:\n%s", len(problems), strings.Join(lines, "\n"))
+	}
+}
 
+func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	t.Run("the GOOS/GOARCH pairs are go tool dist list's", func(t *testing.T) {
 		out, err := exec.CommandContext(t.Context(), "go", "tool", "dist", "list").Output()
 		if err != nil {
