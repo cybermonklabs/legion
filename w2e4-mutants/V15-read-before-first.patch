@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..99c5b2cb2da 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -306,7 +306,7 @@ func choose(due []owed) []owed {
+ 	slices.SortFunc(chosen, func(a, b owed) int {
+ 		switch {
+ 		case a.neverRead != b.neverRead:
+-			if a.neverRead {
++			if !a.neverRead {
+ 				return -1
+ 			}
+ 			return 1

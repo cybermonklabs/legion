@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_run.go b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+index c7cdf1dba13..1de32526b11 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_run.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_run.go
+@@ -342,7 +342,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
+ 	if err != nil {
+ 		return fail("read the contexts the record holds", err)
+ 	}
+-	if cold {
++	if cold && len(want) == 0 {
+ 		// No context to stop at: the list is read to its end, or to backfillStatusPages.
+ 		want = nil
+ 	}

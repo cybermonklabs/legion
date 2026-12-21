@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..6323bcc1f52 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -221,8 +221,7 @@ need1 as (
+     from held_runs r
+     cross join lateral (
+         select min(proof.at) as origin from (
+-            select coalesce(greatest(s.last_delivery_at, s.ok_read_at),
+-                s.first_stored_at) as at
++            select s.last_delivery_at as at
+             from ci_check_suites s
+             where s.check_suite_id = r.check_suite_id and not s.stub and s.status = 'completed'
+                 and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)

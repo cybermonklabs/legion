@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/record.go b/packages/envoy/internal/dispatch/cievents/record.go
+index 19f7e599796..aa6ff9b02ee 100644
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -510,7 +510,7 @@ func newestAttemptsAfter(attempts []attemptRow, cutoff time.Time) bool {
+ // id) with the run_started_at of its own attempt (ci_workflow_runs at its run_id and run_attempt;
+ // null where the record holds no row of that attempt): a job never takes another attempt's start.
+ const jobSources = `select j.job_id, w.run_started_at from ci_workflow_jobs j
+-	left join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub
++	left join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = (select max(x.run_attempt) from ci_workflow_runs x where x.run_id = j.run_id) and not w.stub
+ 	where j.job_id = any($1)`
+ 
+ // readRunSources adds a GapBeforeActivation gap for each check-run name of the head no fact made

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..2ef9046099e 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -126,9 +126,7 @@ type owed struct {
+ func (n owed) key() lanerepair.Object {
+ 	o := n.object
+ 	o.Repo = strings.ToLower(o.Repo)
+-	if o.Kind != contracts.GithubStatusKind {
+-		o.HeadSHA = ""
+-	}
++	o.HeadSHA = ""
+ 	return o
+ }
+ 

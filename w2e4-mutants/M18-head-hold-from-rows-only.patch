@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/record.go b/packages/envoy/internal/dispatch/cievents/record.go
+index 19f7e599796..0ff30ac42c3 100644
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -340,7 +340,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error)
+ 	}
+ 	// The lane's holds follow the record's own gaps, so a name's own gap is the one Touched answers,
+ 	// and the lane's own gap comes last.
+-	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
++	if ruled && lane.heldRow {
+ 		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation})
+ 	}
+ 	head.Missing = append(head.Missing, head.laneHolds...)

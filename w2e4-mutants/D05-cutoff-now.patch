@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..10663ddfbf7 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -221,7 +221,7 @@ func (s *RepairStep) cutoff(ctx context.Context, now time.Time) (time.Time, bool
+ 	if pending > 0 && (lastCommit == nil || now.Sub(*lastCommit) > stuckAfter) {
+ 		return time.Time{}, false, nil
+ 	}
+-	if pending == 0 && oldestOpen == nil {
++	if true {
+ 		return now, true, nil
+ 	}
+ 	var cutoff *time.Time

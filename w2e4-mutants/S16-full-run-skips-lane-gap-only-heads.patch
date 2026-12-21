@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_heads.go b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+index bcf6f21dd1f..9110dfd0283 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_heads.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+@@ -95,7 +95,12 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
+ 	if statusesOnly {
+ 		return head.Known && !head.Whole(), nil
+ 	}
+-	return !head.Known || !head.Whole(), nil
++	for _, gap := range head.Missing {
++		if gap.Reason != cievents.GapStatusBeforeLaneGap {
++			return true, nil
++		}
++	}
++	return !head.Known, nil
+ }
+ 
+ // heldContexts are the status contexts the record holds at h (cievents.Head.Statuses), which its

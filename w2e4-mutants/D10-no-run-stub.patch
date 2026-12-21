@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/runs.go b/packages/envoy/internal/dispatch/cievents/runs.go
+index f6b3274fe24..ba3da26e3a2 100644
+--- a/packages/envoy/internal/dispatch/cievents/runs.go
++++ b/packages/envoy/internal/dispatch/cievents/runs.go
+@@ -387,7 +387,7 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
+ 	next := held
+ 	if !found {
+ 		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
+-		if in.fields == nil && !in.marker {
++		if in.fields == nil && !in.marker && false {
+ 			next.Stub = true
+ 			in.observe(&next.rowFacts, true)
+ 		}

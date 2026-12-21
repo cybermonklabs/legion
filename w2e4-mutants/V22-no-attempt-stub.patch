@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/workflow_runs.go b/packages/envoy/internal/dispatch/cievents/workflow_runs.go
+index b07c3f38cef..0ed7fe3eb62 100644
+--- a/packages/envoy/internal/dispatch/cievents/workflow_runs.go
++++ b/packages/envoy/internal/dispatch/cievents/workflow_runs.go
+@@ -376,7 +376,7 @@ func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
+ 	next := held
+ 	if !found {
+ 		next = attemptRow{RunID: in.run, Attempt: in.attempt, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
+-		if in.fields == nil {
++		if in.fields == nil && false {
+ 			next.Stub = true
+ 			in.observe(&next.rowFacts, true)
+ 		}

@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..6599e25049f 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -594,7 +594,11 @@ func RepairAnswers(registry *metrics.Registry) *metrics.Counter {
+ // otherwise. A replay, a backfill answer and a refused or parked message count nothing.
+ func CountRepairAnswer(counter *metrics.Counter, result Result) {
+ 	answer := result.Repair
+-	if counter == nil || answer == nil || !answer.IsRead() || answer.Need == "" || result.Refused != "" || result.Parked != "" {
++	if counter == nil || result.Refused != "" || result.Parked != "" {
++		return
++	}
++	if answer == nil || !answer.IsRead() || answer.Need == "" {
++		counter.Inc([2]string{"need", "none"}, [2]string{"result", contracts.ListingNothingNew})
+ 		return
+ 	}
+ 	need := [2]string{"need", answer.Need}

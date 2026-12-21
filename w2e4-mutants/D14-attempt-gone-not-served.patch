@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/workflow_runs.go b/packages/envoy/internal/dispatch/cievents/workflow_runs.go
+index b07c3f38cef..b4ec7157f35 100644
+--- a/packages/envoy/internal/dispatch/cievents/workflow_runs.go
++++ b/packages/envoy/internal/dispatch/cievents/workflow_runs.go
+@@ -264,7 +264,7 @@ type attemptServed struct {
+ 
+ func (r *attemptRow) served() attemptServed {
+ 	return attemptServed{suite: r.CheckSuiteID, path: r.Path, event: r.Event, branch: r.HeadBranch, status: r.Status,
+-		result: r.Conclusion, onDefault: r.OnDefaultBranch, gone: r.Gone, started: instant(r.RunStartedAt), updated: r.UpdatedAt.UnixMicro()}
++		result: r.Conclusion, onDefault: r.OnDefaultBranch, started: instant(r.RunStartedAt), updated: r.UpdatedAt.UnixMicro()}
+ }
+ 
+ // attemptRowsEqual reports whether two rows hold the same values, times compared as instants.

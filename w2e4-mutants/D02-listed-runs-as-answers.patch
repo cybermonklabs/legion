@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..ba667996e2b 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -598,7 +598,7 @@ func CountRepairAnswer(counter *metrics.Counter, result Result) {
+ 		return
+ 	}
+ 	need := [2]string{"need", answer.Need}
+-	if answer.Need == "3" {
++	if answer.Need == "x3" {
+ 		if answer.Kind == contracts.GithubCheckRun && answer.Status == http.StatusOK {
+ 			counter.Inc(need, [2]string{"result", "listed"})
+ 		}

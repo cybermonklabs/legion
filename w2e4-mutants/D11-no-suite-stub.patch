@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/suites.go b/packages/envoy/internal/dispatch/cievents/suites.go
+index 22222eb50e5..e6a60f4ad44 100644
+--- a/packages/envoy/internal/dispatch/cievents/suites.go
++++ b/packages/envoy/internal/dispatch/cievents/suites.go
+@@ -351,7 +351,7 @@ func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
+ 	next := held
+ 	if !found {
+ 		next = suiteRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
+-		if in.fields == nil && !in.marker {
++		if in.fields == nil && !in.marker && false {
+ 			next.Stub = true
+ 			in.observe(&next.rowFacts, true)
+ 		}

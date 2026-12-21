@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_heads.go b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+index bcf6f21dd1f..cde7e00db0b 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_heads.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+@@ -93,7 +93,7 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
+ 		return false, err
+ 	}
+ 	if statusesOnly {
+-		return head.Known && !head.Whole(), nil
++		return !head.Known || !head.Whole(), nil
+ 	}
+ 	return !head.Known || !head.Whole(), nil
+ }

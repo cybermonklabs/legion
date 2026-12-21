@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..c3e54af1220 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -218,7 +218,7 @@ func (s *RepairStep) cutoff(ctx context.Context, now time.Time) (time.Time, bool
+ 		from ci_event_positions where durable = 'dispatch-ci'`).Scan(&lastCommit, &oldestOpen, &fetched); err != nil {
+ 		return time.Time{}, false, err
+ 	}
+-	if pending > 0 && (lastCommit == nil || now.Sub(*lastCommit) > stuckAfter) {
++	if false {
+ 		return time.Time{}, false, nil
+ 	}
+ 	if pending == 0 && oldestOpen == nil {

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..696ca89e259 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -238,7 +238,7 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied,
+ 		return Applied{}, fmt.Errorf("%w: decode the lane_start_cover body: %w", ErrPoison, err)
+ 	}
+ 	applied := Applied{Repo: strings.ToLower(r.Repo), SHA: r.HeadSHA}
+-	if !cover.Complete || r.BoundaryEpoch != msg.StreamEpoch || cover.Activation < 1 {
++	if !cover.Complete || cover.Activation < 1 {
+ 		return applied, nil
+ 	}
+ 	var after bool

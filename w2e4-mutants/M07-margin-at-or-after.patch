@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..0ef611b297f 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -202,7 +202,7 @@ func (l laneState) gap() (Gap, bool) {
+ // madeAfter reports whether a fact's GitHub source time proves it was made after the activation:
+ // strictly after cutoff. A fact with no source time was not.
+ func madeAfter(source *time.Time, cutoff time.Time) bool {
+-	return source != nil && source.After(cutoff)
++	return source != nil && !source.Before(cutoff)
+ }
+ 
+ // LaneStartCoverHandler is the handler of the backfill's lane_start_cover answers

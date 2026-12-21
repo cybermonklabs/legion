@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/statuses.go b/packages/envoy/internal/dispatch/cievents/statuses.go
+index f3c35de584f..8c85288a788 100644
+--- a/packages/envoy/internal/dispatch/cievents/statuses.go
++++ b/packages/envoy/internal/dispatch/cievents/statuses.go
+@@ -97,7 +97,7 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+ 		// A newer status replacing the stored newest one hides when the head's evidence was made:
+ 		// where the replaced status was made before the latest activation, the head stays held as a
+ 		// whole (holdReplacedHead). An older status that decides nothing replaces nothing.
+-		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
++		if false && found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
+ 			if err := holdReplacedHead(ctx, tx, in.repo, in.sha, held.CreatedAt, msg); err != nil {
+ 				return Applied{}, fmt.Errorf("cievents: hold %s@%s after its status %q was replaced: %w", in.repo, in.sha, in.context, err)
+ 			}

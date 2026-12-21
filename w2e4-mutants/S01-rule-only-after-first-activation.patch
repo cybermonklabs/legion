@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..22a0516fdda 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -181,7 +181,7 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
+ // latest activation, and false where no fact rule applies: before any activation and while
+ // suspended (the lane's own gap touches every name), and at a head a backfill read covered.
+ func (l laneState) cutoff() (time.Time, bool) {
+-	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered {
++	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered || l.activation > 1 {
+ 		return time.Time{}, false
+ 	}
+ 	return l.activatedAt.Add(activationMargin), true

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/githubreads/budget.go b/packages/envoy/internal/dispatch/githubreads/budget.go
+index 54bbe14bf63..3f298852277 100644
+--- a/packages/envoy/internal/dispatch/githubreads/budget.go
++++ b/packages/envoy/internal/dispatch/githubreads/budget.go
+@@ -35,7 +35,7 @@ func Spend(ctx context.Context) error {
+ 	if !ok {
+ 		return nil
+ 	}
+-	if b.left.Add(-1) < 0 {
++	if b.left.Load() < 0 {
+ 		return ErrBudgetSpent
+ 	}
+ 	return nil

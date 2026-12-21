@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..d7938cd878e 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -251,7 +251,7 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owe
+ 						when 4 then interval '0' when 5 then interval '0'
+ 						when 6 then $3::bigint * interval '1 microsecond'
+ 						when 9 then ($2::bigint + $1::bigint) * interval '1 microsecond'
+-						else $2::bigint * interval '1 microsecond' end
++						else interval '0' end
+ 				else n.read_at + least(greatest($1::bigint * interval '1 microsecond', n.read_at - n.origin),
+ 					$6::bigint * interval '1 microsecond') end as due
+ 			from ci_repair_needs n

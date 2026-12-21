@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..b560e636968 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -171,7 +171,6 @@ create function ci_suite_short(suite bigint, latest integer) returns boolean lan
+     cross join (select ci_suite_newest_attempt(suite) as attempt) n
+     left join ci_workflow_jobs j on j.job_id = r.check_run_id
+     where r.check_suite_id = suite and not r.stub
+-        and (n.attempt <= 1 or coalesce(j.run_attempt, r.listed_attempt) = n.attempt)
+ $$;
+ 
+ create view ci_repair_needs as

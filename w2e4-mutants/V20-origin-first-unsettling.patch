@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..823dfdb913e 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -293,7 +293,7 @@ need3 as (
+ -- 4: an unresolved run. Origin: the message that unsettled it.
+ need4 as (
+     select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0, 4,
+-        r.unresolved_at, r.read_at, r.read_status, r.gone, coalesce(r.app_id, 0) in (0, 15368), 1
++        r.first_delivery_at, r.read_at, r.read_status, r.gone, coalesce(r.app_id, 0) in (0, 15368), 1
+     from held_runs r
+     where not r.stub and r.unresolved and r.unresolved_at is not null
+ ),

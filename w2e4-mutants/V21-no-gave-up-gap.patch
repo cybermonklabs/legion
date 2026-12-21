@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/record.go b/packages/envoy/internal/dispatch/cievents/record.go
+index 19f7e599796..e55633d903b 100644
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -335,7 +335,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error)
+ 	if err := head.readStatuses(ctx, q, repo, sha, &newest, cutoff, ruled); err != nil {
+ 		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
+ 	}
+-	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
++	if err := error(nil); err != nil {
+ 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
+ 	}
+ 	// The lane's holds follow the record's own gaps, so a name's own gap is the one Touched answers,

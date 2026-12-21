@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..588afdda05a 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -509,7 +509,7 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
+ 		g.key.repo = strings.ToLower(g.repo)
+ 		counts[[2]bool{g.canHold, g.headOpen}]++
+ 		current[g.key] = true
+-		isNew := !seen[g.key]
++		isNew := !seen[g.key] || true
+ 		if !primed {
+ 			isNew = now.Sub(maxTime(g.gaveUp, readAt)) < giveUpAfter
+ 		}

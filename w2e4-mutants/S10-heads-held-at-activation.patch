@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/lanestart.go b/packages/envoy/internal/dispatch/cievents/lanestart.go
+index 3c59f3ec120..a7faa088546 100644
+--- a/packages/envoy/internal/dispatch/cievents/lanestart.go
++++ b/packages/envoy/internal/dispatch/cievents/lanestart.go
+@@ -116,6 +116,11 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
+ 		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical); err != nil {
+ 		return Applied{}, err
+ 	}
++	if _, err := tx.Exec(ctx, `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
++		select $1::bigint, lower(repo), head_sha, clock_timestamp(), 'mutant', $2::text from pull_request_heads where state = 'open' and $3::text = 'activate'
++		on conflict do nothing`, c.Generation, msg.ID, c.Op); err != nil {
++		return Applied{}, err
++	}
+ 	return Applied{Changed: true}, nil
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/cievents/record.go b/packages/envoy/internal/dispatch/cievents/record.go
+index 19f7e599796..2f17bec5fc8 100644
+--- a/packages/envoy/internal/dispatch/cievents/record.go
++++ b/packages/envoy/internal/dispatch/cievents/record.go
+@@ -262,6 +262,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error)
+ 		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
+ 	}
+ 	cutoff, ruled := lane.cutoff()
++	ruled = ruled && lane.heldRow
+ 	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
+ 	if err != nil {
+ 		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)

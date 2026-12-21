@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..7701c8140ad 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -366,7 +366,7 @@ func (s *RepairStep) read(ctx context.Context, n owed) {
+ 	fields.ListingResult = listingResult(read.Answers, held)
+ 	if _, err := s.Publisher.PublishRead(ctx, read, fields); err != nil {
+ 		// No last message reaches the intake, which would count the listing: it is counted here.
+-		s.answers.Inc([2]string{"need", fields.Need}, [2]string{"result", contracts.ListingFailed})
++		_ = fields
+ 		s.log().Error("dispatch ci repair: publish a short suite's listing", append(logged, "error", err)...)
+ 	}
+ }

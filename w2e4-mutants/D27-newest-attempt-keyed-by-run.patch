@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..7fc56300853 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -343,9 +343,9 @@ need7 as (
+         coalesce(above.check_suite_id, 0), k.attempt, 7, above.at, stub.read_at, stub.read_status,
+         coalesce(stub.gone, false), true, 1
+     from (
+-        select distinct on (w.repo, w.head_sha, w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
++        select distinct on (w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
+         from held_attempts w
+-        order by w.repo, w.head_sha, w.run_id, w.run_attempt desc
++        order by w.run_id, w.run_attempt desc
+     ) newest
+     cross join lateral generate_series(greatest(1, newest.run_attempt - 99), newest.run_attempt - 1) as k (attempt)
+     cross join lateral (

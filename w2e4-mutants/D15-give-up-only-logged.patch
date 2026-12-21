@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..d9fcf16f4b2 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -529,7 +529,7 @@ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
+ 			owed = append(owed, h)
+ 		}
+ 	}
+-	for _, h := range owed {
++	for _, h := range owed[:0] {
+ 		if err := oweHead(ctx, s.Pool, h.repo, h.sha); err != nil {
+ 			return err
+ 		}

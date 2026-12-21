@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_heads.go b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+index bcf6f21dd1f..e6112c0298f 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_heads.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+@@ -40,7 +40,7 @@ const backfillAllHeads = `select repo, head_sha from pull_request_heads where st
+ 	order by 1, 2`
+ 
+ // backfillOpenHeads are the current heads of the open pull requests, which --statuses-only reads.
+-const backfillOpenHeads = `select repo, head_sha from pull_request_heads where state = 'open' order by 1, 2`
++const backfillOpenHeads = `select repo, head_sha from pull_request_heads where state = 'open' union select repo, head_sha from ci_workflow_runs where event = 'merge_group' order by 1, 2`
+ 
+ // listBackfillHeads lists, once, the heads the run reads (plan D15): of the heads someone can still
+ // ask about, each whose record holds no row or is not whole (backfillOwed). It answers how many heads

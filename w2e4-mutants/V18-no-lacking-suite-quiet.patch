@@ -1,0 +1,25 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..bb0232ca56f 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -397,20 +397,6 @@ need9 as (
+     from quiet_heads q
+     join ci_workflow_runs w on lower(w.repo) = q.repo and w.head_sha = q.head_sha
+     where not w.stub and w.status <> 'completed'
+-    union all
+-    select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0, 9,
+-        coalesce(s.last_delivery_at, n.named_at), s.read_at, s.read_status,
+-        coalesce(s.gone, false), true, 1
+-    from (
+-        select distinct on (r.repo, r.head_sha, r.check_suite_id) r.check_suite_id as suite_id, r.repo, r.head_sha,
+-            coalesce(r.first_delivery_at, r.first_stored_at) as named_at
+-        from quiet_heads q
+-        join ci_check_runs r on lower(r.repo) = q.repo and r.head_sha = q.head_sha
+-        where not r.stub and r.app_id = 15368 and r.check_suite_id <> 0
+-        order by r.repo, r.head_sha, r.check_suite_id, coalesce(r.first_delivery_at, r.first_stored_at)
+-    ) n
+-    left join ci_check_suites s on s.check_suite_id = n.suite_id
+-    where s.check_suite_id is null or s.stub
+ ),
+ -- 10: a suite's newest attempt held not completed while the suite's current completion is that
+ -- attempt's, at any head. Origin: the completion's proof time.

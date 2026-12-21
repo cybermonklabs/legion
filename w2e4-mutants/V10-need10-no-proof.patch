@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..9183c87ffda 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -421,9 +421,7 @@ need10 as (
+     from ci_workflow_runs w
+     join ci_check_suites s on s.check_suite_id = w.check_suite_id and not s.stub
+     where not w.stub and w.status <> 'completed' and s.status = 'completed'
+-        and s.completed_attempt = w.run_attempt
+         and w.run_attempt = ci_suite_newest_attempt(s.check_suite_id)
+-        and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+ ),
+ needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status,
+     gone, can_hold, requests) as (

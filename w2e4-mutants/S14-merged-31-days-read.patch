@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_heads.go b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+index bcf6f21dd1f..661af38fa10 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_heads.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+@@ -14,7 +14,7 @@ import (
+ 
+ // backfillMergedWithin is how far back a merged pull request's head is still one the backfill
+ // reads: someone can still ask about it.
+-const backfillMergedWithin = 30 * 24 * time.Hour
++const backfillMergedWithin = 32 * 24 * time.Hour
+ 
+ // backfillHead is one head the backfill lists: its repository as pull_request_heads spells it,
+ // owner/name, and its commit.

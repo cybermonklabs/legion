@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/jobs.go b/packages/envoy/internal/dispatch/cievents/jobs.go
+index 2a234dce69f..afa81262c98 100644
+--- a/packages/envoy/internal/dispatch/cievents/jobs.go
++++ b/packages/envoy/internal/dispatch/cievents/jobs.go
+@@ -17,7 +17,7 @@ import (
+ // workflowJobEffect is the workflow_job handler's claim of a message in applied_deliveries.
+ const workflowJobEffect = "ci_workflow_job"
+ 
+-func init() { Register(WorkflowJobHandler()) }
++func init() {}
+ 
+ // WorkflowJobHandler is the handler of workflow_job messages, version 1, effect ci_workflow_job: a
+ // GitHub delivery of a job, or a repair answer whose body is the job. It keeps each job's latest

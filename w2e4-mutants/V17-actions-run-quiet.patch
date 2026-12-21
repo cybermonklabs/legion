@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..1ba70a4b344 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -387,10 +387,6 @@ need9 as (
+     from quiet_heads q
+     join ci_check_runs r on lower(r.repo) = q.repo and r.head_sha = q.head_sha
+     where not r.stub and r.status <> 'completed'
+-        and not (r.app_id = 15368 and (
+-            exists (select 1 from ci_workflow_runs w
+-                where w.check_suite_id = r.check_suite_id and not w.stub and w.status <> 'completed')
+-            or exists (select 1 from ci_workflow_jobs j where j.job_id = r.check_run_id and j.status <> 'completed')))
+     union all
+     select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, w.check_suite_id, w.run_attempt, 9,
+         coalesce(w.last_delivery_at, w.first_delivery_at, w.first_stored_at), w.read_at, w.read_status, w.gone, true, 1

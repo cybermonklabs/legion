@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/reconcile.go b/packages/envoy/internal/dispatch/delivery/reconcile.go
+index c1b41eec54c..d6573183059 100644
+--- a/packages/envoy/internal/dispatch/delivery/reconcile.go
++++ b/packages/envoy/internal/dispatch/delivery/reconcile.go
+@@ -249,7 +249,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
+ 	if r.prCloses != nil {
+ 		closeErr = r.prCloses.ClosePass(ctx, now)
+ 	}
+-	r.runCIRepair(caller)
+ 	// Before record exists, the head refresh and close cannot add their failures to last_error.
+ 	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
+ 	// or permission check fails, r.fail records the failure that ended the pass. In either case,

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..6cd5ae778db 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -348,7 +348,7 @@ func (s *RepairStep) read(ctx context.Context, n owed) {
+ 	logged := []any{"kind", n.object.Kind, "repo", n.object.Repo, "head_sha", n.object.HeadSHA, "object_id", n.object.ID,
+ 		"object_name", n.object.Name, "attempt", n.object.Attempt, "need", n.need}
+ 	if n.object.Kind != lanerepair.SuiteRuns {
+-		if _, err := s.Publisher.Repair(ctx, n.object, fields, RepairCaller); err != nil {
++		if _, err := s.Publisher.Repair(ctx, n.object, fields, ""); err != nil {
+ 			s.log().Error("dispatch ci repair: read an owed object", append(logged, "error", err)...)
+ 		}
+ 		return

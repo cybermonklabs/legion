@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..4918c404693 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -258,7 +258,7 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owe
+ 			where n.gave_up_at is null or n.gave_up_at > $5
+ 		) d
+ 		where d.due <= $4
+-			and (d.need <> 9 or d.head_last_delivery_at is null
++			and (true or d.head_last_delivery_at is null
+ 				or d.head_last_delivery_at + $1::bigint * interval '1 microsecond' <= $4)
+ 		order by d.never_read desc, d.due, d.need`,
+ 		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now, longestWait.Microseconds())

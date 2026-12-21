@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..ad3d4b0b229 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -233,7 +233,7 @@ need1 as (
+             where w.check_suite_id = r.check_suite_id and not w.stub and w.status = 'completed'
+                 and w.run_attempt = ci_suite_newest_attempt(r.check_suite_id)
+         ) proof
+-        where proof.at > coalesce(r.first_delivery_at, r.first_stored_at)
++        where proof.at > r.first_delivery_at
+     ) p
+     where not r.stub and r.status <> 'completed' and p.origin is not null
+ ),

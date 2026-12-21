@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..1c64635764a 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -481,14 +481,14 @@ type givenUp struct {
+ // the next. The set is the process's own: another process that takes the reconcile lease, and a
+ // restart, logs and owes the last 24 hours' give-ups again.
+ func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
+-	rows, err := s.Pool.Query(ctx, `select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
++	rows, err := s.Pool.Query(ctx, `select distinct on (n.kind, lower(n.repo), n.object_id, n.object_name, n.attempt)
+ 			n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at,
+ 			coalesce(n.read_at, n.gave_up_at), n.can_hold,
+ 			exists (select 1 from pull_request_heads h
+ 				where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open')
+ 		from ci_repair_needs n
+ 		where n.gave_up_at <= $1
+-		order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`, now)
++		order by n.kind, lower(n.repo), n.object_id, n.object_name, n.attempt, n.gave_up_at`, now)
+ 	if err != nil {
+ 		return err
+ 	}

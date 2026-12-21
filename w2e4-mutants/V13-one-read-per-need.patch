@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..8eed480aa3f 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -284,9 +284,9 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owe
+ func choose(due []owed) []owed {
+ 	earliest := map[lanerepair.Object]owed{}
+ 	for _, n := range due {
+-		if held, ok := earliest[n.key()]; !ok || n.due.Before(held.due) || n.due.Equal(held.due) && n.need < held.need {
+-			earliest[n.key()] = n
+-		}
++		k := n.key()
++		k.Name += strconv.Itoa(n.need)
++		earliest[k] = n
+ 	}
+ 	quiet := map[string]owed{}
+ 	var chosen []owed

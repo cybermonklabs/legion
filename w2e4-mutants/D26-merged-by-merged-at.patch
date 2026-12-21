@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/ci_backfill_heads.go b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+index bcf6f21dd1f..ddaa97bcbba 100644
+--- a/packages/envoy/cmd/dispatch/ci_backfill_heads.go
++++ b/packages/envoy/cmd/dispatch/ci_backfill_heads.go
+@@ -36,7 +36,7 @@ const backfillAllHeads = `select repo, head_sha from pull_request_heads where st
+ 	select f.repo, f.head_sha from pull_request_former_heads f
+ 		join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+ 	union
+-	select repo, head_sha from pull_request_heads where state = 'merged' and coalesce(merged_at, event_at) >= $1
++	select repo, head_sha from pull_request_heads where state = 'merged' and merged_at >= $1
+ 	order by 1, 2`
+ 
+ // backfillOpenHeads are the current heads of the open pull requests, which --statuses-only reads.

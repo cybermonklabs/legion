@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/workflow_runs.go b/packages/envoy/internal/dispatch/cievents/workflow_runs.go
+index b07c3f38cef..cfd89d365c5 100644
+--- a/packages/envoy/internal/dispatch/cievents/workflow_runs.go
++++ b/packages/envoy/internal/dispatch/cievents/workflow_runs.go
+@@ -142,7 +142,7 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
+ 			// a missing attempt, stays.
+ 			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and (run_attempt = 0 and stub or run_attempt < (
+ 				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1 and not stub
+-					order by run_attempt desc limit $2) newest having count(*) >= $2))`, in.run, maxAttempts); err != nil {
++					order by run_attempt desc limit $2) newest))`, in.run, maxAttempts); err != nil {
+ 				return Applied{}, fmt.Errorf("cievents: keep the newest %d attempts of workflow run %d: %w", maxAttempts, in.run, err)
+ 			}
+ 		}

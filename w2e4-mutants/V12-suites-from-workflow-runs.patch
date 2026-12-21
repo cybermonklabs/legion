@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..e95fd1a6a49 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -253,7 +253,7 @@ need2 as (
+     select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0, 2,
+         coalesce(greatest(w.last_delivery_at, w.ok_read_at), w.first_stored_at),
+         s.read_at, s.read_status, coalesce(s.gone, false), true, 1
+-    from named_suites n
++    from (select distinct x.check_suite_id as suite_id, x.repo, x.head_sha from ci_workflow_runs x where not x.stub) n
+     left join ci_check_suites s on s.check_suite_id = n.suite_id
+     join ci_workflow_runs w on w.check_suite_id = n.suite_id and not w.stub and w.status = 'completed'
+         and w.run_attempt = ci_suite_newest_attempt(n.suite_id)

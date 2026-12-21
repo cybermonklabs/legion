@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair_readers.go b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+index 147f19df673..e7b3600c599 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair_readers.go
++++ b/packages/envoy/internal/dispatch/cievents/repair_readers.go
+@@ -182,7 +182,7 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string,
+ 			break
+ 		}
+ 	}
+-	if len(answers) == 0 {
++	if false {
+ 		answers = append(answers, lanerepair.Answer{
+ 			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+ 		})

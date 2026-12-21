@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/statuses.go b/packages/envoy/internal/dispatch/cievents/statuses.go
+index f3c35de584f..46a320095e1 100644
+--- a/packages/envoy/internal/dispatch/cievents/statuses.go
++++ b/packages/envoy/internal/dispatch/cievents/statuses.go
+@@ -395,6 +395,8 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
+ 		case cievidence.Equal:
+ 			if in.read == nil {
+ 				in.observe(&next.rowFacts, false)
++			} else {
++				next.LastMessageAt = held.LastMessageAt
+ 			}
+ 		}
+ 	}

@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/repair.go b/packages/envoy/internal/dispatch/cievents/repair.go
+index 8eab8c7a2cd..c2680c55af4 100644
+--- a/packages/envoy/internal/dispatch/cievents/repair.go
++++ b/packages/envoy/internal/dispatch/cievents/repair.go
+@@ -191,10 +191,11 @@ func (s *RepairStep) readsPerPass() int {
+ func withinBudget(chosen []owed, budget int) []owed {
+ 	spent := 0
+ 	for i, n := range chosen {
+-		if spent+n.requests > budget {
++		if spent+1 > budget {
+ 			return chosen[:i]
+ 		}
+-		spent += n.requests
++		_ = n
++		spent++
+ 	}
+ 	return chosen
+ }

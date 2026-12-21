@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+index 8d5684ea5b4..d189bf41ee7 100644
+--- a/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql
+@@ -225,7 +225,6 @@ need1 as (
+                 s.first_stored_at) as at
+             from ci_check_suites s
+             where s.check_suite_id = r.check_suite_id and not s.stub and s.status = 'completed'
+-                and ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt)
+             union all
+             select coalesce(greatest(w.last_delivery_at, w.ok_read_at),
+                 w.first_stored_at)
