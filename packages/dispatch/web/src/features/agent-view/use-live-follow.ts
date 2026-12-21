@@ -651,12 +651,16 @@ export function useLiveFollow({
    * holding the top of the turn the line is in, when a part of that turn above the line grows.
    * The line keeps its place, and a part the reader is inside grows below it. The line is taken
    * with the first hold, afresh wherever the reader's place is (`takeLine`), and at what they
-   * press. The last hold let go while the reader's scroll may still be moving the page leaves the
-   * line for the correction that scroll's end makes (`holdPlace`), which then lets it go.
+   * press. The first hold puts the reader's turn back first: a commit that changes only a style
+   * above the reader, as the held parts re-estimated at a new column width, is reported by no
+   * observer before the next frame, and a line read meanwhile would hold the shifted rows. The
+   * last hold let go while the reader's scroll may still be moving the page leaves the line for
+   * the correction that scroll's end makes (`holdPlace`), which then lets it go.
    */
   const holdLine = useCallback((): (() => void) => {
     lineHolds.current += 1;
     if (lineHolds.current === 1 && viewport !== null && inFront.current && !following.current) {
+      holdPlace(viewport);
       line.current = lineAt(viewport);
     }
     let held = true;
@@ -666,7 +670,7 @@ export function useLiveFollow({
       lineHolds.current -= 1;
       if (lineHolds.current === 0 && !theReaderIsScrolling()) line.current = null;
     };
-  }, [viewport]);
+  }, [holdPlace, viewport]);
 
   /**
    * Start where this view was left: the reader comes back to the turn they were on, and the

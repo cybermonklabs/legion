@@ -689,6 +689,27 @@ test("the line is held while any hold is out, and taken where the reader leaves 
   }
 });
 
+test("a hold taken after a row above shrinks, before any observer reports it, takes the line where the reader's turn is held", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    expect(live.reported().at(-1)).toEqual({ id: "b", top: -20 });
+
+    // A commit that changes no element, only a style, shrinks `a` by 60 px, as the held parts
+    // re-estimated at a wider column do; then a part coming near takes a hold before the resize
+    // observer reports the shrink.
+    live.layout({ grown: { a: -60 } });
+    live.holdLine();
+    live.resize();
+    expect(live.position()).toBe(60);
+    expect(offsetOf(live, "b")).toBe(-20);
+    expect(offsetOf(live, "c")).toBe(80);
+  } finally {
+    live.stop();
+  }
+});
+
 test("a part the reader is inside grows below the line, its turn's top kept as the part is replaced", async () => {
   const live = startHarness([...SIX]);
 
