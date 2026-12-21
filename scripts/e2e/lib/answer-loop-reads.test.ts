@@ -619,8 +619,18 @@ host.describe("the daemon's log, boot by boot", () => {
   test("A22 correlates every Dispatch invocation, rejecting missing or swapped sessions after the first", () => {
     const uses = [
       { type: "tool_use", id: "prior", name: "dispatch", input: { args: ["read", "LEGION-1"] } },
-      { type: "tool_use", id: "current-1", name: "dispatch", input: { args: ["read", "LEGION-2"] } },
-      { type: "tool_use", id: "current-2", name: "dispatch", input: { args: ["claim", "LEGION-2"] } },
+      {
+        type: "tool_use",
+        id: "current-1",
+        name: "dispatch",
+        input: { args: ["read", "LEGION-2"] },
+      },
+      {
+        type: "tool_use",
+        id: "current-2",
+        name: "dispatch",
+        input: { args: ["claim", "LEGION-2"] },
+      },
     ];
     const calls = [
       { request_body: { content: uses.slice(0, 1) } },

@@ -76,7 +76,7 @@ const readsFunction = scriptFunctions(reads);
 
 host.test("the kind daemon launches with its state bin first on PATH", () => {
   const script = readFileSync(join(import.meta.dir, "..", "answer-runner-kind.sh"), "utf8");
-  const command = script.match(/    - \|\n( +# The operator CLI[^\0]+?)\n    env:/)?.[1];
+  const command = script.match(/ {4}- \|\n( +# The operator CLI[^\0]+?)\n {4}env:/)?.[1];
   expect(command).toBeDefined();
   if (!command) throw new Error("the daemon pod command is missing");
   const dir = scratch();
@@ -362,22 +362,25 @@ host.test(
   }
 );
 
-host.test("A27 rejects endpoint and HTTP recovery delayed until after a ready runner's deadline", () => {
-  const playback = (elapsed: number) =>
-    bash(
-      `if service_sample_recovered 0 30 true false 503; then exit 2; fi
+host.test(
+  "A27 rejects endpoint and HTTP recovery delayed until after a ready runner's deadline",
+  () => {
+    const playback = (elapsed: number) =>
+      bash(
+        `if service_sample_recovered 0 30 true false 503; then exit 2; fi
 if service_sample_recovered 29000000 30 true true 503; then exit 3; fi
 if service_sample_recovered 29000000 30 true false 200; then exit 4; fi
 if ! service_sample_recovered "$1" 30 true true 200; then
   printf 'ready runner: Service endpoint and HTTP recovered after the deadline\\n'
   exit 1
 fi`,
-      String(elapsed)
-    );
-  expect(playback(31_000_000)).toEqual({
-    status: 1,
-    stdout: "ready runner: Service endpoint and HTTP recovered after the deadline\n",
-    stderr: "",
-  });
-  expect(playback(29_000_000)).toEqual(passed);
-});
+        [String(elapsed)]
+      );
+    expect(playback(31_000_000)).toEqual({
+      status: 1,
+      stdout: "ready runner: Service endpoint and HTTP recovered after the deadline\n",
+      stderr: "",
+    });
+    expect(playback(29_000_000)).toEqual(passed);
+  }
+);

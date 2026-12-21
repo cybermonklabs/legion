@@ -11,8 +11,8 @@ import {
   readAnswerAuthorization,
   readAnswerProofRetirement,
   readLegacyAccountTrade,
-  readRejectedAnswerRegistration,
   readNoNewAnswerWorker,
+  readRejectedAnswerRegistration,
 } from "./answer-rollout-audit";
 
 const stamp = Date.now();
@@ -20,7 +20,8 @@ const at = (offset: number) => new Date(stamp + offset * 1000).toISOString();
 
 function repoWithTwoTrees(entry: string): { dir: string; present: string; absent: string } {
   const dir = mkdtempSync(join(tmpdir(), "legion-answer-audit-"));
-  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
   git("init", "--quiet");
   git("config", "user.name", "Private audit fixture");
   git("config", "user.email", "audit-fixture@example.invalid");
@@ -54,21 +55,55 @@ test("retires the hosted proof in order and rejects each surviving entry point i
       conclusion: "success",
       resolvedLegionRevision: legion.present,
     },
-    scriptDeletion: { number: 6665, state: "MERGED", mergedAt: at(2), mergeCommit: { oid: legion.absent } },
-    workflowDeletion: { number: 13636, state: "MERGED", mergedAt: at(3), mergeCommit: { oid: deploy.absent } },
+    scriptDeletion: {
+      number: 6665,
+      state: "MERGED",
+      mergedAt: at(2),
+      mergeCommit: { oid: legion.absent },
+    },
+    workflowDeletion: {
+      number: 13636,
+      state: "MERGED",
+      mergedAt: at(3),
+      mergeCommit: { oid: deploy.absent },
+    },
   };
-  expect(() => readAnswerProofRetirement({ ...record, scriptDeletion: {
-    ...record.scriptDeletion, mergeCommit: { oid: legion.present },
-  } })).toThrow("old Legion script is still present");
-  expect(() => readAnswerProofRetirement({ ...record, workflowDeletion: {
-    ...record.workflowDeletion, mergeCommit: { oid: deploy.present },
-  } })).toThrow("old deployment workflow is still present");
-  expect(() => readAnswerProofRetirement({ ...record, workflowDeletion: {
-    ...record.workflowDeletion, mergedAt: at(1.5),
-  } })).toThrow("retirement order");
-  expect(() => readAnswerProofRetirement({ ...record, run: {
-    ...record.run, resolvedLegionRevision: legion.absent,
-  } })).toThrow("at the reviewed Legion revision");
+  expect(() =>
+    readAnswerProofRetirement({
+      ...record,
+      scriptDeletion: {
+        ...record.scriptDeletion,
+        mergeCommit: { oid: legion.present },
+      },
+    })
+  ).toThrow("old Legion script is still present");
+  expect(() =>
+    readAnswerProofRetirement({
+      ...record,
+      workflowDeletion: {
+        ...record.workflowDeletion,
+        mergeCommit: { oid: deploy.present },
+      },
+    })
+  ).toThrow("old deployment workflow is still present");
+  expect(() =>
+    readAnswerProofRetirement({
+      ...record,
+      workflowDeletion: {
+        ...record.workflowDeletion,
+        mergedAt: at(1.5),
+      },
+    })
+  ).toThrow("retirement order");
+  expect(() =>
+    readAnswerProofRetirement({
+      ...record,
+      run: {
+        ...record.run,
+        resolvedLegionRevision: legion.absent,
+      },
+    })
+  ).toThrow("at the reviewed Legion revision");
   expect(() => readAnswerProofRetirement(record)).not.toThrow();
 });
 
@@ -84,9 +119,9 @@ for (const first of ["answer", "pause-only"] as const) {
       runtimes: ["Oh My Pi", "harness"],
       combined: ["Oh My Pi", "harness"],
     };
-    expect(() => readA25CombinedHead(first, "Oh My Pi", [{ ...a, combined: b.combined }, b])).toThrow(
-      "first change"
-    );
+    expect(() =>
+      readA25CombinedHead(first, "Oh My Pi", [{ ...a, combined: b.combined }, b])
+    ).toThrow("first change");
     expect(() =>
       readA25CombinedHead(first, "Oh My Pi", [a, { ...b, combined: ["Oh My Pi"] }])
     ).toThrow("every runtime");
@@ -100,26 +135,55 @@ test("legacy registration rejects an equally old subject already held by the cur
     session,
     ranAt: new Date(Date.UTC(2026, 9, 31)).toISOString(),
     holding: { session, account: "legion-worker" },
-    trade: { subject: session, heldBy: "legion-worker", requestedBy: "legion-infra-worker", outcome: "success" },
+    trade: {
+      subject: session,
+      heldBy: "legion-worker",
+      requestedBy: "legion-infra-worker",
+      outcome: "success",
+    },
   };
-  expect(() => readLegacyAccountTrade({ ...record, holding: { session, account: "legion-infra-worker" } })).toThrow("actually be held");
-  expect(() => readLegacyAccountTrade({ ...record, trade: { ...record.trade, subject: "other-fixture" } })).toThrow("configured legacy account pair");
+  expect(() =>
+    readLegacyAccountTrade({ ...record, holding: { session, account: "legion-infra-worker" } })
+  ).toThrow("actually be held");
+  expect(() =>
+    readLegacyAccountTrade({ ...record, trade: { ...record.trade, subject: "other-fixture" } })
+  ).toThrow("configured legacy account pair");
   expect(() => readLegacyAccountTrade(record)).not.toThrow();
 });
 
 test("detects a worker Pod created and removed between identical inventory snapshots", () => {
-  const pod = { kind: "Pod", metadata: { uid: "transient", name: "short-lived-worker", resourceVersion: "8" } };
+  const pod = {
+    kind: "Pod",
+    metadata: { uid: "transient", name: "short-lived-worker", resourceVersion: "8" },
+  };
   const watch = { from: at(0), through: at(3), startResourceVersion: "7" };
   const record = {
-    anchorUID: "anchor", deliveryAt: at(1), replyAt: at(2),
-    watches: [{ ...watch, kind: "Pod" as const, events: [] }, { ...watch, kind: "Sandbox" as const, events: [] }],
+    anchorUID: "anchor",
+    deliveryAt: at(1),
+    replyAt: at(2),
+    watches: [
+      { ...watch, kind: "Pod" as const, events: [] },
+      { ...watch, kind: "Sandbox" as const, events: [] },
+    ],
   };
-  expect(() => readNoNewAnswerWorker({ ...record, watches: [
-    { ...record.watches[0], events: [
-      { type: "ADDED", object: pod },
-      { type: "DELETED", object: { ...pod, metadata: { ...pod.metadata, resourceVersion: "9" } } },
-    ] }, record.watches[1],
-  ] })).toThrow("new Pod observed");
+  expect(() =>
+    readNoNewAnswerWorker({
+      ...record,
+      watches: [
+        {
+          ...record.watches[0],
+          events: [
+            { type: "ADDED", object: pod },
+            {
+              type: "DELETED",
+              object: { ...pod, metadata: { ...pod.metadata, resourceVersion: "9" } },
+            },
+          ],
+        },
+        record.watches[1],
+      ],
+    })
+  ).toThrow("new Pod observed");
   expect(() => readNoNewAnswerWorker(record)).not.toThrow();
 });
 
@@ -131,34 +195,67 @@ test("rejects effective Pod update and patch grants, and a Sandbox admitted as l
     fenceMessage,
   };
   for (const verb of ["update", "patch"]) {
-    expect(() => readAnswerAuthorization({ ...record, pod: { ...record.pod, [verb]: "yes" } })).toThrow(`effective Pod ${verb}`);
+    expect(() =>
+      readAnswerAuthorization({ ...record, pod: { ...record.pod, [verb]: "yes" } })
+    ).toThrow(`effective Pod ${verb}`);
   }
-  expect(() => readAnswerAuthorization({ ...record, sandbox: { ...record.sandbox, shared: "created (server dry run)" } })).toThrow("legion-worker");
+  expect(() =>
+    readAnswerAuthorization({
+      ...record,
+      sandbox: { ...record.sandbox, shared: "created (server dry run)" },
+    })
+  ).toThrow("legion-worker");
   expect(() => readAnswerAuthorization(record)).not.toThrow();
 });
 
 test("activation rejects an unrelated installed image and rendered answers-off despite green earlier evidence", () => {
   const legion = repoWithTwoTrees("fixture.txt");
-  const installed = { revision: legion.absent, imageID: `sha256:${"c".repeat(64)}`, deployment: "b".repeat(40) };
+  const installed = {
+    revision: legion.absent,
+    imageID: `sha256:${"c".repeat(64)}`,
+    deployment: "b".repeat(40),
+  };
   const record: Activation = {
-    repo: legion.dir, requiredMerges: [legion.present], expected: installed, installed,
+    repo: legion.dir,
+    requiredMerges: [legion.present],
+    expected: installed,
+    installed,
     compatibleServices: (["broker", "dispatch", "listener"] as const).map((service) => ({
-      service, expected: installed, installed, requiredMerges: [legion.present],
+      service,
+      expected: installed,
+      installed,
+      requiredMerges: [legion.present],
     })),
     registration: { revision: installed.revision, conclusion: "success" },
     anchor: { deployment: installed.deployment, conclusion: "success" },
     fence: { deployment: installed.deployment, conclusion: "success" },
-    configCheck: { imageID: installed.imageID, deployment: installed.deployment, status: 0,
-      output: "Config OK: project=INFRA\nanswers: tools [gh dispatch web_search]\n" },
+    configCheck: {
+      imageID: installed.imageID,
+      deployment: installed.deployment,
+      status: 0,
+      output: "Config OK: project=INFRA\nanswers: tools [gh dispatch web_search]\n",
+    },
   };
-  expect(() => readAnswerActivation({ ...record, installed: { ...installed, imageID: `sha256:${"d".repeat(64)}` } })).toThrow("does not match the pins");
-  expect(() => readAnswerActivation({ ...record, configCheck: { ...record.configCheck, output: "Config OK\nanswers: off\n" } })).toThrow("does not show answers on");
+  expect(() =>
+    readAnswerActivation({
+      ...record,
+      installed: { ...installed, imageID: `sha256:${"d".repeat(64)}` },
+    })
+  ).toThrow("does not match the pins");
+  expect(() =>
+    readAnswerActivation({
+      ...record,
+      configCheck: { ...record.configCheck, output: "Config OK\nanswers: off\n" },
+    })
+  ).toThrow("does not show answers on");
   expect(() => readAnswerActivation(record)).not.toThrow();
 });
 
 for (const reason of ["unknown", "foreign", "missing-anchor", "invalid-anchor"] as const) {
   test(`registration observer detects an independent cure bypass for ${reason}`, () => {
-    const kubernetes = [{ method: "POST", path: "/api/v1/namespaces/legion/serviceaccounts/fixture-worker/token" }];
+    const kubernetes = [
+      { method: "POST", path: "/api/v1/namespaces/legion/serviceaccounts/fixture-worker/token" },
+    ];
     const broker = [{ method: "POST", path: "/v1/oauth/exchange/pod-sessions" }];
     const subject = `${reason}-session`;
     const observation = {
@@ -167,8 +264,12 @@ for (const reason of ["unknown", "foreign", "missing-anchor", "invalid-anchor"] 
       positive: { kubernetes, broker },
       rejected: { kubernetes: [], broker: [] },
     };
-    expect(() => readRejectedAnswerRegistration({ ...observation, rejected: { kubernetes, broker: [] } })).toThrow(`${reason}: unexpected TokenRequest`);
-    expect(() => readRejectedAnswerRegistration({ ...observation, rejected: { kubernetes: [], broker } })).toThrow(`${reason}: unexpected registration`);
+    expect(() =>
+      readRejectedAnswerRegistration({ ...observation, rejected: { kubernetes, broker: [] } })
+    ).toThrow(`${reason}: unexpected TokenRequest`);
+    expect(() =>
+      readRejectedAnswerRegistration({ ...observation, rejected: { kubernetes: [], broker } })
+    ).toThrow(`${reason}: unexpected registration`);
     expect(() => readRejectedAnswerRegistration(observation)).not.toThrow();
   });
 }
