@@ -168,7 +168,7 @@ func TestAUseCommandJoinsAPendingRequestOfItsLifetime(t *testing.T) {
 				b.says(t, joinedLine)
 				rig.broker.Decide(t, *rig.first.RecordID, *row.decide)
 				code := b.end(t)
-				if ran := ranWithTheValue(b.stdout.String()); code != row.exit || ran != (row.exit == 0) {
+				if out := b.stdout.String(); code != row.exit || (row.exit == 0 && !ranWithTheValue(out)) || (row.exit != 0 && out != "") {
 					t.Fatalf("session B's use command: exit %d, stdout %q, stderr %q; want %d, child ran %t", code, b.stdout.String(), b.stderr.String(), row.exit, row.exit == 0)
 				}
 			}
