@@ -178,9 +178,9 @@ type lazyViewer struct {
 	err    error
 }
 
-// errNoRequestViewer is the failure of a read of the caller's projects on a context no layer put
-// them on (withRequestViewer): a fault of the code, answered 500 rather than read as a caller who
-// reads nothing.
+// errNoRequestViewer means the context lacks the viewer (requestViewer) or the authenticated
+// caller needed to resolve it (conversationVisibility). Return 500 rather than treating the
+// caller as someone who reads nothing.
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
 // errViewerCallerMismatch is the failure of a read of the caller's projects on a context that
