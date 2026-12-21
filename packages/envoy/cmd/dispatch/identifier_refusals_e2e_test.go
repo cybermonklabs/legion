@@ -4233,7 +4233,7 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 // set, its own events are published (r4RankCutoverEventPending, as r4PreparedAwaitRankCutover reads
 // it), asking every 200 ms, and fails after bound naming what the cutover still owes. A build
 // without the migration, W's, makes no cutover and is not waited for. A Dispatch process with NATS
-// disabled starts no outbox (startOutbox, cmd/dispatch/startup_outbox.go:18 and :41 at B e510ed74
+// disabled starts no outbox (startOutbox, cmd/dispatch/startup_outbox.go:18 and :41 at B da72fb0f
 // and H), so nothing publishes the cutover's events on its database, and a wait for that process
 // reads the cutover's check alone (published false, r4RankCutoverCheckPending).
 func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.Duration, published bool) error {
@@ -4925,8 +4925,8 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 
 // identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
 // takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
-// 6cece6d2, :188 at B 58d974a3 and H; the sweep starts at main.go:2316-2317 at W, :2617-2618 at B,
-// and lists the records at role_keep_sweep.go:648 takenRoles at W, :711 at B), so a write a record
+// 6cece6d2, :188 at B da72fb0f and H; the sweep starts at main.go:2316-2317 at W, :2617-2618 at B,
+// and lists the records at role_keep_sweep.go:649 takenRoles at W, :712 at B), so a write a record
 // owes waits at most this long for the sweep that makes it.
 const identifierKeptRoleSweepInterval = 5 * time.Minute
 
@@ -6064,7 +6064,7 @@ SELECT (SELECT event_id FROM suggestion_outcome_cursor) IS NOT NULL,
 // read of whether its cursor is set and of the events past it and suggestions not swept. A cursor
 // still unset owes the first pass on the database, which judges every suggestion and sets the
 // cursor whatever their ages (api/suggestion_outcomes.go judgeSuggestionPage, :348-360 at W
-// 6cece6d2, :349-361 at B 9021eea7 and H).
+// 6cece6d2, :349-361 at B da72fb0f and H).
 func identifierSuggestionOwed(cursorSet bool, events, suggestions int64) identifierOwed {
 	var unset int64
 	if !cursorSet {
@@ -6203,7 +6203,7 @@ const identifierSweepHoldBound = time.Minute
 // identifierSweepMark is what the suggestion outcome sweep has written on a database, as a hold
 // reads it: the cursor's event and, by id, what each suggestion holds of the sweep's judgment. Only
 // the sweep writes the cursor, sets swept or changes an outcome, and it deletes no row
-// (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :123-278 at B 9021eea7 and H); a request
+// (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :123-278 at B da72fb0f and H); a request
 // inserts its suggestions 'ignored' and not swept (api/suggestions.go persistSuggestions, :1298 at
 // W, :1327 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
 // suggestion's source removes the row (0070's cascades). present is false on a database without
@@ -6816,7 +6816,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		keptOwed := false
 		if hasAskRewrites {
 			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
-			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:23) before writing
+			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:24) before writing
 			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48; :666-685 at W, :695-714 at B and H).
 			var rewriting int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
@@ -7236,7 +7236,7 @@ func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) 
 // 20261206090012), whose notification wakes the settler: it deletes the mark in the transaction
 // that publishes its issue's states, in its next pass, which starts a second after the pass before
 // it at the soonest, or after the process's next LISTEN where the notification came while it was
-// not listening (api/check_states.go:101-105, :125-128, :224-260 and :1330 at B e8e1d26b and H), so a
+// not listening (api/check_states.go:101-105, :125-128, :224-260 and :1330 at B da72fb0f and H), so a
 // window closed before that pass holds the mark, a table outside every compared set. A mark due
 // later, which a settle leaves to read a CI record again, is no settle's to wait for.
 func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
@@ -9659,7 +9659,7 @@ func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[strin
 
 // identifierProcessHandover reads, from each process's own log, that role's process that stopped
 // deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2,
-// :122 at B 9021eea7 and H) before role's process started on the same database registered (:82 at
+// :122 at B da72fb0f and H) before role's process started on the same database registered (:82 at
 // W, :83 at B and H), so no two of its processes served the database at once, and answers the
 // record of it.
 func identifierProcessHandover(role, stopped, started string) (string, error) {
@@ -12288,7 +12288,7 @@ const identifierWakeSettle = 300 * time.Millisecond
 // (awaitOwedWakes). The listener reports each off its send route's answer, on a goroutine of its
 // own, giving each publish attempt 2 s for the stream's acknowledgement and waiting 250 ms, then
 // 500 ms, between attempts (wakeReportAttempt, wakeReportRetry: cmd/listener/wake.go:78-79 at W
-// 6cece6d2, :101-102 at B 9021eea7), so the bound covers three attempts with the waits between
+// 6cece6d2, :101-102 at B da72fb0f), so the bound covers three attempts with the waits between
 // them (6.75 s) and leaves the rest for B's read of the session's Legion entry before its first
 // (agentWakeProject). A window's wait takes no more than what is left of its span's bound.
 const identifierOwedWakeBound = 10 * time.Second

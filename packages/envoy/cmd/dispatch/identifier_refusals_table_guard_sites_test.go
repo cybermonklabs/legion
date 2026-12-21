@@ -1894,7 +1894,7 @@ func identifierOwedDeliveriesQuery(table string) string {
 // something running ends (identifierOwedDeliveriesQuery), where the case does not hold them on
 // purpose (r4HeldDeliveries): an earlier write's attempt whose end, and the comment watermark it
 // moves (comment_side_table_watermark, 20261213074229_comment_list_marks.up.sql:106-125 at B
-// 9021eea7), would land in the next window.
+// da72fb0f), would land in the next window.
 func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 	if held&r4HeldDeliveries != 0 || pending == 0 {
 		return "", false
@@ -2128,7 +2128,7 @@ type r4CursorWorker struct {
 }
 
 // The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, :95
-// at B 8e79a101 and H) is woken by each event's commit (its Config.Events) and moves the one row of
+// at B da72fb0f and H) is woken by each event's commit (its Config.Events) and moves the one row of
 // search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
 // advanceCursorQuery, written at :544; the row is made at :658 and :700; at W, and :363, :548, :662
 // and :704 at B and H). The Legion facts loop (legionfacts.Run, started at
@@ -2937,7 +2937,7 @@ func identifierRouteOf(req identifierBuiltRequest, entries map[string]identifier
 // whatever it looks like, since the route's pattern, not the value's shape, makes it a name the
 // request looks up; and what B derives from those values as the store keys of the resources they
 // name. A {key} and a {slug} together name the document whose ref key ArtifactRefKey forms as
-// `<key>/<slug>`, for an issue's or a project's (graphstore/objects.go:119-124 at B 9021eea7). A
+// `<key>/<slug>`, for an issue's or a project's (graphstore/objects.go:119-124 at B da72fb0f). A
 // value `<kind>/<id>` names the node of that kind whose store id is id, as decodeNodeAddress reads
 // a node route's {id} (api/node_address.go:96-100 at B).
 func identifierRouteIdentifiers(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
@@ -3319,7 +3319,7 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 // the request or its answer, a value of the request's own path, query or body (sent), or a login
 // its credential holds (logins): a row the request keyed by what it named and who sent it, as
 // user_issue_state's (login, issue_key) for the issue a me-marks item names
-// (api/state.go:251-259 at B 9021eea7).
+// (api/state.go:251-259 at B da72fb0f).
 func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFacts) bool {
 	key, ok := identifierPrimaryKeyValues(row)
 	return ok && !slices.ContainsFunc(key, func(part identifierKeyPart) bool {
@@ -3331,7 +3331,7 @@ func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFac
 // field for field, an act B records for the request (facts.actors) and whose project is the project
 // of an issue or ask the request named (facts.projects): the event of a write a personal token made
 // with no session to record, as a me-marks write's user_state.updated (api/v2_me.go:1135-1156 at B
-// 9021eea7), which names neither the request's issue nor any value it sent.
+// da72fb0f), which names neither the request's issue nor any value it sent.
 func identifierActedEvent(row identifierChangedRow, facts identifierRequestFacts) bool {
 	if row.table != "events" || row.before != nil || row.after == nil {
 		return false
@@ -3414,7 +3414,7 @@ func identifierPersonalAct(token identifierWindowToken, session string) map[stri
 
 // identifierQualifierColumns are the primary-key columns, by table, that qualify the resource
 // another key column names rather than naming one: graph_nodes.kind beside the node's id
-// (20261109013400_graph_store.up.sql:37-47 at B 9021eea7), refs_grammar_owed.kind, artifact or
+// (20261109013400_graph_store.up.sql:37-47 at B da72fb0f), refs_grammar_owed.kind, artifact or
 // scope, beside the document's id (20261103205037_refs_grammar_owed.up.sql:33-37), the version
 // number of document_indexed_versions (0121_block_graph.up.sql:85-88) and of doc_updates
 // (0001_init.up.sql:31-33) beside the artifact's id, and search_term_stats.lexeme beside the
@@ -3431,7 +3431,7 @@ var identifierQualifierColumns = map[string][]string{
 // identifierOwnerColumns are the columns, by table, that name the owner of a row of a table with no
 // primary key or a serial one, which no own row can name by its key: question_document_revisions'
 // and question_version_revisions' document (20261203165018_question_map_revisions.up.sql:151-181
-// at B 9021eea7), comment_watermarks' issue or document (20261106020619_comment_watermarks.up.sql:25-30)
+// at B da72fb0f), comment_watermarks' issue or document (20261106020619_comment_watermarks.up.sql:25-30)
 // and search_term_queue's document or issue (20261101182508_search_term_queue.up.sql:35-59). Such a
 // row joins only through these columns (identifierOwnerHeld).
 var identifierOwnerColumns = map[string][]string{
@@ -3461,7 +3461,7 @@ func identifierOwnerHeld(row identifierChangedRow, named []map[string]bool, iden
 
 // identifierQueueItemTables names, by its kind, the table of the item a search_term_queue row of a
 // comment, an ask or a message queues, which is its own id there (item_id): the table's comment,
-// 20261101182508_search_term_queue.up.sql:49-51 at B 9021eea7, and the item tables' triggers,
+// 20261101182508_search_term_queue.up.sql:49-51 at B da72fb0f, and the item tables' triggers,
 // 20261101182522_search_term_queue_triggers.up.sql:79-135.
 var identifierQueueItemTables = map[string]string{"comment": "comments", "ask": "asks", "message": "messages"}
 
@@ -3502,7 +3502,7 @@ const identifierGraphTuplesTable = "graph_tuples"
 // (identifierOwnDecisionBlocks) and the tuple's source_event is an own events row of rows; and its
 // to node (to_kind, to_id), where a graph_nodes row of rows created it in the window, is own too,
 // so an edge to a new node of another owner fails. A tuple's key is its serial seq, which no own
-// row holds (20261109013400_graph_store.up.sql:52-61 at B 9021eea7).
+// row holds (20261109013400_graph_store.up.sql:52-61 at B da72fb0f).
 func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedRow, own []bool, identifiers, blocks map[string]bool) bool {
 	image := row.after
 	if image == nil {
@@ -3617,7 +3617,7 @@ func identifierDocumentsMoved(delta *identifierRequestEffectDelta) bool {
 // identifierNodeOfPath reports whether row is the graph node a node route names by its
 // `dispatch://` address in its {id} parameter, pathID: the node settle and state routes read that
 // address and find the node row, keyed by its kind and bare id (node_state.go:329-347 at B
-// 9021eea7), so the row is the request's own where the store reference of its kind and id
+// da72fb0f), so the row is the request's own where the store reference of its kind and id
 // (refs.StoreRef, reasoning_nodes.go:345 at W 6cece6d2, :368 at B and H) equals pathID.
 func identifierNodeOfPath(row identifierChangedRow, pathID string) bool {
 	if row.table != "graph_nodes" || pathID == "" {
@@ -3637,7 +3637,7 @@ const identifierCoverageCountsTable = "search_coverage_counts"
 // identifierCountedKinds is each class of search_coverage_counts that search_coverage_count_rows
 // keeps for a table no search index holds, by the table whose statements' rows it counts, plus one
 // for each row inserted and minus one for each deleted, with an empty model and matched and dead
-// false (20261124011834_search_coverage_counts.up.sql:350-361, triggers :459-507 at B 9021eea7).
+// false (20261124011834_search_coverage_counts.up.sql:350-361, triggers :459-507 at B da72fb0f).
 var identifierCountedKinds = map[string]string{
 	"document_version": "artifact_versions",
 	"component":        "components",
@@ -3648,7 +3648,7 @@ var identifierCountedKinds = map[string]string{
 // identifierCoverageIssuesTable is the table whose rows hold each issue's coverage class, which
 // search_coverage_issue_classes moves the issue class counters by: for each row it changes, minus
 // one for its old class and plus one for its new, each only where that image has text
-// (20261124011834_search_coverage_counts.up.sql:272-293, trigger :510, at B 9021eea7 and H).
+// (20261124011834_search_coverage_counts.up.sql:272-293, trigger :510, at B da72fb0f and H).
 const identifierCoverageIssuesTable = "search_coverage_issues"
 
 // identifierCoverageCountsOwn marks each search_coverage_counts row whose change is exactly the

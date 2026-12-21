@@ -382,7 +382,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		if entry.Method == http.MethodDelete && strings.HasSuffix(pattern, "/artifacts/{id}") {
 			// The removal deletes the document's own search_term_queue row, the one its
 			// document_search insert queued (20261101182522_search_term_queue_triggers.up.sql:140-158 at
-			// B 7e7470c1 and H), in its window (artifact_removal.go:605 at B and H, :505 at W). The
+			// B da72fb0f and H), in its window (artifact_removal.go:605 at B and H, :505 at W). The
 			// related-terms refresh the issue's related check started for the case's new project drops
 			// every queue row of the project its snapshot sees (searchTermStatsRebuild, related_terms.go
 			// :276-279 at W, B and H), so the document waits for that refresh to commit and its row
@@ -563,7 +563,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 // actRowRecipientSeeds is what the act-row seeds give B's recipient selection for entry's write
 // (identifierRecipientSeeds) on an item route refusal-build has no class for, and nil on every
 // other route. Each of these handlers resolves a person credential to the person
-// (actingPerson, api/server.go:2619-2660 at e510ed74; a comment's correction through
+// (actingPerson, api/server.go:2626-2667 at da72fb0f; a comment's correction through
 // correctionActor, api/comment_actions.go:80-94), so the actor is the fixture person and each event
 // notifies (events.Broker.Notify, events/broker.go:634-645). The seeds are actRowSeedIssue's issue,
 // created by idRefSharedAgentSess with no route and no claim, whose primary document credits that
@@ -675,7 +675,7 @@ func actRowRewriteMark(seq int64) string { return fmt.Sprintf("%s%d", actRowRewr
 
 // actRowHoldRewrite holds the stand-in's answer to the rewrite run the case's request starts for
 // ask askID on env's stack until the case has read that request's answer, so the run's end event
-// (ask.edited or ask.rewrite_failed, api/ask_rewrite.go:49 at e510ed74) always comes after the
+// (ask.edited or ask.rewrite_failed, api/ask_rewrite.go:49 at da72fb0f) always comes after the
 // answer that names its start. The exchange hook it returns runs right after the answer is read,
 // inside the request's window (identifierAfterExchange): it fails the case by name where the run
 // had already ended, which only a stand-in answer given before the request's own makes; then it
@@ -732,7 +732,7 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 // actRowHoldBroadcast holds the listener's send of the copy the case's broadcast, whose body is body,
 // makes on env's stack until the case has read that request's answer
 // (identifierListenerProxy.HoldSends), so the receipt the write's detached delivery appends
-// (api/broadcasts.go:268-269 at e510ed74) always comes after the answer, which names
+// (api/broadcasts.go:268-269 at da72fb0f) always comes after the answer, which names
 // message.created alone. The exchange hook it returns runs right after the answer is read, inside
 // the request's window (identifierAfterExchange): it fails the case by name where the copy's
 // attempt had already left pending, which only a send the hold let through makes; then it releases

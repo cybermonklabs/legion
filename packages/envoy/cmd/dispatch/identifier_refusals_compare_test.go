@@ -303,7 +303,7 @@ type identifierFactsProcess struct {
 // processes, the processes serving the window's database, whose own log records one or more Legion
 // facts passes inside the window, no other process records any, and that process's /healthz
 // commit is the commit the harness built it from: a pass records its own process's build
-// (markComputedWhole, legionfacts/consumer.go:1017 at B 7e7470c1 and H, Deps.Build =
+// (markComputedWhole, legionfacts/consumer.go:1017 at B da72fb0f and H, Deps.Build =
 // processBuild(), cmd/dispatch/startup_late_background.go:44), and of the processes serving one
 // database whichever takes the consumer's lease runs it.
 func identifierFactsPassBuild(processes []identifierFactsProcess, build any) (int, error) {
@@ -13786,7 +13786,7 @@ var identifierEffectBuildColumns = map[string]bool{
 // identifierWToBBuildColumns names the columns a W-to-B comparison holds to each side's build as
 // it holds identifierEffectBuildColumns: the announcer inserts a server_build_announcements row
 // only for the commit its own process serves (startup.Announcer, internal/dispatch/startup/
-// started.go:206 at W 6cece6d2, :230 at B 9021eea7), so each side's row names its own build.
+// started.go:206 at W 6cece6d2, :230 at B da72fb0f), so each side's row names its own build.
 var identifierWToBBuildColumns = map[string]bool{"server_build_announcements.commit": true}
 
 // epochMillis binds two epoch-millisecond times each inside its own side's capture window.
@@ -14466,7 +14466,7 @@ func (c *identifierEffectContext) bindLevelSuggestion(root, table string, lBefor
 // identifierOutboxBackoff is the bounds of the wait the events outbox puts after an event's
 // attempt'th failed publish, jitter included: retry.Delay(attempt), which the record adds to the
 // database's clock, next_attempt_at = now() + make_interval(secs => o.delay) (outbox/publisher.go
-// backOffAttempt :827 and recordBatch :1058 at W 6cece6d2, :844 and :1075 at B 9021eea7, :845 and
+// backOffAttempt :827 and recordBatch :1058 at W 6cece6d2, :844 and :1075 at B da72fb0f, :845 and
 // :1076 at H). Delay is Backoff{Base: BaseDelay, Cap: MaxDelay}.Ceiling, one second doubled per
 // attempt up to five minutes with no jitter (retry/retry.go:20, :24 and :34-35 at all three), so
 // both bounds are that one wait.
@@ -14596,14 +14596,14 @@ func identifierRosterExpiryOwn(image map[string]any, settings map[string]string,
 
 // identifierEditNoticeQuiet is the document service's own quiet, which a process whose settings
 // name no DISPATCH_TEST_EDIT_NOTICE_QUIET takes (internal/dispatch/docs/edit_notices.go:20 at W
-// 6cece6d2, :21 at B 9021eea7 and H, defaultEditNoticeQuiet, applied at docs/service.go:1118-1121
+// 6cece6d2, :21 at B da72fb0f and H, defaultEditNoticeQuiet, applied at docs/service.go:1118-1121
 // at W, :1183-1186 at B and H).
 const identifierEditNoticeQuiet = 30 * time.Second
 
 // bindEditNoticeDue binds the due_at of a document's edit notice, where the window wrote one on
 // each side, to its own write time and its side's quiet (identifierEditNoticeDueOwn):
 // openEditNotice and holdEditNotice write it as clock_timestamp() plus the quiet
-// (internal/dispatch/docs/edit_notices.go:33 and :49 at W 6cece6d2, :34 and :50 at B 9021eea7 and
+// (internal/dispatch/docs/edit_notices.go:33 and :49 at W 6cece6d2, :34 and :50 at B da72fb0f and
 // H), which is DISPATCH_TEST_EDIT_NOTICE_QUIET where the side's settings name it, which each build
 // reads (cmd/dispatch/boot_config_testing.go:31 at W, :32 at B and H) and hands on
 // (startup_services.go:250 at W, :267 at B and H), else identifierEditNoticeQuiet. A null due_at,
@@ -14652,7 +14652,7 @@ func identifierEditNoticeDueOwn(image map[string]any, settings map[string]string
 // (identifierComparisonConfig.RateLimitWaits): ratelimit.Store.Record writes until as the
 // database's now() plus the wait and updated_at as that same now(), in one statement, keeping a
 // later until already recorded (githubapp/ratelimit/ratelimit.go:116-118 at W 6cece6d2,
-// :127-129 at B 8e79a101 and H), so an until the window moved is that now() plus the wait; the
+// :127-129 at B da72fb0f and H), so an until the window moved is that now() plus the wait; the
 // wait is Retry-After's whole seconds (at W rateLimitWait's serverwait.Read,
 // githubapp/deliveries.go:449 and internal/serverwait/serverwait.go:55; at B and H
 // githubrate.ClassifyLimit's LimitWait, githubrate/limits.go:62-73, from
@@ -15105,7 +15105,7 @@ func (c *identifierEffectContext) leaveOutSignInRefreshes(res *identifierCompari
 // identifierEventOwners are the columns of an events row that name its owner, each with the table
 // and key column of the owner's row. An event's append sets the last_seq of the one owner it names
 // to the event's own seq in the insert's own statement (events/broker.go:256, :260 and :262 at W
-// 6cece6d2, :278, :282 and :284 at B 9021eea7 and H); an event that names none advances nothing.
+// 6cece6d2, :278, :282 and :284 at B da72fb0f and H); an event that names none advances nothing.
 var identifierEventOwners = []struct{ column, table, key string }{
 	{"issue_key", "issues", "key"}, {"artifact_id", "artifacts", "id"}, {"project_key", "projects", "key"},
 }
@@ -15167,7 +15167,7 @@ func identifierOwnerSeqs(rows []r4TableRow, snap identifierEffectSnapshot) map[s
 // judgeOwedSeqs holds each events.owed_seq a window wrote to its own side, then leaves it out of
 // the cross-side comparison. The outbox's batch record writes the owner's last_seq that the batch
 // read, only while the event is unpublished and under the outbox's hold (outbox/publisher.go:1064
-// at W 6cece6d2, :1081 at B 9021eea7, :1082 at H), so the value follows when the batch ran. On each
+// at W 6cece6d2, :1081 at B da72fb0f, :1082 at H), so the value follows when the batch ran. On each
 // side such a value must be null, or lie between the owner's last_seq the event's own append wrote,
 // which is the event's seq (identifierEventOwners), and the owner's last_seq after the window
 // (identifierRequestEffectDelta.OwnerSeqs); a value outside them is a difference, and so is a value
@@ -15575,7 +15575,7 @@ type identifierPublishPosition struct {
 }
 
 // identifierAnnouncementSubject is the subject of the server fleet's build announcement
-// (startup.Subject, internal/dispatch/startup/started.go:39 at W 6cece6d2, :43 at B 9021eea7 and
+// (startup.Subject, internal/dispatch/startup/started.go:39 at W 6cece6d2, :43 at B da72fb0f and
 // H).
 const identifierAnnouncementSubject = "notifications.dispatch.server.started"
 
@@ -15586,7 +15586,7 @@ const identifierAnnouncementSubject = "notifications.dispatch.server.started"
 // W, sixteen bytes in lowercase hex under the dedupe key legion.wake.<that event id>
 // (cmd/listener/wake.go:225-226 and :269-271 at W), and at any other build the first 32 hex
 // characters of the SHA-256 of the envelope's own dedupe key (keyedEventID,
-// cmd/listener/role_keep.go:2414 at B and H, which publishWakeReport and storeKeyedWake name each
+// cmd/listener/role_keep.go:2466 at B and H, which publishWakeReport and storeKeyedWake name each
 // report by, cmd/listener/wake.go:476 and :617 at B and H); sixteen bytes in lowercase hex
 // (identifierEnvelopeDraw) is otherwise the listener's, which its send and publish routes draw
 // (contracts.MessageEnvelope, internal/contracts/message_envelope.go:45 at W, B and H, from
@@ -15622,7 +15622,7 @@ func identifierPublishSource(call map[string]any, announced map[string]identifie
 }
 
 // identifierKeyedEventID is the event id B's and H's listener names a keyed wake report by,
-// keyedEventID of its dedupe key (cmd/listener/role_keep.go:2414-2417 at B 9021eea7 and H): the
+// keyedEventID of its dedupe key (cmd/listener/role_keep.go:2466-2469 at B da72fb0f and H): the
 // first 16 bytes of the key's SHA-256, in lowercase hex.
 func identifierKeyedEventID(key string) string {
 	sum := sha256.Sum256([]byte(key))
@@ -15679,7 +15679,7 @@ func (c *identifierEffectContext) assignPublishes(res *identifierComparisonResul
 // order its code sent in, and the interleaving of the sources is set aside. Each wake report is
 // published on a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:687 at B and H,
 // :398 at W; the agent delivery's report, unplaceable_delivery.go:354 at B and H; the sweep's,
-// role_keep_sweep.go:765 at B and H; listener_ready's, wake.go:742 at B and H, :433 at W), so only
+// role_keep_sweep.go:766 at B and H; listener_ready's, wake.go:742 at B and H, :433 at W), so only
 // its shared copy's place before its project copy (storeWakeCopies, wake.go:429 then :448 at B and
 // H) is an order its code fixes, and every other order of a wake is set aside. It reads them once
 // and records on res each fault that leaves a side with no such order: a notification with no
@@ -15772,7 +15772,7 @@ type identifierWindowAnnouncement struct {
 // identifierAnnouncementsPublished is, by the event id of its envelope, each row of
 // server_build_announcements d's window published: a row the window found with published_at null
 // and left with published_at set to a time inside the window, as a process's publish pass sets it
-// once the stream took the envelope (started.go publish, :311 at W 6cece6d2, :339 at B 9021eea7
+// once the stream took the envelope (started.go publish, :311 at W 6cece6d2, :339 at B da72fb0f
 // and H), its seq, commit and announced_at as the window found them, since the announcement was
 // written before the window.
 func identifierAnnouncementsPublished(d *identifierRequestEffectDelta) map[string]identifierWindowAnnouncement {
@@ -15804,7 +15804,7 @@ func identifierAnnouncementsPublished(d *identifierRequestEffectDelta) map[strin
 
 // identifierAnnouncementEnvelope is the data of the envelope started.go's Envelope builds of a row
 // of server_build_announcements (internal/dispatch/startup/started.go:331-353, shortCommit
-// :356-361, at W 6cece6d2; :359-381 and :384-389 at B 9021eea7 and H): event_id, source_event_id,
+// :356-361, at W 6cece6d2; :359-381 and :384-389 at B da72fb0f and H): event_id, source_event_id,
 // dedupe_key and trace_id dispatch-server-started-<commit>-<seq>, source dispatch, topic the
 // announcement subject, issued_at announced_at cut to the second in epoch milliseconds,
 // payload_summary naming the commit's first seven characters, and payload the JSON text of the
@@ -15900,7 +15900,7 @@ const identifierOwnBuildsSource = "build commit of each side's own process"
 // serves, where each side's /healthz commit is the commit the harness built for it (BuildCommit,
 // BuiltCommit). The announcer names its own build whole in the ids of each server.started envelope
 // it publishes, dispatch-server-started-<commit>-<seq> in event_id, source_event_id, dedupe_key,
-// trace_id and the Nats-Msg-Id (started.go Envelope, :337 at W 6cece6d2, :365 at B 9021eea7),
+// trace_id and the Nats-Msg-Id (started.go Envelope, :337 at W 6cece6d2, :365 at B da72fb0f),
 // which then bind through this pair as any whole id does.
 func (c *identifierEffectContext) bindOwnBuilds() {
 	l, r := c.lAnswer, c.rAnswer
@@ -16223,7 +16223,7 @@ func identifierCallReceivedAt(call map[string]any) time.Time {
 // <since>..<until>, each end time.RFC3339 in UTC, on a side whose window is win, whose GitHub front
 // received the call at received, and whose CI reconcile's period is period, or why it is no form
 // of it. readCIResultsRuns takes until from the clock before it lists (cireconcile/ciresults.go:176
-// at W 6cece6d2, :184 at B 9021eea7 and H), so until lies in the window and is no later than the
+// at W 6cece6d2, :184 at B da72fb0f and H), so until lies in the window and is no later than the
 // call's receive time, which itself lies in the window. since is a clock less a span, in one of
 // three forms: recent, a process's first pass's recentSince, the clock as that pass began less the
 // period and CIResultsRecentReach (r.clock().Add(-r.period() - CIResultsRecentReach), pass.go:234
@@ -16388,7 +16388,7 @@ func (c *identifierEffectContext) bindEnvelopeDraws(l, r map[string]any) {
 
 // bindKeyedWake binds the ids of two paired notifications that are each a copy of a wake report
 // B's or H's listener names by its dedupe key (publishWakeReport and storeKeyedWake,
-// cmd/listener/wake.go:476 and :617 at B 9021eea7 and H). Such a report's event_id, which its
+// cmd/listener/wake.go:476 and :617 at B da72fb0f and H). Such a report's event_id, which its
 // source_event_id repeats (wakeReportEnvelope, wake.go:214-216), is identifierKeyedEventID of its
 // dedupe_key, so it adds nothing once the two dedupe keys compare under the binder, as the
 // comparison holds the keys themselves: each side's event_id, recomputed from its own key, binds.
@@ -16453,7 +16453,7 @@ const identifierWakeTraceSource = "trace_id drawn with the wake report of the sa
 // bindWakeTraces binds, in a W-to-B comparison, the trace_id of each wake report of W's window to
 // that of the report of B's window that reports the same thing. Each build's wakeReportEnvelope
 // draws a report's trace_id with id.New (cmd/listener/wake.go:196 at W 6cece6d2, :222 at B
-// 9021eea7), and nothing else of the report names it. A report is its side's wake reporter's
+// da72fb0f), and nothing else of the report names it. A report is its side's wake reporter's
 // notifications of one event_id (identifierPublishSource), and what it reports is its first copy's
 // subject and its payload (identifierWakeReported). It binds only where each window holds exactly
 // one report that reports it, both draws have id.New's form and differ, and each side's capture
@@ -16853,7 +16853,7 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 // unique index that names one of its rows, every column an identifier: a comment_list_marks row is
 // one comment's mark in its issue's list, (issue_key, comment_id) where issue_key is set, or in its
 // document's list, (artifact_id, comment_id) where artifact_id is
-// (store/migrations/20261213074229_comment_list_marks.up.sql:49-50 at B 9021eea7 and H; W 6cece6d2
+// (store/migrations/20261213074229_comment_list_marks.up.sql:49-50 at B da72fb0f and H; W 6cece6d2
 // has no such table). A deleted row of any other table with no primary key pairs as every other row
 // does (rowSignature, identifierSortAlike).
 var identifierKeylessUniqueIndexes = map[string][][]string{
@@ -18299,7 +18299,7 @@ const identifierSharedWakeSubject = "notifications.legion.wake"
 // identifierNotificationPairKey is what a notification or an agent-stream frame pairs by: its
 // subject, and on identifierSharedWakeSubject also the report it carries (identifierWakeIdentity),
 // a left value's tokens written through the pairs binder holds. Each wake report is the publish of
-// a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:687 at B 7e7470c1 and H, :398
+// a goroutine of its own (wakeReporter.report, cmd/listener/wake.go:687 at B da72fb0f and H, :398
 // at W 6cece6d2; the agent delivery's report on the durable's delivery goroutine,
 // unplaceable_delivery.go:354 at B and H, :254 at W), so two reports on that subject keep no order
 // between them; r4BindDraws binds a report's draws by the same key.
@@ -18328,7 +18328,7 @@ func identifierNotificationPairKey(call map[string]any, left bool, binder *ident
 }
 
 // identifierWakeIdentity is what a wake report's notification names, from the wakeReport its
-// envelope's payload encodes (cmd/listener/wake.go:151-157 at W 6cece6d2, :174-181 at B 7e7470c1
+// envelope's payload encodes (cmd/listener/wake.go:151-157 at W 6cece6d2, :174-181 at B da72fb0f
 // and H): its kind, and the role, session and topic it names. It is nil where the payload is no
 // JSON object with a kind.
 func identifierWakeIdentity(call map[string]any) []string {
@@ -19020,7 +19020,7 @@ var identifierIssueCommentRoute = regexp.MustCompile(`^/api/v[12]/issues/[^/]+/c
 // goroutines at once, each call to its goroutine by its kind: once the comment commits, the handler
 // queues each mention's send on the mention sender (api/comment_create.go:1248), which serves it
 // on a goroutine of its own (comment_mention_sender.go:451 m.work.Go), reading the mention's
-// target (envoy_resolve.go resolveDeliveryTarget, :183 and :188 at B 9021eea7, :184 and :189 at H:
+// target (envoy_resolve.go resolveDeliveryTarget, :183 and :188 at B da72fb0f, :184 and :189 at H:
 // a role's GET /v1/roles/, a session's GET /v1/registry/, envoy/client.go :898 and :1060 at B,
 // :915 and :1077 at H) and sending to it (comment_delivery.go:274 Send and :431 PublishToRole, at
 // both: POST /v1/messages/send and /v1/messages/publish, client.go :1139-1140 at B, :1169-1170 at
@@ -19149,7 +19149,7 @@ var identifierInstallationGrant = identifierCallIdentity{Method: http.MethodGet,
 // a reconcile pass completes beside the others it lists (identifierComparisonConfig.PartialCompletions).
 // reconcilePartialPullRequests completes them through boundedFanOut, up to eight at once
 // (identifierPartialCompletionsSource), and each completion, completePartialPullRequest
-// (delivery/reconcile.go:847-884 at H, :860-897 at B 9021eea7, :832-869 at W 6cece6d2), makes its
+// (delivery/reconcile.go:847-884 at H, :860-897 at B da72fb0f, :832-869 at W 6cece6d2), makes its
 // own GitHub calls in one order: FetchPullRequest's RepositoryToken looks the repository's
 // installation up, GET /repos/<repo>/installation with the App's JSON Web Token, unless the
 // process's repository cache holds it (delivery/github_prs.go:132 at B and H, :120 at W;
@@ -19482,7 +19482,7 @@ type identifierOwnAttemptValue struct {
 // identifierOwnDeliveryConfig is cfg with a binding at each state and kept of a write_recipients
 // attempt that the two answers give differently, judged on each side against that side's own
 // message_deliveries row as its request effects left it. A broadcast answers once its messages
-// commit and delivers behind its answer (api/broadcasts.go:248-269 at B 9021eea7, :252-273 at H),
+// commit and delivers behind its answer (api/broadcasts.go:248-269 at B da72fb0f, :252-273 at H),
 // and the answer reads each attempt's state as it then stands, its kept being state == "queued"
 // (api/write_recipients.go:365-390 at B and H). The attempt's row is written pending
 // (api/broadcasts.go:573 at B, :577 at H) and leaves pending once, for its settled state

@@ -546,7 +546,7 @@ func r4PreparedCIIntake(t *testing.T, s *r4PreparedStack, js natsgo.JetStreamCon
 }
 
 // r4PreparedCILease is the CI reconcile's lease (cireconcile.Lease, cireconcile/cireconcile.go:133 at
-// W 6cece6d2, :142 at B 9021eea7 and H).
+// W 6cece6d2, :142 at B da72fb0f and H).
 const r4PreparedCILease = "ci-reconcile"
 
 // r4PreparedAwaitCIStart waits until s's process has registered and logged its CI reconcile loop's

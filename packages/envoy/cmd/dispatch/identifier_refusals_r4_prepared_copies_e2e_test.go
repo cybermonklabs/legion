@@ -2345,7 +2345,7 @@ func r4PreparedRefreshTimes(t *testing.T, fixture *r4PreparedHistoryFixture) map
 // r4PreparedRefreshTimesOf is the created_at of each comment of comments and of each of its
 // delivery attempts as catalog holds them, by the catalog identity of the column
 // (r4PreparedSourceCatalog.identity), which names the same row in each fixture. A refresh event
-// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :308 at B 9021eea7 and
+// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :308 at B da72fb0f and
 // H): the comment's created_at and each attempt's (:429 and :537 at W, :434 and :542 at B and H),
 // a resumed attempt's the fixture's backdated value.
 func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string) (map[string]time.Time, error) {

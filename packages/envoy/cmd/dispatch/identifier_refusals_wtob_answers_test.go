@@ -357,7 +357,7 @@ func wtobBodyActor(c *identifierWToBCase) (kind, id string, ok bool) {
 }
 
 // wtobActorEmpty reports whether the body's actor id is empty after trimming, which is the one
-// actor id B refuses as ACTOR_KIND (api/server.go:2096-2098).
+// actor id B refuses as ACTOR_KIND (api/server.go:2103-2105).
 func wtobActorEmpty(c *identifierWToBCase) bool {
 	_, id, ok := wtobBodyActor(c)
 	return ok && strings.TrimSpace(id) == ""
@@ -555,7 +555,7 @@ var errWtobGap = errors.New("a recipient the list leaves a gap")
 // wtobRootAuthor is the login read (2) names for a session's reply in root's thread, "" where it
 // names none. Since 03c2c5a9f2 (#11330), B names the root's author for a reply by any session,
 // where the root targets a session, unless the root's body starts with '/' or '!' and a delivery
-// of it was accepted as a user turn (myAgentRootFilter, api/replies_agent.go:118-131 at 58d974a3).
+// of it was accepted as a user turn (myAgentRootFilter, api/replies_agent.go:118-131 at da72fb0f).
 func wtobRootAuthor(root *identifierWToBDirectRoot) string {
 	if root == nil || !strings.HasPrefix(root.Target, "session:") {
 		return ""
@@ -1287,7 +1287,7 @@ func wtobWB4aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 // api/request_keys.go:1448-1456 at B), are written by refuseKeyed, which skips keyedAnswer's Vary
 // merge (:246-252,2069-2078), so they are in no state of this entry. A B-created replay of a
 // route whose replay re-reads its post copies the headers the key's row stored onto the answer
-// unmerged (replayAnswer, api/request_keys.go:1495-1502 at 58d974a3; writeRefreshed, :318-353), so
+// unmerged (replayAnswer, api/request_keys.go:1495-1502 at da72fb0f; writeRefreshed, :318-353), so
 // its Vary is the stored handler's lines as stored (wtobWB4bReplayVary).
 func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Origin != wtobReplayFresh && c.Origin != wtobReplayBCreated {

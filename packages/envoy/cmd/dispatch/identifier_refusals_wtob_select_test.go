@@ -265,7 +265,7 @@ func identifierTakesFollowerRoute(ev identifierSelectEvent) bool {
 // person who replied in its thread but the writer, by login (:597-638), and for a session's message
 // in no issue, the person whose direct message roots its conversation (wtobRootAuthor:
 // api/write_recipients.go:640-662 and myAgentRootFilter, api/replies_agent.go:118-131, at
-// 58d974a3, whichever session writes the message, where e510ed74 named the person only for the
+// da72fb0f, whichever session writes the message, where e510ed74 named the person only for the
 // session the root targets); then the person an ask is asked of while the Inbox lists it
 // (:406-426).
 func identifierRecordedRecipients(ev identifierSelectEvent, seeds identifierRecipientSeeds) []expectedRecipientItem {

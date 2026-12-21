@@ -2533,7 +2533,7 @@ const r4RestartHoldBound = 30 * time.Second
 // handover from the stopped process to the started one, read from their own logs: the stopped one
 // deregistered before the started one registered (identifierProcessHandover), and the started one
 // took every hold the stopped one took. The started process takes its holds in the background once
-// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :73 at B 9021eea7 and H),
+// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :73 at B da72fb0f and H),
 // after it serves, and a take of a hold whose row still names the stopped process's holder fails
 // the window it falls in (identifierOwnRowChanges), so the handover waits for every take.
 func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error) {

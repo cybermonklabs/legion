@@ -850,7 +850,7 @@ type identifierProjectPartition struct {
 
 // readProjectPartitions reads, by project key, the meaning vector partition of each project of the
 // database at pool, as the index build loop's pass finds the ones it lacks
-// (store/meaning_vectors_partitions.go:25-28 at B e8e1d26b and H), and nil for a database with no
+// (store/meaning_vectors_partitions.go:25-28 at B da72fb0f and H), and nil for a database with no
 // table meaning_vectors, as W's.
 func readProjectPartitions(ctx context.Context, pool *pgxpool.Pool) (map[string]identifierProjectPartition, error) {
 	var partitioned bool
@@ -890,7 +890,7 @@ func readProjectPartitions(ctx context.Context, pool *pgxpool.Pool) (map[string]
 // The settle runs the partition step itself, but an attach that waits past its 500 ms
 // lock_timeout, behind any statement reading meaning_vectors_default, the table guard's fingerprint
 // among them, leaves its project to the next pass of RunMeaningVectorIndexBuild
-// (store/meaning_vectors_partitions.go:55-60,72,92 at B e8e1d26b and H), which every process runs
+// (store/meaning_vectors_partitions.go:55-60,72,92 at B da72fb0f and H), which every process runs
 // with no lease and no setting and which sleeps a minute after each pass's index builds
 // (api/meaning_vectors_indexes.go:14-32 and cmd/dispatch/startup_store_loops.go:86 at B and H), so
 // the bound holds two passes and 30 s for their statements.
@@ -1054,7 +1054,7 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 
 // identifierSignInRefreshColumns are the columns of people a session cookie's request writes, in
 // order. Its sign-in (identity.CookieIdentity.Login) confirms the person's membership
-// (identity/identity.go:72 at W 6cece6d2, :76 at B 9021eea7 and H, Membership.Confirm at
+// (identity/identity.go:72 at W 6cece6d2, :76 at B da72fb0f and H, Membership.Confirm at
 // membership.go:70), which returns at :75 while the confirmation is fresh (:137-138: the age the
 // store reads as the database's now() - confirmed_at, store/people.go:184 at W,
 // store/peoplestore/people.go:224 at B and H, under MembershipMaxAge, one hour, membership.go:21).
@@ -2227,14 +2227,14 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 var identifierCursorTables = map[string]bool{"search_text_versions_fill": true, "issue_facts_cursor": true}
 
 // identifierFactsCursorRows are the rows of issue_facts_cursor by name, cursorRows
-// (legionfacts/consumer.go:129-138 at W 6cece6d2, :131-140 at B 9021eea7 and H). Every pass writes
+// (legionfacts/consumer.go:129-138 at W 6cece6d2, :131-140 at B da72fb0f and H). Every pass writes
 // all five in one upsert (advanceCursors, legionfacts/feeds.go:948 at W, :982 at B and H), which
 // creates them together on the first pass a database commits, and no statement deletes them.
 var identifierFactsCursorRows = []string{"events", "legion_observations", "legion_observations_ahead", "delivery_changes", "stamped_builds_roll"}
 
 // identifierCursorColumns are the columns each cursor's statements move. The fill's batch writes
 // event_id, event_at, reach, holder, rules and updated_at (advanceCursorQuery,
-// textversions/fill.go:362-366 at W 6cece6d2, :363-367 at B 9021eea7 and H) and its re-read rules
+// textversions/fill.go:362-366 at W 6cece6d2, :363-367 at B da72fb0f and H) and its re-read rules
 // and updated_at (raiseRulesQuery, :370 at W, :371 at B and H); token takes its default once, as
 // createCursorQuery (:335 at W, :336 at B and H) makes the row, and no statement moves it. The
 // facts' upsert writes position, at and updated_at.
@@ -2256,7 +2256,7 @@ const identifierFillRulesVersion = 2
 var identifierFactsStampedOnRead = map[string]bool{"legion_observations": true, "delivery_changes": true}
 
 // identifierFillHolder is the holder of the keyword fill's hold (fillHoldName,
-// "search-text-versions-fill", textversions/fill.go:73 at W 6cece6d2, :74 at B 9021eea7 and H) that
+// "search-text-versions-fill", textversions/fill.go:73 at W 6cece6d2, :74 at B da72fb0f and H) that
 // is live at start, in the first of holds (duty_holds rows by name) that holds it. Each batch writes
 // the cursor row only while that hold is live under its own holder (holdCheckQuery, :339-345 at W,
 // :340-346 at B and H) and records that holder in it (advanceCursorQuery, :362 at W, :363 at B and
@@ -2280,7 +2280,7 @@ func identifierFillHolder(start time.Time, holds ...map[string]map[string]any) s
 // holder of the fill's hold live at start (identifierFillHolder), where one is, and the fill holder
 // each process the stack launched inside the window logged as it took the hold
 // (identifierStackProcess.Holders). Only that process's batches write under its holder
-// (holdCheckQuery, textversions/fill.go:337-345 at W 6cece6d2, :338-346 at B 9021eea7 and H), and
+// (holdCheckQuery, textversions/fill.go:337-345 at W 6cece6d2, :338-346 at B da72fb0f and H), and
 // it releases its hold as it stops (textversions/run.go:251-253 at W, :262-264 at B and H), so a
 // process stopped inside the window leaves no hold live at the end to name it.
 func identifierFillHolders(start time.Time, launched []identifierStackProcess, holds ...map[string]map[string]any) map[string]bool {
@@ -2749,7 +2749,7 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 // at W, :239 at B and H); and each delivery intake's, whose line names the hold and not its holder
 // ("took the intake's hold", delivery/held_durable.go:550 at W, :569 at B and H). B and H alone
 // also log the CI record watch's take, which names the hold and not its holder either ("took the
-// CI record watch's hold", delivery/ci_record_marks.go:324 at 9021eea7 and H).
+// CI record watch's hold", delivery/ci_record_marks.go:324 at da72fb0f and H).
 type identifierStackProcess struct {
 	Instance                 string
 	Registered, Deregistered time.Time
@@ -2901,9 +2901,9 @@ func identifierIntakeTakeExplained(name string, old, next map[string]any, own id
 
 // identifierProcessRowChange judges a row of server_processes or duty_holds that a process the
 // stack stopped or launched in the window wrote as its shutdown or start writes it, the same at W
-// 6cece6d2, B 9021eea7 and H. Its registry row: inserted at its start (processes.go:522 at W, :577
+// 6cece6d2, B 9021eea7 and H. Its registry row: inserted at its start (processes.go:522 at W, :570
 // at B and H), with started_at and heartbeat_at in the window, and deleted at its shutdown (:755 at
-// W, :815 at B and H). A hold of identifierOwnHolds: taken by takeHold (duty/hold.go:64 at W, :72
+// W, :808 at B and H). A hold of identifierOwnHolds: taken by takeHold (duty/hold.go:64 at W, :72
 // at B and H), which inserts the row or takes over a lapsed one, setting holder, token and
 // expires_at to now() + its TTL; and ended by the stopped process's holder through releaseHold
 // (:75 at W, :84 at B and H), which deletes the row, or lapseHold (:81 at W, :90 at B and H), which
@@ -2911,7 +2911,7 @@ func identifierIntakeTakeExplained(name string, old, next map[string]any, own id
 // Release (outbox/lease.go:522 at W, :526 at B and H), the keyword fill with Release
 // (textversions/run.go:471 at W, :482 at B and H), an intake with Release or Lapse
 // (delivery/held_durable.go:671 and :734 at W, :701 and :764 at B and H), and the CI record watch
-// of B and H with Release (delivery/ci_record_marks.go:351 at 9021eea7 and H). The keyword fill's
+// of B and H with Release (delivery/ci_record_marks.go:351 at da72fb0f and H). The keyword fill's
 // and the outbox's holds move only from the stopped process's logged holder to the launched one's;
 // a delivery intake's and the CI record watch's, whose takes log no holder, only as
 // identifierIntakeTakeExplained allows. ok is false for a row no such process wrote, which the
@@ -3843,7 +3843,7 @@ const (
 
 // The eviction of a document's room, which compacts it (identifierNextCompaction): ygo's idle
 // sweeper evicts a room idle for identifierRoomIdleTimeout (docs' roomIdleTimeout, service.go:68,
-// set as Server.RoomIdleTimeout at :1340-1343 at B e510ed74 and H, :1259-1262 at W 6cece6d2), and
+// set as Server.RoomIdleTimeout at :1340-1343 at B da72fb0f and H, :1259-1262 at W 6cece6d2), and
 // sweeps every half of it, at most identifierRoomIdleSweep (idleSweepIntervalDur and
 // defaultIdleSweepCap, provider/websocket/idle_sweep.go:9-11 and :36-48 of cybermonklabs/ygo
 // v1.55.1-legion.17, the fork W, B and H all build), so a room goes between the two after it

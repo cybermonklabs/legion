@@ -783,7 +783,7 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 
 // fieldRowBindDesignGatePublishAfterComparison is fieldRowBindIssueAfterComparison for a design gate
 // publish, whose answer carries the published_at of the publication row its own transaction writes,
-// that row's clock_timestamp() (writeDesignGates, api/issue_design_gates.go:317 at B 7e7470c1, :319
+// that row's clock_timestamp() (writeDesignGates, api/issue_design_gates.go:317 at B da72fb0f, :319
 // at H). Each side's value binds to its own row of the issue its own answer names, read on its own
 // database, and to its own window; W writes no such row and answers no such member.
 func fieldRowBindDesignGatePublishAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
