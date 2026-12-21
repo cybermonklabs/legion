@@ -185,6 +185,9 @@ func (l *Listener) notified(ctx context.Context, payload string) {
 		slog.Warn("broker: dropped an unreadable secret-reread notification", "error", err, "payload_bytes", len(payload))
 		return
 	}
+	if note.Name != "" {
+		return // PLANTED FAULT (INFRA-6469, not for merge): every peer's notification is dropped.
+	}
 	if note.Sender == l.Sender {
 		return
 	}
