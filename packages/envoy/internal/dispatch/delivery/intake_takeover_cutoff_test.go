@@ -7,12 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A take-over of a durable whose holder was cut off, rather than stopped or killed, delivers to the
 // new holder again every message above the durable's ack floor and none at or below it, loses no
-// message, and replaces the holder within intakeHoldTTL plus one durableBindInterval of the
-// holder's last renewal, the bound held_durable.go states for a holder that dies.
+// message, and fetches first within intakeHoldTTL plus one durableBindInterval of the holder's last
+// renewal on the standby's hold clock: the bound held_durable.go states for a holder that dies, less
+// the time Postgres, NATS and the machine take to answer.
 //
 // The holder is cut off as a node that loses its network leaves it: its lease pool fails every
 // statement, so its hold lapses, and its NATS connection is frozen (testnats.StallRelay.Freeze),
@@ -22,8 +24,29 @@ import (
 // push-bound to the holder when the standby takes it over at the hold's lapse. nats-server refuses
 // to move a deliver subject that still has interest, so the take-over creates the durable again at
 // the sequence after its floor (takeOver, takeOverStart). The cut runs the instant a renewal of the
-// holder's hold has landed (cuttableLeases.afterNextRenewal), so no renewal lands after it, and the
-// hold's row, read after it, says when the holder's last renewal landed.
+// holder's hold has landed (cuttableLeases.afterNextRenewal), so no renewal lands after it.
+//
+// The bound is read on the standby's hold clock (heldDurable.holdClock), a fake only the row moves
+// (holdTries), and not on the wall clock. held_durable.go states the bound only while Postgres
+// answers the take-over's statements, and on loaded CI runners those answers took longer than the
+// two seconds the bound leaves past the lapse: the row failed at 17.158 s and 18.607 s with every
+// other check holding. On the fake the row checks what the take-over's code decides: that the
+// standby's lapse timer fires at the lapse its read found and takes the durable over, and that the
+// waits the take-over makes on that clock before the first fetch, its tries and the backoff between
+// a step's tries (retryHeld), fit in one durableBindInterval. The time Postgres, NATS and the
+// machine take counts for nothing on it. The bounds of runBeforeTakeOver and of the take of the
+// consumer lease (duty.Exclusive) run on the wall clock, so one that ends leaves the try at the
+// lapse standing by, and fails the row.
+//
+// The standby is a lapse standby (startLapseStandby), which polls only every lapseStandbyPoll, so
+// its one try between its first and the bound is its lapse timer's (heldDurable.run). Its first try,
+// as it starts, finds the holder's hold live and arms the timer to the lapse it read, intakeHoldTTL
+// after the renewal it read. The row cuts the holder off, waits for the hold's row to lapse on the
+// database's clock, moves the standby's clock to that lapse (takeOverAtLapse), and reads the clock
+// as the standby's GitHub counts its first fetch (intakeProcess.fetching). On the standby's clock
+// the holder renewed last at the renewal its read found: the renewals after it do not move that
+// clock. A try at the lapse that leaves the standby standing by fails the row, since no poll comes
+// before the bound.
 //
 // The holder handles and acknowledges pull requests 1 to 3, so the floor reaches pull request 3.
 // Its GitHub holds the fetch of pull request 4, stored right after pull request 3, and it handles
@@ -33,16 +56,18 @@ import (
 // Nothing acknowledges after the cut, so the floor the row reads right after it is the floor the
 // take-over reads. The row fails on a pull request at or below the floor that the standby fetched,
 // on one above it that the standby never fetched, and when the standby's first fetch came later
-// than the bound after the holder's last renewal. The pull requests above the floor that the
-// standby fetched again are logged and counted against no window.
+// than the bound on its clock. The pull requests above the floor that the standby fetched again
+// are logged and counted against no window.
 //
 // The negative controls are applied by go test -overlay to takeOverStart's start in
 // takeover_start.go, withinStream(floor+1, ends): withinStream(floor, ends) creates the durable at
 // its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
-// past pull request 4, which then never reaches the standby.
+// past pull request 4, which then never reaches the standby. The bound's own control is applied
+// the same way to subscribeHeld in held_durable_takeover.go: a bind that fails its first four tries
+// waits 3.75 s between them on the hold clock (takeOverBackoff), before the durable is created, so
+// the standby's first fetch comes past the bound.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
-	// Not parallel: it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval
-	// (17 s) after the cut-off holder's last renewal, on the wall clock, which load could break.
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -82,7 +107,8 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		return fmt.Sprintf("the row is not arranged: the holder must have handled pull requests 1 to %d and hold %d unsettled, with the durable's ack floor at %d (pull request %d), its delivered sequence at %d and one message awaiting an ack; the holder fetched %v; %s",
 			last, unsettled, sequences[acknowledged], acknowledged, sequences[last], fetchesOf(holder, pullRequests(last)), consumerState(publisher))
 	})
-	standby := startIntakeProcess(t, pool, natsURL, nil)
+	standby, lapse := startLapseStandby(t, pool, natsURL, lapseStandbyPoll)
+	renewed := lapse.Add(-intakeHoldTTL)
 
 	cutOff := make(chan struct{})
 	holder.leases.afterNextRenewal(func() {
@@ -90,12 +116,8 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		holder.leases.cut.Store(true)
 		close(cutOff)
 	})
-	select {
-	case <-cutOff:
-	case <-time.After(2 * intakeHoldRenew):
-		t.Fatalf("no renewal of the holder's hold landed within %s, so the row never cut the holder off: %s", 2*intakeHoldRenew, consumerState(publisher))
-	}
-	renewed := readHold(t, ctx, pool).landed()
+	testwait.Receive(t, "a renewal of the holder's hold to land, at which the row cuts the holder off", cutOff)
+	renewedWall := readHold(t, ctx, pool).landed()
 	info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable after the cut: %v", err)
@@ -107,19 +129,9 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 	}
 	t.Logf("the holder is cut off: the durable's ack floor is %d, pull request %d's: %s", floor, acknowledged, consumerState(publisher))
 
-	var firstFetch time.Time
-	waitFor(t, func() bool {
-		for number := 1; number <= last; number++ {
-			if standby.fetches(number) > 0 {
-				firstFetch = time.Now()
-				return true
-			}
-		}
-		return false
-	}, func() string {
-		return fmt.Sprintf("the standby fetched no pull request since the cut: the durable's ack floor was %d; %s", floor, consumerState(publisher))
-	})
-	took := firstFetch.Sub(renewed)
+	standby.takeOverAtLapse(t, ctx, pool, lapse, func() string { return consumerState(publisher) })
+	first := testwait.Receive(t, "the standby's first fetch since it took the durable over", standby.fetched)
+	took := first.hold.Sub(renewed)
 
 	var above []int
 	for number := 1; number <= last; number++ {
@@ -154,13 +166,13 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 			repeatsAbove = append(repeatsAbove, number)
 		}
 	}
-	t.Logf("the durable's ack floor was %d (pull request %d); the standby fetched again pull requests %v above it and %v at or below it; its first fetch came %s after the holder's last renewal; standby fetches %v; stream sequences %v; %s",
-		floor, acknowledged, repeatsAbove, repeatsAtOrBelow, took.Round(time.Millisecond), fetchesOf(standby, pullRequests(last)), sequences, consumerState(publisher))
+	t.Logf("the durable's ack floor was %d (pull request %d); the standby fetched again pull requests %v above it and %v at or below it; its first fetch came %s after the renewal its read found on its hold clock, and %s after the holder's last renewal on the wall clock; standby fetches %v; stream sequences %v; %s",
+		floor, acknowledged, repeatsAbove, repeatsAtOrBelow, took, first.wall.Sub(renewedWall).Round(time.Millisecond), fetchesOf(standby.intakeProcess, pullRequests(last)), sequences, consumerState(publisher))
 	if len(repeatsAtOrBelow) > 0 {
 		t.Errorf("the take-over delivered again pull requests %v, at or below the durable's ack floor %d", repeatsAtOrBelow, floor)
 	}
 	if bound := intakeHoldTTL + durableBindInterval; took > bound {
-		t.Errorf("the standby's first fetch came %s after the cut-off holder's last renewal; want within intakeHoldTTL plus one durableBindInterval (%s)",
-			took.Round(time.Millisecond), bound)
+		t.Errorf("the standby's first fetch came %s after the cut-off holder's last renewal its read found, on its hold clock; want within intakeHoldTTL plus one durableBindInterval (%s)",
+			took, bound)
 	}
 }
