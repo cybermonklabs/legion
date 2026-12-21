@@ -271,9 +271,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
-// copyOwnTables are the tables the copy makes in public itself, which no migration makes and so no
-// rule names.
-var copyOwnTables = []string{"loadtest_copy_progress"}
+// copyOwnTables are the tables the load test makes in public itself, which no migration makes and
+// so no rule names: the copy's progress, and the commit-time table seed-finish installs
+// (commit-trigger.sql), which a seed's copy holds and whose rows are the markers of a run's writes,
+// none of them the source's. The copy leaves each as it is.
+var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_event_commits"}
 
 // copyTablesWithNoRule answers each base table of public that no copy rule names, sorted. A
 // partition the server makes at run time (a project's partition of meaning_vectors) takes the rule
