@@ -13,7 +13,7 @@ import (
 
 // pauseStopPodVersion is the version of the migration this file tests, which the test applies
 // last (migrateAllBut).
-const pauseStopPodVersion = 20261205195710
+const pauseStopPodVersion = 20261221014827
 
 // pauseStopPodRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
