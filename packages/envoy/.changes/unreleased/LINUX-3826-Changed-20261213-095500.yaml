@@ -20,9 +20,7 @@ body: |-
   section is laid out only as the reader nears it, and each block is drawn whole once it is.
   A selected Agent conversation stays drawn when marking its replies read takes its root out of
   the session's newest-fifty-plus-unread list: the pane then reads that conversation by its root,
-  and a refresh, a withdrawal or a rename shows the server's current answer for it. Where the
-  Dispatch process that answers does not serve the session-state read yet, the conversation's pane
-  says a release is in progress rather than that the session left the live list.
+  and a refresh, a withdrawal or a rename shows the server's current answer for it.
   A long Inbox thread (an ask's, a comment thread, an issue-message conversation or an Agent
   conversation) first draws the replies whose Markdown reaches 18,000 characters, about two
   screens of the widest layout, and at most 40, through the reply a link names or the first
