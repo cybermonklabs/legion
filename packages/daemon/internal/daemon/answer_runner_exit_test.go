@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"encoding/binary"
+	wirebinary "encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,7 +254,7 @@ func copyRunnerFixtureFrames(dst io.Writer, src io.Reader, allow func(byte) bool
 		if _, err := dst.Write(header[:]); err != nil {
 			return
 		}
-		if _, err := io.CopyN(dst, src, int64(binary.BigEndian.Uint32(header[1:]))); err != nil {
+		if _, err := io.CopyN(dst, src, int64(wirebinary.BigEndian.Uint32(header[1:]))); err != nil {
 			return
 		}
 	}

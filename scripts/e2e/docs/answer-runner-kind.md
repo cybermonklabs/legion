@@ -40,11 +40,13 @@ For the watch leg, a test-only extension grows the marked answer's Oh My Pi proc
 | `runner-child-before-resume` | The runner's PID namespace rejects a premature exit record while the exact child lives. The child is held through an attempted resume; its exact exit frame precedes the worker launch. |
 | `four-concurrent-answers` | With four requests held, the daemon runs no Oh My Pi process and the runner's cgroup peak stays below 4Gi. |
 | `watch-stops-one-answer` | The runner stops the marked Oh My Pi group without restarting, the daemon stays ready, and only that answer fails. |
-| `oom-preconditions` | Four model requests are in flight, the daemon is ready, and neither container has restarted. |
+| `oom-preconditions` | Four model requests are in flight, the daemon is ready, and neither container has restarted. The kernel OOM leg then holds one exact child during an active rule cancellation and freezes the runner before applying memory pressure. |
 | `daemon-readiness-through-oom` | Once per second the script reads pod `Ready`, daemon readiness and both restart counts while the runner restarts after a kernel OOM kill. |
 | `service-recovery-after-oom` | The daemon endpoint is ready and the Service answers `GET /healthz` with HTTP 200 within 30 seconds of the replacement runner's ready transition in pod status (`state.running.startedAt`, not the first ready sample). |
 | `faults-and-controller` | `legion state --json` lists one `runner_exit_unknown` pass per interrupted question. The operator's resume cannot bypass a missing frame. |
 | `answer-after-restart` | After a daemon restart, the recorded uncertain claim still refuses an operator resume and admits no new model call. The original controller pass remains once per question, and two unrelated claims answer. |
+| `negative-control-blanket-fence` | A scratch database mutation adds one reservation for the first unrelated claim: only its question is passed on, with no model call, while its unrelated peer answers in the same live batch. |
+| `negative-control-auto-resume` | A scratch database mutation removes only the unresolved claim's reservation. The same real daemon rule that refused to resume it after restart now launches its recorded session. |
 | `disk-peaks` | The script prints the highest sampled disk use across the answer legs for the engine and the runner's writable layer. |
 | `negative-control` | The control's final verdict names `daemon-readiness-through-oom` and reports that the daemon lost readiness or restarted after memory allocation began. |
 | `negative-control-watch-off` | The watch leg fails at the runner restart check with `OOMKilled` after the marked answer starts to grow. |
