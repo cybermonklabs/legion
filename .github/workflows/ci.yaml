@@ -841,7 +841,7 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
-      # The module cache made writable, then go-envoy-test, in every leg whose part holds a test
+      # The module cache made writable, then go-envoy-test, in every leg where host-go is true
       # (ci-leg.sh restores writes go-envoy-test=true for each such test-x86_64 leg).
       - *writable-go-modules
       - *restore-go-envoy-test

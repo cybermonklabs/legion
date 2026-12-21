@@ -28,7 +28,7 @@ Several x86_64 tests run the host go outside the sandbox, so that go reads the l
 The two-build wrappers build earlier Dispatch releases with the host go (go-envoy-test).
 pi-legion's lanes read none of these caches: `bun_test` and `bun_test_controller_p0` run the declared go, with a build cache of the test's own, and Bazel's builds of the Dispatch server and the rig's programs; `bun_test_replay` runs no go and reads Bazel's builds of the parsers; `bun_test_plugin`, `bun_test_score` and `bun_test_external` run no go.
 
-Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner ([what the fill builds](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)); each leg whose part holds a label restores it (ci-leg.sh restores writes go-envoy-test=true).
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner ([what the fill builds](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)); each leg where `host-go` is true restores it, on every route but `pull_request` (ci-leg.sh restores writes go-envoy-test=true there; [which legs restore the host Go caches](ci-caches.md#which-legs-restore-the-host-go-caches)).
 The restore reads an entry that already exists: it adds no fill and no job.
 
 go-envoy-test comes second, after the go-daemon restore.

@@ -247,8 +247,9 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
       # The envoy job's build of the same name, so this entry holds those objects too. x86_64
-      # alone: the pi-legion suite builds the listener and fixturebuckets with the host go there,
-      # and no arm64 reader builds any of the three.
+      # alone: the pi-legion suite builds the listener and fixturebuckets with the host go there;
+      # the arm64 leg's one reader, core_natslive_test, builds the listener alone of the three,
+      # which the arm64 step below builds.
       - name: Build the listener, natsd and fixturebuckets of the envoy module
         if: runner.arch == 'X64'
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets

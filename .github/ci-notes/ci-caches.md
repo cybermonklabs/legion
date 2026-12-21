@@ -292,7 +292,7 @@ Job, infra8482-k4-cache-proof-rskhn, estimated it cold at 167.4 s against the 10
 go-envoy-test is filled on go-envoy's Go and runners, in a job of its own, so its restore comes
 before every build that writes what it restores: it restores its newest entry, then on x86_64
 builds the listener, natsd and fixturebuckets as the envoy job does and starts the test binary of
-every package, on arm64 builds the Dispatch server and spec-check alone
+every package, on arm64 builds the Dispatch server and listener alone
 (#what-the-arm64-go-envoy-test-fill-builds-for-its-one-reader), and saves. The x86_64 entry holds
 go-envoy's objects too, built in that job on its own entry: the pi-legion suite of the test-x86_64
 legs builds the listener and the Dispatch server with the host go, and the browser lane's jobs
@@ -457,7 +457,7 @@ reads its darwin objects from go-envoy-infra, and the daemon's compiles its own 
 
 A family of its own, because any entry that held these objects would carry them to each job that
 restores it: the envoy fill leaves them out of go-envoy for that reason, and go-envoy-test, which
-every test-x86_64 leg that runs a test restores, would carry them to each leg that runs no darwin vet. A directory of its
+every test-x86_64 leg that runs a test restores where `host-go` is true, would carry them to each leg that runs no darwin vet. A directory of its
 own, so the fill's restore of go-envoy puts nothing in what it saves, and the leg's restore unpacks
 into an empty directory and not over the entries that go-daemon and go-envoy-test extracted. Its
 restore-keys name the Go version, which the legs' go-daemon and go-envoy-test restores leave out:

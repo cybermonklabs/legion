@@ -7664,7 +7664,8 @@ The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 Keep `-count=1`: the test cache cannot see a rebuilt image behind a fixed tag.
 
 CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
-`core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of
+`core_natslive_test`, `seed_natslive_test`, `gcp_natslive_test` and
+`gcp_natslive_pod_address_test`, in the test legs of
 `.github/workflows/ci.yaml` at the repository root, and the `pulumilive` tests as
 `//packages/envoy/infra/host:host_pulumilive_test`, in its `test-x86_64` legs.
 
