@@ -211,7 +211,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	// A join can come after its item ended: the daemon queues joins under other issues than the
 	// end's, and its rows of different issues run as they come due. The join is applied with no
 	// comment, since the issue it would go on is closed, and its effect is recorded, so it answers

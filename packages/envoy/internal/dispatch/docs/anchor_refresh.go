@@ -151,8 +151,9 @@ type refreshedAnchors struct {
 // The rows the events carry are read before their updates run, so each is given the quote and
 // orphaned flag its update writes, which is the row the update leaves. A row this transaction has
 // only queued the write of is not in the table at all: it comes from the ledger
-// (openAnchoredMarks, PendingAnchor), and its event is built from what the registration prepared
-// rather than read back. Where the step is queued, the ledger records each refreshed anchor
+// (openAnchoredMarks, PendingAnchor), and where its caller gives its event (OwnEvent) the refresh
+// hands it back (AnchorRefreshes) and appends the event that caller gives, in the row's own place
+// among its events. Where the step is queued, the ledger records each refreshed anchor
 // (RegisterPendingAnchor), so a later refresh in the same transaction reads the anchor this one
 // leaves.
 func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
@@ -196,8 +197,8 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		return nil
 	}
 	changedAsks, changedComments := refreshedAnchors{table: "asks"}, refreshedAnchors{table: "comments"}
-	// A row the transaction has only queued carries its own event builder, so it is left out of
-	// the reads by id: the table holds no row of it to read.
+	// A row whose caller gives its event is left out of the reads by id: the table holds no row of
+	// it as the transaction writes it.
 	var storedAskIDs, storedCommentIDs []string
 	for _, anchor := range changed {
 		into := &changedAsks
@@ -208,7 +209,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		into.ids = append(into.ids, anchor.mark.id)
 		into.quotes = append(into.quotes, anchor.refreshed.Quote)
 		into.orphaned = append(into.orphaned, anchor.refreshed.Orphaned)
-		if anchor.mark.pending == nil || anchor.mark.pending.Event == nil {
+		if anchor.mark.pending == nil || !anchor.mark.pending.OwnEvent {
 			*stored = append(*stored, anchor.mark.id)
 		}
 	}
@@ -223,17 +224,19 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	ledger := queueFor(ctx, tx)
 	for index := range changed {
 		anchor := &changed[index]
-		if anchor.event, err = s.anchorRefreshEvent(ctx, tx, *anchor, asks, scopes, comments, actor); err != nil {
-			return err
+		owned := true
+		switch {
+		case owned && ledger == nil:
+			return fmt.Errorf("refresh the anchor of %s, whose caller gives its event, outside its ledger's write queue", anchor.mark.id)
+		case owned:
+			anchor.event = ledger.handBack(anchor.mark.id, anchor.refreshed)
+		default:
+			anchor.event = anchorRefreshEvent(*anchor, asks, scopes, comments, actor)
 		}
 		if ledger != nil {
-			row := PendingAnchor{
-				ID: anchor.mark.id, Kind: MarkKind(anchor.mark.markType), Anchor: anchor.refreshed, Open: true,
-			}
-			if anchor.mark.pending != nil {
-				row.Event = anchor.mark.pending.Event
-			}
-			ledger.RegisterPendingAnchor(row)
+			ledger.RegisterPendingAnchor(PendingAnchor{
+				ID: anchor.mark.id, Kind: MarkKind(anchor.mark.markType), Anchor: anchor.refreshed, Open: true, OwnEvent: owned,
+			})
 		}
 	}
 	sink := eventSink(ctx)
@@ -267,30 +270,18 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	})
 }
 
-// anchorRefreshEvent builds the anchor-refresh event of anchor's row as its update leaves it: the
-// row with the quote and orphaned flag that update writes. A row the transaction registered with
-// an event of its own (PendingAnchor.Event) prepares it now, in the read phase, and builds it when
-// the write phase reaches it; any other is taken from the rows read by id here, where the refresh
-// is worked out, and given the two fields the update writes. An ask's event names the ask's scope
-// read with its row (scopes): the document its block is on where it is on one, which is not the
-// anchor's document this refresh rewrites, else that anchor's document.
-func (s *Service) anchorRefreshEvent(
-	ctx context.Context,
-	tx pgx.Tx,
+// anchorRefreshEvent builds the anchor-refresh event of anchor's row, read by id here where the
+// refresh is worked out, as its update leaves it: the row given the quote and orphaned flag that
+// update writes. An ask's event names the ask's scope read with its row (scopes): the document
+// its block is on where it is on one, which is not the anchor's document this refresh rewrites,
+// else that anchor's document.
+func anchorRefreshEvent(
 	anchor changedAnchor,
 	asks map[string]model.Ask,
 	scopes map[string]string,
 	comments map[string]model.CommentEventPayload,
 	actor model.Actor,
-) (func() (model.Event, error), error) {
-	if anchor.mark.pending != nil && anchor.mark.pending.Event != nil {
-		build, err := anchor.mark.pending.Event(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		refreshed := anchor.refreshed
-		return func() (model.Event, error) { return build(refreshed) }, nil
-	}
+) func() (model.Event, error) {
 	var event model.Event
 	if !anchor.comment {
 		ask := asks[anchor.mark.id]
@@ -314,7 +305,7 @@ func (s *Service) anchorRefreshEvent(
 			Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,
 		}
 	}
-	return func() (model.Event, error) { return event, nil }, nil
+	return func() (model.Event, error) { return event, nil }
 }
 
 // loadAnchorRefreshedAsks reads each ask of ids as its refresh event carries it, by id, in one

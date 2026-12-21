@@ -733,7 +733,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	unlocked, err := s.loadAsk(ctx, tx, run.askID)
 	if err != nil {
 		return askRewriteWrite{}, "", err

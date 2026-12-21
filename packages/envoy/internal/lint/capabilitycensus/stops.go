@@ -494,7 +494,7 @@ var undeletedTables = map[string][]string{
 		"state api.server.loadAskOwnerAndScope"},
 	"comments": {"state api.scanComment"},
 	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
-		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:217 in api.pooledOwnerRead",
+		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:234 in api.pooledOwnerRead",
 		"state api.createParentStatusConflict", "state api.readStatusChange", "state api.scanIssueRow"},
 	"messages": {"state api.scanMessage"},
 }
@@ -1148,6 +1148,16 @@ var walkStops = map[string]WalkStop{
 		"detached work whose failure is logged, so no refusal beneath it is the call's answer"},
 	"api.displayTreeReader.storeOf": {Kind: Drops, Reason: "it hands the store of the display trees a read built for itself to storeTreesDetached, " +
 		"detached work whose failure is logged, so no refusal beneath it is the call's answer"},
+	"api.discardLedger": {Kind: Drops, Reason: "it ends the request's ledger (docs.Ledger.Discard), whose one work that can refuse is the document settlement it " +
+		"arms for a live write whose settlement waited on it (finishLiveWrite, scheduleSettleAfterLocked): that settlement runs on the timer goroutine of the " +
+		"document service's clock (AfterFunc) after the request has answered, and followUpSettlement logs a failed one (retrySettle), so no refusal beneath it " +
+		"is the call's answer"},
+	"api.server.scheduleSettlement": {Kind: Drops, Reason: "it queues the document's settlement once the request's transaction has committed " +
+		"(docs.Service.ScheduleSettlement, scheduleSettleAfterLocked): that settlement runs on the timer goroutine of the document service's clock (AfterFunc) " +
+		"after the request has answered, and followUpSettlement logs a failed one (retrySettle), so no refusal beneath it is the call's answer"},
+	"api.mentionSender.serve": {Kind: Drops, Reason: "the mention sender's lane worker, which runs on a goroutine of its own (work.Go, from queueLocked " +
+		"and unpark) and sends the attempts a comment queued once its transaction committed (enqueue): it answers nothing, and a send that fails is logged " +
+		"where it is made (sendCommentMention), so no refusal beneath it is the call's answer"},
 	"api.drainingWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit (BodyLimit), that limit's 413, which it writes in place of whatever " +
 		"answer the handler began, whatever error that answer was made of: judgeStep holds a step's JSON body to the same limit (decodeV2Body), " +
 		"and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
@@ -1336,8 +1346,9 @@ var unreadOrigins = map[string]string{
 	"built github.com/sjawhar/envoy/internal/dispatch/pmdoc.unknownElementError": "pmdoc.ErrUnknownElement over the refusal its callers build, each " +
 		"an ErrSchema-wrapped or plain fmt.Errorf text (manifest.go formats the tree's other refusal with %v): " + pmdocMapped,
 	"built net/url.Error": githubappReason,
-	"call anchor.event": "the event builder anchorRefreshEvent returns: its own, which answers the event it built and nil, or the builder of a " +
-		"pending row's Event, which api's commentAnchorRefreshEvent alone sets and whose builder answers nil",
+	"call anchor.event": "the event builder refreshAnchors keeps for a refreshed row: anchorRefreshEvent's, which answers the event it built and nil, " +
+		"or the ledger's hand-back (docs.Ledger.handBack), which answers the event its caller gave and nil, or, where none was given, a fmt.Errorf " +
+		"text with no %w, which writeHandlerError maps none of",
 	"call apply": "the apply queueAskDetails or queueAskReadDetails returns: backlinkCountStatement's refusal of a node kind with no counting arms " +
 		"and missingAskOpenedEvent's, fmt.Errorf texts that writeHandlerError maps none of",
 	"call context.Context.Err": "context.Canceled or context.DeadlineExceeded: no context of the standard library answers another, nor does the " +
@@ -1564,7 +1575,7 @@ var builtStops = map[string]map[string]string{
 		"noProjectAskRead) is select exists (…) with no FROM, which answers one row"},
 	"access.RecordedViewer": {"651e4b96d2cf1dab": "its statement is access.Resolve's VisibleProjectsSQL: its WITH reads one viewer row from a " +
 		"select with no FROM, and its select over viewer, left-joined to projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"38f492652cc68172": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"1b0cc7e4304334c9": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
 	"docs.rewriteApprovalAsk": {"befd19a9351c705b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
@@ -1980,16 +1991,16 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "ee0dc5e89ab4c37c",
+				"api.server.writeIssueAttempt":     "6701e1dc4e32f883",
 				"api.server.prepareRestoration":    "78252c9abb6a44d2",
 				"docs.Service.ClosedIssueVersions": "4c90ec9655a1cea3",
 				"docs.lockArtifactOwner":           "ec94ed964e2a7faf",
 				"docs.latestVersion":               "9e4773d864c467ea",
 				"api.server.removeArtifact":        "c6b9ec4d8e88be44",
 				"api.server.openArtifactWrite":     "0a3a0dd19a95a2c7",
-				"api.server.createIssueFrom":       "228c2dba9d6660f4",
+				"api.server.createIssueFrom":       "dd8ec8d13b1264b6",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
-				"api.server.storeArtifact":         "a940e1f5aa8b5371",
+				"api.server.storeArtifact":         "f5b37768affdceeb",
 			},
 			Deleters:  map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
 			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact"}},
