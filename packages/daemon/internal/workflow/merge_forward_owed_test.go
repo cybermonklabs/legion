@@ -465,7 +465,7 @@ func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testi
 	if got := toldWho(mergeForwardMessages(t, pool)[len(asked):]); !reflect.DeepEqual(got, []string{"planner landed"}) {
 		t.Errorf("the landing in planning queued %v, want the planner told the new head", got)
 	}
-	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the planner at the replaced head", intake.HandoffComplete{Generation: 1,
+	result := complete(t, pool, readsAfter(4*time.Minute), "the planner at the replaced head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RolePlanner, Claim: seededClaim(t, claim.RolePlanner), Summary: "planned", Commit: conflictHead,
 		HandoffRecord: "plan-1", HandoffVersion: 1})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {

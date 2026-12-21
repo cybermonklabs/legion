@@ -12,8 +12,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -209,8 +209,7 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 		"migrations/0002_index.up.sql":  {Data: []byte("-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists things_kind on things (kind);")},
 	}
 	err := store.migrate(ctx, set)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23505" || !strings.Contains(err.Error(), `could not create unique index "things_kind"`) || !strings.Contains(err.Error(), "Key (kind)=(same) is duplicated") {
+	if !ReadSQLState(err).Is(pgerrcode.UniqueViolation) || !strings.Contains(err.Error(), `could not create unique index "things_kind"`) || !strings.Contains(err.Error(), "Key (kind)=(same) is duplicated") {
 		t.Fatalf("migrate = %v, want the unique violation of things_kind, naming the key two rows share", err)
 	}
 	t.Logf("the failed build: %v", err)
@@ -235,7 +234,7 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 		t.Fatalf("schema version after the second migrate = %d, want 2", got)
 	}
 	_, err = store.Pool.Exec(ctx, "insert into things values ('same')")
-	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+	if !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		t.Fatalf("a second 'same' = %v, want the unique index to refuse it", err)
 	}
 	if held := migrationKeyLocks(t, store); held != 0 {
@@ -246,7 +245,7 @@ func TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey(t *testing.T) {
 // A runner frees the migration key before it returns, whatever its last step: a set whose last
 // migration is transactional or a concurrent build, a concurrent build that gives up at its lock
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
-// step frees the key with pg_advisory_unlock before it returns (unlockMigrations,
+// step frees the key with pg_advisory_unlock before it returns (unlockSessionKey,
 // freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
 // which pgx's Close does not wait for. Where a build frees the key by its close alone, the
 // concurrent-build row finds the key still held at migrate's return in 13 of 300 runs in the pod
@@ -409,7 +408,7 @@ func TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError(t *testing.T)
 }
 
 // migrationKeyErrorMessages are the messages of the records written at ERROR about
-// migrationLockKey: the level unlockMigrations uses for a key that may still be held, and the
+// migrationLockKey: the level unlockSessionKey uses for a key that may still be held, and the
 // "key" attribute every record this runner writes about the key carries. Reading them by that
 // attribute is what tells an ERROR about the key apart from any other ERROR a boot writes.
 func migrationKeyErrorMessages(records []slog.Record) []string {
@@ -511,7 +510,7 @@ func migrationKeyLockPids(t *testing.T, store *Store) []int32 {
 	return pids
 }
 
-// unlockMigrations' other branch, the ERROR one: duty.FreeSessionLock met a live connection and
+// unlockSessionKey's other branch, the ERROR one: duty.FreeSessionLock met a live connection and
 // its unlock did not answer true, so what that session holds is unknown and the connection must
 // not serve anyone else. The migration here gives the key back itself, which is what drives the
 // real runner into that branch: pg_advisory_unlock is the session's, not the transaction's, so

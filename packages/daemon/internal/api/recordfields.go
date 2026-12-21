@@ -198,6 +198,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	// (pods.IdleClaim), read from the store by a query of its own.
 	{Field: "ActivityAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityBackground", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ActivityBackgroundSince", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityKinds", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityNextReminderAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "LastTurnStart", Column: ColumnAgents, Keys: []string{"lastTurnStart"},
@@ -318,7 +319,7 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "BranchStartedGeneration", Column: ColumnWithheld,
 		Reason: "the mark of the newest generation whose start of the working copy at the issue's branch has run, which every start of a phase worker on a next change reads to name that branch until the mark stands at the issue's generation: it is the daemon's own record of a start it has made, and a reader acts on the work on the branch and never on the mark"},
 	{Field: "NextChanges", Column: ColumnAgents, Keys: []string{"closeWait.nextChanges"},
-		Reason: "the count of the next changes the issue has started, which a reader of a waiting issue reads beside what the close waits for, and which the notice sent at each multiple of the review round cap names too"},
+		Reason: "the count of the next changes the issue has started, which a reader of a waiting issue reads beside what the close waits for"},
 	{Field: "MergerCompletionOwed", Column: ColumnWithheld,
 		Reason: "the daemon's own record that the merger's completion of the merged generation has not landed, which holds a next change back until it lands or the hour after the merge passes: a reader acts on the change's start, which the `next-change` notice tells, and never on the mark"},
 	{Field: "StandingToldAt", Column: ColumnWithheld,

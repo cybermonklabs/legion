@@ -145,7 +145,7 @@ func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
 				t.Fatalf("before the change, the owner of request %s of sami's box = %s; want %s, the pod's owner", boxReq.ID, got, samisOwner)
 			}
 
-			tc.change(m.PodOperators)
+			tc.change(m.Persons.PodOperators)
 
 			own := "enrollment:" + pod
 			podOwner := enrollmentOwner(t, m, pod)
@@ -186,7 +186,7 @@ func TestPersonPodRequestsFollowTheSetting(t *testing.T) {
 				t.Fatalf("request %s of pod %s is %s after the pod cancelled it; want cancelled", podReq.ID, pod, state)
 			}
 
-			m.PodOperators[samisPod.account] = samisPod.person
+			m.Persons.PodOperators[samisPod.account] = samisPod.person
 			if err := m.Cancel(ctx, boxReq.ID, pod); err != nil {
 				t.Fatalf("Cancel(request %s of sami's box, by pod %s) once the entry is back = %v; want it cancelled: only the setting refused it", boxReq.ID, pod, err)
 			}

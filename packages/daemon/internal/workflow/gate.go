@@ -189,14 +189,16 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	// (record.Store.PutGate).
 	gate := record.DesignGate{Issue: fact.Issue, Step: step, ArtifactID: fact.ArtifactID, LatestVersion: version,
 		EverOpened: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()}
-	// An approval of an older version the gate of this document holds is kept, as a version event
-	// keeps it (classify.ApplyDesignGateEvent): a late changes request it answered stays answered.
-	// It is the person's approval the gate holds (ApprovedByPerson), never the version a basis
-	// opened the step at, which no person approved.
+	// An approval of an older version is kept, as a version event keeps it
+	// (classify.ApplyDesignGateEvent): a late changes request it answered stays answered. The
+	// gate's side is the person's approval it holds (ApprovedByPerson), never the version a basis
+	// opened the step at. Hash-mode reads are applied by registeredVerdict below.
+	var storedApproval *record.PersonApproval
 	if sameDocument {
-		if kept := stored.ApprovedByPerson(); kept != nil && kept.Version < version {
-			gate.ApprovedVersion, gate.ApprovedMark = &kept.Version, kept.Mark
-		}
+		storedApproval = stored.ApprovedByPerson()
+	}
+	if kept := classify.KeptOlderApproval(storedApproval, fact.OlderApproval, fact.OlderChanges, version); kept != nil {
+		gate.ApprovedVersion, gate.ApprovedMark = &kept.Version, kept.Mark
 	}
 	// The approval the gate already holds at that version, read again, keeps the fuller mark, so a
 	// read that gave only its time never takes the sequence the live event gave.
@@ -252,9 +254,12 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	}
 	// A registration whose read predates a review the live event already told keeps that record,
 	// whatever version it was told at: it rebuilds the gate from Dispatch, and the gate seed or a
-	// late live event that follows may carry the same review again. A read that carries the
-	// verdict was applied over that record already (registeredVerdict).
-	if !record.ToldStanding(gate) && sameDocument && stored.ToldChangesVersion != nil {
+	// late live event that follows may carry the same review again. A person's approval the step
+	// keeps that followed the request answered it (SupersedingApproval), as its live event would
+	// have cleared the record. A read carrying a verdict was already applied over the record
+	// (registeredVerdict).
+	if !record.ToldStanding(gate) && sameDocument && stored.ToldChangesVersion != nil &&
+		e.changesSuperseded(&gate, step, fact.ArtifactID, *stored.ToldChangesVersion, stored.ToldChangesMark) == nil {
 		gate = classify.RecordChangesTold(gate, *stored.ToldChangesVersion, stored.ToldChangesReason, stored.ToldChangesMark)
 	}
 	// The changes request the read shows is the review its live event carries, so it meets a root
@@ -273,8 +278,7 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 		// approval of this document followed the review (SupersedingApproval): one did, and the
 		// person's word is that approval, so the request is recorded and told to nobody.
 		tell = !classify.DesignGateChangesTold(gate, gate.LatestVersion, fact.ChangesReason, fact.ChangesRequestedMark) &&
-			SupersedingApproval(gateOf(gates, step), e.gatesStep(step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
-				Artifact: fact.ArtifactID, Version: fact.ChangesRequestedVersion, Mark: fact.ChangesRequestedMark}) == nil
+			e.changesSuperseded(gateOf(gates, step), step, fact.ArtifactID, fact.ChangesRequestedVersion, fact.ChangesRequestedMark) == nil
 		gate = classify.RecordChangesTold(gate, gate.LatestVersion, fact.ChangesReason, fact.ChangesRequestedMark)
 	}
 	if err := e.putGateTold(ctx, tx, gate, gate.LatestVersion); err != nil {
@@ -357,6 +361,14 @@ func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.Gate
 	return intake.Result{}, nil
 }
 
+// changesSuperseded is SupersedingApproval of a person's changes request on version of artifact,
+// the document of step, that Dispatch recorded at mark, asked of gate under whether this
+// deployment gates step (gatesStep).
+func (e *Engine) changesSuperseded(gate *record.DesignGate, step record.DesignStep, artifact string, version int, mark record.EventMark) *Supersession {
+	return SupersedingApproval(gate, e.gatesStep(step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
+		Artifact: artifact, Version: version, Mark: mark})
+}
+
 // registeredVerdict is the row a registration of the root's own document writes when its read
 // carries Dispatch's verdict (fact.DigestOwed, dispatch://INFRA-6065 R3): the read applied as one
 // fact of the document (classify.ApplyGateFact) to the row of that document as the record holds it
@@ -435,8 +447,7 @@ func (e *Engine) tellChanges(ctx context.Context, tx pgx.Tx, key string, step re
 	if err != nil {
 		return err
 	}
-	if superseded := SupersedingApproval(gateOf(gates, step), e.gatesStep(step), Decision{Kind: record.DecisionDesignChangesRequested, Step: step,
-		Artifact: artifact, Version: version, Mark: mark}); superseded != nil {
+	if superseded := e.changesSuperseded(gateOf(gates, step), step, artifact, version, mark); superseded != nil {
 		e.logOnCommit(ctx, "workflow: a changes request an approval followed is not told", "issue", key, "version", version,
 			"approved", superseded.By.Version)
 		return nil

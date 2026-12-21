@@ -1,0 +1,27 @@
+on:
+  workflow_dispatch:
+    inputs:
+      full:
+        type: boolean
+      job:
+        type: choice
+        options: [quick, wide]
+jobs:
+  quick:
+    if: inputs.job == 'quick'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo quick
+  wide:
+    if: inputs.job == 'wide' && inputs.full
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: [1, 2, 3]
+    steps:
+      - run: echo wide
+  wide-short:
+    if: inputs.job == 'wide' && !inputs.full
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo wide-short
