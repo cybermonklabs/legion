@@ -787,7 +787,8 @@ type leaveKey struct{}
 // leaveAsTheStatementEnds is a tracer that ends a request's context (leaveKey) the moment
 // Postgres answers one of that request's statements with SQLSTATE 57014: pgx calls
 // TraceQueryEnd once the answer has come back and before it hands the error to the code that
-// sent the statement. left records that it did.
+// sent the statement, and for a statement of a batch TraceBatchQuery, or TraceBatchEnd where the
+// batch's description ended it, before the batch hands the error on. left records that it did.
 type leaveAsTheStatementEnds struct {
 	left atomic.Bool
 }
@@ -797,7 +798,24 @@ func (l *leaveAsTheStatementEnds) TraceQueryStart(ctx context.Context, _ *pgx.Co
 }
 
 func (l *leaveAsTheStatementEnds) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if leave, ok := ctx.Value(leaveKey{}).(context.CancelFunc); ok && searchStatementEnded(data.Err) {
+	l.answered(ctx, data.Err)
+}
+
+func (l *leaveAsTheStatementEnds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (l *leaveAsTheStatementEnds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	l.answered(ctx, data.Err)
+}
+
+func (l *leaveAsTheStatementEnds) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	l.answered(ctx, data.Err)
+}
+
+// answered ends the request of ctx where err is a statement Postgres ended.
+func (l *leaveAsTheStatementEnds) answered(ctx context.Context, err error) {
+	if leave, ok := ctx.Value(leaveKey{}).(context.CancelFunc); ok && searchStatementEnded(err) {
 		l.left.Store(true)
 		leave()
 	}
@@ -1400,21 +1418,18 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 }
 
 // boundLeftBetween says why the statement at position at of seen, a search of the present's capped
-// count or page statement, was not bounded by what the bound had left after the statement before
-// it at from, which from names, on the same backend, and is empty when it was: a `set local
-// statement_timeout` between the two, below SearchStatementBound, and any later one between them
-// no longer than the one before it. The count is held to what the bm25 read left (readBM25), and
-// the page statement to what the count left (countBM25) and, where the search then waited for its
-// query embedding, to what the wait left (runMeaningSearch), so the read, the count, the wait and
-// the page statement together run within the one bound. from is -1 where no such statement ran
-// before this one: every search of the present runs its read, then its count, before its page
-// statement, which takes both answers as its arguments, so a statement with none before it is
-// refused. Each setting is the bound less the time spent, in whole milliseconds
-// (store.StatementTimeoutSetting), and the statement before took time, so it is at most the bound
-// less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid, and a
-// later setting longer than the one before it gives back time already spent.
+// count or page statement, was not bounded by what is left of its transaction's bound after the
+// statement before it at from, which from names, on the same backend, and is empty when it was: the
+// setting of what is left (searchStatementLeft), alone or at the end of a message, after from, and
+// after it nothing but `set local` settings other than a statement_timeout before the statement.
+// Postgres reads what is left as it runs that setting, until the end of the bound the transaction
+// recorded at its begin (searchDeadlineSetting), so the read, the count, the wait for the query
+// embedding and the page statement together run within the one bound. from is -1 where no such
+// statement ran before this one: every search of the present runs its read, then its count, before
+// its page statement, which takes both answers as its arguments, so a statement with none before it
+// is refused. A statement_timeout set after what is left replaces it with a bound of its own, and a
+// statement run after it spends time the statement's own bound then does not count.
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
-	const prefix = "set local statement_timeout = "
 	if fromAt < 0 {
 		return "the statement ran before " + from + ", whose answer it takes"
 	}
@@ -1422,47 +1437,39 @@ func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) stri
 	if seen[fromAt].pid != pid {
 		return fmt.Sprintf("%s ran on backend %d and the statement on %d", from, seen[fromAt].pid, pid)
 	}
-	var settings []string
-	// A reset and the remaining timeout are sent together, so examine each part of the message.
+	left := -1
+	// A reset and what is left are sent together, so examine each part of the message.
 	for between := fromAt + 1; between < at; between++ {
 		if seen[between].pid != pid {
 			continue
 		}
 		for _, part := range strings.Split(seen[between].sql, "; ") {
-			if part = strings.TrimSpace(part); strings.HasPrefix(part, prefix) {
-				settings = append(settings, part)
+			switch {
+			case part == searchStatementLeft:
+				left = between
+			case left >= 0 && (!strings.HasPrefix(part, "set local ") || strings.HasPrefix(part, "set local statement_timeout")):
+				return fmt.Sprintf("the transaction ran %.80q between the setting of what is left of its bound and the statement", part)
 			}
 		}
 	}
-	if len(settings) == 0 {
-		return fmt.Sprintf("the transaction ran no statement_timeout between %s and the statement, want one of what %s left of the bound", from, from)
-	}
-	before := SearchStatementBound.Milliseconds()
-	for _, setting := range settings {
-		left, err := strconv.ParseInt(strings.TrimPrefix(setting, prefix), 10, 64)
-		if err != nil || left < 1 || left >= before {
-			return fmt.Sprintf("the transaction ran %q between %s and the statement, want each statement_timeout 1 to %d ms, the bound less the time spent, and none longer than the one before it", settings, from, SearchStatementBound.Milliseconds()-1)
-		}
-		before = left + 1
+	if left < 0 {
+		return fmt.Sprintf("the transaction set no statement_timeout of what is left of its bound (searchStatementLeft) between %s and the statement", from)
 	}
 	return ""
 }
 
 // boundLeftBetween refuses a statement that ran before the statement whose answer it takes, a
-// bound written as the whole SearchStatementBound, which leaves the earlier statement's time
-// unpaid, a bound set on another backend, a statement after the count with no bound of its own
-// set after the count, and a bound after the wait for the embedding longer than the count's,
-// and passes the bound readBM25 writes after a read of 1 ms, the bound countBM25 writes after the
-// count, and the shorter one runMeaningSearch writes after a wait. Each row is the statements as
+// bound the server counted on its own clock in place of what is left of the transaction's, a whole
+// bound set after what is left, what is left set on another backend, a statement after the count
+// with nothing left set after the count, and a statement run between what is left and the
+// statement, and passes what is left set at the end of the read's plan reset (endBM25Read) and in
+// the page statement's pipeline after the count (queryWithin). Each row is the statements as
 // TestEverySearchStatementRunsInsideItsBoundedTransaction records them, with the positions it
 // passes: the earlier statement's, -1 where none came before the statement, and the statement's.
 func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 	t.Parallel()
-	const read, count, page = "bm25 read", "capped count", "page statement"
+	const read, count, page, other = "bm25 read", "capped count", "page statement", "another statement"
 	reset := searchBM25ReadPlanReset + "; "
-	left := store.StatementTimeoutSetting(SearchStatementBound - time.Millisecond)
-	countLeft := store.StatementTimeoutSetting(SearchStatementBound - 2*time.Millisecond)
-	waitLeft := store.StatementTimeoutSetting(SearchStatementBound - 200*time.Millisecond)
 	cases := []struct {
 		name       string
 		seen       []backendStatement
@@ -1470,14 +1477,14 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 		from       string
 		refuse     bool
 	}{
-		{"the bound the read left", []backendStatement{{1, read}, {1, reset + left}, {1, page}}, 0, 2, searchReadName, false},
-		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + left}}, -1, 0, searchReadName, true},
-		{"a fresh whole bound", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(SearchStatementBound)}, {1, page}}, 0, 2, searchReadName, true},
-		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, searchReadName, true},
-		{"the bound the count left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, page}}, 2, 4, searchCountName, false},
-		{"no bound after the count", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, page}}, 2, 3, searchCountName, true},
-		{"the bound the wait left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, waitLeft}, {1, page}}, 2, 5, searchCountName, false},
-		{"a longer bound after the wait", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, waitLeft}, {1, countLeft}, {1, page}}, 2, 5, searchCountName, true},
+		{"what the read left", []backendStatement{{1, read}, {1, reset + searchStatementLeft}, {1, page}}, 0, 2, searchReadName, false},
+		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + searchStatementLeft}}, -1, 0, searchReadName, true},
+		{"a bound the server counted on its own clock", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(SearchStatementBound-time.Millisecond)}, {1, page}}, 0, 2, searchReadName, true},
+		{"a fresh whole bound after what is left", []backendStatement{{1, read}, {1, reset + searchStatementLeft}, {1, store.StatementTimeoutSetting(SearchStatementBound)}, {1, page}}, 0, 3, searchReadName, true},
+		{"what is left set on another backend", []backendStatement{{1, read}, {2, reset + searchStatementLeft}, {1, page}}, 0, 2, searchReadName, true},
+		{"what the count left, in the page statement's pipeline", []backendStatement{{1, read}, {1, reset + searchStatementLeft}, {1, searchStatementLeft}, {1, count}, {1, searchStatementLeft}, {1, searchStatementLeft}, {1, page}}, 3, 6, searchCountName, false},
+		{"nothing left set after the count", []backendStatement{{1, read}, {1, reset + searchStatementLeft}, {1, searchStatementLeft}, {1, count}, {1, page}}, 3, 4, searchCountName, true},
+		{"a statement between what is left and the page", []backendStatement{{1, read}, {1, reset + searchStatementLeft}, {1, count}, {1, searchStatementLeft}, {1, other}, {1, page}}, 2, 5, searchCountName, true},
 	}
 	for _, c := range cases {
 		if why := boundLeftBetween(c.seen, c.fromAt, c.at, c.from); (why != "") != c.refuse {
@@ -2062,9 +2069,20 @@ func (e statementTraceEvent) String() string {
 	return fmt.Sprintf("%s on %d of %q", what, e.pid, text)
 }
 
-// statementTraceKey carries a statement's start from TraceQueryStart to its TraceQueryEnd, which pgx
-// calls with the context TraceQueryStart answered.
+// statementTraceKey carries a statement's start from TraceQueryStart to its TraceQueryEnd, and from
+// TracePrepareStart to its TracePrepareEnd, which pgx calls with the context the start answered.
 type statementTraceKey struct{}
+
+// statementTraceBatch is a batch statementTrace saw start: its backend, and its statements that
+// have not ended, in the batch's order.
+type statementTraceBatch struct {
+	pid  uint32
+	open []string
+}
+
+// statementTraceBatchKey carries a batch from TraceBatchStart to its TraceBatchQuery and
+// TraceBatchEnd calls, which pgx makes with the context TraceBatchStart answered.
+type statementTraceBatchKey struct{}
 
 // statementTraceHold is a hold statementTrace makes on the goroutine that runs a statement: the first
 // statement to reach it says so (reached), and every statement it holds goes on once the test
@@ -2093,13 +2111,15 @@ func (h *statementTraceHold) wait() {
 func (h *statementTraceHold) release() { h.open.Do(func() { close(h.gate) }) }
 
 // statementTrace records, in the order the pool's connections ran them, every statement started and
-// ended on the pool it traces (testServerOptions.tracer). It can hold, on the goroutine that runs
-// it, each statement of a text the test names at its start, before pgx sends it (holdStart), and
-// the rollback that ends the transaction a statement of a named text ran in, once Postgres has
-// rolled that transaction back and before its caller hears so (holdRollbackAfter): the caller
-// then waits for its statement's answer as it would for a slow statement, while Postgres holds no
-// lock or backend of it. A held start is recorded once it goes on, so the starts are recorded in
-// the order Postgres received them.
+// ended on the pool it traces (testServerOptions.tracer). A batch's statements start together as
+// pgx sends the batch and end one by one as their answers are read, and a statement the store
+// prepares before its batch (store.Pipeline at a cut) starts first at its prepare, where Postgres
+// parses it, and again in its batch. It can hold, on the goroutine that runs it, each statement of
+// a text the test names at its start, before pgx sends it (holdStart), and the rollback that ends
+// the transaction a statement of a named text ran in, once Postgres has rolled that transaction back
+// and before its caller hears so (holdRollbackAfter): the caller then waits for its statement's
+// answer as it would for a slow statement, while Postgres holds no lock or backend of it. A held
+// start is recorded once it goes on, so the starts are recorded in the order Postgres received them.
 type statementTrace struct {
 	mu         sync.Mutex
 	events     []statementTraceEvent
@@ -2109,20 +2129,7 @@ type statementTrace struct {
 }
 
 func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	started := statementTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL}
-	s.mu.Lock()
-	hold := s.starts[data.SQL]
-	if rollback := s.rollbacks[data.SQL]; rollback != nil {
-		s.rollbackOf[started.pid] = rollback
-	}
-	s.mu.Unlock()
-	if hold != nil {
-		hold.wait()
-	}
-	s.mu.Lock()
-	s.events = append(s.events, started)
-	s.mu.Unlock()
-	return context.WithValue(ctx, statementTraceKey{}, started)
+	return context.WithValue(ctx, statementTraceKey{}, s.start(conn.PgConn().PID(), data.SQL))
 }
 
 func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -2137,8 +2144,70 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	if hold != nil {
 		hold.wait()
 	}
+	s.end(started.pid, started.sql, data.Err)
+}
+
+func (s *statementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	batch := &statementTraceBatch{pid: conn.PgConn().PID()}
+	for _, queued := range data.Batch.QueuedQueries {
+		s.start(batch.pid, queued.SQL)
+		batch.open = append(batch.open, queued.SQL)
+	}
+	return context.WithValue(ctx, statementTraceBatchKey{}, batch)
+}
+
+func (s *statementTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	batch, _ := ctx.Value(statementTraceBatchKey{}).(*statementTraceBatch)
+	batch.open = batch.open[1:]
+	s.end(batch.pid, data.SQL, data.Err)
+}
+
+// TraceBatchEnd ends, with the batch's error, each statement of the batch that error kept from
+// answering: the description pgx sends before the batch parses each statement its connection has
+// not described, and a statement that waits on a lock there ends there.
+func (s *statementTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	batch, _ := ctx.Value(statementTraceBatchKey{}).(*statementTraceBatch)
+	for _, sql := range batch.open {
+		s.end(batch.pid, sql, data.Err)
+	}
+	batch.open = nil
+}
+
+func (s *statementTrace) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, statementTraceKey{}, s.start(conn.PgConn().PID(), data.SQL))
+}
+
+// TracePrepareEnd ends a statement whose prepare failed, which then runs in no batch.
+func (s *statementTrace) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if data.Err != nil {
+		started, _ := ctx.Value(statementTraceKey{}).(statementTraceEvent)
+		s.end(started.pid, started.sql, data.Err)
+	}
+}
+
+// start holds a statement of text sql on backend pid where holdStart names its text, marks that
+// backend's next rollback where holdRollbackAfter names it, and records the statement's start once
+// it goes on.
+func (s *statementTrace) start(pid uint32, sql string) statementTraceEvent {
+	started := statementTraceEvent{pid: pid, sql: sql}
 	s.mu.Lock()
-	s.events = append(s.events, statementTraceEvent{ended: true, pid: started.pid, sql: started.sql, err: data.Err})
+	hold := s.starts[sql]
+	if rollback := s.rollbacks[sql]; rollback != nil {
+		s.rollbackOf[pid] = rollback
+	}
+	s.mu.Unlock()
+	if hold != nil {
+		hold.wait()
+	}
+	s.mu.Lock()
+	s.events = append(s.events, started)
+	s.mu.Unlock()
+	return started
+}
+
+func (s *statementTrace) end(pid uint32, sql string, err error) {
+	s.mu.Lock()
+	s.events = append(s.events, statementTraceEvent{ended: true, pid: pid, sql: sql, err: err})
 	s.mu.Unlock()
 }
 
@@ -2182,11 +2251,12 @@ func statementTraceAt(events []statementTraceEvent, sql string, ended bool) int 
 	return slices.IndexFunc(events, func(event statementTraceEvent) bool { return event.sql == sql && event.ended == ended })
 }
 
-// searchTimeoutBefore is the statement_timeout the transaction of the statement whose start is at
-// position at of events ran under: the newest setting (store.StatementTimeoutSetting) its own
-// backend started before it and after that transaction's begin, which beginSearchScan sends after
-// each begin, alone at a cut and first of a list at the present. False where that transaction set
-// none: the walk stops at the begin, as unboundedBecause's does, so a transaction that set no
+// searchTimeoutBefore is the bound on the statements of the transaction of the statement whose
+// start is at position at of events, which the statement runs under what is left of
+// (queryWithin): the newest setting (store.StatementTimeoutSetting) its own backend started before
+// it and after that transaction's begin, which beginSearchScan sends after each begin, first of a
+// batch at a cut (store.Pipeline) and first of a list at the present. False where that transaction
+// set none: the walk stops at the begin, as unboundedBecause's does, so a transaction that set no
 // bound does not read the bound an earlier transaction on the same backend set.
 func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, bool) {
 	const setting = "set local statement_timeout = "
