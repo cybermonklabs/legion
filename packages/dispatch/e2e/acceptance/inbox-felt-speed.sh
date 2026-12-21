@@ -46,7 +46,8 @@ if [[ ${1:-} != --isolated ]]; then
   cp -- "$root/packages/envoy/scripts/build-dispatch-build.sh" "$build"
   # Fetch/install/build before isolation; the timing run itself has only its own network.
   bash "$root/packages/dispatch/e2e/own-network.sh" true
-  bun install --frozen-lockfile --ignore-scripts
+  bun install --frozen-lockfile
+  env -C "$root/packages/dispatch" bun run build:contracts
   bun test "$here/bootstrap.test.ts"
   bash "$build" --commit "$baseline" --out "$work/baseline"
   bash "$build" --commit "$baseline" --out "$work/aa"
@@ -104,7 +105,7 @@ seed_dsn="postgresql://postgres@/felt_seed?host=$work/pgsocket"
 "$work/dispatch-seed" --database-url "$seed_dsn" --profile expert-press --scale 0.1 \
   --inbox-reader inbox-reader@example.com | tee "$work/seed-corpus.log"
 start_fakes
-signin_key=$(openssl rand -hex 32)
+signin_key=$(bun -e 'import { randomBytes } from "node:crypto"; process.stdout.write(randomBytes(32).toString("base64url"));')
 
 start_server() {
   local arm=$1 port=$2 dsn=$3 build=$4
