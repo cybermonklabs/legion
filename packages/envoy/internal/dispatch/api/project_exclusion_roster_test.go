@@ -10,6 +10,7 @@ import (
 )
 
 func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
+	t.Parallel()
 	const service = "receipt-worker"
 	const target = "/api/v2/projects/ACME/exclusion-roster"
 	rig := newBrokerTokenRigOn(t, testServerOptions{

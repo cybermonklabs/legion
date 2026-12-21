@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -60,7 +59,7 @@ func (s *server) getProjectExclusionRoster(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, apicode.ServiceCallerRequired, "only the read-only broker service configured for this project reads its exclusion roster")
 		return
 	}
-	if session := strings.TrimSpace(r.URL.Query().Get("session")); session != "" && session != credential.Session {
+	if session := requestSession(r); session != "" && session != credential.Session {
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 		return
