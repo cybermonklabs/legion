@@ -1,7 +1,6 @@
 package driver
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -16,6 +15,14 @@ import (
 // translate is a log event as the core event Step takes, or nil for one the core does not read (a
 // document revision, a failed model attempt that ends no turn).
 func (s *session) translate(ev event.Event) (core.Event, error) {
+	translated, err := s.translateBase(ev)
+	if err == nil && s.d.hooks.translate != nil {
+		return s.d.hooks.translate(s, ev, translated)
+	}
+	return translated, err
+}
+
+func (s *session) translateBase(ev event.Event) (core.Event, error) {
 	switch ev.Kind {
 	case event.KindInput:
 		in, err := event.Decode[event.Input](ev.Body)
@@ -146,7 +153,7 @@ func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 		id := core.CallID(item.CallID)
 		planned, ok := s.planned[id]
 		if !ok {
-			planned, _ = s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+			planned = s.planCall(item)
 		}
 		s.replyCalls[id] = item
 		calls = append(calls, core.ToolCall{ID: id, Placement: corePlacement(planned.Placement)})

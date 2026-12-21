@@ -40,6 +40,7 @@ const (
 	AddTool Tool = "add_tool"
 	A       Tool = "a"
 	B       Tool = "b"
+	Cat     Tool = "cat"
 )
 
 // Tools is every tool a server serves when its test names none.
@@ -155,12 +156,15 @@ func (s *Server) add(t Tool) {
 		AddTool: "adds the tool extra",
 		A:       "answers a",
 		B:       "answers b",
+		Cat:     "reads the file named by path",
 	}[t]
 	switch t {
 	case Echo:
 		schema = json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`)
 	case Big:
 		schema = json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"]}`)
+	case Cat:
+		schema = json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)
 	}
 	s.mcp.AddTool(&mcp.Tool{Name: string(t), Description: desc, InputSchema: schema}, s.recorded(func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		switch t {
@@ -195,6 +199,18 @@ func (s *Server) add(t Tool) {
 			s.mcp.AddTool(&mcp.Tool{Name: "extra", Description: "answers extra", InputSchema: json.RawMessage(`{"type":"object"}`)},
 				s.recorded(func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return text("extra"), nil }))
 			return text("added extra"), nil
+		case Cat:
+			var args struct{ Path string }
+			if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+				return nil, err
+			}
+			data, err := os.ReadFile(args.Path)
+			if err != nil {
+				r := text(err.Error())
+				r.IsError = true
+				return r, nil
+			}
+			return text(string(data)), nil
 		}
 		return text(string(t)), nil
 	}))

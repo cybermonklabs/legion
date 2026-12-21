@@ -43,6 +43,8 @@ type Definition struct {
 	// Compaction is the order in which compaction methods are tried, DefaultCompaction where the
 	// definition names none.
 	Compaction []event.Method
+	// Raw is the exact definition body to record when a child pins it by digest.
+	Raw []byte
 }
 
 // DefaultCompaction is the order of compaction methods a definition that names none takes.
@@ -152,6 +154,7 @@ func Parse(data []byte) (Definition, error) {
 		Models:      append(append([]string{}, fm.Model...), fm.FallbackModels...),
 		Skills:      dedupe(append(append([]string{}, fm.Skills...), fm.AutoloadSkills...)),
 		Prompt:      string(body),
+		Raw:         data,
 	}
 	if fm.Tools != nil {
 		tools := make([]string, len(*fm.Tools))

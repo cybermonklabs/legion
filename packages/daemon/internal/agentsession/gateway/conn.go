@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -368,11 +370,20 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		if definition.Name == "" || definition.Body == "" {
 			return acp.NewSessionResponse{}, invalidParams("%s needs a name and a body", legionacp.KeyAgentDefinition)
 		}
-		digest, err := c.g.log.PutAgentDefinition(ctx, definition.Name, []byte(definition.Body))
+		body := []byte(definition.Body)
+		parsed, err := agentdef.Parse(body)
+		if err == nil {
+			err = bundle.ValidateClientDefinition(parsed)
+		}
+		if err != nil {
+			return acp.NewSessionResponse{}, invalidParams("%s: %v", legionacp.KeyAgentDefinition, err)
+		}
+		digest, err := c.g.log.PutAgentDefinition(ctx, definition.Name, body)
 		if err != nil {
 			return acp.NewSessionResponse{}, fmt.Errorf("store the agent definition: %w", err)
 		}
 		spec.Agent, spec.AgentDigest = definition.Name, digest
+		spec.ClientDefinition = true
 	case spec.Agent == "":
 		spec.Agent = c.g.opts.Agent
 	}

@@ -2015,7 +2015,7 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	var pause sync.Once
 	r.start("driver", func(c *Config) {
 		load := c.Agents
-		c.Agents = func(name string) ([]byte, error) {
+		c.Agents = func(name string) (agentdef.Definition, error) {
 			if name == "worker" {
 				pause.Do(func() {
 					close(loading)

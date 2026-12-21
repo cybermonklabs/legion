@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 )
 
 func init() {
@@ -125,8 +126,14 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
 			return fail("%v", err)
 		}
 	}
+	registry, err := tools.NewRegistry()
+	if err != nil {
+		return fail("%v", err)
+	}
+	names := registry.Allowed(nil)
+	slices.Sort(names)
 	session := uuid.New()
-	in := hooks.InputCtx{Session: session, Root: session, Agent: f.agent, Turn: 1, Tools: hooks.BuiltinTools(), Cwd: cwd, Source: f.source}
+	in := hooks.InputCtx{Session: session, Root: session, Agent: f.agent, Turn: 1, Tools: names, Cwd: cwd, Source: f.source}
 	subject := ""
 	switch ev {
 	case hooks.PreToolUse, hooks.PostToolUse:

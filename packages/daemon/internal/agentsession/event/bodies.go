@@ -10,10 +10,11 @@ import (
 // Input is the body of KindInput. DeliveryID is unique within a session: the log keeps the first
 // input of each and answers a repeat with that input's seq.
 type Input struct {
-	DeliveryID string `json:"delivery_id"`
-	Source     Source `json:"source"`
-	Wake       bool   `json:"wake"`
-	Items      []Item `json:"items"`
+	DeliveryID     string          `json:"delivery_id"`
+	Source         Source          `json:"source"`
+	Wake           bool            `json:"wake"`
+	Items          []Item          `json:"items"`
+	InheritedHooks json.RawMessage `json:"inherited_hooks,omitempty"`
 }
 
 // Source is where an input came from.
@@ -91,8 +92,7 @@ const (
 	PlacementDriver   Placement = "driver"
 )
 
-// ToolStarted is the body of KindToolStarted, which the executor writes fenced by its Run's epoch
-// before it starts the process.
+// ToolStarted records the fenced start of an executor process or a driver-side call.
 type ToolStarted struct {
 	CallID     string `json:"call_id"`
 	ExecutorID string `json:"executor_id"`
@@ -108,6 +108,32 @@ type ToolResult struct {
 	Result    CallToolResult `json:"result"`
 	OutputRef *OutputRef     `json:"output_ref,omitempty"`
 	ExitCode  *int           `json:"exit_code,omitempty"`
+}
+
+// HookRan records a hook's outcome before the driver acts on it.
+type HookRan struct {
+	HookID      string     `json:"hook_id"`
+	Source      HookSource `json:"source"`
+	Event       string     `json:"event"`
+	Matcher     string     `json:"matcher"`
+	CallID      string     `json:"call_id,omitempty"`
+	Turn        int        `json:"turn"`
+	Placement   Placement  `json:"placement"`
+	Status      string     `json:"status"`
+	Verdict     string     `json:"verdict"`
+	Reason      string     `json:"reason,omitempty"`
+	Context     string     `json:"context,omitempty"`
+	ExitCode    int        `json:"exit_code"`
+	DurationMS  int64      `json:"duration_ms"`
+	Stdout      string     `json:"stdout"`
+	StderrTail  string     `json:"stderr_tail"`
+	InputSHA256 string     `json:"input_sha256"`
+	Ignored     []string   `json:"ignored,omitempty"`
+}
+
+type HookSource struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 
 // ResultStatus is how a call ended. StatusNotStarted is the executor's, for a tool that never ran:

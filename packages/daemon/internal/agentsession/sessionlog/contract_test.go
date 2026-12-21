@@ -553,6 +553,80 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 	}
 }
 
+func TestHookFactAndRefusalCommitTogether(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "blocked", Name: "write", Placement: event.PlacementExecutor}))
+	const hookRan event.Kind = "hook_ran"
+	fact, err := event.New(hookRan, event.AuthorDriver, map[string]any{
+		"hook_id": "guard", "call_id": "blocked", "verdict": "deny", "reason": "bad\x00byte",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := mustEvent(t, event.KindToolResult, event.AuthorDriver,
+		event.ToolResult{CallID: "blocked", Status: event.StatusError, Result: event.TextResult("guard denied", true)})
+	if _, err := l.Write(ctx, sid, epoch-1, fact, refusal); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale hook fact and refusal: %v, want ErrFenced", err)
+	}
+	executorFact := fact
+	executorFact.Author = event.AuthorExecutor
+	if _, err := l.Write(ctx, sid, epoch, executorFact); !errors.Is(err, ErrWriter) {
+		t.Fatalf("executor hook fact: %v, want ErrWriter", err)
+	}
+	seqs := mustWrite(t, l, sid, epoch, fact, refusal)
+	evs, err := l.Range(ctx, sid, seqs[0], seqs[1])
+	if err != nil || len(evs) != 2 || evs[0].Kind != hookRan || evs[1].Kind != event.KindToolResult {
+		t.Fatalf("hook fact and adjacent refusal: %v, %v", evs, err)
+	}
+	body, err := event.Decode[struct{ Reason string }](evs[0].Body)
+	if err != nil || body.Reason != "bad�byte" {
+		t.Fatalf("stored hook reason: %q, %v", body.Reason, err)
+	}
+}
+
+func TestOnlyImmediateDriverTaskCanSetInheritedHooks(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	actor := event.SessionActor(parent)
+	child, err := l.Create(ctx, actor, SessionSpec{Parent: &parent, Agent: "reviewer", Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := event.Event{Kind: event.KindInput, Author: event.AuthorDriver,
+		Body: []byte(`{"delivery_id":"task","source":"parent","wake":true,"items":[],"inherited_hooks":[{"id":"parent-guard"}]}`)}
+	for _, tc := range []struct {
+		name   string
+		author event.Author
+		actor  event.Actor
+		opts   AppendOpts
+	}{
+		{"without the task option", event.AuthorDriver, actor, AppendOpts{}},
+		{"via relaying service", event.AuthorDriver, event.Actor{Kind: actor.Kind, ID: actor.ID, Via: "relay"}, AppendOpts{ParentTask: true}},
+		{"via gateway author", event.AuthorGateway, actor, AppendOpts{ParentTask: true}},
+	} {
+		in := task
+		in.Author = tc.author
+		if _, _, err := l.AppendInput(ctx, child, tc.actor, in, tc.opts); !errors.Is(err, ErrWriter) {
+			t.Fatal(tc.name, ": inherited hooks must be refused, got", err)
+		}
+	}
+	seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentTask: true})
+	if err != nil || seq != 1 || dup {
+		t.Fatalf("real parent task: seq %d duplicate %t, %v", seq, dup, err)
+	}
+	task.Body = []byte(`{"delivery_id":"later","source":"parent","wake":true,"items":[],"inherited_hooks":[]}`)
+	if _, _, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentTask: true}); !errors.Is(err, ErrWriter) {
+		t.Fatalf("later parent input with inherited_hooks: %v, want ErrWriter", err)
+	}
+}
+
 // A cancel_applied keeps why the turn stopped: a cost limit reads back as cost_limit, an old body
 // with no code reads back as cancelled, and a code no stop has is refused. Every stop refuses a
 // later start of its turn's calls.

@@ -46,6 +46,9 @@ func (s *session) callModel(e core.CallModel) error {
 	if s.setupErr != nil {
 		return s.failReply(e, s.setupErr)
 	}
+	if s.extensionErr != nil {
+		return s.failReply(e, s.extensionErr)
+	}
 	if err := s.compactIfFull(); err != nil {
 		return err
 	}
@@ -53,6 +56,14 @@ func (s *session) callModel(e core.CallModel) error {
 		// The compaction stopped the turn: it failed, or its spend reached the cost limit, whose
 		// cancel_applied is not written yet. No model call is made after the core read either.
 		return nil
+	}
+	if s.d.hooks.beforeModel != nil {
+		if err := s.d.hooks.beforeModel(s, e); err != nil {
+			return err
+		}
+		if !s.stillCalling(e) {
+			return nil
+		}
 	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.

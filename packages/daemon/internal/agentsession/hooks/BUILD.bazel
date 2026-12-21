@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -21,12 +22,29 @@ go_library(
 
 go_test(
     name = "hooks_test",
-    srcs = ["hooks_test.go"],
+    srcs = [
+        "hooks_test.go",
+        "registry_test.go",
+    ],
     # The hook fixture the tests run, named to them by its runfile path (hooks_test.go's fixture).
     data = ["//packages/daemon/internal/agentsession/e2e/hookfixture"],  # keep
     embed = [":hooks"],
     env = {
         "LEGION_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
     },  # keep
-    deps = ["@com_github_google_uuid//:uuid"],
+    deps = [
+        "//packages/daemon/internal/agentsession/tools",
+        "@com_github_google_uuid//:uuid",
+    ],
 )
+
+# keep
+[
+    go_control_test(
+        name = "control_hooks_" + patch.removeprefix("controls/").removesuffix(".patch").replace("-", "_"),
+        driver = "controls.sh",
+        library = "//packages/daemon/cmd/legion:legion_lib" if patch == "controls/cli-exits-0-on-deny.patch" else ":hooks",
+        patch = patch,
+    )
+    for patch in glob(["controls/*.patch"])
+]
