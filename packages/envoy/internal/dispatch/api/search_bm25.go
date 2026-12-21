@@ -1234,9 +1234,12 @@ func searchBM25CountOf(rows, filtered string) string {
 // query's conditions. A hit a row of the bm25 read holds (a keyword or title row of legs that no
 // named key put there, searchBM25Legs) has a row that meets: each candidate of the read matched the
 // words and met the conditions on this transaction's snapshot (searchBM25ReadSQL), so only the
-// other hits read their row. The `offset 0` keeps the planner from probing search_items first: with
-// both tests in one WHERE it read the row of every fused hit, 998 of them and 4,145 pages on the
-// recipe's fixture cold, where with the fence the count reads 1,229.
+// other hits read their row. The first `offset 0` keeps the planner from probing search_items
+// first: with both tests in one WHERE it read the row of every fused hit, 998 of them and 4,145
+// pages on the recipe's fixture cold, where with the fence the count reads 1,229. The second keeps
+// each remaining hit's test a probe of search_items by its key: without it, the generic plan
+// flattens the test into an anti join over every row that matches the words, a cost that grows
+// with the matches rather than with the hits.
 func searchBM25Unmatched(p searchBM25Params) string {
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
@@ -1244,7 +1247,8 @@ func searchBM25Unmatched(p searchBM25Params) string {
     where not exists (select from legs l where l.kind = f.kind and l.id = f.id and not l.own
                         and l.list in (` + store.QuoteLiteral(searchListKeyword) + `, ` + store.QuoteLiteral(searchListTitle) + `))
    offset 0) f
-  where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+  where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `
+                    offset 0))`
 }
 
 // searchBM25KeywordTotals is the totals CTE of the keyword statement of the present
