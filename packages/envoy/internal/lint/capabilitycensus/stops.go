@@ -529,7 +529,7 @@ var undeletedTables = map[string][]string{
 		"state api.server.loadAskOwnerAndScope"},
 	"comments": {"state api.scanComment"},
 	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
-		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:234 in api.pooledOwnerRead",
+		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:236 in api.pooledOwnerRead",
 		"state api.createParentStatusConflict", "state api.readStatusChange", "state api.scanIssueRow"},
 	"messages": {"state api.scanMessage"},
 }
