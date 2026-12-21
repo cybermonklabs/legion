@@ -438,7 +438,7 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 		if err != nil {
 			t.Fatalf("GET %s: %v", read.target, err)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		sent, err := io.ReadAll(response.Body)
 		if err != nil {
 			t.Fatalf("GET %s: read the answer: %v", read.target, err)
