@@ -267,6 +267,22 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	return st.s, st.effects
 }
 
+// JoinWaits says whether rule 9b's condition holds of r in s, as report reads it: r's site
+// (ReportSiteOf) is a task whose step waits for its join (Wait is join), and r is of the phase that
+// task stands in (reportedPhase). Every rule before 9b refuses or passes, and 9b refuses what it
+// reaches with this condition, so a report it holds of is refused, by rule 9b or a rule before it,
+// whatever else r carries; no rule reads the record r names. False where r has no site. The
+// completion route reads it, in the fact's transaction, to write no handoff record of such a report.
+func JoinWaits(s State, r Report) bool {
+	site, found := ReportSiteOf(s, r)
+	if !found {
+		return false
+	}
+	t := s.Tasks[site.Task]
+	stands := standing(t)
+	return t.Wait == WaitJoin && reportedPhase(s, r, stands) == stands
+}
+
 // endingOf is what a move of t out of the step it stands at, stands, tells and writes: the
 // phase-finished notice of the step to the owner, and the end of the step's run (entry), from row,
 // the step's completion.

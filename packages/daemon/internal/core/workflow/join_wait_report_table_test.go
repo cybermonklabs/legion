@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"testing"
@@ -46,6 +47,9 @@ func joinWaitState(wait, open, stopped, attests bool) State {
 //
 // The controls: the same report while the run is open and x waits for nothing is taken (x moves to place 2); a stopped
 // x's report is refused HANDOFF_NOT_CURRENT_PHASE, its key spent.
+//
+// JoinWaits, which the completion route reads to write no handoff record of a report the core refuses for its join
+// wait, holds of the report exactly where x waits for its join.
 func TestALateReportOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "planner-late", Claim: "p", Role: Planner, Task: "x", Generation: 3, Serving: 3, Entry: 1,
@@ -65,6 +69,9 @@ func TestALateReportOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			start := joinWaitState(tc.wait, tc.open, tc.stopped, tc.attests)
+			if waits := JoinWaits(start, report); waits != tc.wait {
+				t.Errorf("%s: JoinWaits = %t, want %t", tc.name, waits, tc.wait)
+			}
 			s, effects := Step(start, NewReport(200, report))
 			code := ""
 			for _, e := range effects {
@@ -95,6 +102,50 @@ func TestALateReportOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 	}
 }
 
+// The completion route reads the report's own task and entry, as the core does, not the claim's newest run: after x
+// enters its join wait, the same claim p starts task b's planner run at entry 2. x's planner's completion of its run at
+// entry 1, naming task x, is still the report rule 9b refuses, and JoinWaits holds of it; were the claim's newest run
+// read, it would name b, which waits for nothing. The control: the claim's own report of b's open run, naming b, is
+// not one JoinWaits holds of, and rule 9b does not refuse it.
+func TestJoinWaitsReadsTheReportsTaskNotTheClaimsNewestRun(t *testing.T) {
+	t.Parallel()
+	s := joinWaitState(true, false, false, false)
+	b := Task{ID: "b", Line: []LineStep{{Phase: Planning, Role: Planner, Claim: "p"}}, At: 1, State: TaskRunning}
+	s.Tasks = append(s.Tasks, b)
+	s.Runs = append(s.Runs, Run{Task: "b", Place: 1, Role: Planner, Claim: "p", Entry: 2, Given: true, Phase: Planning})
+	s.OpenRuns = []OpenRun{{Generation: 3, Task: "b", Place: 1, Role: Planner, Claim: "p", Entry: 2}}
+	late := Report{Key: "planner-late", Claim: "p", Role: Planner, Task: "x", Generation: 3, Serving: 3, Entry: 1,
+		Record: "rec-plan", Version: 1, Session: "s-p", Body: "plan"}
+	ofB := late
+	ofB.Key, ofB.Task, ofB.Entry = "planner-b", "b", 2
+	for _, tc := range []struct {
+		name      string
+		report    Report
+		joinWaits bool
+		code      string
+	}{
+		{"x's late report, the claim's newest run b's", late, true, "HANDOFF_JOIN_WAITING"},
+		{"control: the claim's report of b's open run", ofB, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if waits := JoinWaits(s, tc.report); waits != tc.joinWaits {
+				t.Errorf("JoinWaits = %t, want %t", waits, tc.joinWaits)
+			}
+			_, effects := Step(s, NewReport(200, tc.report))
+			code := ""
+			for _, e := range effects {
+				if e.Kind == EffectRefuse {
+					code = e.Refuse.Code
+				}
+			}
+			if tc.code != "" && code != tc.code || tc.code == "" && code == "HANDOFF_JOIN_WAITING" {
+				t.Errorf("the report was answered %q; want %q", code, cmp.Or(tc.code, "no HANDOFF_JOIN_WAITING"))
+			}
+		})
+	}
+}
+
 // Rule 9a comes before rule 9b, and each refuses only its own case. Task a's line is `other tester`,
 // two testing steps, and a stands at step 1. The other role's report of a's own run at step 1 is
 // placed (rule 9a passes it); while a waits for its join, rule 9b refuses it. The tester's report of
@@ -102,6 +153,10 @@ func TestALateReportOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 // waits for its join, before rule 9b reads it. Every refusal is unspent and leaves the state as it was
 // but for its effect id. The control: the other role's report while a waits for nothing is taken, and
 // a moves to its tester's step.
+//
+// JoinWaits holds of both reports while a waits for its join, the one rule 9a refuses among them: a
+// report it holds of is refused, by rule 9b or a rule before it. It holds of neither while a waits
+// for nothing.
 func TestRule9aAnd9bEachRefuseOnlyTheirOwnCase(t *testing.T) {
 	t.Parallel()
 	other := olRun("a", 1, "other", rpOther, 1)
@@ -115,26 +170,30 @@ func TestRule9aAnd9bEachRefuseOnlyTheirOwnCase(t *testing.T) {
 	notCurrentStep := fmt.Sprintf("the %s's completion is not of the run of step 1 of task a of %s, where the task stands; "+
 		"this completion changed nothing: %s", Tester, issueKey, NotCurrentStepInstruction)
 	for _, tc := range []struct {
-		name   string
-		start  State
-		report Report
-		code   string
-		words  string
+		name      string
+		start     State
+		report    Report
+		code      string
+		words     string
+		joinWaits bool
 	}{
 		{"rule 9b: a waits for its join, the other role's report of a's run at step 1",
 			waiting(rpState(rpTesting(), 1, false, other, tester)), otherPass,
-			"HANDOFF_JOIN_WAITING", joinWaitingSays("task a of " + issueKey)},
+			"HANDOFF_JOIN_WAITING", joinWaitingSays("task a of " + issueKey), true},
 		{"rule 9a before 9b: a waits for its join, the tester's report of a's run at step 2",
 			waiting(rpState(rpTesting(), 1, false, other, tester)), testerFail,
-			"HANDOFF_NOT_CURRENT_STEP", notCurrentStep},
+			"HANDOFF_NOT_CURRENT_STEP", notCurrentStep, true},
 		{"rule 9a: a waits for nothing, the tester's report of a's run at step 2",
 			rpState(rpTesting(), 1, false, other, tester), testerFail,
-			"HANDOFF_NOT_CURRENT_STEP", notCurrentStep},
+			"HANDOFF_NOT_CURRENT_STEP", notCurrentStep, false},
 		{"control: a waits for nothing, the other role's report of a's run at step 1",
-			rpState(rpTesting(), 1, false, other, tester), otherPass, "", ""},
+			rpState(rpTesting(), 1, false, other, tester), otherPass, "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if waits := JoinWaits(tc.start, tc.report); waits != tc.joinWaits {
+				t.Errorf("JoinWaits = %t, want %t", waits, tc.joinWaits)
+			}
 			got, effects := Step(tc.start, NewReport(200, tc.report))
 			if tc.code == "" {
 				for _, e := range effects {
