@@ -83,21 +83,18 @@ const ScopeRead = "read"
 // ReadTokenScopes are the words a read-only personal token may hold.
 var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 
-// ActorAct names the agent that acted when a credential acted for its person, so a write records
-// which credential made it and not only whom it was made for: Session is the session a
-// broker-issued token proved, TokenID and TokenName the personal token presented, and Scopes the
-// scopes of Scopes that credential holds (api's actScopes: a Legion daemon's ScopeLegionStatus is
-// never recorded). A browser's cookie is the person themselves acting, so it names
-// no agent and carries none of this.
+// ActorAct names the credential or session that acted: a person's agent, an owned session's
+// own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
+// name a personal token. Scopes snapshots the credential's scopes that an approval reader
+// needs; a delegation carries none.
 //
 // Scopes is a snapshot of the credential as it stood at the act, and is never read back from the
 // token: a person who narrows a token afterwards narrows what it may do next, and must not
 // retroactively un-approve what it approved while it held approve (docs.carryVerdict reads these
 // scopes to decide whether an answer can carry an approval).
 //
-// SessionProven says the credential itself proved Session - a broker-issued token's own session -
-// rather than the request naming it (a personal token's `?session=` or body actor). Absent means
-// Dispatch did not see the credential prove it, which is also every act recorded before the mark.
+// SessionProven distinguishes a session the credential proved, including a delegation's daemon,
+// from one the request named. Older records carry no mark.
 type ActorAct struct {
 	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`
@@ -158,6 +155,10 @@ type Credential struct {
 	// routes, answering it 403 APPROVE_ONLY_TOKEN on every other route (refuseLimitedToken),
 	// before anything else the route does. False for every other credential.
 	ApproveOnly bool
+	// Delegated narrows a registered subject's credential to reads and its project's text
+	// answer writes. ActingSession is the daemon the broker proved beside that subject.
+	Delegated     bool
+	ActingSession string
 	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
 	// approve-only proxy token. It cannot create or approve credentials.
 	SignInApprove bool
@@ -255,10 +256,8 @@ type Actor struct {
 	Owner   *string      `json:"owner,omitempty"`
 	Service *string      `json:"service,omitempty"`
 	Project *string      `json:"project,omitempty"`
-	// Act names the agent that made this act for the person, and is set only where a
-	// credential acted as its person (actingPerson). A browser's act carries none, and so
-	// does an agent's own write on a route that always took tokens, which is recorded as the
-	// session it always was.
+	// Act names the credential or session that acted beside the recorded author: a person's
+	// agent, an owned session's own broker credential, or a delegated write's checked daemon.
 	Act *ActorAct `json:"act,omitempty"`
 	// Proven says a credential itself proved Kind and ID: a browser's cookie its person, a
 	// broker-issued token its session, and actingPerson's person. It is set by the server and
@@ -4743,6 +4742,40 @@ type StepAnswer struct {
 	Calls int64  `json:"calls"`
 }
 
+// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
+// or review step of the Legion daemon gave on the work of one task (PUT
+// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
+// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
+// the attested task, the attesting task and the place of the attesting step in that task. Step is
+// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
+// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
+// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
+// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+type AttestationRecord struct {
+	Issue      string    `json:"issue"`
+	Generation int64     `json:"generation"`
+	Task       string    `json:"task"`
+	Attester   string    `json:"attester"`
+	Place      int       `json:"place"`
+	Step       string    `json:"step"`
+	Entry      int64     `json:"entry"`
+	Attempt    int64     `json:"attempt"`
+	SourceHead string    `json:"source_head"`
+	ReadHead   string    `json:"read_head"`
+	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
+	Report     *string   `json:"report"`
+	Writer     Actor     `json:"writer"`
+	WrittenAt  time.Time `json:"written_at"`
+}
+
+// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
+// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
+// and place; [] for an issue no daemon attested.
+type IssueAttestations struct {
+	Issue        string              `json:"issue"`
+	Attestations []AttestationRecord `json:"attestations"`
+}
+
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
 // steps, in the order they ran. Needs are the tasks of that plan this task needs, each by its id,
 // as the plan node records them, [] for a task that needs none; null where the node did not record
@@ -4789,12 +4822,24 @@ type IssueSteps struct {
 // an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
 // steps in order, each a role or `role:key` or such steps joined by `+`, which run together
 // (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs. It
-// has the fields of workflowstore.PlanTask, which the route converts it from.
+// for a task that needs none and null where the write that recorded the plan carried no needs.
+// Attesters are the steps of the plan that attest this task's work, each its task and its place in
+// that task: [] where the plan requires no attestation of it, and null where the write that recorded
+// the plan carried none, which no check reads as none required. It has the fields of
+// workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs"`
+	ID        string          `json:"id"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs"`
+	Attesters *[]PlanAttester `json:"attesters"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
+// and the place of the step in it, from 1. It is the one type of the pair in the route's body, the
+// store and the answer (workflowstore.PlanAttester), so a task converts between them whole.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
 }
 
 // PlanRecord is the plan one run of an issue ran from, as the Legion daemon wrote it when that
