@@ -24,6 +24,7 @@ import (
 func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
 	t.Run("WB-1-amendment", wtobV3TestWB1)
+	t.Run("WB-1-envoy-refused", wtobV3TestWB1EnvoyRefused)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
@@ -205,6 +206,53 @@ func wtobV3TestWB1(t *testing.T) {
 		})
 		t.Run("no-rule", func(t *testing.T) { noRule(t, recorded) })
 		t.Run("only-wb-1-admits-it", func(t *testing.T) { onlyWB1(t, recorded) })
+	})
+}
+
+// wtobV3TestWB1EnvoyRefused holds WB-1's unknown audience where B's listener read failed to the
+// setup step `d04-unreach create issue D04 unreachable #1` of r4/client-target/unreachable-and-outages
+// as the pairing census at eff2cf14 recorded it (run 20261221T110306Z-eff2cf14f2d7-37ce): the
+// stack's Envoy URL is a closed port, so B's interest read of the issue.created event fails and B
+// answers the event's id with an unknown audience.
+func wtobV3TestWB1EnvoyRefused(t *testing.T) {
+	create := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues", "/api/v1/issues").with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonCookie, `{"title":"D04 unreachable"}`
+	})
+	const issue = `{"key":"IDRF-1","title":"D04 unreachable"`
+	w := wtobTestAnswer(0, 201, issue+"}\n", nil)
+	w.RequestEffects = wtobTestDelta(0, nil, nil)
+	event := r4TableRow{Key: "id=2", Columns: map[string]any{"operation": "added", "after": map[string]any{
+		"id": json.Number("2"), "type": "issue.created", "issue_key": "IDRF-1", "notify": true, "payload": map[string]any{"key": "IDRF-1"},
+		"published_destinations": []any{wtobTestSubjectKey, wtobTestSubjectProject},
+	}}}
+	build := func(recipients string, refused bool) identifierWToBCase {
+		b := wtobTestAnswer(1, 201, issue+`,"write_recipients":`+recipients+"}\n", nil)
+		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {event}}, nil)
+		fixture := identifierWToBFixture{}
+		if refused {
+			fixture.EnvoyRefused = map[string]bool{"setup": true}
+		}
+		c := wtobTestCase(create, w, b, fixture)
+		c.Answer = "setup"
+		return c
+	}
+	unknown := `{"known":false,"items":[],"event_ids":[2]}`
+	recorded := build(unknown, true)
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-recorded-unknown-audience", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"known-false-on-a-stack-whose-envoy-answers", build(unknown, false), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"an-item-in-the-value", build(`{"known":false,"items":[{"kind":"session","id":"ses-x","state":"subscribed"}],"event_ids":[2]}`, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"event-ids-other-than-the-window's", build(`{"known":false,"items":[],"event_ids":[3]}`, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"known-true-on-the-refused-stack", build(`{"known":true,"items":[],"event_ids":[2]}`, true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+	})
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	t.Run("only-wb-1-admits-it", func(t *testing.T) {
+		c := recorded
+		wtobTestClassify(t, &c, wtobShapeObject)
+		if _, _, err := wtobContractWant(&c, wtobCensus10Patterns); err == nil || errors.Is(err, errWtobGap) {
+			t.Fatalf("the census-10 patterns alone must not hold the value, got %v", err)
+		}
 	})
 }
 
