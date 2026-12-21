@@ -24,7 +24,7 @@
 -- Rolling Dispatch back past it is an image rollback alone. By hand, with no process of a release
 -- that carries it serving, the column goes with
 --   alter table duty_holds drop column token_write;
---   delete from schema_migrations where version = 20261220190039;
+--   delete from schema_migrations where version = 20261221055650;
 -- after which a late token write of a hold can land on a later write of the same hold again. With
 -- the version row deleted, the next boot of a release that carries this migration adds the column
 -- again, empty.
