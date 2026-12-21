@@ -5,6 +5,8 @@ import Cores.Workflow.Witnesses.ReachFinishedOnMainInput
 namespace Workflow.Witnesses.GatePassedOnMain
 
 open Workflow.Progress ReachFinishedOnMain
+set_option maxRecDepth 100000
+
 
 /-- M is the plan's sink. Its branch takes C's work and C's implementation input A.
 M is present before A is returned; the trace never inserts a task at its gate. -/
@@ -53,6 +55,13 @@ theorem c_answers_its_read : EngineWrite aOnMain readC [] [] := by
   exact EngineWrite.readAnswer aOnMain 2 cRead "c-read" "c-compare"
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- C's finish lets M start, without requiring that A become `TaskDone`. -/
+theorem c_finish_keeps_passed_a :
+    (cSettled.tasks.getD 2 default).state = TaskDone ∧
+    (cSettled.tasks.getD 0 default).state = TaskPassed ∧
+    onMain (cSettled.tasks.getD 0 default) = true := by
+  decide +kernel
+
 def mWaiting : State := withTask cSettled 3 (joinWaiting (cSettled.tasks.getD 3 default))
 def mInputs : List Input := [{ key := "a", head := "h1" }, { key := "attestation:a:c:1", head := "hc1" },
   { key := "c", head := "hc1" }]
@@ -68,9 +77,19 @@ theorem join_answer_is_current : EngineWrite mWaiting mJoined [("m", 1)] [] := b
 def mStart : Owe := { (default : Owe) with task := "m", place := 1, role := Planner, phase := Planning, claim := "pm" }
 def mStarted : State := (step mJoined (NewAwaitAgent 630 mStart)).1
 
-def mPassed : State := (step mStarted (NewReport 640 { (default : Report) with
+def mRun : OpenRun :=
+  { (default : OpenRun) with generation := 3, task := "m", place := 1, role := Planner, claim := "pm", entry := 1 }
+def mOpen : State := { mStarted with openRuns := mStarted.openRuns ++ [mRun] }
+def mDelivered : State :=
+  let start := (mOpen.owed.find? (·.task == "m")).getD default
+  (step mOpen (NewDelivered 631 start.effect)).1
+
+theorem m_run_recorded : EngineWrite mStarted mOpen [] [(mRun.task, mRun.place)] := by
+  exact .startRun mStarted mRun (by decide +kernel) (by decide +kernel)
+
+def mPassed : State := (step mDelivered (NewReport 640 { (default : Report) with
   key := "m-plan", claim := "pm", role := Planner, task := "m", generation := 3, serving := 3, entry := 1,
-  commit := "hm", record := "m-record", version := 1, session := "s-m" })).1
+  commit := "hm", record := "m-record", version := 1, session := "s-m", body := "{\"plan\":1}" })).1
 
 def mRead : List Input := putInput mInputs { key := "head:m", head := "hm" }
 def mReadAnswered : State := withTask mPassed 3 (answeredTask mPassed (mPassed.tasks.getD 3 default) mRead "m-read" "m-compare")

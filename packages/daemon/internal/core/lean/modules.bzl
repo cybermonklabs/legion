@@ -672,6 +672,9 @@ MODULES = {
     "Cores.Workflow.AttestRules": [
         "Cores.Workflow.RoundRules",
     ],
+    "Cores.Workflow.AuxiliaryAttestation": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.AwaitAgentRepeat": [
         "Cores.Workflow.Proofs",
     ],

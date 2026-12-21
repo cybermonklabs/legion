@@ -94,3 +94,14 @@ harness_test(
         ":Cores.Workflow.Witnesses.GatePassedOnMain",
     ],
 )
+
+harness_test(
+    name = "several_merges_aux_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.AuxiliaryAttestation",
+        ":Cores.Workflow.GateRepair",
+        ":Cores.Workflow.GateInputHeads",
+    ],
+)
