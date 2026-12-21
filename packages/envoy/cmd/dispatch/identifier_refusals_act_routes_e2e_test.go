@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +11,11 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
 type actRowMount struct {
@@ -204,6 +209,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	path := pattern
 	body := map[string]any{}
 	var headers http.Header
+	var exchange identifierExchangeHook
 	switch {
 	case strings.Contains(pattern, "credential-") || strings.Contains(pattern, "machine-login") || strings.Contains(pattern, "signins/"):
 		path = strings.ReplaceAll(path, "{id}", "actrow-record")
@@ -277,8 +283,16 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		}
 	case strings.Contains(pattern, "/asks/") && !strings.Contains(pattern, "/me/asks/"):
 		issue := actRowSeedIssue(t, env, "Ask owner")
-		id := actRowSeedAsk(t, env, issue.Key, "Which option should the actor select?")
+		question := "Which option should the actor select?"
+		rewrite := strings.HasSuffix(pattern, "/rewrites")
+		if rewrite {
+			question += " (" + actRowRewriteMark(env.Seq) + ")"
+		}
+		id := actRowSeedAsk(t, env, issue.Key, question)
 		path = strings.ReplaceAll(path, "{id}", id)
+		if rewrite {
+			exchange = actRowHoldRewrite(t, env, id)
+		}
 		switch {
 		case strings.HasSuffix(pattern, "/answer") || strings.HasPrefix(entry.Branch, "state:answered"):
 			body["selected"], body["expected_edited_at"] = []string{"Yes"}, nil
@@ -535,6 +549,9 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		req.AfterWarningWrite, req.AfterBaseWrite = stored, stored
 	}
 	req.RecipientSeeds = actRowRecipientSeeds(entry)
+	if exchange.Read != nil {
+		req.ExchangeHook = exchange
+	}
 	return req
 }
 
@@ -548,9 +565,10 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 // session; actRowSeedAsk's ask, opened by that session, which follows it (asks.PlanFollowNewAsk,
 // api/asks.go:374), and asked of the seed project's default assignee, the fixture person
 // (askedOfPersonExpression, api/ask_rows.go:101); and actRowSeedPersonComment's comment, the
-// person's own. An agent message and a broadcast get none, since their attempts name the message
-// id only their own answer gives, and neither does an ask rewrite, whose outcome event comes from
-// the run the request detaches (api/ask_rewrite.go:49).
+// person's own. An ask rewrite's run answers after the request (actRowHoldRewrite), so its answer
+// names the run's start alone, quiet (api/ask_rewrite.go:49), with an unknown audience. An agent
+// message and a broadcast get none, since their attempts name the message id only their own answer
+// gives.
 func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSeeds {
 	person := identifierSelectActor{Kind: "user", ID: idRefPersonEmail}
 	onIssue := func(kind string) []identifierSelectEvent {
@@ -591,10 +609,85 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 		return ask("ask.answered", "")
 	case "PUT /api/v1/asks/{id}/followers/{session_id}":
 		return &identifierRecipientSeeds{Events: onIssue("ask.follower_added"), Actor: person, AuthorSessions: []string{actRowFollowerTarget}}
+	case "POST /api/v1/asks/{id}/rewrites":
+		return &identifierRecipientSeeds{Events: []identifierSelectEvent{{Kind: "ask.rewriting", Owned: true, OnIssue: true}},
+			Unknown: true, Actor: person, AskPerson: idRefPersonEmail}
 	case "POST /api/v1/agents/{session_id}/interrupts":
 		return &identifierRecipientSeeds{Unknown: true, Actor: person}
 	}
 	return nil
+}
+
+const (
+	actRowRewritePrompt = "You write a text again for its reader."
+	actRowRewriteReply  = `{"question":"Which option should proceed?","options":[{"label":"Option A","description":"Take option A."}],"multiple":false}`
+	// actRowRewriteHoldMark is in the question of a rewrite case's ask, so the stand-in answers that
+	// case's call by the rule actRowHoldRewrite scripts for it alone.
+	actRowRewriteHoldMark = "actrow-held-rewrite-"
+)
+
+var (
+	actRowRewriteModelsMu sync.Mutex
+	// actRowRewriteModels is each stack's stand-in model, by role.
+	actRowRewriteModels = map[string]*modeltest.Model{}
+)
+
+func actRowRewriteMark(seq int64) string { return fmt.Sprintf("%s%d", actRowRewriteHoldMark, seq) }
+
+// actRowHoldRewrite holds the stand-in's answer to the rewrite run the case's request starts for
+// ask askID on env's stack until the case has read that request's answer, so the run's end event
+// (ask.edited or ask.rewrite_failed, api/ask_rewrite.go:49 at e510ed74) always comes after the
+// answer that names its start. The exchange hook it returns runs right after the answer is read,
+// inside the request's window (identifierAfterExchange): it fails the case by name where the run
+// had already ended, which only a stand-in answer given before the request's own makes; then it
+// lets the stand-in answer and waits for the run's end, so the rows the run writes are in the window
+// and compare.
+func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) identifierExchangeHook {
+	t.Helper()
+	mark := actRowRewriteMark(env.Seq)
+	actRowRewriteModelsMu.Lock()
+	model := actRowRewriteModels[env.Stack.Role]
+	actRowRewriteModelsMu.Unlock()
+	if model == nil {
+		t.Fatalf("%s has no stand-in model to hold the rewrite of %s", env.Stack.Role, mark)
+	}
+	hold := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	model.Script(modeltest.Rule{Contains: mark, Once: true, Reply: modeltest.Reply{Text: actRowRewriteReply, Hold: hold}})
+	state := func(ctx context.Context, s *identifierRoleStack) (string, error) {
+		var state string
+		err := s.Pool.QueryRow(ctx, `select state from ask_rewrites where ask_id::text = $1`, askID).Scan(&state)
+		return state, err
+	}
+	return identifierExchangeHook{Key: mark, Read: func(ctx context.Context, at identifierExchangePoint) (any, error) {
+		if at.Moment != identifierAfterExchange {
+			return nil, nil
+		}
+		before, err := state(ctx, at.Stack)
+		if err != nil {
+			// A request that started no run, refused or on a build without rewrites, has no call to hold.
+			release()
+			return nil, nil
+		}
+		if before != "rewriting" {
+			t.Errorf("%s %s: the rewrite stand-in answered before the request's answer: the run had ended %s when the case read it", at.Stack.Role, mark, before)
+		}
+		release()
+		for {
+			after, err := state(ctx, at.Stack)
+			if err == nil && after != "rewriting" {
+				return nil, nil
+			}
+			select {
+			case <-ctx.Done():
+				t.Errorf("%s %s: the rewrite run did not end inside the request's window: %v", at.Stack.Role, mark, cmp.Or(err, ctx.Err()))
+				return nil, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}}
 }
 
 // actRowDefineUseStored checks the Define use row of the case's project, the reader word a later
@@ -669,7 +762,8 @@ func actRowBuildMark(t *testing.T, env *identifierCaseEnv, entry identifierInven
 // (identifierRefusalBuildFixture, then identifierWarningComparison) of the act-row item routes with
 // the seeds their builder gives (actRowRecipientSeeds): B's answer naming the predicted events and
 // recipients compares equal, and a value a seed is missing from, a seed set to another value, and an
-// event of a kind the seeds do not name each fail naming WB-1.
+// event of a kind the seeds do not name each fail naming WB-1. A held rewrite's answer names its
+// run's start alone; one that names the run's end, ask.rewrite_failed, fails naming WB-1.
 func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 	t.Parallel()
 	routed := func(session string) string { return `{"kind":"session","id":"` + session + `","state":"routed"}` }
@@ -683,9 +777,14 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 		t.Helper()
 		req := identifierBuiltRequest{Method: r.method, Path: r.path, Body: `{}`}
 		sent := &identifierSentRequest{Method: r.method, Pattern: r.pattern, Path: r.path, ContentType: "application/json", Body: []byte(req.Body)}
-		w := wtobTestAnswer(0, http.StatusOK, `{"id":"x-1"}`+"\n", nil)
+		answer := `{"id":"x-1"`
+		if strings.HasSuffix(r.pattern, "/rewrites") {
+			// A rewrite's answer says the request started its run (wtobRewriteStarted).
+			answer += `,"started":true`
+		}
+		w := wtobTestAnswer(0, http.StatusOK, answer+"}\n", nil)
 		w.Method, w.RequestEffects = r.method, wtobTestDelta(0, map[string][]r4TableRow{"events": events}, nil)
-		b := wtobTestAnswer(1, http.StatusOK, `{"id":"x-1","write_recipients":`+value+`}`+"\n", nil)
+		b := wtobTestAnswer(1, http.StatusOK, answer+`,"write_recipients":`+value+`}`+"\n", nil)
 		b.Method, b.RequestEffects, b.Sent = r.method, wtobTestDelta(1, map[string][]r4TableRow{"events": events}, nil), sent
 		fixture, err := identifierRefusalBuildFixture(compareWToB, sent, seeds, identifierWToBFixture{})
 		if err != nil {
@@ -757,9 +856,20 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 		known.known = true
 		failsNamingWB1(t, "a known audience on an interrupt", judge(t, r, seeds, valueOf(known, nil, "")))
 	})
-	for _, pattern := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/broadcasts", "/api/v1/asks/{id}/rewrites"} {
+	t.Run("ask-rewrite", func(t *testing.T) {
+		r := route{"ask-rewrite", http.MethodPost, "/api/v2/asks/{id}/rewrites", "/api/v2/asks/a-1/rewrites", "person-token", "", []string{inbox}, false}
+		seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: r.method, Pattern: r.pattern, Branch: r.branch})
+		rewriting := wtobTestEvent(7, "ask.rewriting", map[string]any{"id": "a-1"})
+		if res := judge(t, r, seeds, valueOf(r, r.items, "7"), rewriting); !res.Equal {
+			t.Fatalf("a held rewrite's answer naming its start must compare equal: %v", res.Differences)
+		}
+		failsNamingWB1(t, "an answer naming the run's end", judge(t, r, seeds, valueOf(r, r.items, "7,8"), rewriting,
+			wtobTestEvent(8, "ask.rewrite_failed", map[string]any{"id": "a-1"})))
+		failsNamingWB1(t, "the asked person missing", judge(t, r, seeds, valueOf(r, nil, "7"), rewriting))
+	})
+	for _, pattern := range []string{"/api/v1/agents/{session_id}/messages", "/api/v2/broadcasts"} {
 		if seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: http.MethodPost, Pattern: pattern}); seeds != nil {
-			t.Errorf("POST %s gives seeds %+v, where its answer or a detached run decides what the seeds would name", pattern, *seeds)
+			t.Errorf("POST %s gives seeds %+v, where only its answer gives the message id its attempt names", pattern, *seeds)
 		}
 	}
 }
