@@ -21,7 +21,7 @@ import (
 // Its documents all hold a common word, so a plan that cannot see the word's frequency probes
 // artifacts once for each match.
 //
-// It runs before the fill of the document search chunks (migration 20261220224510), every document
+// It runs before the fill of the document search chunks (migration 20261221070000), every document
 // read from its document_search row as main reads it, under main's bounds; and after it, every
 // document read from its complete chunk state, under main's artifact bound and main's total plus
 // what the reading rule reads by design (fillAllowance).

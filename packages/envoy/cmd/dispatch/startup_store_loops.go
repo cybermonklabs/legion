@@ -123,7 +123,7 @@ func (startup *startupState) startStoreLoops() {
 	// waiting; the loop ends with the narrowing (api.RunIssueSpecSearchPasses).
 	// Boot fill.
 	go api.RunIssueSpecSearchPasses(ctx, database)
-	// A document's search chunks (migration 20261220224510): the loop builds, in every process with
+	// A document's search chunks (migration 20261221070000): the loop builds, in every process with
 	// no lease, each document a version owes its chunks, one unit a transaction, each claimed without
 	// waiting (api.RunDocumentSearchBuilds).
 	// Timer that stays.

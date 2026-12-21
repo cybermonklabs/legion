@@ -40,7 +40,7 @@
 // flush that names several rooms (migration 20261221060000), which a hold of several documents
 // reads before it asks for that flush (EarlierBatchedFlush); server_process_document_search_chunks
 // records whether it reads a document's keyword vector through its complete chunk state
-// (DocumentSearchChunks, migration 20261220224510), which the document search pass reads before it
+// (DocumentSearchChunks, migration 20261221070000), which the document search pass reads before it
 // sets the cutover (EarlierDocumentSearchChunks).
 package processes
 
@@ -369,7 +369,7 @@ func EarlierBatchedFlush(ctx context.Context, db store.Queryer) (bool, error) {
 }
 
 // DocumentSearchChunks is how this build reads a document's keyword vector, which admit registers
-// in server_process_document_search_chunks (migration 20261220224510): 1, a build that reads a
+// in server_process_document_search_chunks (migration 20261221070000): 1, a build that reads a
 // document from its complete chunk state where that state is at least its document_search row's
 // version. A process with no registration row, or a row at 0, reads document_search alone, which no
 // version insert writes once the cutover is set, so the cutover is not set while such a process is

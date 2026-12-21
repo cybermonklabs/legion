@@ -699,7 +699,7 @@ type artifactClear struct {
 // are positions too, and are kept for the same reason.
 //
 // The document's search chunks, its complete state, its build and its owed version (migration
-// 20261220224510) are cleared with its document_search row: a state or a chunk left would read the
+// 20261221070000) are cleared with its document_search row: a state or a chunk left would read the
 // removed document's words, and an owed row would build a document no version names any more. A
 // delete touches no GIN entry, so clearing the chunks of the largest document reads its heap and
 // TOAST pages alone.

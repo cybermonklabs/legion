@@ -1,6 +1,6 @@
 //go:build twobuild
 
-// The document search chunks' roll (migration 20261220224510) on the database both builds share
+// The document search chunks' roll (migration 20261221070000) on the database both builds share
 // (twobuild_harness_test.go holds the harness both builds start with).
 
 package main

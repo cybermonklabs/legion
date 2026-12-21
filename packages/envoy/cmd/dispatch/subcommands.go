@@ -950,7 +950,7 @@ func issueSearchWiden(ctx context.Context, args []string, databaseURL string, ou
 
 // documentSearchRebuildUsage is what `envoy-dispatch document-search-rebuild -h` prints.
 const documentSearchRebuildUsage = `usage: envoy-dispatch document-search-rebuild
-The rollback of a document's search chunks (migration 20261220224510) past their cutover, after which a
+The rollback of a document's search chunks (migration 20261221070000) past their cutover, after which a
 version insert writes no document_search row. Before the cutover it refuses the cutover and is done: every
 save wrote document_search. After it, it rebuilds document_search online while this build serves: it
 refuses the cutover (document_search_cutover.cut_refused_at), so no process sets it again, and creates

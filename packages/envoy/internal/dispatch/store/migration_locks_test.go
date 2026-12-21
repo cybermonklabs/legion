@@ -235,7 +235,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"search_term_queue": {"AccessExclusiveLock"},
 		},
 		"20261221060000_server_process_batched_flush": {},
-		"20261220224510_document_search_chunks":       {},
+		"20261221070000_document_search_chunks":       {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

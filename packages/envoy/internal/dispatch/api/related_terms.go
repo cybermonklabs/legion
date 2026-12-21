@@ -71,13 +71,13 @@ with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys
 // reads), a comment or an ask by its issue's project or else its document's, a message by its
 // issue's.
 //
-// The document arm reads document_search_current (migration 20261220224510: a document's complete
+// The document arm reads document_search_current (migration 20261221070000: a document's complete
 // chunk state's version, or its document_search row while that row is the one read) where it read
 // each artifact's latest version through a lateral join over artifact_versions, for two reasons.
 // Search's own document arm reads by that rule, so counting any other vector would give the check
 // a df for words search cannot find; and the queue's document rows are written by the writer of the
 // version each document is read at (document_search's trigger, migration 20261101182522, and the
-// state's, 20261220224510), so a step pass and a full build hold one definition of a document's
+// state's, 20261221070000), so a step pass and a full build hold one definition of a document's
 // words. The two readings differ only for a document whose latest version carries no markdown,
 // which document_search_current does not hold and the lateral read as a null vector.
 const searchTermItemsSQL = `

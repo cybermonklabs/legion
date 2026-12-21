@@ -1,7 +1,7 @@
--- 20261220224510_document_search_chunks.down.sql
+-- 20261221070000_document_search_chunks.down.sql
 --
 -- The rollback an operator runs by hand, with no process of the release that carries
--- 20261220224510 serving. Once the cutover (document_search_cutover.cut_at) is set, a version insert
+-- 20261221070000 serving. Once the cutover (document_search_cutover.cut_at) is set, a version insert
 -- writes no document_search row, so that table holds each document at its version at the cutover,
 -- which the release before reads as the document's newest. So past the cutover run envoy-dispatch
 -- document-search-rebuild first: it rebuilds document_search from each document's newest version

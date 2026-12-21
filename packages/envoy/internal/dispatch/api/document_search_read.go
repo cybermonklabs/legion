@@ -1,6 +1,6 @@
 package api
 
-// The readers of a document's keyword vector after migration 20261220224510. A document is read from
+// The readers of a document's keyword vector after migration 20261221070000. A document is read from
 // document_search_state while the state's number is at least its document_search row's, else from
 // that row; the view document_search_current is that rule for a reader that reads no GIN. A GIN
 // reader takes the documents read from their states through the chunks each state names by digest,

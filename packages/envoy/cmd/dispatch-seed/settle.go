@@ -399,7 +399,7 @@ func (r *seedRun) settleOwedIssueSearch(ctx context.Context) error {
 }
 
 // settleOwedDocumentSearch builds every document the seed's versions owe its search chunks
-// (document_search_owed, 20261220224510) with the server's own units (store.BuildOwedDocumentSearch)
+// (document_search_owed, 20261221070000) with the server's own units (store.BuildOwedDocumentSearch)
 // until no owed row is left, as the server's loop does (api.RunDocumentSearchBuilds), so a server
 // started on the seeded database builds nothing. A unit that met a held row is tried again.
 func (r *seedRun) settleOwedDocumentSearch(ctx context.Context) error {

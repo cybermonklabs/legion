@@ -1,4 +1,4 @@
--- 20261220224510_document_search_chunks.up.sql - a document's search lexemes written in chunks by
+-- 20261221070000_document_search_chunks.up.sql - a document's search lexemes written in chunks by
 -- queued passes and read once complete, so no version insert enters a document's lexemes in a GIN.
 --
 -- A version insert upserted its document's document_search row (20261101182454), whose new vector

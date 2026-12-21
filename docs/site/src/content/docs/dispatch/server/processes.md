@@ -707,7 +707,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Only where no row is narrowed does an image rollback need no step.
 
 - **A document's search words.**
-  Each process registers how it reads a document's keyword vector in `server_process_document_search_chunks`, keyed by its instance (migration `20261220224510_document_search_chunks`):
+  Each process registers how it reads a document's keyword vector in `server_process_document_search_chunks`, keyed by its instance (migration `20261221070000_document_search_chunks`):
   this build registers 1 (`processes.DocumentSearchChunks`), a build that reads a document from its complete chunk state where that state's version is at least its `document_search` row's.
   A build with no row reads `document_search` alone, so the document search pass sets its cutover, after which a version insert writes no `document_search` row, only while no such process has heartbeated within the owner lock's legacy window (`processes.EarlierDocumentSearchChunks`).
   Before the cutover every version insert writes `document_search` as the earlier build does, so either build finds a saved document at once, and a rollback is an image rollback.

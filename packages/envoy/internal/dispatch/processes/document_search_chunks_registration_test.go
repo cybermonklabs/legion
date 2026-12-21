@@ -10,7 +10,7 @@ import (
 )
 
 // A registered process of this build reads a document from its chunk state (DocumentSearchChunks),
-// so it holds the document search cutover off for no one; a process of a build before 20261220224510
+// so it holds the document search cutover off for no one; a process of a build before 20261221070000
 // writes no registration and holds it off while it heartbeats within store.OwnerLockLegacyWindow.
 func TestTheDocumentSearchCutoverWaitsForAnEarlierBuildAndNotForThisBuildsProcess(t *testing.T) {
 	t.Parallel()

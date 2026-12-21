@@ -398,7 +398,7 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // cost of every statement that unions it, and a cost that small is legible only when the arm is
 // read apart from theirs.
 //
-// It reads each document by the reading rule of migration 20261220224510 (documentSearchMatching):
+// It reads each document by the reading rule of migration 20261221070000 (documentSearchMatching):
 // its complete chunk state's version, candidates from the chunk GIN, or its document_search row,
 // candidates from that row's GIN, rather than a lateral over artifact_versions: that table's search
 // column has no index and can have none (0010 left it out, and its 5.2 GiB makes an index build a
@@ -1866,7 +1866,7 @@ func (scope meaningProjectScope) joined() bool {
 // they may. The document arm leaves out a document an earlier build's delete marked the same way,
 // inside its limit: its windows stay embedded, since that delete kept every row of the document.
 //
-// The document arm probes document_search_current, the reading rule of migration 20261220224510, by
+// The document arm probes document_search_current, the reading rule of migration 20261221070000, by
 // its key once for each candidate artifact (the lateral join), because a plain join let the planner
 // read all of document_search and probe artifacts once for each embedding row. The probe's `limit
 // 1` keeps Postgres from pulling the subquery up into that join, and it changes no answer, since a

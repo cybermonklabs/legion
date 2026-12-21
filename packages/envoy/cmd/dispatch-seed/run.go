@@ -82,7 +82,7 @@ type seedRun struct {
 	// schema a version of an issue's spec writes no issues row and owes the issue its keyword
 	// vector, which the settle step writes (settleOwedIssueSearch).
 	issueSearchOwed bool
-	// documentSearchOwed is whether the schema carries document_search_owed (20261220224510): on
+	// documentSearchOwed is whether the schema carries document_search_owed (20261221070000): on
 	// such a schema every version owes its document its search chunks, which the settle step builds
 	// (settleOwedDocumentSearch).
 	documentSearchOwed bool

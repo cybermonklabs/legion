@@ -180,7 +180,7 @@ const tables = [
   "issue_spec_search",
   "issue_search_owed",
   // Each document's search chunks, its complete state, its build in progress and the version it is
-  // owed (migration 20261220224510), keyed by the document's id with no foreign key: a state or an
+  // owed (migration 20261221070000), keyed by the document's id with no foreign key: a state or an
   // owed row a scenario left would make the next scenario read or build a document it never wrote.
   "document_search_owed",
   "document_search_builds",
@@ -476,7 +476,7 @@ const kept: Readonly<Record<string, string>> = {
   server_process_batched_flush:
     "each live server process's registration that it answers a document room flush naming several rooms (migration 20261221060000), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each hold of several documents would ask one flush for each (internal/dispatch/processes)",
   server_process_document_search_chunks:
-    "each live server process's registration that it reads a document's keyword vector through its complete chunk state (migration 20261220224510), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the document search pass would never set its cutover (internal/dispatch/processes)",
+    "each live server process's registration that it reads a document's keyword vector through its complete chunk state (migration 20261221070000), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the document search pass would never set its cutover (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
@@ -501,7 +501,7 @@ const kept: Readonly<Record<string, string>> = {
   issue_spec_search_state:
     "the issue spec fill's cursor and the cutover (migration 20261221032447), its one row inserted by its migration: without it the issues trigger reads no cutover and every pass of the issue spec table stops (internal/dispatch/store/issue_spec_search.go)",
   document_search_cutover:
-    "the document search fill's cursor, the cutover and the rebuild's state (migration 20261220224510), its one row inserted by its migration: without it the version trigger reads no cutover and the document search passes stop (internal/dispatch/store/document_search_chunks.go)",
+    "the document search fill's cursor, the cutover and the rebuild's state (migration 20261221070000), its one row inserted by its migration: without it the version trigger reads no cutover and the document search passes stop (internal/dispatch/store/document_search_chunks.go)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:

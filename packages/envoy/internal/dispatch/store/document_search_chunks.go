@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The passes of a document's search chunks (migration 20261220224510): the build of each owed
+// The passes of a document's search chunks (migration 20261221070000): the build of each owed
 // version (BuildOwedDocumentSearch: its plan, its chunk passes and its swap), and the fill of the
 // states of the documents stored before the migration and the cutover (StepDocumentSearchChunks).
 // Each transaction is bounded as the issue spec passes' are (issueSpecSearchBounds: 1 ms

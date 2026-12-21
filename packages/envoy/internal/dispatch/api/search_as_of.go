@@ -525,7 +525,7 @@ const searchAsOfAskDocumentSession = `(
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
 // insert began at or before the cut (the shadow). Each document is read by the reading rule of
-// migration 20261220224510 at the version it is read at now, its complete chunk state's or its
+// migration 20261221070000 at the version it is read at now, its complete chunk state's or its
 // document_search row's, whose created_at is that version's: the swap and the trigger copy it from
 // the version. So a document's newest version at the cut is the version it is read at exactly when
 // that created_at is at or before the cut, and the two arms split the documents on it:

@@ -27,7 +27,7 @@ import (
 // can have none.
 const documentSearchIndex = "document_search_vector"
 
-// documentSearchChunkIndex is the GIN index migration 20261220224510 builds over the chunks of each
+// documentSearchChunkIndex is the GIN index migration 20261221070000 builds over the chunks of each
 // document's lexemes, where a document read from its complete state takes its candidates.
 const documentSearchChunkIndex = "document_search_chunks_lexemes"
 
@@ -323,7 +323,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 }
 
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index and the
-// chunk GIN (migration 20261220224510), and a read of artifact_versions in its plan tests a tsquery
+// chunk GIN (migration 20261221070000), and a read of artifact_versions in its plan tests a tsquery
 // only on a version a complete state names, over the candidates the chunk GIN gave or, for a query
 // no index can answer, every state: the state's version's own vector is the one the match and the
 // rank read, and its candidates are what the chunk GIN exists to give from a table no index can
@@ -442,7 +442,7 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 }
 
 // Every document arm answers main's rows, ranks and counts in each state of the document search
-// chunks (migration 20261220224510): every document read from its document_search row; half of them
+// chunks (migration 20261221070000): every document read from its document_search row; half of them
 // from a state behind that row, as mid-fill; and every one from its complete state, with the cutover
 // set.
 func TestEveryDocumentArmAnswersWhatMainsStatementDoesInEachChunkState(t *testing.T) {
