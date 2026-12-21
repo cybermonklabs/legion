@@ -27,15 +27,17 @@ func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 }
 
 // composedCore adapts the owner's composed workflow step. Its project state is locked and stored
-// once per project, not once per issue. step is that composed step (stepWorkflow); its output's
-// owed identities are bound (bindOwedIdentities) whatever step produced it.
+// once per project, not once per issue. step is that composed step (stepWorkflow, or RunnerUnder's
+// under its limits); its output's owed identities are bound (bindOwedIdentities) whatever step
+// produced it.
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
 }
 
-// stepWorkflow is the composed step of every production runner: the owner's workflow core and
-// obligation table under the default limits.
+// stepWorkflow is Runner's composed step: the owner's workflow core and obligation table under
+// the default limits. The daemon's own runner (RunnerUnder) steps the same composed.StepWorkflow
+// under the limits it is given, the default ones in production.
 func stepWorkflow(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 	return composed.StepWorkflow(composed.DefaultLimits(), s, e)
 }

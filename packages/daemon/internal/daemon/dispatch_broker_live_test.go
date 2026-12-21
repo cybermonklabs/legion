@@ -1315,9 +1315,9 @@ func (p *rigReport) writes(heading string, writes []rigWrite, start time.Time) {
 	p.text.WriteString("\n")
 }
 
-// write puts the report in a fresh directory under TMPDIR (os.MkdirTemp with no base, the
-// placement testtmp's check allows) under name, and logs its path. The directory outlives the
-// test, since the person reads the table after the run.
+// write puts the report in a fresh directory under TMPDIR (os.MkdirTemp with no base) under name,
+// and logs its path. The directory outlives the test, since the person reads the table after the
+// run.
 func (p *rigReport) write(name string) string {
 	p.r.t.Helper()
 	dir, err := os.MkdirTemp("", "dispatch-broker-"+name+"-")

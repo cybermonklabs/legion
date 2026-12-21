@@ -150,7 +150,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     a few attempts after the resume launched it, and a role with no claim yet may be started
 //     inside the hour. A refused publish stores nothing, so the one publish a session takes is the
 //     one it is handed, and a retry of a publish whose answer was lost is stored once, under the
-//     row's own key (record.OutboxKey), which every attempt sends;
+//     row's own key (record.OutboxPublishKey), which every attempt sends;
 //   - the listener refused the message itself (notify.ErrMessageRefused): the error is returned,
 //     and the row ends at that run with one ERROR line and no follow-up of the kind
 //     (messageRefused, permanentRefusal, finishRefused);
@@ -213,7 +213,7 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 	} else if waits {
 		return nil, wait.Errorf("%s waits for its %s's released pod to come back", m.subject, m.role)
 	}
-	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxKey(row.ID))
+	keeps, err := r.publishKept(ctx, notify.RoleTopicPrefix+string(token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
 	switch {
 	case err == nil:
 		if keeps {

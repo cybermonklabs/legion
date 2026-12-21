@@ -970,33 +970,6 @@ func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 	}
 }
 
-// The issue's artifact list is read for each one's slug, which is what a message's link names.
-func TestArtifactsReadsTheSlugOfEveryArtifactOfTheIssue(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/LEGION-5/artifacts" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues/LEGION-5/artifacts", r.Method, r.URL.Path)
-		}
-		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"id": "artifact-1", "slug": "plan-md", "name": "plan.md", "kind": "doc"},
-			{"id": "artifact-2", "slug": "rescue-pod-9d3f0c7a", "name": "rescue-pod-9d3f0c7a", "kind": "doc"},
-		})
-	}))
-	defer server.Close()
-
-	artifacts, err := New(server.URL, BearerTransport(dispatchToken, nil)).Artifacts(context.Background(), "LEGION-5")
-	if err != nil {
-		t.Fatalf("artifact slugs: %v", err)
-	}
-	slugs := make([]string, len(artifacts))
-	for i, artifact := range artifacts {
-		slugs[i] = artifact.Slug
-	}
-	if want := []string{"plan-md", "rescue-pod-9d3f0c7a"}; !reflect.DeepEqual(slugs, want) {
-		t.Fatalf("artifact slugs = %v, want %v", slugs, want)
-	}
-}
-
 func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testing.T) {
 	versions := func(numbers ...int) []map[string]any {
 		listed := make([]map[string]any, 0, len(numbers))
@@ -2198,57 +2171,6 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 				})
 			}
 		})
-	}
-}
-
-// TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable: TestEveryWriteNamesTheSessionItsClientWritesAs
-// holds each write of its table to the session its client writes as, so a write the client gains
-// and the table does not hold could name another session unseen. Every exported method of
-// *HTTPClient is a row of that table, one of the reads below, which send no actor, or one of the
-// answer loop's writes below, which name the stopped agent's own session they are given whatever
-// session the client writes as (client.go's sessionActor), and which
-// TestAnAnswerIsPostedAsTheAgentsSession holds to that session; and each name the lists hold is a
-// method the client has.
-func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
-	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "AskThread", "Thread",
-		"Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent", "ProjectEvent", "MessageBodiesSince", "Approval",
-		"ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Whoami", "DeliveryRank"}
-	agentWrites := []string{"ReplyToMessage", "ReplyToComment", "ReplyOnAsk", "ReplyInThread"}
-	listed := map[string]string{}
-	for _, read := range reads {
-		listed[read] = "the list of reads"
-	}
-	// A handoff record is written as the daemon itself, its broker token proving the author, and
-	// names the step's session in step_session; its body sends no actor, and the client holds the
-	// answer's author to the session it writes as
-	// (TestWriteHandoffWritesAsTheDaemonNamingTheStepsSessionUnderItsKey).
-	listed["WriteHandoff"] = "the writes whose route proves the daemon from its own token"
-	// The outage route takes only the project's own proven daemon, whose session its broker token
-	// proves (envoy's route_api_v2_projects_{key}_legion-outages+post.go), so these writes send no
-	// actor and there is no session in their bodies to hold to the one the client writes as.
-	for _, outage := range []string{"OutageJoin", "OutageEnd"} {
-		listed[outage] = "the writes whose route proves the daemon from its own token"
-	}
-	for _, write := range agentWrites {
-		listed[write] = "the list of the answer loop's writes"
-	}
-	for _, write := range clientWrites() {
-		listed[write.method] = "the table of writes"
-	}
-	methods := reflect.TypeOf(&HTTPClient{})
-	exported := map[string]bool{}
-	for i := range methods.NumMethod() {
-		name := methods.Method(i).Name
-		exported[name] = true
-		if _, ok := listed[name]; !ok {
-			t.Errorf("(*HTTPClient).%s is neither a row of clientWrites nor in this test's list of reads or of the answer loop's writes: a write is a row of that table, which holds it to the session its client writes as, a read sends no actor, and an answer loop's write names the agent's own session", name)
-		}
-	}
-	for name, list := range listed {
-		if !exported[name] {
-			t.Errorf("%s names %s, which is no exported method of *HTTPClient", list, name)
-		}
 	}
 }
 

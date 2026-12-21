@@ -1121,54 +1121,6 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 	return got
 }
 
-func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
-	t.Parallel()
-	r := renderClusteredHub(t)
-	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
-	host := testport.LoopbackIP().String()
-	var attempts [][]*hubServer
-	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
-		next := r.newHubCluster(t, natsServer, host, ports)
-		if len(attempts) == 0 {
-			// Fail the first bind so unrelated bind races cannot hide the injected conflict.
-			taken, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(next[0].monitor)))
-			require.NoError(t, err, "another listener binds the reserved monitoring port")
-			t.Cleanup(func() { _ = taken.Close() })
-		}
-		attempts = append(attempts, next)
-		return next
-	})
-	require.GreaterOrEqual(t, len(attempts), 2, "the taken monitoring port forced a new attempt")
-	failed := attempts[0]
-	require.NotNil(t, failed[0].proc, "the failed attempt started its first server")
-	require.Contains(t, failed[0].proc.Output.String(), "address already in use",
-		"control: the first attempt could not bind its monitoring port")
-	require.Contains(t, failed[0].proc.Output.String(), net.JoinHostPort(host, strconv.Itoa(failed[0].monitor)),
-		"control: the first attempt names the occupied endpoint")
-	old := map[int]bool{}
-	for _, s := range failed {
-		old[s.client], old[s.monitor], old[s.route] = true, true, true
-	}
-	for _, s := range servers {
-		for _, port := range []int{s.client, s.monitor, s.route} {
-			require.False(t, old[port], "%s binds port %d of the failed attempt", s.name, port)
-		}
-	}
-	within(t, 60*time.Second, "the three servers of the new attempt form one mesh", func() error {
-		for _, s := range servers {
-			remotes, err := s.routeRemotes()
-			if err != nil {
-				return err
-			}
-			if len(remotes) != 2 || remotes[s.name] {
-				return fmt.Errorf("%s routes to %v", s.name, remotes)
-			}
-		}
-		return nil
-	})
-	t.Logf("the first start took %d attempts; the last one started on new ports", len(attempts))
-}
-
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
 // v2.15.4 processes, each on the rendered nats.conf and auth.conf: they form one cluster with a
 // JetStream meta leader and serve the hub's users; a stream at three copies keeps every

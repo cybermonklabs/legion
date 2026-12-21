@@ -563,10 +563,11 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // ask holding it, since an anchor on a reading lands among the readings that block closes with;
 // and, where it lands after those readings and the rule holds it ahead of them, on the first of
 // them (pmdoc.BreakOf). The refusal names such an anchor only where the identical batch sent with
-// it is taken: the batch's own operations and tree checks pass it (tryPlacementRetries), and so
-// do the guard and the store checks of the write it leaves (qualifyPlacementRetries). No anchor
-// outside the parent writes markdown holding a reading, which stands only inside a decision or an
-// ask (StandsInside).
+// it is taken as content: the batch's own operations and tree checks pass it (tryPlacementRetries),
+// and so do the guard and the store checks of the write it leaves and the writer itself, over a
+// private clone of the live document (qualifyPlacementRetries, which says why the anchor reserves
+// no room). No anchor outside the parent writes markdown holding a reading, which stands only
+// inside a decision or an ask (StandsInside).
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and
@@ -579,10 +580,10 @@ type ErrInsertDoesNotFit struct {
 	pmdoc.OuterBlock
 	// AheadRefused is why the identical batch with this operation anchored before RuleBreak's
 	// reading is refused, and OutsideRefused why it is refused with the anchor outsideAnchor names:
-	// its own trial's refusal (tryPlacementRetries); for a trial that passed, the guard's, the
-	// store's or the decode cap's refusal of what that trial leaves; or, for both, a block id the
-	// document does not keep (ErrUnkeptBlockIDs, qualifyPlacementRetries). The refusal names an
-	// anchor only where its cause is nil.
+	// its own trial's refusal (tryPlacementRetries); for a trial that passed, the guard's or the
+	// store's refusal of what that trial leaves; or, for both, a block id the document does not keep
+	// (ErrUnkeptBlockIDs, qualifyPlacementRetries). The refusal names an anchor only where its cause
+	// is nil.
 	AheadRefused, OutsideRefused error
 	// aheadRetry and outsideRetry are the trials that passed the batch's own checks, kept for the
 	// guard and the store checks; tried is whether the anchors were tried at all, since a refusal

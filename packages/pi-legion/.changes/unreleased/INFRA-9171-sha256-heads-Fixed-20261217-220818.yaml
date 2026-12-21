@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `report_defect` takes the head of a pull request in a SHA-256 repository, a whole lower-case
+  commit id of 64 hex characters, beside a SHA-1 repository's 40, as the daemon does from contract
+  entry 20261220172023 (sha256-defect-heads) on; any other length and upper case are still refused
+  before a grant is minted.
+time: 2026-12-17T22:08:19Z
+custom:
+  Issue: INFRA-9171

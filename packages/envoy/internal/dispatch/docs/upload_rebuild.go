@@ -58,7 +58,10 @@ import (
 // the replaced history's client and clocks, which the seed no longer holds, so a check against the
 // rebuilt document would find every run lost. It goes with the history it described: no room held
 // the document when the rebuild was taken, in this process or in another that answered, so no
-// concurrent change is there for the check to find.
+// concurrent change is there for the check before the commit (refuseLostWrite) to find. The check
+// after the publish (recordPublishedLoss) then has no record to read either: it answers that the
+// write lost nothing without reading the document, so a change that removes the edit's text
+// between the commit and the publish goes unreported for a rebuilt edit.
 func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {

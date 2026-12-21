@@ -1098,7 +1098,8 @@ missing file contributes nothing (each section is then on only when its variable
 `DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN`, `ENVOY_URL`, `ENVOY_NATS_URL`,
 `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_AUTH` and
 `ENVOY_INBOUND` each override their own field; a file's token or seed goes with a variable's server
-only when it is the file's own. With
+only when it is the file's own. A `wss://` NATS URL uses TLS WebSocket; see
+`packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects. With
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or

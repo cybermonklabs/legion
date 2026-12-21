@@ -189,6 +189,21 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
+bun_test(
+    name = "bun_test_nats_wss",
+    timeout = "long",
+    srcs = ["test/nats-wss.integration.ts"],
+    bun_args = ["./test/nats-wss.integration.ts"],
+    data = _TEST_DATA + [
+        "//packages/claude-envoy:channel_server",
+        "//packages/pi-envoy:wss_test_support",
+    ],
+    overlay = API_GENERATED,
+    script = None,
+    tmpdir_left_empty = True,
+    tools = ["nats_servers"],
+)
+
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
 # ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
 # test/route-answers.ts, so the copy holds the API document (API_GENERATED).

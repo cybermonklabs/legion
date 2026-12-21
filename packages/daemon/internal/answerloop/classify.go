@@ -53,7 +53,8 @@ var escapedAnswerMarker = `\u003c` + intake.AnswerMarker[1:]
 // answerDedupePrefix marks the loop's own Envoy publishes (a forward's dedupe key).
 const answerDedupePrefix = "legion-answer:"
 
-// outboxDedupePrefix marks the daemon's own notices (record.OutboxKey).
+// outboxDedupePrefix marks the daemon's own notices, in both forms of their key
+// (record.OutboxPublishKey, and record.OutboxKey of a release before it).
 const outboxDedupePrefix = "legion-outbox:"
 
 // Origin is a question as its hand-off carries it: where it came from and its identity, its text,

@@ -2566,7 +2566,11 @@ Closing the terminal leaves the project without one, and the daemon logs
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
 A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
 of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
+`outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
+microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
+number the old store used, and the created_at gives each of its alerts a line of its own on the
+same day.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
