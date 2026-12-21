@@ -244,13 +244,11 @@ func onMainFailure(s State, failed []string) bool {
 	})
 }
 
-// returnsTask says whether the current report r would send t back: a test or step that fails, or,
-// where t stands at its review, the reviewer's row requests changes on t's own pull request, which
-// rejects the round (pullRound).
-func returnsTask(t Task, row Row, r Report) bool {
+// Only the tester and configured step paths return directly. The review round preserves a failure
+// on work already on main without returning it.
+func returnsTask(t Task, r Report) bool {
 	at := standing(t)
-	return (at == Testing || at == StepPhase) && r.Verdict == VerdictFail ||
-		at == Reviewing && row.Decision.State == DecisionChangesRequested
+	return (at == Testing || at == StepPhase) && r.Verdict == VerdictFail
 }
 
 // ownOnMainFailure says whether t's own pull request merged to main and the current report r would
@@ -259,8 +257,8 @@ func returnsTask(t Task, row Row, r Report) bool {
 // refused, whether or not the plan attests and whatever inputs the failure names. LEGION confirmed on
 // 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
 // their work is on main through the merged task's head, so R7's refusal applies as written.
-func ownOnMainFailure(t Task, row Row, r Report) bool {
-	return onMain(t) && returnsTask(t, row, r)
+func ownOnMainFailure(t Task, r Report) bool {
+	return onMain(t) && returnsTask(t, r)
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
@@ -596,7 +594,7 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 // (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
 // closed without merging, or merged at another head (implementsOnSettledPullRequest).
 func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late bool) ([]Attestation, string, string) {
-	if current && ownOnMainFailure(t, row, r) {
+	if current && ownOnMainFailure(t, r) {
 		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
 	}
 	if current && implementsOnSettledPullRequest(s, t, r) {
@@ -616,6 +614,9 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, code, words
 	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
+	case r.Role == Reviewer && fails && onMain(t):
+		// The round keeps the failure, but it cannot send inputs of a merged task back.
+		return nil, "", ""
 	case !late && onMainFailure(s, failed):
 		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
 	case len(inputs) == 0 && !t.Line[t.At-1].Implements, late:
@@ -1054,28 +1055,26 @@ func (st *stepping) settlePass() {
 		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
 			continue
 		}
-		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
-		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
+		// Attestation can release a wait only after the reporting step completed.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
+		if row.Completed == 0 {
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-		// A reviewer's row that holds only the completion a rejoin kept (unreported) holds no report on
-		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
-		// approval decides it, and a person's approval the row holds stays held for the new join's
-		// report (rejoinedRow).
+		// A report on a superseded join is not a report on the next join.
 		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
 			st.rejoinAttester(ti)
 			continue
 		}
-		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
-		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
-		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow).
-		if step.Phase == Reviewing && !onMain(t) &&
-			!(row.Decision.State == DecisionApproved && row.Decision.Head == t.PullHead &&
-				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
-			continue
+		if step.Phase == Reviewing && !onMain(t) {
+			pr := &settled.PullRequest
+			stands := row.Commit == t.PullHead
+			if t.PullNumber != 0 && t.PullNumber == pr.Number && t.PullRepo == pr.Repo {
+				stands = pr.Approval.Yes
+			}
+			if !stands || !completionDecided(row, row.Decision) || row.Verdict != VerdictPass {
+				continue
+			}
 		}
 		// S3: a task does not leave its merge while a stale step still has to pass again, here as at
 		// its entry (takesMergeNow) and at a return (clearReruns): LEGION 2026-12-18 16:27Z, "the take
