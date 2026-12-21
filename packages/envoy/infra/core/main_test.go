@@ -1,5 +1,3 @@
-//go:build !natslive
-
 package core_test
 
 import (
@@ -9,9 +7,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
+// takeMainSlots is the natslive build's claim of the test connection budget before any test runs
+// (permissions_live_test.go sets it); the plain build, layoutlive_test's and the mutant runner's
+// take none. One TestMain serves every build because tagged-tests refuses a test file whose
+// constraint names natslive in any shape but `//go:build natslive`.
+var takeMainSlots func() bool
+
 // TestMain owns the cached builds of the commands the tests start (cmdtest): calloutd for the
-// layout's live tests. It sits in a file of its own so the plain build and the mutant runner's,
-// layoutlive_test's among them, each hold it once; the natslive build, which also starts Dispatch
-// and the listener, holds the one in permissions_live_test.go, which first takes its Postgres
-// slots.
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// layout's live tests, and Dispatch and the listener for the natslive build.
+func TestMain(m *testing.M) {
+	if takeMainSlots != nil && !takeMainSlots() {
+		os.Exit(1)
+	}
+	os.Exit(cmdtest.Main(m))
+}
