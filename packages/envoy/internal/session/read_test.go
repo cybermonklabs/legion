@@ -560,7 +560,6 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
 	// deliverFiller writes through the registry's legacy handle, so its requests wait until the
 	// test's give-up (requestWaitUntilGiveUp), not the registry's 10 s default.
