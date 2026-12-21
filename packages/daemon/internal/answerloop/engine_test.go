@@ -2,6 +2,7 @@ package answerloop
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -52,6 +53,10 @@ type engineRig struct {
 // newEngineRig makes the rig, the stand-in endpoint answering with replies in order, and the
 // engine, which the loop's answers then run on. The engine is closed when the test ends.
 func newEngineRig(t *testing.T, replies ...string) *engineRig {
+	return newEngineRigWithBounds(t, nil, replies...)
+}
+
+func newEngineRigWithBounds(t *testing.T, bounds func(*config.AnswerBounds), replies ...string) *engineRig {
 	t.Helper()
 	e := &engineRig{rig: newRig(t), omp: testbin.OMP(t), endpoint: newAnthropicStandIn(t, replies...)}
 	keyFile := filepath.Join(e.dir, "anthropic-key")
@@ -71,6 +76,9 @@ func newEngineRig(t *testing.T, replies ...string) *engineRig {
 	e.cfg.Answers.RoutesFile = e.routes
 	e.cfg.Answers.Providers = map[config.AnswerProvider]config.AnswerEndpoint{config.AnswerAnthropic: e.anthropic}
 	e.cfg.Answers.Prices = map[string]config.AnswerPrice{"anthropic/" + standInModel: standInPrice}
+	if bounds != nil {
+		bounds(&e.cfg.Answers.Bounds)
+	}
 	engineDir := filepath.Join(e.dir, "engine")
 	testbin.OMPHome(t, e.omp, filepath.Join(engineDir, "home"))
 	getenv := func(name string) string {
@@ -280,25 +288,59 @@ func a14Admission(calls, want int) error {
 	return nil
 }
 
+func a14HeldContinuation(calls int, posts []request, heldReply string) error {
+	if calls != 3 || len(posts) != 2 || !strings.Contains(fmt.Sprint(posts[1].Body["body"]), heldReply) {
+		return fmt.Errorf("held answer did not finish in two calls: %d total provider calls; posts %s", calls, describe(posts))
+	}
+	return nil
+}
+
+func a14ReconcileHeldSpend(limit, crossingSpend, finalSpend, heldCharge, remainingBound float64) error {
+	const tolerance = 1e-9
+	if math.Abs(finalSpend-crossingSpend-heldCharge) > tolerance {
+		return fmt.Errorf("held answer was not booked exactly once: %.9f + %.9f != %.9f", crossingSpend, heldCharge, finalSpend)
+	}
+	if heldCharge > remainingBound+tolerance || finalSpend > limit+remainingBound+tolerance {
+		return fmt.Errorf("held answer exceeded its remaining bound: charge %.9f, bound %.9f, final %.9f, ceiling %.9f", heldCharge, remainingBound, finalSpend, limit+remainingBound)
+	}
+	return nil
+}
+
 func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testing.T) {
 	const heldQuestion = "Hold this answer at the tool."
 	const newQuestion = "This answer is new after exhaustion."
 	const heldReply = "The held answer finished."
 	const otherReply = "The other answer exhausted the budget."
-	for _, admitNew := range []bool{false, true} {
-		name := "new_answer_refused"
-		if admitNew {
-			name = "control_admits_only_the_new_answer"
-		}
+	const limit = 50
+	const outputLimit = 4000
+	for _, name := range []string{
+		"new_answer_refused",
+		"control_cuts_off_the_held_answer_before_its_next_call",
+		"control_held_answer_exceeds_its_own_bound",
+		"control_admits_only_the_new_answer",
+	} {
 		t.Run(name, func(t *testing.T) {
-			e := newEngineRig(t,
+			admitNew := name == "control_admits_only_the_new_answer"
+			cutOff := name == "control_cuts_off_the_held_answer_before_its_next_call"
+			overbound := name == "control_held_answer_exceeds_its_own_bound"
+			output := 30
+			if overbound {
+				output = outputLimit + 1
+			}
+			e := newEngineRigWithBounds(t, func(b *config.AnswerBounds) {
+				b.ModelCalls = 2
+				b.OutputTokens = outputLimit
+			},
 				agentNoted, agentNoted, agentNoted,
 				anthropicEvents("tool_use", 10, 20, map[string]any{
 					"type": "tool_use", "id": "toolu_a14_hold", "name": "gh",
 					"input": map[string]any{"args": []string{"pr", "view", "7"}},
 				}),
 				replyCall("toolu_a14_other", "answered", otherReply),
-				replyCall("toolu_a14_held", "answered", heldReply),
+				anthropicEvents("tool_use", 10, output, map[string]any{
+					"type": "tool_use", "id": "toolu_a14_held", "name": "reply",
+					"input": map[string]any{"kind": "answered", "text": heldReply, "needs": ""},
+				}),
 				replyCall("toolu_a14_new", "answered", "A new model was incorrectly called."),
 			)
 			heldSession, _ := e.agentSessionIn("held")
@@ -320,8 +362,13 @@ func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testi
 			}
 			e.restart()
 			const otherCost = float64(10*5+30*25) / 1e6
-			const heldCost = float64(20*5+50*25) / 1e6
-			if err := e.st.AddAnswerSpend(e.ctx, project, testNow, 50-otherCost); err != nil {
+			const firstHeldCharge = float64(10*5+20*25) / 1e6
+			heldCharge := firstHeldCharge + float64(10*5+output*25)/1e6
+			// At crossing, this is the only running answer. The first call has been
+			// metered but not booked. The remaining call's fixture input is 10,
+			// with no cache or search charge, and its request caps output at 4000.
+			const remainingBound = firstHeldCharge + float64(10*5+outputLimit*25)/1e6
+			if err := e.st.AddAnswerSpend(e.ctx, project, testNow, limit-otherCost); err != nil {
 				t.Fatal(err)
 			}
 			bodiesBefore := len(e.endpoint.requestBodies())
@@ -337,18 +384,47 @@ func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testi
 				posts := e.dispatch.posts()
 				return len(posts) == 1 && strings.Contains(fmt.Sprint(posts[0].Body["body"]), otherReply)
 			})
-			if spent, err := e.st.AnswerSpend(e.ctx, project, testNow); err != nil || math.Abs(spent-50) > 1e-9 {
-				t.Fatalf("spend while held = %v, %v; want exactly $50", spent, err)
+			crossingSpend, err := e.st.AnswerSpend(e.ctx, project, testNow)
+			if err != nil || math.Abs(crossingSpend-limit) > 1e-9 {
+				t.Fatalf("spend while held = %v, %v; want exactly $50", crossingSpend, err)
+			}
+			if cutOff && !e.engine.End(heldSession) {
+				t.Fatal("the cutoff did not stop an in-flight answer")
 			}
 			close(tool.release)
 			e.loop.workers.Wait()
 			posts := e.dispatch.posts()
 			heldCalls := len(e.endpoint.requestBodies()) - bodiesBefore
-			if heldCalls != 3 || len(posts) != 2 || !strings.Contains(fmt.Sprint(posts[1].Body["body"]), heldReply) {
-				t.Fatalf("held answer did not finish in two calls: %d total calls; posts %s", heldCalls, describe(posts))
+			continuationErr := a14HeldContinuation(heldCalls, posts, heldReply)
+			if cutOff {
+				if heldCalls != 2 || len(posts) != 1 || continuationErr == nil {
+					t.Fatalf("cutoff must suppress the held answer alone and fail its continuation check: %v", continuationErr)
+				}
+				return
 			}
-			if spent, err := e.st.AnswerSpend(e.ctx, project, testNow); err != nil || math.Abs(spent-(50+heldCost)) > 1e-9 {
-				t.Fatalf("spend after release = %v, %v; want $50 plus the held answer's %v", spent, err, heldCost)
+			if continuationErr != nil {
+				t.Fatal(continuationErr)
+			}
+			var wire struct {
+				MaxTokens int `json:"max_tokens"`
+			}
+			finalRequest := e.endpoint.requestBodies()[bodiesBefore+2]
+			if err := json.Unmarshal([]byte(finalRequest), &wire); err != nil || wire.MaxTokens != outputLimit {
+				t.Fatalf("held answer's last provider request: max_tokens = %d, error %v; want %d", wire.MaxTokens, err, outputLimit)
+			}
+			finalSpend, err := e.st.AnswerSpend(e.ctx, project, testNow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reconcileErr := a14ReconcileHeldSpend(limit, crossingSpend, finalSpend, heldCharge, remainingBound)
+			if overbound {
+				if reconcileErr == nil || !strings.Contains(reconcileErr.Error(), "exceeded its remaining bound") {
+					t.Fatalf("a valid posted answer over its own bound must fail reconciliation: %v", reconcileErr)
+				}
+				return
+			}
+			if reconcileErr != nil {
+				t.Fatal(reconcileErr)
 			}
 
 			if admitNew {
@@ -358,7 +434,7 @@ func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testi
 			e.receive(messageHandoff(newSession, "new", 1, newQuestion))
 			e.drain()
 			calls := len(e.endpoint.requestBodies()) - bodiesBefore - heldCalls
-			err := a14Admission(calls, 0)
+			err = a14Admission(calls, 0)
 			if admitNew {
 				if calls != 1 || err == nil {
 					t.Fatalf("the admission control must reach the provider and fail the no-call read: %d calls, %v", calls, err)
@@ -372,6 +448,9 @@ func TestA14AnAdmittedAnswerFinishesAfterAnotherAnswerExhaustsTheBudget(t *testi
 					len(e.rec.passed) != 1 || e.rec.passed[0].Asker != "user:person@example.com" ||
 					e.rec.passed[0].Ref != "dispatch://LEGION-9/message/new" || e.rec.passed[0].Reason != "over_limit" {
 					t.Fatalf("new answer posts = %s, controller = %+v; want the exact over-limit route", describe(posts), e.rec.passed)
+				}
+				if spend, err := e.st.AnswerSpend(e.ctx, project, testNow); err != nil || math.Abs(spend-finalSpend) > 1e-9 {
+					t.Fatalf("refusing fresh work changed the reconciled spend from %.9f to %.9f: %v", finalSpend, spend, err)
 				}
 			}
 		})
