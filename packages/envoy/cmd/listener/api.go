@@ -854,7 +854,7 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
 // the bus clients' request wait (listenerRequestWaitOptions: what bus.WithRequestWait names)
 // outlast every guard that runs the rows on a loaded node: the 30-minute deadline of cmd/listener's
-// race targets, listener_test and listener_group1_test (deadline = 1800 in its BUILD.bazel), and a
+// race targets, listener_test and its parts (deadline = 1800 in its BUILD.bazel), and a
 // guard raised past 2 h moves the alone rigs' value. No verdict reads the overridden value. It is
 // empty in every other build, and a build that
 // set it to no positive duration stops at the start.
@@ -1076,6 +1076,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		if caller, ok := brokerCaller(r); ok && caller.Delegated &&
+			(body.SourceSession == "" || body.SourceSession != caller.Session || targetSession == "" || request.Role != "") {
+			record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, delegationOnlyRefusal())
+			return
+		}
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
@@ -4124,6 +4129,7 @@ func (d *listenerDeps) registerPass(
 	// carried, also one another listener set after this listener's copy last read the entry. The
 	// registration time the write stamped is kept for the renewal (registeredSession.registeredAt).
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects)
+	entry.AdmissionToken = id.New()
 	if registered.registeredAt, err = d.sessions.PutWithin(locked, body.SessionID, entry); err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
