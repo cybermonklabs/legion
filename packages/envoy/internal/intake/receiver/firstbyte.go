@@ -2,8 +2,8 @@ package receiver
 
 import (
 	"bytes"
-	"context"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -161,8 +161,13 @@ func lineRoute(line string) delivery.Route {
 	return NoRoute
 }
 
-func firstByte(ctx context.Context, c clock.Clock) time.Time {
-	if conn, ok := ctx.Value(firstByteKey{}).(*requestConnection); ok {
+func requestStart(req *http.Request, c clock.Clock) time.Time {
+	// net/http dispatches each HTTP/2 stream after decoding its own header
+	// block. A read timestamp on the shared socket would bind one stream to another.
+	if req.ProtoMajor == 2 {
+		return c.Now()
+	}
+	if conn, ok := req.Context().Value(firstByteKey{}).(*requestConnection); ok {
 		conn.mu.Lock()
 		at := conn.at
 		// net/http can already hold a pipelined request in its buffer, with

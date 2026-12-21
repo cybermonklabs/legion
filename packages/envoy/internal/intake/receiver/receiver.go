@@ -218,7 +218,7 @@ func (r *Receiver) Handler() http.Handler {
 }
 
 func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route delivery.Route) {
-	start := firstByte(request.Context(), r.config.Clock)
+	start := requestStart(request, r.config.Clock)
 	defer func() {
 		r.answers.Observe(r.config.Clock.Now().Sub(start).Seconds(), [2]string{"route", string(route)})
 	}()
@@ -407,7 +407,8 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if route == delivery.GitHub {
 		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,
 			"X-GitHub-Hook-ID", request.Header.Get("X-GitHub-Hook-ID"),
-			"X-GitHub-Hook-Installation-Target-Type", request.Header.Get("X-GitHub-Hook-Installation-Target-Type"))
+			"X-GitHub-Hook-Installation-Target-Type", request.Header.Get("X-GitHub-Hook-Installation-Target-Type"),
+			"X-GitHub-Hook-Installation-Target-ID", request.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
