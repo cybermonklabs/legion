@@ -2754,7 +2754,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
     if (shuttingDown) return
     if (!interestsRead) {
-      const entry = registry?.topics ?? []
+      const entry = expandSubscriptionTopics(registry?.topics ?? [])
       const released = releasedOnResume(entry, ledger.state(), userTopics)
       for (const topic of entry) {
         if (
@@ -2917,7 +2917,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // The NATS subscription precedes registration so the listener never routes
   // a direct delivery to an advertised but deaf channel process.
   followedTopics.follow(directSubject)
-  for (const topic of remembered) {
+  for (const topic of expandSubscriptionTopics(remembered)) {
     userTopics.add(topic)
     followedTopics.follow(topic)
   }

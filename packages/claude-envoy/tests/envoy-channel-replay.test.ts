@@ -258,6 +258,42 @@ test("a session the listener reaped follows its remembered topics again and regi
   }
 })
 
+test.each(["replay file", "listener registry"])(
+  "a short pull request follow restored from the %s can be removed by name",
+  async (source) => {
+    const directory = scratchState()
+    const registry = registryClient()
+    const short = "github.acme.widgets.pr.7.>"
+    const base = "notifications.github.acme.widgets.pr.7"
+    const wildcard = "notifications.github.acme.widgets.pr.7.>"
+    if (source === "replay file") {
+      await writeReplayState(replayStateFile(directory, SESSION), {
+        ledger: [],
+        state: { topics: [DIRECT, short] },
+      })
+    }
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: new FakeNats(),
+        client: {
+          ...registry.client,
+          ...(source === "listener registry" && {
+            getInterest: async () => ({ ...noInterest(SESSION), topics: [DIRECT, short] }),
+          }),
+        },
+      }),
+    )
+    try {
+      expect(session.topics()).toEqual(expect.arrayContaining([base, wildcard]))
+      expect(await session.unfollow([wildcard])).toEqual({ removed: [base, wildcard] })
+      expect(session.topics()).toEqual([DIRECT])
+      expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
+
 test("a removal the relay delivers after a restart re-registered the topic takes it out of the registry, so a later restart does not follow it", async () => {
   const directory = scratchState()
   const registry = registryClient()
