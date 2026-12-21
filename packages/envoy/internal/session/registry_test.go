@@ -1104,7 +1104,7 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 // rather than nats.go's own five seconds, which a loaded runner can pass.
 func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
 	t.Helper()
-	return conn.JetStream(natsgo.MaxWait(untilGiveUp(t)))
+	return conn.JetStream()
 }
 
 // requestWaitUntilGiveUp is the request wait of each registry whose legacy handle a row reads or
