@@ -6,6 +6,8 @@ import { type ReactNode, useMemo } from "react";
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { cardHoverBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -88,6 +90,28 @@ type ReferenceCard =
   | { readonly dispatch: DispatchCard; readonly github?: undefined }
   | { readonly dispatch?: undefined; readonly github: GitHubReference };
 
+/** A card's title, a block of its own inside the card's link. Inside the selected Inbox result's
+ *  scope it is a text box (`InboxOpenTextBox`), built again for each identifier and each title it
+ *  `shows`, so Chromium times the paint of the title as it stands, while the link keeps its
+ *  element. */
+function CardTitle({
+  children,
+  shows,
+}: {
+  children: ReactNode;
+  shows: readonly string[];
+}): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  const className = `block font-medium ${linkText}`;
+  return identifier === undefined ? (
+    <span className={className}>{children}</span>
+  ) : (
+    <InboxOpenTextBox className={className} identifier={identifier} shows={shows}>
+      {children}
+    </InboxOpenTextBox>
+  );
+}
+
 /** A Dispatch reference's card: its title, and under it what the target says. A post its author
  *  edited carries ` · edited` after its title, as its byline does. A post its author deleted
  *  has neither title nor text left, so the deleted line is the card's title and nothing is drawn
@@ -107,11 +131,11 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
       >
         {deleted === null ? (
           <>
-            <span className={`block font-medium ${linkText}`}>
+            <CardTitle shows={[title ?? card.text, edited ?? ""]}>
               {/* The reading list's `reference-card-words`. */}
               {title ?? card.text}
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
-            </span>
+            </CardTitle>
             {description === undefined ? null : (
               // A block of a document, a comment or a message is a piece cut from inside a whole
               // text; every other target's text, a part of an ask's among them, is a whole
@@ -153,7 +177,7 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
         rel="noreferrer"
         target="_blank"
       >
-        <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
+        <CardTitle shows={[issue.data?.title ?? href]}>{issue.data?.title ?? href}</CardTitle>
         {issue.data?.body === undefined ||
         issue.data.body === null ||
         issue.data.body.trim() === "" ? null : (

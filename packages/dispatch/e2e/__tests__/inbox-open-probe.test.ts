@@ -490,6 +490,12 @@ const MAIN_EARLIER = (id: string) =>
 const MAIN_AWAITS = (id: string) =>
   `<span class="inline-flex min-w-0 items-center rounded-full border px-2" data-request-awaits="" id="${id}" style="display: block" title="Spec v4 awaits you">Spec v4<span class="sr-only"> awaits you</span></span>`;
 
+/** `main`'s body that is one reference, then its card (`Unfurl.tsx`): the card's link holds its
+ *  title and its preview, each a block of its own, and `holder` names the one whose words a row
+ *  reads. */
+const MAIN_CARD = (holder: "title" | "preview") =>
+  `<div class="dispatch-markdown max-w-none"><p><a href="/issues/CORE-1?message=message-1">CORE-1 message</a></p></div><a class="block rounded-lg border px-3 py-2 text-sm" href="/issues/CORE-1?message=message-1"><span class="block font-medium"${holder === "title" ? ' id="holder"' : ""}>Ship the release<span class="font-normal"> · edited</span></span><span class="line-clamp-2 dispatch-markdown max-w-none mt-1" data-markdown-preview=""${holder === "preview" ? ' id="holder"' : ""}>Behind a <strong>flag</strong> first.</span></a>`;
+
 /**
  * Each part of a result, drawn as the frozen base, `main`, draws it, and the words it shows. A
  * React owner's part is drawn on `main` with no box of its own: an option's text in its row's
@@ -511,6 +517,10 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
   byline: {
     html: `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap"><span id="holder"><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span> · <time>2 minutes ago</time></span></p></div>`,
     words: "Planner",
+  },
+  "card-title": {
+    html: MAIN_CARD("title"),
+    words: "Ship the release",
   },
   chip: {
     html: MAIN_CHIP("holder"),
@@ -552,6 +562,10 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
     html: `<div class="dispatch-markdown"><p id="holder"><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png" data-picture-caption="shot.png" href="/issues/CORE-1/artifacts/shot-png"><span>shot.png</span></a></p></div>`,
     words: "shot.png",
   },
+  preview: {
+    html: MAIN_CARD("preview"),
+    words: "Behind a flag first.",
+  },
   record: {
     html: `<article data-ask-record="ask-1"><div data-ask-body=""><div class="mt-2 flex items-start gap-x-1.5 text-xs" data-ask-record-row=""><span class="min-w-0"><span class="inline-block rounded-full px-2.5 py-1 text-xs font-medium" data-ask-state-label="" id="holder">Answered</span>alice · Asked <time>2 hours ago</time> · Answered by <span class="font-semibold" data-ask-answer-result="ask-1" elementtiming="issue-answer-result">alice chose Ship</span> <time>1 hour ago</time></span><span class="contents" data-copy-ref=""><button aria-label="Copy reference" type="button">⧉</button></span></div></div></article>`,
     words: "Answered",
@@ -572,6 +586,7 @@ const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   approval: `<button data-approval-request-approve="" type="button"><span class="block" data-inbox-open-text="">Approve</span></button>`,
   awaits: `<div class="mb-3 flex flex-wrap" data-inbox-request-state="ask-1"><span class="inline-flex rounded-full" data-inbox-open-text="" data-request-awaits="" title="Spec v4 awaits you">Spec v4</span></div>`,
   byline: `<span data-agent-name="planner"><a href="/agents/planner"><span class="inline-block" data-inbox-open-text="">Planner</span></a></span>`,
+  "card-title": `<a class="block rounded-lg border px-3 py-2 text-sm" href="/issues/CORE-1?message=message-1"><span class="block font-medium" data-inbox-open-text="">Ship the release<span class="font-normal"> · edited</span></span></a>`,
   chip: `<div class="inline-flex flex-wrap"><button aria-haspopup="dialog" class="inline-flex rounded-full" type="button"><span class="block" data-approval-chip-label="" data-inbox-open-text="">Approved v4</span></button></div>`,
   composer: `<fieldset><button type="submit"><span class="block" data-inbox-open-text="">Send</span></button></fieldset>`,
   deletion: `<div data-inbox-open-body=""><div class="italic" data-post-deleted="" data-inbox-open-text="">Deleted · <time>yesterday</time></div></div>`,
@@ -581,6 +596,7 @@ const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   malformed: `<div data-dispatch-ask-header=""><div class="mb-2 text-sm font-medium" data-ask-malformed-reason="" data-inbox-open-body="" data-inbox-open-text="">The question is empty</div></div>`,
   option: `<label class="flex"><input name="ask-1" type="radio"><span class="min-w-0" data-inbox-open-text=""><span class="font-medium">Ship it</span></span></label>`,
   picture: `<p><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png"><span class="inline-block" data-inbox-open-text=""><span>shot.png</span></span></a></p>`,
+  preview: `<a class="block rounded-lg border px-3 py-2 text-sm" href="/issues/CORE-1?message=message-1"><span class="line-clamp-2 dispatch-markdown max-w-none mt-1" data-inbox-open-text="" data-markdown-preview="">Behind a <strong>flag</strong> first.</span></a>`,
   record: `<div data-ask-record-row=""><span class="min-w-0"><span class="inline-block rounded-full" data-ask-state-label="" data-inbox-open-text="">Answered</span>alice · Asked <time>2 hours ago</time></span></div>`,
   request: `<ul class="flex flex-wrap"><li data-request-document="doc-1"><span class="font-medium">spec.md</span> <span>v4</span><span class="relative" data-inbox-open-text=""> · Approved</span></li></ul>`,
   reason: `<div data-ask-record-row=""><span class="min-w-0">Resolved by alice - <span class="relative" data-ask-resolution-reason="" data-inbox-open-text=""><span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span></span></span></div>`,

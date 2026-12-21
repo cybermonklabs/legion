@@ -45,8 +45,10 @@ import { AskCompletionCard } from "../ask-body/AskCompletionCard";
 import { AskChoiceRow } from "../ask-body/AskOptionRow";
 import { type AskTextRenderer, markdownText } from "../ask-body/ask-text";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
+import { ReplyQuote } from "../conversation/ReplyQuote";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
 import { timedInboxOpens } from "../refs/painted-holders-fixture";
@@ -700,6 +702,106 @@ test("a picture in an option's label that fails to load ends the open at the pai
   });
 });
 
+/**
+ * Draws `owner` as the selected result's on a shown page, with every element of it laid out in
+ * view and the text of its preview (`preview`) parsing in the faked worker, times an open of it
+ * from before it is drawn (`timedInboxOpens`), and holds that the open waits through the parse,
+ * though the rest of the result painted, and ends no earlier than the paint of the preview's
+ * element built again around its formatted words.
+ */
+async function endsAtItsPreviewsPaint(owner: ReactNode, client: QueryClient, preview: string) {
+  const worker = installFakeParseWorker();
+  const main = document.createElement("main");
+  main.id = "main-content";
+  document.body.append(main);
+  const opens = timedInboxOpens(main);
+  spies.push(
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
+    })
+  );
+  let view: { readonly unmount: () => void } | undefined;
+  try {
+    opens.open(inboxOpenPrefix("1", THREAD));
+    const opened = performance.now();
+    view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <InboxOpenGenerationContext value="1">
+            <div data-inbox-thread={THREAD}>
+              <InboxOpenPaintScope threadId={THREAD}>{owner}</InboxOpenPaintScope>
+            </div>
+          </InboxOpenGenerationContext>
+        </QueryClientProvider>
+      </MemoryRouter>,
+      { container: main }
+    );
+    await act(async () => {});
+    const parsing = main.querySelector(preview);
+    expect(
+      parsing?.hasAttribute("data-markdown-pending"),
+      "cannot decide: the preview is not parsing"
+    ).toBe(true);
+    act(() => opens.paint(performance.now()));
+    await afterFrameAndTasks();
+    expect(opens.marks(), "a mark while the preview parses").toEqual([]);
+    await act(() => worker.answer(0));
+    await waitFor(() =>
+      expect(main.querySelector("[data-markdown-pending], [data-markdown-source]")).toBeNull()
+    );
+    await afterFrameAndTasks();
+    expect(opens.marks(), "a mark before the formatted preview is painted").toEqual([]);
+    const formatted = main.querySelector(preview);
+    expect(formatted === parsing, "the formatted words kept the element painted before").toBe(
+      false
+    );
+    expect(formatted?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", THREAD));
+    const painted = performance.now();
+    act(() => opens.paint(painted));
+    await waitFor(() => expect(opens.marks()).toHaveLength(1));
+    const [mark] = opens.marks() as { duration_ms: number }[];
+    expect(mark.duration_ms).toBeGreaterThanOrEqual(painted - opened);
+  } finally {
+    view?.unmount();
+    client.clear();
+    opens.restore();
+    main.remove();
+  }
+}
+
+/** A GitHub issue's body, long enough to parse in the worker, which GitHub's read answers. */
+const LONG_ISSUE = { body: `The widget crashes on start${" again".repeat(400)}`, title: "Crash" };
+
+test("a body that is one GitHub issue ends the open at the paint of its card's preview, built again once the issue's body parses", async () => {
+  spies.push(
+    spyOn(api, "githubRest").mockResolvedValue(
+      new Response(JSON.stringify(LONG_ISSUE), { headers: { "Content-Type": "application/json" } })
+    )
+  );
+  const client = heldClient();
+  client.setQueryData(["github", "/repos/acme/widgets/issues/7"], LONG_ISSUE);
+  await endsAtItsPreviewsPaint(
+    <MarkdownBody markdown="https://github.com/acme/widgets/issues/7" taskComments={WHOLE_TEXT} />,
+    client,
+    "a > [data-markdown-preview]"
+  );
+});
+
+test("a reply quote, as a composer draws one, ends the open at the paint of its preview, built again once the quoted reply parses", async () => {
+  await endsAtItsPreviewsPaint(
+    <>
+      <MarkdownBody markdown="Have a look at the build." taskComments={WHOLE_TEXT} />
+      <ReplyQuote
+        author={{ id: "alice", kind: "user" }}
+        excerpt={`Looked at the build${" again".repeat(400)}`}
+        to="/issues/CORE-1?comment=comment-2"
+      />
+    </>,
+    heldClient(),
+    "[data-markdown-preview]"
+  );
+});
+
 /** A renderer of an option's words that draws nothing until its engine has loaded, as the page's
  *  own engine does for a stored text while its chunk is still on the way (`renderWithEngine`),
  *  and draws them at once in a mount after that, as the loaded engine does. */
@@ -792,6 +894,8 @@ function message(id: string, body: string, overrides: Partial<Message> = {}): Me
 }
 
 const SEND = "Send";
+/** What the composer's quote of the Planner's reply shows: its lead, then the reply's words. */
+const QUOTED_REPLY = "— Looked at it.";
 const DRAFT = "A draft kept";
 const composerField = (root: HTMLElement) =>
   root.querySelector<HTMLTextAreaElement>("[data-inbox-agent-composer] textarea");
@@ -800,7 +904,7 @@ const sendButton = (root: HTMLElement) =>
 
 test("an Agent thread's composer, drawn once the registry answers for its session, builds its Send label tagged, and a reselection keeps its draft, focus and caret, timed or not", async () => {
   await drawsTheSameTimedOrNot({
-    allowed: (words) => words === UNNAMED || words === NAMED || words === SEND,
+    allowed: (words) => [UNNAMED, NAMED, QUOTED_REPLY, SEND].includes(words),
     arrange: () => {
       const client = heldClient();
       client.setQueryData(agentMessagesQuery("planner").queryKey, [
@@ -827,8 +931,9 @@ test("an Agent thread's composer, drawn once the registry answers for its sessio
       const field = composerField(root);
       return [field, sendButton(root), field?.value, field?.selectionStart, field?.selectionEnd];
     },
-    // The reply's byline, the composer's "Replying to" name, and Send's words.
-    settled: (words) => words.join("|") === [NAMED, NAMED, SEND].join("|"),
+    // The reply's byline, the composer's "Replying to" name, its quote of the reply, a preview
+    // that times its own words, and Send's words.
+    settled: (words) => words.join("|") === [NAMED, NAMED, QUOTED_REPLY, SEND].join("|"),
     waiting: (root) =>
       root.querySelector(`[data-inbox-thread="message-1"][${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !==
       null,

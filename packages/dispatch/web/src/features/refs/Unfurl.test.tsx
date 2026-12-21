@@ -19,6 +19,8 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
 } from "../../api/types";
+import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { Unfurl } from "./Unfurl";
 
@@ -869,6 +871,47 @@ test("Unfurl renders a GitHub issue's body formatted, on one run of text, with n
       "Steps Crash on start after upgrading open it wait"
     );
     expect(body.querySelector("h2, ul, li, p")).toBeNull();
+  } finally {
+    githubRest.mockRestore();
+    view.unmount();
+  }
+});
+
+// Inside an Inbox scope a card's title is a text box of its own, built again for each title it
+// shows, so Chromium times the title as it stands; the card's link keeps its element.
+test("inside an Inbox scope a GitHub card's title is a text box built again once GitHub's title lands, inside the link it keeps", async () => {
+  const href = "https://github.com/acme/widgets/issues/7";
+  const answer = Promise.withResolvers<Response>();
+  const githubRest = spyOn(api, "githubRest").mockImplementation(() => answer.promise);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <InboxOpenPaintScope threadId="row-1">
+        <Unfurl body={href} />
+      </InboxOpenPaintScope>
+    </QueryClientProvider>
+  );
+  const title = () => view.container.querySelector(`a > [${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}]`);
+
+  try {
+    const first = await waitFor(() => {
+      const found = title();
+      if (found === null) throw new Error("the card's title has no text box");
+      return found;
+    });
+    const link = view.container.querySelector("a");
+    expect(first.textContent).toBe(href);
+    expect(first.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("0", "row-1"));
+    await act(async () =>
+      answer.resolve(
+        new Response(JSON.stringify({ body: null, title: "The widget crashes" }), {
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+    await waitFor(() => expect(title()?.textContent).toBe("The widget crashes"));
+    expect(title() === first).toBe(false);
+    expect(view.container.querySelector("a") === link).toBe(true);
   } finally {
     githubRest.mockRestore();
     view.unmount();
