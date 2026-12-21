@@ -144,7 +144,7 @@ func (w *world) config(holder string) router.Config {
 }
 
 // running is a router, an owner or an arm running on a connection of its own until the test ends,
-// it crashes or it drains; an arm's connection runs through proxy.
+// it crashes or it drains; an arm's or owners' connection runs through proxy.
 type running struct {
 	what   string
 	conn   *natsgo.Conn
@@ -236,7 +236,7 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 			partitions = append(partitions, p)
 		}
 	}
-	conn, _ := w.rig.ConnectFanout(t, member)
+	conn, proxy := w.rig.ConnectFanout(t, member)
 	var owners []*router.Owner
 	var loops []func(context.Context) error
 	for _, p := range partitions {
@@ -255,7 +255,9 @@ func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partiti
 		}
 		return errors.Join(errs...)
 	}
-	return owners, start(t, "the owners of "+cfg.Holder, conn, drain, loops...)
+	r := start(t, "the owners of "+cfg.Holder, conn, drain, loops...)
+	r.proxy = proxy
+	return owners, r
 }
 
 // startArm runs cfg's arm on a connection of its own through member. Once the test ends and the

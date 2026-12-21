@@ -4,9 +4,11 @@ package router_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -355,4 +357,105 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 		t.Fatalf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent, past %v", took, fanouttest.FenceStreamLossBound)
 	}
 	t.Logf("the partition resumed %v after the server that led ENVOY_MAILBOXES went silent", took)
+}
+
+// agedOutAge is how long ENVOY_NOTIFICATIONS keeps each message in an aged-out copy-fence case.
+const agedOutAge = 8 * time.Second
+
+// awaitLeft waits until ENVOY_NOTIFICATIONS' first sequence, read at its leader through leader, is
+// past seq, or ctx ends; it answers whether the first read found seq still held. It reads without a
+// test, from the takeover's own goroutine (scan.Config.AfterOwnerKey).
+func awaitLeft(ctx context.Context, leader *bus.Client, seq uint64) (held bool, err error) {
+	for first := true; ; first = false {
+		status, err := leader.StreamStatus(ctx, bus.Stream, "")
+		if err != nil {
+			return false, err
+		}
+		if status.FirstSequence > seq {
+			return held, nil
+		}
+		held = held || first
+		select {
+		case <-ctx.Done():
+			return held, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// A replica that runs the router and both partitions crashes, and partition 1's copy fence leaves
+// ENVOY_NOTIFICATIONS by age, the stream keeping each message agedOutAge, before a second replica
+// takes the router and the partition over. The crashed owner copied the direct mail at s1 and
+// committed its checkpoint past it. The mail at s3 is stored 3 s after the crash, so it is in the
+// stream when the partition takeover writes the owner key, and leaves by age before the takeover's
+// first read of the stream's first sequence: the test holds the takeover right after that write
+// until s3 has left (scan.Config.AfterOwnerKey), and then stores the mail at s4. Each mail above
+// the committed checkpoint is copied once, or is covered by the retention marker of the first
+// sequence past the checkpoint before any copy of a later mail: s3 by the marker, s4 copied; and
+// the takeover never stops at a source that left by age (store.ErrLeftByAge). The mail at s1, at
+// or below the checkpoint, keeps its one copy, and no gap marker names it.
+func TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint(t *testing.T) {
+	t.Parallel()
+	const partition = 1
+	w := startWorld(t, 2, fanouttest.Options{NotificationsAge: agedOutAge})
+	sid := w.sessionIn(t, "ses_aged_out", partition)
+	w.register(t, sid, ctxN(1))
+	armA, a := w.startArm(t, 0, w.config("replica-a"))
+	w.awaitAll(t, armA, "replica A to run the router and both partitions")
+	w.awaitMarker(t, sid, ctxN(1))
+	s1 := w.directMail(t, sid)
+	w.awaitCopies(t, "before the crash", sid, ctxN(1), s1)
+	w.awaitCheckpoint(t, partition, s1)
+	a.crash(t)
+	checkpoint := w.checkpointOf(t, partition)
+	testwait.Pause(3 * time.Second)
+	s3 := w.directMail(t, sid)
+	notifications := w.ops.Leader(bus.Stream)
+	testwait.Until(t, "partition 1's copy fence to leave ENVOY_NOTIFICATIONS by age", func() (bool, bool) {
+		_, err := notifications.LastBySubject(testnats.Context(t), bus.Stream, native.CopyFenceSubject(partition))
+		return errors.Is(err, bus.ErrNoMessage), errors.Is(err, bus.ErrNoMessage)
+	})
+
+	type window struct {
+		held bool
+		err  error
+	}
+	left := make(chan window, 1)
+	cfg := w.config("replica-b")
+	var logs logtest.Recorder
+	cfg.Logger = slog.New(&logs)
+	var once sync.Once
+	cfg.AfterOwnerKey = func(ctx context.Context, p uint32) error {
+		if p == partition {
+			once.Do(func() {
+				held, err := awaitLeft(ctx, notifications, s3)
+				left <- window{held, err}
+			})
+		}
+		return nil
+	}
+	w.startArm(t, 1, cfg)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, record := range logs.Records() {
+			var attrs []string
+			record.Attrs(func(attr slog.Attr) bool { attrs = append(attrs, attr.String()); return true })
+			t.Logf("replica B logged %s %q %v", record.Level, record.Message, attrs)
+		}
+	})
+	got := testwait.Receive(t, "replica B's takeover of partition 1 to write the owner key and s3 to leave", left)
+	if got.err != nil || !got.held {
+		t.Fatalf("at replica B's owner-key write the stream held s3 at %d %t (%v); want it held then, to leave before the takeover reads the stream's first sequence", s3, got.held, got.err)
+	}
+	s4 := w.directMail(t, sid)
+	testwait.WithinPolling(t, 60*time.Second, 100*time.Millisecond, "replica B to copy s4, or to stop an owner at a source that left by age", func() bool {
+		return fanouttest.Logged(logs.Records(), store.ErrLeftByAge) != nil || slices.Equal(w.copiedSources(t, sid, ctxN(1)), []uint64{s1, s4})
+	})
+	if err := fanouttest.Logged(logs.Records(), store.ErrLeftByAge); err != nil {
+		t.Fatalf("replica B stopped an owner at a source that left by age: %v", err)
+	}
+	mailbox := mailboxOf(t, sid, ctxN(1))
+	fanouttest.RequireCopiedOrRetained(t, w.ops, w.messagesOn(t, native.MailboxStream, mailbox), mailbox, checkpoint, s3, s4)
 }

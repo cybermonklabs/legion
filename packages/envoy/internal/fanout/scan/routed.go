@@ -80,16 +80,31 @@ func (p *Partition) Offer(src protocol.Source) error {
 	return nil
 }
 
-// Skip passes over seq, a source the router routed that ENVOY_NOTIFICATIONS no longer holds, so
-// no source is left to decide for it. It answers false, and passes over nothing, while a source
-// handed before it still waits for its turn: the router routes seq again, and it is passed over
-// once those are decided.
-func (p *Partition) Skip(seq uint64) bool {
-	if len(p.incoming) > 0 {
-		return false
+// TakeGone takes seq, a source the router routed that ENVOY_NOTIFICATIONS no longer holds, behind
+// the retention marker of the gap that starts at seq, which it stores in each registered mailbox
+// of the partition (store.CopyWriter.StoreRetentionGap) before any write of a later source; only
+// then is seq settled, so no checkpoint passes it with nothing in a mailbox to say it is lost.
+// Every source at or below the stream's first sequence less one (store.CopyWriter.RetentionFloor)
+// has left the stream too, so the owner takes each through that floor with seq, as
+// TakeRetentionGap takes a gap: a gone source the router routes later up to the floor lies in the
+// same gap and takes no marker of its own. While a source handed before waits for its turn or its
+// stores, or a rebuild runs, it takes nothing and answers why, since the marker goes after every
+// write of each source before it; a read of the floor or a store of the marker that fails takes
+// nothing either and answers its error, and the router routes seq again.
+func (p *Partition) TakeGone(ctx context.Context, seq uint64) error {
+	if p.rebuild != nil || p.held != nil || len(p.incoming) > 0 || len(p.queue) > 0 {
+		return fmt.Errorf("scan: partition %d takes the gone source %d only once each source it was handed is settled", p.partition, seq)
 	}
-	p.seen = max(p.seen, seq)
-	return true
+	floor, err := p.cw.RetentionFloor(ctx)
+	if err != nil {
+		return err
+	}
+	if err := p.cw.StoreRetentionGap(ctx, p, protocol.Position{StreamID: p.identity, Seq: seq}); err != nil {
+		return err
+	}
+	p.seen = max(seq, floor)
+	p.settled = p.seen
+	return nil
 }
 
 // TakeRetentionGap reports whether the owner has taken after, a source the router names as the
@@ -97,10 +112,10 @@ func (p *Partition) Skip(seq uint64) bool {
 // ENVOY_NOTIFICATIONS' first sequence (store.CopyWriter.RetentionFloor), every source after Seen
 // through after left the stream before the owner took it, as where the router's checkpoint lay
 // below the stream's first at its activation: the owner stores the retention marker of that gap
-// (store.CopyWriter.StoreRetentionGap) and takes after, as Skip passes over a source. It answers
-// false where the stream still holds after. While a source handed before waits for its turn or its
-// stores, or a rebuild runs, it takes no gap and answers why, since the marker goes after every
-// write of each source before it.
+// (store.CopyWriter.StoreRetentionGap) and takes after. It answers false where the stream still
+// holds after. While a source handed before waits for its turn or its stores, or a rebuild runs,
+// it takes no gap and answers why, since the marker goes after every write of each source before
+// it.
 func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, error) {
 	if after <= p.seen {
 		return true, nil

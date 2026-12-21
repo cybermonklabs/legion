@@ -5,13 +5,13 @@ It must fail the "reads each second, a leftover, two answers lost" row in both a
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -207,6 +207,9 @@ func deleteVersion(ctx context.Context,
+@@ -207,6 +207,9 @@ func deleteVersion(ctx context.Context, h handles, f Fence, identity string, msg
  		}
  		if errors.Is(err, errNoAnswer) && ctx.Err() == nil {
  			if err := budget.spend(f, msg.Sequence, err); err != nil {
 +				// Control further-delete-after-unavailable: an attempt past its delete budget
 +				// sends the delete once more before it stops.
 +				_ = deleteBySequence(ctx, h.js, f.Stream, msg.Sequence)
- 				return err
+ 				return nil, err
  			}
  			continue

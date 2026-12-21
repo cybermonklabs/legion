@@ -11,6 +11,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -207,11 +208,14 @@ func RequireLost(t testing.TB, which string, lost *testnats.LostAnswers) {
 
 // Unavailable is the first error a record of records carries that reports NATS unavailable
 // (store.ErrUnavailable), or nil.
-func Unavailable(records []slog.Record) error {
+func Unavailable(records []slog.Record) error { return Logged(records, store.ErrUnavailable) }
+
+// Logged is the first error a record of records carries that is target (errors.Is), or nil.
+func Logged(records []slog.Record, target error) error {
 	var found error
 	for _, record := range records {
 		record.Attrs(func(attr slog.Attr) bool {
-			if err, ok := attr.Value.Any().(error); ok && errors.Is(err, store.ErrUnavailable) {
+			if err, ok := attr.Value.Any().(error); ok && errors.Is(err, target) {
 				found = err
 			}
 			return found == nil
@@ -559,5 +563,61 @@ func LogTakeovers(t testing.TB, exchanges []Exchange, renewed map[uint32]time.Ti
 		}
 		t.Logf("the key %s: last renewal before the kill at %s; found gone at the survivor's liveness read %d of it, written %v after the renewal; the takeover started %v after it and wrote the owner key %v after it",
 			store.LivenessKey(slot), renewed[slot].Format(time.RFC3339Nano), n, gone.WroteAt.Sub(renewed[slot]), start.WroteAt.Sub(renewed[slot]), owner.WroteAt.Sub(renewed[slot]))
+	}
+}
+
+// RequireCopiedOrRetained fails t unless msgs, the messages of the mailbox on subject in its order,
+// hold each of sources, each above checkpoint, a partition's committed checkpoint under
+// ENVOY_NOTIFICATIONS' identity now, which it reads through ops, copied once, or no copy of it and,
+// before any copy of a later source, the retention gap marker of the first sequence past checkpoint
+// (native.FanoutMarkerID, which its Nats-Msg-Id names); and no other gap marker, so none names a
+// source at or below the checkpoint.
+func RequireCopiedOrRetained(t testing.TB, ops Operators, msgs []bus.SubjectMessage, subject string, checkpoint uint64, sources ...uint64) {
+	t.Helper()
+	status, err := ops.Leader(bus.Stream).StreamStatus(testnats.Context(t), bus.Stream, "")
+	if err != nil {
+		t.Fatalf("read %s's identity: %v", bus.Stream, err)
+	}
+	id, err := native.FanoutMarkerID(native.FanoutMarker{Kind: native.GapKindRetention, GapStreamID: status.ID, GapFirstSeq: checkpoint + 1, MailboxSubject: subject})
+	if err != nil {
+		t.Fatalf("the retention marker's id: %v", err)
+	}
+	want := native.FanoutMsgIDPrefix + id
+	var copies []uint64
+	markerAt := -1
+	for _, msg := range msgs {
+		header := natsgo.Header(msg.Header)
+		if kind := header.Get(native.HeaderGapKind); kind != "" {
+			if msgID := header.Get(jetstream.MsgIDHeader); kind != native.GapKindRetention || !strings.HasPrefix(msgID, want) || markerAt >= 0 {
+				t.Fatalf("the mailbox on %s holds a %s gap marker %q after %d copies; want one retention marker alone, %s, from %d, past the committed checkpoint at %d",
+					subject, kind, msgID, len(copies), want, checkpoint+1, checkpoint)
+			}
+			markerAt = len(copies)
+			continue
+		}
+		if header.Get(native.HeaderMarker) != "" {
+			continue
+		}
+		if seq, err := strconv.ParseUint(header.Get(native.HeaderSourceSeq), 10, 64); err == nil {
+			copies = append(copies, seq)
+		}
+	}
+	for _, src := range sources {
+		n := 0
+		for _, c := range copies {
+			if c == src {
+				n++
+			}
+		}
+		switch {
+		case n == 1:
+			continue
+		case n > 1:
+			t.Fatalf("the mailbox on %s holds %d copies of the source at %d, want one: %v", subject, n, src, copies)
+		}
+		if markerAt < 0 || slices.ContainsFunc(copies[:markerAt], func(c uint64) bool { return c > src }) {
+			t.Fatalf("the source at %d is neither copied in the mailbox on %s nor covered by a retention marker before any copy of a later source: copies %v, the marker after %d of them (-1 for none)",
+				src, subject, copies, markerAt)
+		}
 	}
 }

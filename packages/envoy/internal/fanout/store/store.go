@@ -157,15 +157,15 @@ const (
 )
 
 // MaxLostDeleteAnswers is how many fence deletes of one takeover attempt, or of one refresh, may
-// each cost it a DeleteTimeout beyond the deletes of the versions its installs replace: deletes
-// sent before a store, of a crashed owner's leftover, and deletes sent again because no answer
-// came, together. After an 11 s detection, the 15 s bound less 1.05 s for the takeover's 21 other
-// round trips of 0.05 s, the reads at the streams' leaders around its deletes among them, holds
-// four whole DeleteTimeouts: one for each install's delete of the version it replaced, whose answer
-// can come just under the timeout, and two more, so a takeover that meets a leftover and a lost
-// answer, or two lost answers, still resumes within it. Past it NATS is not answering
-// (ErrUnavailable): a delete before a store that gets no answer twice is past it, and the install
-// stores nothing beside the version it could not delete.
+// each cost it a DeleteTimeout: deletes sent before a store, of a crashed owner's leftover, and
+// deletes sent again because no answer came, together. The delete of the version a takeover's
+// store replaced comes after the partition's first copy, and costs the takeover nothing. After an
+// 11 s detection, the 15 s bound less 1.6 to 2.3 s for the takeover's other round trips, as
+// measured at the benchmark rig's 45 ms round trip (its reads at the streams' leaders, its
+// owner-key and fence writes, and its copy writer's and readers' openings), holds two whole
+// DeleteTimeouts, so a takeover that meets a leftover and a lost answer still resumes within it.
+// Past it NATS is not answering (ErrUnavailable): a delete before a store that gets no answer
+// twice is past it, and the install stores nothing beside the version it could not delete.
 const MaxLostDeleteAnswers = 2
 
 // Why an owner stops, each a StopError's Cause.

@@ -3,6 +3,7 @@
 package scan_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -655,34 +657,53 @@ func TestThePartitionCopiesNothingPastAnUnstoredAuthorityChange(t *testing.T) {
 	w.awaitCheckpoint(t, 0, direct)
 }
 
-// A partition owner whose copy-fence refresh ENVOY_NOTIFICATIONS refuses for room keeps running and
-// copying: the copy-fence version it holds stays valid, and its copies go to ENVOY_MAILBOXES under
-// its mailbox fence, so the refresh waits, made again each retry interval, while the copies go on.
-// Partition 1's owner runs on a fake clock. Its backlog of three direct mails is stored while
-// ENVOY_MAILBOXES is full, so it waits uncopied; ENVOY_NOTIFICATIONS is then filled and the fake
-// clock moved past the refresh interval, so the refresh's store of the copy fence is refused for
-// room. ENVOY_MAILBOXES' filler is then taken away: while the refresh waits, the owner copies the
-// whole backlog, in order, and keeps running, the copy fence's newest version still the one it
-// held. Once ENVOY_NOTIFICATIONS' filler is taken away too, the refresh lands: the copy fence's
-// newest version is the owner's, of its term, past the one it held.
+// A partition owner whose copy-fence refresh ENVOY_NOTIFICATIONS refuses for room keeps running,
+// copying and committing: the copy-fence version it holds stays valid, its copies go to
+// ENVOY_MAILBOXES under its mailbox fence, and its checkpoints to envoy_fanout, so the refresh waits,
+// made again each retry interval, beside them. Partition 1's owner runs on a fake clock with a Batch
+// of 4, and the test holds its pulls back (scan.Config.BeforePull) while it stores a backlog of 100
+// direct mails, fills ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES keeping room, and moves the fake clock
+// past the refresh interval, so the refresh's store of the copy fence is refused for room. Then it
+// lets the pulls go: while the refresh waits, the owner copies the whole backlog, in order, in
+// batches of four, its checkpoint passes the backlog's last mail, it renews its liveness, and it
+// keeps running, the copy fence's newest version still the one it held. Once
+// ENVOY_NOTIFICATIONS' filler is taken away, the refresh lands: the copy fence's newest version is
+// the owner's, of its term, past the one it held.
 func TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying(t *testing.T) {
-	const partition = 1
+	const partition, batch, mails = 1, 4, 100
 	w := startWorld(t, 2, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit})
 	sid := w.sessionIn(t, "ses_refused_refresh", partition)
 	w.register(t, sid, ctxN(1))
 	fake := clocktest.New(time.Now())
 	var logs logtest.Recorder
-	cfg := w.config("replica-a")
-	cfg.Clock, cfg.Logger, cfg.FenceRefreshEvery = fake, slog.New(&logs), time.Hour
+	// gate is the channel each pull waits to be closed: a closed one lets the pulls go.
+	var gate atomic.Pointer[chan struct{}]
+	open := make(chan struct{})
+	close(open)
+	gate.Store(&open)
+	cfg := w.config("replica-refused")
+	cfg.Clock, cfg.Logger, cfg.FenceRefreshEvery, cfg.Batch = fake, slog.New(&logs), time.Hour, batch
+	cfg.BeforePull = func(ctx context.Context) error {
+		select {
+		case <-*gate.Load():
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	p := w.startPartition(t, 0, cfg, partition)
 	w.awaitMarker(t, sid, ctxN(1))
+	pulls := make(chan struct{})
+	gate.Store(&pulls)
 	copyFence := func() bus.SubjectMessage {
 		return fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(partition))
 	}
 	held := copyFence().Sequence
 
-	w.fillUp(t, native.MailboxStream)
-	backlog := []uint64{w.directMail(t, sid), w.directMail(t, sid), w.directMail(t, sid)}
+	backlog := make([]uint64, mails)
+	for i := range backlog {
+		backlog[i] = w.directMail(t, sid)
+	}
 	w.fillUp(t, bus.Stream)
 	fake.Advance(cfg.FenceRefreshEvery)
 	testwait.Until(t, "the owner's refresh to be refused for room, or the owner to stop", func() (bool, bool) {
@@ -692,17 +713,40 @@ func TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying(t *testing.T) {
 	if err := p.Err(); err != nil {
 		t.Fatalf("the owner stopped at its refresh refused for room: %v", err)
 	}
+	if got := len(w.copiedSources(t, sid, ctxN(1))); got > batch {
+		t.Fatalf("the owner copied %d of its backlog before its refresh was refused, want at most the %d one pull under way may take", got, batch)
+	}
+	refusedAt := w.checkpoint(t, partition)
+	livenessKey := fanouttest.LivenessSubject(store.LivenessKey(partition))
+	renewal := func() (time.Time, bool) {
+		msg, err := w.ops.Leader(fanouttest.LivenessStream).LastBySubject(testnats.Context(t), fanouttest.LivenessStream, livenessKey)
+		return msg.Time, err == nil
+	}
+	renewed, ok := renewal()
+	if !ok {
+		t.Fatalf("the owner's liveness key is gone when its refresh is refused for room")
+	}
 
-	w.purgeFiller(t, native.MailboxStream)
-	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the backlog's copies while the refresh waits for room", func() bool {
+	close(pulls)
+	last := backlog[len(backlog)-1]
+	testwait.WithinPolling(t, 60*time.Second, 100*time.Millisecond, "the backlog's copies and a checkpoint past it while the refresh waits for room", func() bool {
 		fake.Advance(cfg.RetryEvery)
-		return slices.Equal(w.copiedSources(t, sid, ctxN(1)), backlog)
+		return slices.Equal(w.copiedSources(t, sid, ctxN(1)), backlog) && w.checkpoint(t, partition) >= last
 	})
 	if err := p.Err(); err != nil {
 		t.Fatalf("the owner stopped while its refresh waited for room: %v", err)
 	}
 	if now := copyFence().Sequence; now != held {
-		t.Fatalf("the copy fence's newest version is at %d while the refresh waits for room, want the one the owner held, at %d", now, held)
+		t.Fatalf("the copy fence's newest version is at %d once the owner copied and committed its backlog, want the one it held while its refresh waits, at %d", now, held)
+	}
+	t.Logf("while the refresh waited for room the checkpoint went from %d to %d, past the backlog's last mail at %d", refusedAt, w.checkpoint(t, partition), last)
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "a renewal of the owner's liveness while the refresh waits for room, its key kept", func() bool {
+		fake.Advance(cfg.RetryEvery)
+		at, ok := renewal()
+		return ok && at.After(renewed)
+	})
+	if now := copyFence().Sequence; now != held {
+		t.Fatalf("the copy fence's newest version is at %d once the owner renewed its liveness, want the one it held while its refresh waits, at %d", now, held)
 	}
 
 	w.purgeFiller(t, bus.Stream)

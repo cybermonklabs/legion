@@ -1,0 +1,43 @@
+Control no-retention-after-owner-key of fanout-v-engine: a takeover reads the retention floor, ENVOY_NOTIFICATIONS'
+first sequence, with its opening reads before its write of the owner key, not at its recovery after it, so a
+source that leaves by age between that write and the recovery gets no retention marker, and the owner stops
+at it once a later delivery skips it (store.ErrLeftByAge).
+It must fail TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -439,6 +439,7 @@
+ 	}
+ 	owner := newOwner(c.cfg, c.h, record, revision, nonces)
+ 	owner.stateRead, owner.mailboxes = c.stateRead, c.openingMailboxes.ID
++	owner.openingFirst = c.openingNotifications.FirstSequence
+ 	if c.replaced != 0 {
+ 		owner.owed = &owedDelete{replaced: c.replaced, stored: c.mailboxSeq}
+ 	}
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -58,6 +58,9 @@
+ 	// contender's opening read's, or the one its copy writer took at a recovery in place, after
+ 	// both fences were found the owner's (CopyWriter.RecoverInPlace).
+ 	mailboxes string
++	// Control no-retention-after-owner-key: ENVOY_NOTIFICATIONS' first sequence as the contender's
++	// opening reads found it, before its write of the owner key.
++	openingFirst uint64
+ 	// owed is the mailbox-fence version the owner's takeover or its last refresh replaced while its
+ 	// delete is owed (deleteOwed), and nil after.
+ 	owed *owedDelete
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -257,7 +257,9 @@
+ 		}
+ 		tail = &status
+ 	}
+-	floor := tail.FirstSequence
++	// Control no-retention-after-owner-key: the retention floor is the one read before the owner-key
++	// write, so a source that left by age since gets no retention marker.
++	floor := w.owner.openingFirst
+ 	if floor > 0 {
+ 		floor--
+ 	}
