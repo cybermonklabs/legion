@@ -167,8 +167,8 @@ type owedEnd struct {
 }
 
 // EndOwedError is a transaction's refusal of a statement or a call while a savepoint's second end
-// is owed (RollbackAndRelease): the savepoint is still open in Postgres, so anything sent before
-// that end would run inside it, and the end would roll it back.
+// is owed (RollbackAndRelease), for the reasons RollbackAndRelease gives: Postgres would refuse
+// most of them, and the rest would take away the savepoint the end needs.
 type EndOwedError struct{ Savepoint string }
 
 func (e *EndOwedError) Error() string {
@@ -336,15 +336,18 @@ var ErrNotSavepoint = errors.New("store: RollbackAndRelease takes a savepoint th
 // Where the list fails with SQLSTATE 57014, its caller may end tx once more: the next
 // RollbackAndRelease of tx sends the list again. Postgres raises a cancel that a statement's timer
 // left pending when the next command arrives, before it runs any of it, and raising it spends it,
-// so such a cancel on the list ran none of it and left the savepoint in place. Whether to send the
+// so such a cancel on the list ran none of it: the savepoint is still in place, and the error left
+// the innermost level open in Postgres aborted, tx's own or one under it. Whether to send the
 // second end is the caller's: a caller that answers the cancel as its bound sends none. Until it
 // is sent, the transaction refuses every statement and call, on tx's parent and every level, with
-// an EndOwedError, and takes only that end or the rollback of the whole transaction: anything sent
-// before it would run inside the savepoint still in place, and the end would roll it back. So
-// nothing writes between the two ends, and a second end that succeeds undoes the savepoint's
-// writes in the record exactly as a first one would have. After the second end, tx answers
-// pgx.ErrTxClosed, a third end among them, and an end that failed with any other error is not
-// sent again.
+// an EndOwedError, and takes only that end or the rollback of the whole transaction, before
+// sending anything: Postgres answers a statement, a SAVEPOINT or a RELEASE sent then with SQLSTATE
+// 25P02 and takes a COMMIT as the rollback of the whole transaction, and a ROLLBACK TO a savepoint
+// above tx would take tx's savepoint away, so the owed end would find none. So nothing writes
+// between the two ends, and a second end that succeeds puts the record back as a first one would
+// have: the savepoint's writes are undone, and the parent keeps the writes it had before. After
+// the second end, tx answers pgx.ErrTxClosed, a third end among them, and an end that failed with
+// any other error is not sent again.
 func RollbackAndRelease(ctx context.Context, tx pgx.Tx) error {
 	t, ok := tx.(*classedTx)
 	var open *savepoint

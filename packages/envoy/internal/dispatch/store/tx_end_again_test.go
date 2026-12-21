@@ -14,14 +14,17 @@ import (
 // A savepoint whose RollbackAndRelease met SQLSTATE 57014 is ended once more by its caller's
 // second RollbackAndRelease, which sends the list again, and by nothing else: a statement on it,
 // or a third end, answers pgx.ErrTxClosed and sends nothing. Until that end, the transaction
-// refuses a statement, a savepoint and a commit on the savepoint's parent too (EndOwedError),
-// since anything sent then would run inside the savepoint Postgres still holds. An end that failed
-// with any other error cannot be sent again. A second end that succeeds undoes the savepoint's
-// write in the record, as a first one would have, so the before-commit steps see none.
+// refuses a statement, a savepoint and a commit on the savepoint's parent too (EndOwedError): the
+// failed end left the savepoint's level aborted, so Postgres answers a statement or a savepoint
+// sent then with SQLSTATE 25P02 and takes a commit as the rollback of the whole transaction. An
+// end that failed with any other error cannot be sent again. A
+// second end that succeeds puts the record back as a first one would have: the savepoint's write
+// is gone, so the before-commit steps see none, and a write the parent made before the savepoint
+// stays, so they run.
 //
 // The stand-in is the transaction's driver (cancelledEnds), under the type, where the type sends
-// its list: it answers the first lists with an error without sending them, as Postgres answers a
-// list that a pending cancel lands on, and sends every other statement.
+// its list: it answers the first lists with an error without sending them, and aborts the
+// savepoint's level as that error does in Postgres; it sends every other statement.
 func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -46,11 +49,15 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 		// stepsRan is whether the before-commit steps run at the commit, which they do only for a
 		// transaction whose record holds a write.
 		stepsRan bool
+		// parentWrites is whether the outer transaction writes a row before it opens the
+		// savepoint.
+		parentWrites bool
 	}{
 		{name: "a cancelled end ends on its second", fail: cancelled, failures: 1, ends: 2, ended: true},
 		{name: "the parent takes nothing while the end is owed", fail: cancelled, failures: 1, owed: true, ends: 2, ended: true},
 		{name: "a second cancelled end is the last", fail: cancelled, failures: 2, ends: 2},
 		{name: "an end that failed otherwise is not sent again", fail: other, failures: 1, ends: 1},
+		{name: "a second end keeps the parent's own write", fail: cancelled, failures: 1, ends: 2, ended: true, stepsRan: true, parentWrites: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			conn, err := database.Pool.Acquire(ctx)
@@ -69,6 +76,11 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 				t.Fatalf("begin the transaction: %v", err)
 			}
 			defer func() { _ = outer.Rollback(context.Background()) }()
+			if row.parentWrites {
+				if _, err := outer.Exec(ctx, `insert into end_again values (5)`); err != nil {
+					t.Fatalf("write in the outer transaction: %v", err)
+				}
+			}
 			opened, err := outer.Begin(ctx)
 			if err != nil {
 				t.Fatalf("open the savepoint: %v", err)
@@ -82,6 +94,9 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 			}
 			if _, err := opened.Exec(ctx, `select 1`); !errors.Is(err, pgx.ErrTxClosed) {
 				t.Fatalf("a statement on the savepoint whose end failed answered %v, want pgx.ErrTxClosed", err)
+			}
+			if _, err := driver.Tx.Exec(ctx, `select 1`); !ReadSQLState(err).Is("25P02") {
+				t.Fatalf("a statement sent to Postgres after the failed end answered %v, want 25P02: the end's error aborted the savepoint's level", err)
 			}
 			if row.owed {
 				var owed *EndOwedError
@@ -102,18 +117,22 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 				t.Fatalf("the stand-in was given %d ends in all, want %d: a savepoint whose end met a cancel is ended once more, and none other",
 					driver.ends, row.ends)
 			}
+			name := opened.(*classedTx).inner.(*savepoint).name
+			if !row.ended {
+				// The savepoint is still in place, its level aborted, so a rollback to it is what
+				// Postgres takes.
+				if _, err := driver.Tx.Exec(ctx, "rollback to savepoint "+name); err != nil {
+					t.Fatalf("roll back to the savepoint after its ends: %v, want it still in place", err)
+				}
+				return
+			}
 			// A release of a savepoint that is gone fails and aborts the transaction, so it runs in a
 			// savepoint of the test's own, which the rollback to it then ends.
 			if _, err := driver.Tx.Exec(ctx, "savepoint probe"); err != nil {
 				t.Fatalf("open the probe's savepoint: %v", err)
 			}
-			_, err = driver.Tx.Exec(ctx, "release savepoint "+opened.(*classedTx).inner.(*savepoint).name)
-			gone := ReadSQLState(err).Is("3B001")
-			if gone != row.ended {
-				t.Fatalf("releasing the savepoint after its ends answered %v; want it gone (3B001) %t", err, row.ended)
-			}
-			if !row.ended {
-				return
+			if _, err := driver.Tx.Exec(ctx, "release savepoint "+name); !ReadSQLState(err).Is("3B001") {
+				t.Fatalf("releasing the savepoint after its ends answered %v, want it gone (3B001)", err)
 			}
 			if _, err := driver.Tx.Exec(ctx, "rollback to savepoint probe; release savepoint probe"); err != nil {
 				t.Fatalf("end the probe's savepoint: %v", err)
@@ -124,6 +143,14 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 			}
 			if rows != 0 {
 				t.Fatalf("the savepoint's row is still there (%d) after its second end", rows)
+			}
+			if row.parentWrites {
+				if err := outer.QueryRow(ctx, `select count(*) from end_again where id = 5`).Scan(&rows); err != nil {
+					t.Fatalf("count the outer transaction's row: %v", err)
+				}
+				if rows != 1 {
+					t.Fatalf("the outer transaction's row is there %d times after the savepoint's second end, want once", rows)
+				}
 			}
 			if err := outer.Commit(ctx); err != nil {
 				t.Fatalf("commit after the second end: %v", err)
@@ -136,8 +163,9 @@ func TestASavepointWhoseEndWasCancelledEndsOnceMore(t *testing.T) {
 }
 
 // cancelledEnds is a transaction's driver under the type: it begins a real transaction on conn and
-// answers the first failures lists that end a savepoint with fail, without sending them, and sends
-// every other statement. ends counts the lists it was given.
+// answers the first failures lists that end a savepoint with fail, without sending them, after it
+// aborts the savepoint's level with a statement that fails there, as the error does in Postgres;
+// it sends every other statement. ends counts the lists it was given.
 type cancelledEnds struct {
 	pgx.Tx
 	conn     *pgxpool.Conn
@@ -159,6 +187,7 @@ func (d *cancelledEnds) Exec(ctx context.Context, sql string, arguments ...any) 
 	if strings.HasPrefix(sql, "rollback to savepoint ") {
 		d.ends++
 		if d.ends <= d.failures {
+			_, _ = d.Tx.Exec(ctx, `select 1/0`)
 			return pgconn.CommandTag{}, d.fail
 		}
 	}
