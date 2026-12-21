@@ -7,6 +7,9 @@ package api_test
 // requesting session and its reason.
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -159,8 +162,20 @@ func TestRequestDiagnosticsDoNotDiscloseTitlesForClaimedSessionIDs(t *testing.T)
 	}
 	noTitle := func(route string, body []byte) {
 		t.Helper()
-		if strings.Contains(string(body), `"session_title"`) || strings.Contains(string(body), `"title"`) || strings.Contains(string(body), foreignTitle) {
-			t.Errorf("%s disclosed a title for the claimed session id: %s", route, body)
+		// Inspect the wire JSON, not the response structs above: they ignore extra fields.
+		dec := json.NewDecoder(bytes.NewReader(body))
+		for {
+			token, err := dec.Token()
+			if err == io.EOF {
+				return
+			}
+			if err != nil {
+				t.Fatalf("%s returned invalid JSON: %v", route, err)
+			}
+			if text, ok := token.(string); ok && (text == "session_title" || text == "title" || strings.Contains(text, foreignTitle)) {
+				t.Errorf("%s disclosed a title for the claimed session id: %s", route, body)
+				return
+			}
 		}
 	}
 	status, body = ts.askFor(t, signInSession{signIn, "asking-session"}, 900, "read the invoices", "DEEL_API_KEY")
