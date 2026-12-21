@@ -26,11 +26,11 @@ def oldMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
   for u in st.s.tasks do
-    if u.id != t.id && !isDone u then
+    if u.id != t.id && reads st.s.tasks t.id u.id && !inputDone u then
       return (false, st)
-  st := queueAttestationRead st st.s t
-  return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+  st := if onMain t then st else queueAttestationRead st st.s t
+  return (onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+    gateAttestationsCovered st.s t && containsAttestationHeads st.s t), st)
 
 /-- The copy's `passAttested` with the planted gate. -/
 def oldPassAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do

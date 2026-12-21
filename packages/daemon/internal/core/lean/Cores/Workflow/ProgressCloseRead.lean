@@ -179,6 +179,30 @@ theorem reads_agree {a b : List Task} (h : ViewsAgree a b) («from» «to» : St
     rw [hv.2.2.1]
   rw [this, visitReads_agree h]
 
+/-- The same attesting place reads the same inputs whenever the plan and the attester's line stand. -/
+theorem attestedInputs_view_agree {a b : State} (h : ViewsAgree a.tasks b.tasks)
+    (ha : b.attests = a.attests) {v u : Task} (hv : SameView v u) (p : Int64) :
+    attestedInputs b u p = attestedInputs a v p := by
+  have hl : u.line = v.line := hv.2.1
+  have hs : stepAt u p = stepAt v p := by unfold stepAt; rw [hl]
+  have hm : implements u = implements v := implements_of_view hv
+  have hlast : lastImplementation u = lastImplementation v := by unfold lastImplementation; rw [hl]
+  have hi : implementationInputs b.tasks u = implementationInputs a.tasks v := by
+    rw [implementationInputs_agree h]
+    have hn : u.needs = v.needs := hv.2.2.1
+    unfold implementationInputs needsFuel
+    rw [hn]
+  simp only [attestedInputs, ha, hs, hm, hlast, hi, hv.1]
+
+/-- Besides the views and evidence, the gate reads whether the input can supply its passed head. -/
+theorem gateInputCovered_agree {a b : State} (h : ViewsAgree a.tasks b.tasks)
+    (he : b.evidence = a.evidence) (t : Task) {v u : Task} (hid : u.id = v.id) (p : Int64) (id : String)
+    (hr : (stepsPassed (taskOf b.tasks id).1 || gatedPassed (taskOf b.tasks id).1) =
+      (stepsPassed (taskOf a.tasks id).1 || gatedPassed (taskOf a.tasks id).1)) :
+    gateInputCovered b t u p id = gateInputCovered a t v p id := by
+  have hh : (taskOf b.tasks id).1.passedHead = (taskOf a.tasks id).1.passedHead := (h.find id).2.2.2.2.1
+  simp only [gateInputCovered, reads_agree h, he, hid, hh, Bool.or_assoc, hr]
+
 /-- `containsAttestationHeads` reads of the tasks only their views. -/
 theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
     (t : Task) : containsAttestationHeads b t = containsAttestationHeads a t := by

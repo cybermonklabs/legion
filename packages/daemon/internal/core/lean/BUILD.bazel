@@ -54,3 +54,18 @@ harness_test(
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
 )
+
+harness_test(
+    name = "several_merges_gate_probe_test",
+    src = "entry-test.test.sh",
+    data = [
+        "entry-test.sh",
+        ":Cores.Workflow.GateRules",
+        ":Cores.Workflow.Witnesses.MergedGate",
+        ":Cores.Workflow.RejoinMono",
+        ":Cores.Workflow.MergedGate",
+        ":Cores.Workflow.Faults.GateReadAfterOthers",
+        ":Cores.Acceptance.Settle.SettleGateFrame",
+        ":Cores.Workflow.ProgressCloseRead",
+    ],
+)

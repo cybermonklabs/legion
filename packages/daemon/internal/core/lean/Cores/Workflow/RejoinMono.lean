@@ -677,10 +677,66 @@ theorem complete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : Attestatio
   · unfold passedHeadCurrent at h6 ⊢
     rw [← readStands_rej h t hr]; exact h6
 
-/-- **A gate open on `sb` is open on `sa`**: a rejoined task holds the gate shut on both. -/
+private theorem gateInputCovered_rej {sa sb : State} (h : Rej sa sb) (t a : Task) (p : Int64) (id : String)
+    (hc : gateInputCovered sb t a p id = true) : gateInputCovered sa t a p id = true := by
+  unfold gateInputCovered at hc ⊢
+  rw [reads_rej h.tasks, h.evidence] at hc
+  split
+  · rfl
+  · rename_i related
+    rw [if_neg related] at hc
+    obtain ⟨-, hinput⟩ := h.tasks.taskOf id
+    rcases hinput with same | rejoined
+    · rwa [same] at hc
+    · rw [rejoined] at hc
+      have hp : gatedPassed (Rejoined (taskOf sa.tasks id).1) = false := by
+        simp [gatedPassed, Rejoined, WaitJoin, WaitAttestation]
+      have hh : (Rejoined (taskOf sa.tasks id).1).passedHead = (taskOf sa.tasks id).1.passedHead := rfl
+      simp only [hp, hh, rejoined_stepsPassed, Bool.or_false, Bool.and_eq_true] at hc
+      simp only [Bool.and_eq_true]
+      obtain ⟨⟨⟨⟨⟨ok, head⟩, self⟩, source⟩, verdict⟩, read⟩ := hc
+      exact ⟨⟨⟨⟨⟨ok, head⟩, by simp [self]⟩, source⟩, verdict⟩, read⟩
+
+private theorem gateAttesterCovered_rej {sa sb : State} (h : Rej sa sb) (t a : Task)
+    (hc : gateAttesterCovered sb t a = true) : gateAttesterCovered sa t a = true := by
+  unfold gateAttesterCovered at hc ⊢
+  simp only [List.all_eq_true, Bool.or_eq_true] at hc ⊢
+  intro i hi
+  rcases hc i hi with notStep | covered
+  · exact Or.inl notStep
+  · refine Or.inr ?_
+    rw [attestedInputs_rej h] at covered
+    exact fun id hid => gateInputCovered_rej h t a _ id (covered id hid)
+
+private theorem gateAttestationsCovered_rej {sa sb : State} (h : Rej sa sb) (t : Task)
+    (hc : gateAttestationsCovered sb t = true) : gateAttestationsCovered sa t = true := by
+  unfold gateAttestationsCovered at hc ⊢
+  rw [List.all_eq_true] at hc ⊢
+  intro a ha
+  obtain ⟨i, hi, hia⟩ := List.getElem_of_mem ha
+  have hib : i < sb.tasks.length := by rw [← h.tasks.1]; exact hi
+  have hga : sa.tasks.getD i default = a := by simp [List.getD_eq_getElem?_getD, hi, hia]
+  have hmem : sb.tasks.getD i default ∈ sb.tasks := by simp [List.getD_eq_getElem?_getD, hib]
+  have hv := hc _ hmem
+  rcases h.tasks.2 i with he | he <;> rw [he, hga] at hv
+  · exact gateAttesterCovered_rej h t a hv
+  · exact gateAttesterCovered_rej h t a hv
+
+private theorem gateComplete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : GateAttestationComplete sb t) :
+    GateAttestationComplete sa t := by
+  obtain ⟨head, needs, joined, coverage, ancestry⟩ := hc
+  have hr := joinedCurrent_ready _ _ joined
+  refine ⟨?_, inputsDone_rej h.tasks t needs, ?_, gateAttestationsCovered_rej h t coverage, ?_⟩
+  · unfold passedHeadCurrent at head ⊢
+    rw [← readStands_rej h t hr]; exact head
+  · rwa [← joinedCurrent_rej h.tasks t hr]
+  · rwa [← containsAttestationHeads_rej h t]
+
+/-- Rejoining a task cannot open a merge's gate. -/
 theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hg : GateOpen sb t) : GateOpen sa t := by
   obtain ⟨h1, h2⟩ := hg
-  refine ⟨fun u hu hne => ?_, h2.imp id (complete_rej h t)⟩
+  refine ⟨fun u hu hne hreads => ?_, h2.imp id (gateComplete_rej h t)⟩
+  have hreads' : reads sb.tasks t.id u.id = true := (reads_rej h.tasks t.id u.id).trans hreads
   obtain ⟨i, hi, hiu⟩ := List.getElem_of_mem hu
   have hib : i < sb.tasks.length := by rw [← h.tasks.1]; exact hi
   have hga : sa.tasks.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
@@ -689,9 +745,9 @@ theorem gateOpen_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hg : GateOpen s
   rcases h.tasks.2 i with he | he
   · rw [hga] at he
     rw [he] at hmem
-    exact h1 u hmem hne
+    exact h1 u hmem hne hreads'
   · rw [hga] at he
-    have hd := h1 _ hmem (by rw [he]; exact hne)
+    have hd := h1 _ hmem (by rw [he]; exact hne) (by rw [he]; exact hreads')
     rw [he, rejoined_inputDone] at hd
     exact absurd hd (by decide)
 

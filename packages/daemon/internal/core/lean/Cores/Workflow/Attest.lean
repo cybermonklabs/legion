@@ -730,6 +730,30 @@ def visitReads (tasks : List Task) («to» : String) : Nat → String → List S
 def reads (tasks : List Task) («from» «to» : String) : Bool :=
   (visitReads tasks «to» ((tasks.map fun u => u.needs.length).sum + 2) «from» []).1
 
+/-- A merging task waiting at its last passed step can supply that head to an attester. -/
+def gatedPassed (t : Task) : Bool :=
+  (t.line.any fun step => step.phase == Merging) && t.state == TaskRunning && t.wait == WaitAttestation &&
+    isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
+
+/-- A gate checks evidence for an input only if the merging task reads that input.
+An attester's other inputs do not extend the gate's scope. -/
+def gateInputCovered (s : State) (merger attester : Task) (p : Int64) (id : String) : Bool :=
+  if !reads s.tasks merger.id id then true
+  else
+    let input := (taskOf s.tasks id).1
+    let (a, ok) := evidenceOf s.evidence id attester.id p
+    ok && input.passedHead != "" && (id == attester.id || stepsPassed input || gatedPassed input) &&
+      a.sourceHead == input.passedHead && a.verdict == VerdictPass && a.readHead != ""
+
+def gateAttesterCovered (s : State) (merger attester : Task) : Bool :=
+  (List.range attester.line.length).all fun i =>
+    let p := Int64.ofNat (i + 1)
+    !isStepPlace attester p ||
+      (attestedInputs s attester p).all (gateInputCovered s merger attester p)
+
+def gateAttestationsCovered (s : State) (t : Task) : Bool :=
+  s.tasks.all (gateAttesterCovered s t)
+
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
   for a in s.evidence do
@@ -879,25 +903,17 @@ def merges (t : Task) : Bool :=
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
-/-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
-complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
-so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
-the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
-`mergeAttested`) follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own
-coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the read of its
-own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
-(LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
-asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
-`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). -/
-def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
-  let mut st := finishAttested st
-  let t := st.s.tasks.getD ti default
-  st := if onMain t then st else queueAttestationRead st st.s t
-  for u in st.s.tasks do
-    if u.id != t.id && !inputDone u then
-      return (false, st)
-  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
+/-- Before deciding the gate, finish the attested tasks and ask for the mover's ancestry read
+unless its work is on main. Wait only on tasks the mover reads and require current evidence
+only for those inputs and the mover itself. -/
+def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  let f := finishAttested st
+  let s := f.s
+  let t := s.tasks.getD ti default
+  let g := if onMain t then f else queueAttestationRead f s t
+  let ready := s.tasks.all fun u => u.id == t.id || inputDone u || !reads s.tasks t.id u.id
+  (ready && (onMain t || (passedHeadCurrent s t && inputsDone s.tasks t && joinedCurrent s.tasks t &&
+    gateAttestationsCovered s t && containsAttestationHeads s t)), g)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a

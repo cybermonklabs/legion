@@ -468,6 +468,54 @@ theorem taskOf_found {tasks : List Task} {id : String} (h : (taskOf tasks id).2 
     exact ⟨(C5Frames.taskIndex_found hk).2.1, (C5Frames.taskIndex_found hk).2.2⟩
   · simp [hk] at h
 
+/-- A dependency reached by a nonempty read path is lower in the plan's needs order. -/
+private theorem visitReads_rank (tasks : List Task) (rank : String → Nat) (target : String)
+    (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) :
+    ∀ fuel source seen, (visitReads tasks target fuel source seen).1 = true →
+      source = target ∨ rank target < rank source
+  | 0, _, _, h => by simp [visitReads] at h
+  | fuel + 1, source, seen, h => by
+    by_cases same : source = target
+    · exact Or.inl same
+    · right
+      unfold visitReads at h
+      simp only [beq_iff_eq, same, ↓reduceIte] at h
+      by_cases hseen : seen.contains source = true
+      · simp [hseen] at h
+      · simp only [hseen, ↓reduceIte] at h
+        rcases loaded : taskOf tasks source with ⟨u, ok⟩
+        simp only [loaded] at h
+        cases ok
+        · simp at h
+        · have hu := taskOf_found (tasks := tasks) (id := source) (by rw [loaded])
+          rw [loaded] at hu
+          simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+          have hfold : ∀ (l : List String), (∀ n ∈ l, n ∈ u.needs) → ∀ acc : Bool × List String,
+              (acc.1 = true → rank target < rank source) →
+              (l.foldl (fun (f, seen) n => if f then (true, seen) else visitReads tasks target fuel n seen) acc).1 = true →
+              rank target < rank source := by
+            intro l
+            induction l with
+            | nil => intro _ _ ha hf; exact ha hf
+            | cons n l ih =>
+              intro hl acc ha hf
+              have hn := hrank u hu.1 n (hl n (List.mem_cons_self ..))
+              rw [hu.2] at hn
+              apply ih (fun m hm => hl m (List.mem_cons_of_mem _ hm)) _ _ hf
+              obtain ⟨b, seen'⟩ := acc
+              cases b
+              · intro hv
+                rcases visitReads_rank tasks rank target hrank fuel n seen' hv with he | hl'
+                · rwa [he] at hn
+                · exact Nat.lt_trans hl' hn
+              · intro _; exact ha rfl
+          exact hfold u.needs (fun _ hm => hm) _ (fun hf => absurd hf (by decide)) h
+
+theorem reads_rank {tasks : List Task} {rank : String → Nat}
+    (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) {source target : String}
+    (hne : source ≠ target) (h : reads tasks source target = true) : rank target < rank source :=
+  (visitReads_rank tasks rank target hrank _ source [] h).resolve_left hne
+
 theorem visitInputs_rank (tasks : List Task) (rank : String → Nat) (R : Nat)
     (hrank : ∀ t ∈ tasks, ∀ n ∈ t.needs, rank n < rank t.id) :
     ∀ (fuel : Nat) (id : String) (acc : List String × List String), RankOK tasks rank R id →

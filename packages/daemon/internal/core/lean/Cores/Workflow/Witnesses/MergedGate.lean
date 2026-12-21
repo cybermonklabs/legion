@@ -235,12 +235,25 @@ theorem co_read_recursion_fires :
     (coReadRecursion coReadPassed 0).1 = false := by
   decide +kernel
 
+/-- With the same input and outer wait check, the copy opens where recursive co-reads hold the gate shut. -/
+theorem co_read_recursion_refuted :
+    (coReadRecursion coReadPassed 0).1 ≠ (mergeAttested coReadPassed 0).1 := by
+  have opens : (mergeAttested coReadPassed 0).1 = true := by decide +kernel
+  rw [co_read_recursion_fires.2, opens] <;> decide
+
+/-- info: 'Workflow.Witnesses.MergedGate.co_read_recursion_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms co_read_recursion_refuted
+
 /-- info: 'Workflow.Witnesses.MergedGate.co_read_recursion_fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms co_read_recursion_fires
 
 /-- info: 'Workflow.Witnesses.MergedGate.co_read_does_not_hold_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms co_read_does_not_hold_a
-/-- info: 'Workflow.Witnesses.MergedGate.gate_waits_for_relevant_evidence' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.Witnesses.MergedGate.gate_waits_for_relevant_evidence' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms gate_waits_for_relevant_evidence
 
 end Workflow.Witnesses.MergedGate

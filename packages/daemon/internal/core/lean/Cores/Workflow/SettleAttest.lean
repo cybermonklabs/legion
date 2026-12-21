@@ -1333,12 +1333,8 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
   unfold GateOpensAt GateOpen
   generalize (finishAttested X).s = F at hT hK ⊢
   generalize roundsOf st.s (X.s.tasks.length + 1) X.s.tasks = R at hT ⊢
-  have hc : ∀ t, AttestationComplete F t ↔ AttestationComplete { st.s with tasks := R } t := fun t => by
-    unfold Keeps3 at hK
-    rw [hK, hT]
-    exact complete_upd st.s R F.told F.lastEffect t
-  rw [hT]
-  exact ⟨fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mp⟩, fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mpr⟩⟩
+  unfold Keeps3 at hK
+  rw [hK, hT] <;> rfl
 
 /-! ## The stepping at a task's move -/
 
@@ -2700,21 +2696,22 @@ def rejoinCase : Stepping :=
           line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }] },
     effects := [], «at» := 0 }
 
-/-- An attesting plan where `m` waits for attestation at its implementing place, its last step, before its merge, its
-implementer row completed, and `o` is not done: `m`'s move reads the merge's gate, which `o` keeps shut. -/
+/-- `m` waits at its merge's gate. Its immediate input `n` is done, but `m` reads `o` through `n`,
+and `o` is not done, so the gate is shut even though `m` can ask for its ancestry read. -/
 def gateCase : Stepping :=
   { s := { (default : State) with
       attests := true,
       tasks := [
         { (default : Task) with
           id := "m", «at» := 1, state := TaskRunning, wait := WaitAttestation,
-          line := [dupStep, { (default : LineStep) with phase := Merging, role := Merger }] },
-        { (default : Task) with id := "o", line := [dupStep], «at» := 1, state := TaskRunning }],
+          needs := ["n"], line := [dupStep, { (default : LineStep) with phase := Merging, role := Merger }] },
+        { (default : Task) with id := "o", line := [dupStep], «at» := 1, state := TaskRunning },
+        { (default : Task) with
+          id := "n", needs := ["o"], line := [dupStep], «at» := 1, state := TaskDone, passedHead := "hn" }],
       rows := [{ (default : Row) with task := "m", place := 1, role := Implementer, completed := 1 }] },
     effects := [], «at» := 0 }
 
-/-- `gateCase` with `o` done and `m`'s attestation complete, its head passed and joined at `h`: `m`'s move reads the
-merge's gate, which opens. -/
+/-- `m` has no unfinished inputs, and its own head `h` is current. -/
 def gateOpenCase : Stepping :=
   { s := { (default : State) with
       attests := true,

@@ -46,9 +46,12 @@ held start `w0`, the allocator at 3. -/
 def gateBase : Stepping :=
   { gateCase with
     s.issue := "L-7", s.owner := "L-1/architect", s.agentWaiters := [w0], s.lastEffect := 3,
-    s.tasks := [{ gateCase.s.tasks.getD 0 default with
-        joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }], readComparedKnown := true },
-      { gateCase.s.tasks.getD 1 default with wait := WaitAgent }] }
+    s.tasks := [
+      { gateCase.s.tasks.getD 0 default with
+        joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }, { key := "n", head := "hn" }],
+        readCompared := [{ key := "n", head := "hn" }], readComparedKnown := true },
+      { gateCase.s.tasks.getD 1 default with wait := WaitAgent },
+      gateCase.s.tasks.getD 2 default] }
 
 /-- Controls: the copy's pass of the settle of the attestations is the identity at `gateBase`, so its settle is: `m`
 moves on by the rule, the gate is read and shut, and `m` still waits for attestation. -/
@@ -147,12 +150,12 @@ theorem gate_kept {A : Stepping} (h : RoundsFrame gateBase A) :
 /-- `m` held, still waiting for attestation. -/
 def heldOut : Stepping :=
   { gateBase with
-    s.tasks := [{ gateBase.s.tasks.getD 0 default with state := TaskHeld }, gateBase.s.tasks.getD 1 default] }
+    s.tasks := gateBase.s.tasks.set 0 { gateBase.s.tasks.getD 0 default with state := TaskHeld } }
 
 /-- `m` made done at its last step, still waiting for attestation: its merge never runs. -/
 def doneOut : Stepping :=
   { gateBase with
-    s.tasks := [{ gateBase.s.tasks.getD 0 default with state := TaskDone }, gateBase.s.tasks.getD 1 default] }
+    s.tasks := gateBase.s.tasks.set 0 { gateBase.s.tasks.getD 0 default with state := TaskDone } }
 
 /-- The held start of `o` dropped, with no moot. -/
 def waiterOut : Stepping := { gateBase with s.agentWaiters := [] }
