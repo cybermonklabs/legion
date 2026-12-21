@@ -139,7 +139,7 @@ type RunPullRequest struct {
 
 // AttestationPull is a pull request and the head the attesting step was given at launch. In a
 // verdict's publication list (task_attestations.publication_pulls), Carried marks a pull request
-// only an earlier verdict of the key named: it takes this verdict when it revokes, never a pass.
+// only an earlier verdict of the key named: it takes this verdict only when it is a fail.
 type AttestationPull struct {
 	Repo    string `json:"repo"`
 	Number  int    `json:"pull_request"`

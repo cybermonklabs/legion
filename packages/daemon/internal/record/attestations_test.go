@@ -340,7 +340,10 @@ func TestAnAttestationPassDoesNotCreditPullRequestsTheCurrentRunDidNotRead(t *te
 	})
 }
 
-func TestAnAttestationReadSupersedesThePassForAPullRequestLeftOutOfItsLaunch(t *testing.T) {
+// A read is a reviewer's completed read of the pull requests its run read, so it names only those,
+// as the round's pass after it does: a pull request an earlier verdict named and this run did not
+// read keeps its earlier pass until a fail revokes it.
+func TestAnAttestationReadNamesOnlyThePullRequestsItsRunRead(t *testing.T) {
 	t.Parallel()
 	x := AttestationPull{Repo: "acme/widgets", Number: 41, Head: "read-x"}
 	y := AttestationPull{Repo: "acme/widgets", Number: 42, Head: "passed-y"}
@@ -350,7 +353,12 @@ func TestAnAttestationReadSupersedesThePassForAPullRequestLeftOutOfItsLaunch(t *
 
 		y.Head = "read-y"
 		f.report("read", y)
-		f.checkQueued("later read", "read", x, y)
+		f.checkQueued("later read", "read", y)
+		f.report("pass", y)
+		f.checkQueued("the round's pass after the read", "pass", y)
+
+		f.report("fail", y)
+		f.checkQueued("failure after the pass", "fail", x, y)
 	})
 }
 

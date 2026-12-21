@@ -428,9 +428,9 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 	}
 	queued := 0
 	for _, pull := range pulls {
-		// A pass names only what this run read: a pull request carried from an earlier verdict
-		// takes a revocation, never a pass the run did not give it.
-		if pull.Carried && a.Verdict == "pass" {
+		// A pass or a read names only what this run read: a pull request carried from an earlier
+		// verdict takes a fail, which revokes its pass, and nothing the run did not give it.
+		if pull.Carried && a.Verdict != "fail" {
 			continue
 		}
 		payload.Repo, payload.PullRequest, payload.ReadHead = pull.Repo, pull.Number, pull.Head
@@ -489,8 +489,8 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 		pulls = append(pulls, AttestationPull{Head: a.ReadHead})
 	}
 	// Every pull request an earlier verdict of this key named stays in the list at the head last
-	// published there, so a later fail or read revokes its pass though this run did not read it; an
-	// earlier record that named no pull request is carried as one that names none.
+	// published there, so a later fail revokes its pass though this run did not read it; an earlier
+	// record that named no pull request is carried as one that names none.
 	for _, pull := range previous {
 		if pull.Named() {
 			add(pull, true)
