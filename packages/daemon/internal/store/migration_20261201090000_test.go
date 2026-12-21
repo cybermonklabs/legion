@@ -153,8 +153,8 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 // break. After the way back LEGION-208's issue and task rows are LEGION-209's. LEGION-208 stands
 // in its second generation, and the task of its first, left at its merge's place, is a row of
 // another run, which the release before writes itself, so it keeps its place. A hold from merging
-// for another reason is one the release before writes itself, so LEGION-210, escalated, and
-// LEGION-211, whose task its owner stopped at its merge, keep theirs.
+// for another reason is one the release before writes itself, so LEGION-210, escalated, keeps its
+// own.
 func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleaseBeforeDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -211,7 +211,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 	}); err != nil {
 		t.Fatalf("seed the held issues: %v", err)
 	}
-	if got, want := rowsAsText(t, store, retroBesideMergeMarks), []string{"LEGION-208 true", "LEGION-209 false", "LEGION-210 true", "LEGION-211 true"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, store, retroBesideMergeMarks), []string{"LEGION-208 true", "LEGION-209 false", "LEGION-210 true"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the lines of the runs = %v, want %v: LEGION-209's run started before the migration, every other run after it", got, want)
 	}
 	before := retroBesideMergeHolds(t, store)
@@ -219,7 +219,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		"LEGION-208": "held merging children merge 0 held children",
 		"LEGION-209": "held retro children retro 0 held children",
 		"LEGION-210": "held merging escalated merge 0 held escalated",
-		"LEGION-211": "held merging task-stopped merge 0 stopped",
 	}; !reflect.DeepEqual(before, want) {
 		t.Fatalf("the holds before the way back = %v, want %v", before, want)
 	}
@@ -245,7 +244,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 		t.Errorf("LEGION-208 after the way back = %q, want %q, LEGION-209's, as the release before holds a parent for its children (LEGION-209 after it: %q)",
 			after["LEGION-208"], before["LEGION-209"], after["LEGION-209"])
 	}
-	for _, kept := range []string{"LEGION-210", "LEGION-211"} {
+	for _, kept := range []string{"LEGION-210"} {
 		if after[kept] != before[kept] {
 			t.Errorf("%s after the way back = %q, want its hold from merging kept, %q", kept, after[kept], before[kept])
 		}
