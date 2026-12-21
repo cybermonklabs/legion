@@ -988,8 +988,9 @@
 //
 // # The testing decision
 //
-// A tester's report of T stands on the check states where T runs at a step of testing and does not
-// wait for its attestation, and that step's row is completed, SerialKnown and with no Verdict; it
+// A tester's report of T stands on the check states where T runs at a step of testing and waits
+// neither for its attestation nor for a verifying, which holds it in place of that wait while a
+// task of the state verifies, and that step's row is completed, SerialKnown and with no Verdict; it
 // waits on them where T, besides, waits on nothing (Wait ""). A decided report is never decided
 // again: a decision that moves T on or back takes T out of that step or enters it anew, and one the
 // merge's gate holds leaves T waiting for attestation.
