@@ -32,9 +32,10 @@ func prefixSearch(t *testing.T, handler http.Handler, login string, values url.V
 
 // The names statement reads the names that match a query through search_items_name_words, a
 // bitmap scan of the index of the names' words whose index condition is the match, and reads
-// search_items no other way (RN4). On a table of production's shape the planner chooses that scan;
-// this fixture's table is small, so sequential scans are off, as removalIndexedPlan has them, and
-// the plan says whether the index can serve the match at all.
+// search_items no other way (RN4). It runs in the read's transaction (readSearchBM25), under the
+// read's plan settings, which turn off sequential and bitmap scans alike, so the plan is read
+// under those settings: the planner weighs the two disabled plans by cost, and the bitmap scan,
+// which computes no name's vector, is the cheaper.
 //
 // Control: the statement over the english vector of the name alone, which the index does not
 // hold, can read the partial index only whole, with no index condition, and the check fails.
@@ -72,8 +73,9 @@ func TestTheNamesStatementReadsTheIndexOfTheNamesWords(t *testing.T) {
 }
 
 // namesStatementPlan is the plan of statement, a text of the names statement, for the query
-// `picker-rou` read as the keystroke tier reads it, with sequential scans off, in a transaction of
-// its own, its values written into its text as the pool's simple protocol writes them.
+// `picker-rou` read as the keystroke tier reads it, under the bm25 read's plan settings
+// (searchBM25ReadPlanSettings), in a transaction of its own, its values written into its text as
+// the pool's simple protocol writes them.
 func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store, statement string) []explaintest.Node {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -81,8 +83,8 @@ func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store
 		t.Fatalf("begin the names statement's plan: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("turn sequential scans off: %v", err)
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+		t.Fatalf("set the read's plan settings: %v", err)
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, pgx.QueryExecModeSimpleProtocol,
@@ -252,8 +254,8 @@ func TestTheKeystrokeTierCompletesTheThreeWordsMostItemsHold(t *testing.T) {
 // so `world-class-search.md` finds the document of that name, whose text holds none of its words,
 // in both tiers. In the keystroke tier a name match finds it whatever the query writes:
 // `world class search` and `World_Class_Search`, and `world-class-sea`, whose last word is the
-// start of a word of the name. The whole search of a query that writes no file name holds a name
-// match to a word of the item's text, as on main, so those three find no document there.
+// start of a word of the name. The whole search finds it for each of the four too: 20261217145206
+// puts a document's name and its slug in its vector, so its body list holds it as well.
 //
 // Negative control: the title list reading the name with its extension (`md` a word every name
 // must hold), or holding a name match to a word of the text, answers nothing for the file name;
@@ -266,15 +268,12 @@ func TestASearchFindsADocumentByItsFileName(t *testing.T) {
 	document := createProjectDocument(t, handler, "PFXF", "world-class-search.md", "# Ranking\n\nNotes on ranking quality.\n")
 	createProjectDocument(t, handler, "PFXF", "other.md", "# Other\n\nNotes on ranking.\n")
 	refreshVocabulary(t, ctx, database)
-	for _, c := range []struct {
-		q     string
-		whole bool
-	}{{"world-class-search.md", true}, {"world class search", false}, {"World_Class_Search", false}, {"world-class-sea", false}} {
+	for _, q := range []string{"world-class-search.md", "world class search", "World_Class_Search", "world-class-sea"} {
 		for _, keywordsOnly := range []bool{true, false} {
-			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.q}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
-			if found, want := searchResultOf(body, "document", document.ID) != nil, keywordsOnly || c.whole; found != want {
-				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s named world-class-search.md: %t",
-					keywordsOnly, c.q, prefixHits(body), document.ID, want)
+			body := prefixSearch(t, handler, "alice", url.Values{"q": {q}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+			if searchResultOf(body, "document", document.ID) == nil {
+				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s named world-class-search.md",
+					keywordsOnly, q, prefixHits(body), document.ID)
 			}
 		}
 	}
@@ -425,11 +424,14 @@ func TestTheLastWordOfANameMatchesTheStartOfANameWord(t *testing.T) {
 }
 
 // A renamed document is found by its new name at the next search, and a word only its old name
-// held no longer finds it: the search items worker rewrites its name on the rename. The search
-// for the old word before the rename is the positive control.
+// held no longer matches it by name: the search items worker rewrites its name on the rename. The
+// search for the old word before the rename is the positive control. The old word still finds the
+// document by its text, which holds its name and its slug, and its slug keeps the old name's
+// words; the title list, which the name match fills, is what no longer holds it.
 //
-// Negative control: a name match that reads a name the rename did not rewrite answers the old
-// word after the rename and not the new one; seen failing so on main, where neither name matches.
+// Negative control: a name match that reads a name the rename did not rewrite holds the document
+// in the title list for the old word after the rename and answers nothing for the new one; seen
+// failing so on main, where neither name matches.
 func TestARenamedDocumentIsFoundByItsNewName(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -437,12 +439,25 @@ func TestARenamedDocumentIsFoundByItsNewName(t *testing.T) {
 	createSuggestionProject(t, handler, "PFXN")
 	document := createProjectDocument(t, handler, "PFXN", "draft-plan.md", "# Steps\n\nRollout steps.\n")
 	refreshVocabulary(t, ctx, database)
+	documents, _ := parseSearchKinds([]string{"document"})
+	titled := func(q string) bool {
+		parameters := searchParameters{text: q, kinds: documents, limit: searchDefaultLimit, keywordsOnly: true,
+			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+		text, path := bm25ReadOf(t, database, parameters)
+		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
+		for at, list := range read.lists {
+			if list == searchListTitle && read.ids[at] == document.ID {
+				return true
+			}
+		}
+		return false
+	}
 	found := func(q string) bool {
 		body := prefixSearch(t, handler, "alice", url.Values{"q": {q}, "kind": {"document"}, "keywords_only": {"true"}})
 		return searchResultOf(body, "document", document.ID) != nil
 	}
-	if !found("draft") {
-		t.Fatalf("q=draft before the rename found no document %s named draft-plan.md", document.ID)
+	if !found("draft") || !titled("draft") {
+		t.Fatalf("q=draft before the rename found no document %s named draft-plan.md, or none in its title list", document.ID)
 	}
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID,
 		map[string]any{"name": "zephyr-rollout.md"}, "alice"); response.Code != http.StatusOK {
@@ -451,8 +466,8 @@ func TestARenamedDocumentIsFoundByItsNewName(t *testing.T) {
 	if !found("zephyr") || !found("zephyr-roll") {
 		t.Errorf("after the rename to zephyr-rollout.md, q=zephyr or q=zephyr-roll found no document %s", document.ID)
 	}
-	if found("draft") {
-		t.Errorf("after the rename to zephyr-rollout.md, q=draft still found the document %s, whose old name alone held draft", document.ID)
+	if titled("draft") {
+		t.Errorf("after the rename to zephyr-rollout.md, the title list of q=draft still holds the document %s, whose old name alone held draft", document.ID)
 	}
 }
 

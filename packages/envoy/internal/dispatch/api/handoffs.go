@@ -163,18 +163,17 @@ func (s *server) handoffStepSession(r *http.Request, author model.Actor, supplie
 
 // recordHandoff writes the handoff as the next version of the issue's phase and appends its
 // handoff.recorded, in one transaction that first locks the open issue. No phase waits for the
-// check states its issue's results changed, as in legion-envoy-v37.0.0: this release appends no
-// check.state_changed (check_states.go's publish), so a test handoff stores no check states
-// serial, and a wait for the settler's marks would guard nothing a reader reads while it could
-// refuse with 503 CHECK_STATES_UNSETTLED a handoff that release records, which the keyed layer
-// keeps under the request's key while that release's clients ask again under the key after every
-// 5xx. So check_states_serial stays unset, as legion-envoy-v37.0.0 leaves it, and a reader that
-// takes a stored serial as the count of the issue's state events never reads 0 for states that
-// settled. A release that appends the state events and stores serials again restores the fence
-// with them: a test handoff that waits for its issue's due marks before its transaction opens and
-// reads the serial under the owner lock the settler takes too. stepSession, the session of the
-// step a daemon's handoff reports (handoffStepSession), is stored as sent, and is null on every
-// handoff an agent writes of its own step.
+// check states its issue's results changed, as in legion-envoy-v37.0.0: such a wait would refuse
+// with 503 CHECK_STATES_UNSETTLED a handoff that release records, which the keyed layer keeps under
+// the request's key while that release's clients ask again under the key after every 5xx. With no
+// wait, a serial read here could name states the tester's results have yet to change, so a test
+// handoff stores no check states serial: check_states_serial stays unset, as legion-envoy-v37.0.0
+// leaves it, and a reader that takes a stored serial as the count of the issue's state events never
+// reads 0 for states that settled. A release that stores serials again restores the fence with
+// them: a test handoff that waits for its issue's due marks before its transaction opens and reads
+// the serial under the owner lock the settler takes too. stepSession, the session of the step a
+// daemon's handoff reports (handoffStepSession), is stored as sent, and is null on every handoff an
+// agent writes of its own step.
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {

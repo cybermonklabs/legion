@@ -422,10 +422,9 @@ func TestABindingAtAHelloGivesItsPodsTurnBackAtItsDeadline(t *testing.T) {
 }
 
 // A binding at a hello that the API server refused is not tried again for that Sandbox's pod
-// until credentialRetry has passed, as a failed read of a launcher Secret is not: each launcher of
-// the pod says hello again a second after its refusal, and every hello meanwhile is refused
-// without a request, so the launchers of a pod whose binding fails cannot turn into a stream of
-// Kubernetes requests. Once the retry interval has passed, the next hello binds the pod.
+// until credentialRetry has passed, as a failed read of a launcher Secret is not. The launchers'
+// hellos meanwhile are refused without a request, so a pod whose binding fails does not send a
+// stream of Kubernetes requests. Once the retry interval has passed, the next hello binds the pod.
 func TestABindingAtAHelloThatFailedWaitsOutTheRetryInterval(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

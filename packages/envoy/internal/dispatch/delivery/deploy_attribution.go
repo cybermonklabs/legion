@@ -134,6 +134,9 @@ type deployCandidate struct {
 // for the rest of the pass, so it costs at most two calls a pass and holds back no other
 // repository. Each turn's ending (passAnswer) says what the step does with the pull request: only
 // a turn that ends passTried records when it ended (markAttributionTried).
+//
+// A pass that listed pull requests logs "dispatch delivery: attributed pull requests to deploys"
+// with listed, pull_requests attributed and calls spent.
 func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 	pending, err := listUnattributedPullRequests(ctx, r.pool, attributionPassPullRequests)
 	if err != nil {

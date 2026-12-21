@@ -22,13 +22,17 @@ import (
 // comment that holds controller). The body list's scans of the typed words, its any-word test and
 // the count read the query's own words, as the whole search does; the completions reach a text
 // through scans of their own, at the depth of a page, and every candidate's score reads the typed
-// words twice and the completions once, so `unified inb` ranks the comment that holds unified inbox
-// above the comments that hold unified alone. The whole search reads the last word whole.
+// words and then the completions, so `unified inb` ranks the comment that holds unified inbox above
+// the comments that hold unified alone. A word a text does not hold adds nothing to its score, so a
+// text that holds no completion scores as it scores on the typed words alone. The whole search reads
+// the last word whole.
 //
 // A name match adds its item to the answer in the keystroke tier, and in the whole search for a
-// query that writes a file name, whatever its text holds: a document's name is in its text but not
-// in its vector, which the body list matches. The whole search of a query that writes no file name
-// holds a name match to the body list's condition, its vector holding a word of the query.
+// query that writes a file name, whatever its text holds. The body list matches a row's vector,
+// and a document's vector holds its name and its slug only once the search items refresh has
+// written its row after migration 20261221020310, and not where its markdown's vector and the name
+// together would pass the 1 MB limit of a tsvector. The whole search of a query that writes no file
+// name holds a name match to the body list's condition, its vector holding a word of the query.
 
 // searchCompletions is how many completions of the last word the keystroke tier reads in texts: the
 // words of the vocabulary that start with it and that most items hold. Each costs the read the
@@ -58,8 +62,9 @@ const searchTextCompletable = 3
 type searchNames struct {
 	// score is the words a candidate's score reads (searchBM25ScoreWords): the query's own words
 	// (searchEngine.ranked), and in the keystroke tier, where the statement found completions of
-	// the last word, those words twice and then the completions once, so an item that holds a word
-	// as typed ranks above one that holds a completion alone.
+	// the last word, those words and then the completions, each once: a text that holds no
+	// completion scores on them what it scores on the query's own words, which is the score the
+	// wide read's index scan gives its candidates past their rescore (searchBM25RescoredScan).
 	score string
 	// completions is the last word's completions the texts read, the first searchCompletions of
 	// the statement's, which the completion scans read: empty where there are none or the last word
@@ -81,7 +86,7 @@ type searchNames struct {
 	titleDepth int
 	// byNameKinds is the kinds whose name match adds its item to the answer whatever its text
 	// holds: issues and documents in the keystroke tier, documents alone for a whole search's query
-	// that writes a file name, whose name is in its text and not in its vector, and none otherwise.
+	// that writes a file name, whose vector may lack the name (above), and none otherwise.
 	byNameKinds []string
 }
 
@@ -91,12 +96,6 @@ type searchNames struct {
 // (searchBM25TextScore), and on the seeded copy of production's shape a hundred of them made the
 // name match most of what the keystroke tier added to main's time on a cut word.
 const searchKeystrokeTitleDepth = 8
-
-// answers is whether the names statement found anything a read of a query of no lexeme can
-// answer: a name that matches, or a completion of its last word.
-func (names searchNames) answers() bool {
-	return len(names.items) > 0 || names.many || names.completions != ""
-}
 
 // searchNamesSQL is the names statement: $1 the query's words as a name writes them
 // (store.SearchNameOfQuery), $2 whether the last of them is read as the start of a word, $3 whether
@@ -109,16 +108,16 @@ func (names searchNames) answers() bool {
 // word as typed, or as the english configuration stems it, which the vector of a name holds both
 // of (store.SearchNameVector). A word the english configuration reads as no lexeme, a stop word, is
 // no clause, as plainto_tsquery leaves it out of a query, unless it is the last word read as the
-// start of a word: the keystroke tier runs this statement for a query of stop words alone too, and
-// answers what it finds (runSearch), so `over` matches the name overview.md. So, with the last word
-// whole, a name holds every clause exactly where its english vector holds every word of the query,
-// as the title list read it before this statement; the start of a word is both forms marked :*,
-// Postgres's prefix match. A query that writes a file name names a file, whose words are as
-// written: each of its clauses is the word's terms as the simple configuration reads them,
-// restricted to weight A, the weight the name vector gives a word as typed, so `go.mod` matches a
-// name that holds go and not one that holds going, which the english configuration also reads as
-// go. The names that match are read through search_items_name_words, whose GIN index holds no
-// weight: a term restricted to a weight is tested again on each row the index answers.
+// start of a word: the keystroke tier runs its read for a query of stop words alone too, and
+// answers what it finds (runSearch, readSearchBM25), so `over` matches the name overview.md. So,
+// with the last word whole, a name holds every clause exactly where its english vector holds every
+// word of the query, as the title list read it before this statement; the start of a word is both
+// forms marked :*, Postgres's prefix match. A query that writes a file name names a file, whose
+// words are as written: each of its clauses is the word's terms as the simple configuration reads
+// them, restricted to weight A, the weight the name vector gives a word as typed, so `go.mod`
+// matches a name that holds go and not one that holds going, which the english configuration also
+// reads as go. The names that match are read through search_items_name_words, whose GIN index holds
+// no weight: a term restricted to a weight is tested again on each row the index answers.
 //
 // The completions are the searchNameCompletions words of the vocabulary that start with $4 or with
 // its stem (`controll` stems to `control`) and that most items hold, summed over the projects, in
@@ -185,10 +184,8 @@ select q.tsq,
 // operator reads its last word as the start of a word, and completes it where it is two or more
 // letters (searchCompletable): its names by every completion, its texts by the first
 // searchCompletions where it is searchTextCompletable letters or more. A query that writes a file
-// name reads its last word whole. querier is the pool (runSearch), not the search's transaction:
-// the bm25 read's plan settings, which that transaction opens with, turn off the bitmap scan, the
-// one scan of a GIN index, and leave the names' read a whole table's scan
-// (searchBM25ReadPlanSettings).
+// name reads its last word whole. querier is the search's transaction (readSearchBM25), whose
+// snapshot the read reads, or a test's pool.
 func readSearchNames(ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine, titles bool) (searchNames, error) {
 	words, fileName := store.SearchNameOfQuery(engine.ranked)
 	keystroke := searchKeystroke(parameters, engine)
@@ -223,7 +220,7 @@ func readSearchNames(ctx context.Context, querier searchQuerier, parameters sear
 	if len(completion) >= searchTextCompletable {
 		fields := strings.Fields(completions)
 		names.completions = strings.Join(fields[:min(len(fields), searchCompletions)], " ")
-		names.score = engine.ranked + " " + engine.ranked + " " + names.completions
+		names.score = engine.ranked + " " + names.completions
 	}
 	return names, nil
 }

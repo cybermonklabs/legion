@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -190,6 +191,32 @@ func TestEnrolAPodFromItsProjectedToken(t *testing.T) {
 	}
 }
 
+// TestAPodWithNoServiceLogsInAsAPersonsPod: `enroll --pod` with no --service logs the pod in as a
+// person's pod, under the broker's podperson.LoginService, the one service of every person's pod,
+// in the login request the broker verifies, and enrols as any pod does.
+func TestAPodWithNoServiceLogsInAsAPersonsPod(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv below).
+	tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
+	broker, calls := servePodBroker(t, "enrollment-of-the-person-pod")
+	t.Setenv("AGENT_SECRETS_URL", broker.URL)
+	t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := cmdEnroll([]string{"--pod", "--pod-token-file", tokenFile}, &stdout, &stderr); code != 0 {
+		t.Fatalf("enroll --pod with no --service: exit %d, stderr %q", code, stderr.String())
+	}
+	got := calls()
+	if len(got) != 2 || got[0].path != "/v1/launcher-credentials/token" {
+		t.Fatalf("broker calls = %+v, want the token login then the enrollment", got)
+	}
+	login, err := record.VerifyRequestObject(got[0].body["request"], broker.URL, time.Minute, time.Now())
+	if err != nil {
+		t.Fatalf("record.VerifyRequestObject(the pod's login request): %v", err)
+	}
+	if len(login.Details) != 1 || login.Details[0].Service != podperson.LoginService {
+		t.Fatalf("login request details = %+v, want one launcher_credential detail of the service %q", login.Details, podperson.LoginService)
+	}
+}
+
 // TestPodUsageRefusals: every way of naming the pod form wrongly is exit 2, and says what is
 // missing or which two flags cannot be given together. With neither mode the refusal names both,
 // so a pod that forgot --pod is told the mode exists.
@@ -206,7 +233,6 @@ func TestPodUsageRefusals(t *testing.T) {
 		{"no mode at all", nil, nil, "--pod"},
 		{"no mode at all names the helper", nil, nil, "--helper is required"},
 		{"--pod with --helper", []string{"--pod", "--helper", "--service", testPodService}, nil, "mutually exclusive"},
-		{"--pod with no service", []string{"--pod", "--pod-token-file", tokenFile}, nil, "--service"},
 		{"--pod with no token file", []string{"--pod", "--service", testPodService, "--pod-token-file", ""}, nil, "--pod-token-file"},
 		{"--pod with no key dir", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_KEY_DIR": ""}, "--out"},
 		{"--pod with no broker URL", []string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile}, map[string]string{"AGENT_SECRETS_URL": ""}, brokerURLVar},

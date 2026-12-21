@@ -265,7 +265,8 @@ func TestStatementTimings(t *testing.T) {
 	}
 	countWorkMem := afterParameters.countScan()
 	names := namesForTest(t, context.Background(), database.Pool, afterParameters, engine)
-	read := benchtime.Statement{SQL: present.bm25Read, Args: searchBM25ReadArguments(afterParameters, engine, names, present.bm25ReadUses),
+	afterRead, afterPath := bm25ReadOf(t, database, afterParameters)
+	read := benchtime.Statement{SQL: afterRead, Args: searchBM25ReadArguments(afterParameters, engine, names, present.bm25ReadUses[afterPath]),
 		Setup: afterParameters.readScan(nil)}
 	count := benchtime.Statement{SQL: present.bm25Count, Args: searchBM25CountArguments(afterParameters, engine),
 		Setup: append([]string{searchBM25ReadPlanReset}, countWorkMem...)}
@@ -873,19 +874,8 @@ func TestRelatedTermsRefreshTiming(t *testing.T) {
 // RefreshEverySearchTermStats takes them.
 func refreshTimingProjects(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select key from projects order by key`)
+	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
 	if err != nil {
-		t.Fatalf("read the projects: %v", err)
-	}
-	projects := []string{}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			t.Fatalf("read the projects: %v", err)
-		}
-		projects = append(projects, key)
-	}
-	if err := rows.Err(); err != nil {
 		t.Fatalf("read the projects: %v", err)
 	}
 	if len(projects) == 0 {

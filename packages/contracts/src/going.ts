@@ -6,20 +6,24 @@
  */
 
 /** The frame carrying the next piece of the answer's text, in the order the model wrote it.
- *  The text is plain text: every ASCII punctuation byte in it is backslash-escaped, which
- *  closes markdown's own constructs, so nothing a renderer is given can become a link, an
- *  image, a tag or a code span - not by itself, and not by the end of one frame meeting the
- *  start of the next. An escape closes none of GFM's literal autolinks, which a renderer finds
- *  after it has decoded the escapes, so a word a renderer would link on its own - a `www.`
- *  host, a scheme's `://`, a `mailto:` or `xmpp:`, an address - is dropped from the answer
- *  instead, whole and however many pieces of the model's text it was written in. A `text` frame
- *  therefore never carries a link; the `item` frame is where the links of an answer live.
+ *  The text is plain text: every ASCII punctuation byte of the model's words in it is
+ *  backslash-escaped, which closes markdown's own constructs, so nothing a renderer is given can
+ *  become a link, an image, a tag or a code span - not by itself, and not by the end of one
+ *  frame meeting the start of the next. An escape closes none of GFM's literal autolinks, which
+ *  a renderer finds after it has decoded the escapes, so a word a renderer would link on its own
+ *  - a `www.` host, a scheme's `://`, a `mailto:` or `xmpp:`, an address - is dropped from the
+ *  answer instead, whole and however many pieces of the model's text it was written in. The one
+ *  link a `text` frame carries is a time, `[5 days ago](dispatch-time:2026-11-18T11:35:00Z)`,
+ *  whose target is `dispatch-time:` and an RFC 3339 time: it names no place to go, only the time
+ *  its words stand for. The server passes it on whole, its words escaped, and no frame carries its
+ *  `[` without its closing markup; the `item` frame is where the links of an answer to items live.
+ *  A `replace` frame voids every `text` frame before it.
  *  Generated into Go as `contracts.GoingEventText`. */
 export const GOING_EVENT_TEXT = "text";
 
 /** The frame naming one thing the answer cites, so the page can link it. Its `href` is the
- *  cited item's own href, and it is the one link the stream carries: the server emits the
- *  link's visible text as escaped plain text and this frame beside it.
+ *  cited item's own href, and it is the one link to an item the stream carries: the server
+ *  emits the link's visible text as escaped plain text and this frame beside it.
  *  Generated into Go as `contracts.GoingEventItem`. */
 export const GOING_EVENT_ITEM = "item";
 
@@ -36,9 +40,29 @@ export const GOING_EVENT_CHANGED = "changed";
 
 /** The frame saying the model produced no answer text at all. An answer that kept no link is
  *  not this, and neither is one the server reduced or dropped every word of: each is shown
- *  with what it came to, and its `end` frame's `items` of 0 says it rests on no source.
+ *  with what it came to.
  *  Generated into Go as `contracts.GoingEventNone`. */
 export const GOING_EVENT_NONE = "none";
+
+/** The frame saying the answer the frames before it carried is void, after some of its words had
+ *  streamed: every `text`, `item`, `cut`, `changed` and `none` frame of the run before it is void,
+ *  and the answer that follows, from its first word, is the one the server's check accepted or
+ *  asked the model again for. The server sends it where its check refused an answer, and where
+ *  the model began its answer again after words a finished model call had written, such as words
+ *  written beside a read it called; a run whose voided answer had not begun to stream sends
+ *  none, and a reader voids what it holds at each one.
+ *  Generated into Go as `contracts.GoingEventReplace`. */
+export const GOING_EVENT_REPLACE = "replace";
+
+/** The frame saying the answer waits for the model service: the model service answered the run's
+ *  model call with a 429, and the server waits out the time it named, or a second where it named
+ *  none, before it makes the call again. Its data is `{"until": "<RFC 3339 UTC time>"}`, the
+ *  moment that wait ends, as the wait begins, and `{}`, with no `until`, once the wait ended and
+ *  the call is made again. It changes the meaning of no other frame: a reader says the answer
+ *  waits for the model service until that time, and drops those words at a `wait` frame with no
+ *  `until` and at any later `text`, `replace`, `none`, `end` or `error` frame.
+ *  Generated into Go as `contracts.GoingEventWait`. */
+export const GOING_EVENT_WAIT = "wait";
 
 export const GOING_EVENT_END = "end";
 
@@ -46,8 +70,8 @@ export const GOING_EVENT_END = "end";
  *  Generated into Go as `contracts.GoingEventError`. */
 export const GOING_EVENT_ERROR = "error";
 
-/** The error code of a run the model never answered inside `GOING_RUN_MS`.
- *  Generated into Go as `contracts.GoingErrorAnswerDidNotArrive`. */
+/** The error code of a run whose window (`GOING_RUN_MS`) ended while a model call waited on its
+ *  reply: the model did not reply. Generated into Go as `contracts.GoingErrorAnswerDidNotArrive`. */
 export const GOING_ERROR_ANSWER_DID_NOT_ARRIVE = "ANSWER_DID_NOT_ARRIVE";
 
 /** The error code of a deployment with no text model configured, which is the one failure the
@@ -65,6 +89,15 @@ export const GOING_ERROR_ANSWER_FAILED = "ANSWER_FAILED";
  *  gives this frame alone, at the place of the run's ending, and no `text` or `item` frame of
  *  the run. Generated into Go as `contracts.GoingErrorAnswerWithdrawn`. */
 export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
+
+/** The error code of a run that ended with no model call waiting on its reply, so Dispatch was
+ *  too busy to finish its answer: its window ended while the run waited on the quota's pacer, a
+ *  read the model asked for ran out of time, or the window was spent before the run's next model
+ *  call; or the model's capacity could not fit a call into the time left - the quota's pacer
+ *  could not, or the model service answered a 429 that agentloop did not or could not wait out.
+ *  The person asks again once Dispatch has capacity. Generated into Go as
+ *  `contracts.GoingErrorServerBusy`. */
+export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
 
 /** The name of the one tool the model is given: another search of Dispatch.
  *  Generated into Go as `contracts.GoingSearchTool`. */
@@ -96,7 +129,8 @@ export const GOING_MODEL_CALL_MAX = 4;
 export const GOING_WORDS_MAX = 2000;
 
 /** How long one run may take, measured from the POST that started it; past it the stream ends
- *  with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE`. Generated into Go as `contracts.GoingRunWindow`. */
+ *  with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and with
+ *  `GOING_ERROR_SERVER_BUSY` where none does. Generated into Go as `contracts.GoingRunWindow`. */
 export const GOING_RUN_MS = 30_000;
 
 /** The request header a write made for a run names the run in: the run's id, the uuid its POST
@@ -114,17 +148,18 @@ export const GOING_RUN_HEADER = "Dispatch-Going-Run";
  *  words and its frames stay in the store. Generated into Go as `contracts.GoingRequestTTL`. */
 export const GOING_REQUEST_TTL_MS = 3_600_000;
 
-/** The next piece of the answer's text, as plain text whose every ASCII punctuation byte is
- *  backslash-escaped, so a renderer makes no link, image, tag or code span of any of it, and
- *  with every word a renderer would link on its own dropped rather than sent. */
+/** The next piece of the answer's text, as plain text whose every ASCII punctuation byte of the
+ *  model's words is backslash-escaped, so a renderer makes no link, image, tag or code span of
+ *  any of it but a time link (`GOING_EVENT_TEXT`), and with every word a renderer would link on
+ *  its own dropped rather than sent. */
 export interface GoingTextEvent {
   readonly event: typeof GOING_EVENT_TEXT;
   readonly data: { readonly text: string };
 }
 
 /** One thing the answer cites: its kind and id name it, `href` links it and `title` names it to a
- *  reader. This is the one frame of the stream that carries a link. `title`, `kind` and `id` are
- *  plain text, which a reader is shown as text and never read as markdown. */
+ *  reader. This is the one frame of the stream that carries a link to an item. `title`, `kind`
+ *  and `id` are plain text, which a reader is shown as text and never read as markdown. */
 export interface GoingItemEvent {
   readonly event: typeof GOING_EVENT_ITEM;
   readonly data: {
@@ -152,6 +187,20 @@ export interface GoingNoneEvent {
   readonly data: Record<string, never>;
 }
 
+/** The answer the frames before this one carried is void; the answer that follows replaces it
+ *  (`GOING_EVENT_REPLACE`). */
+export interface GoingReplaceEvent {
+  readonly event: typeof GOING_EVENT_REPLACE;
+  readonly data: Record<string, never>;
+}
+
+/** The answer waits for the model service, after a 429, until `until`, an RFC 3339 UTC time; a
+ *  `wait` frame with no `until` says the wait ended (`GOING_EVENT_WAIT`). */
+export interface GoingWaitEvent {
+  readonly event: typeof GOING_EVENT_WAIT;
+  readonly data: { readonly until?: string };
+}
+
 /** The stream ended with an answer, of `words` words citing `items` things. */
 export interface GoingEndEvent {
   readonly event: typeof GOING_EVENT_END;
@@ -171,5 +220,7 @@ export type GoingEvent =
   | GoingCutEvent
   | GoingChangedEvent
   | GoingNoneEvent
+  | GoingReplaceEvent
+  | GoingWaitEvent
   | GoingEndEvent
   | GoingErrorEvent;

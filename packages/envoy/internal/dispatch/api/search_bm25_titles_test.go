@@ -128,7 +128,8 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
 		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+		text, path := bm25ReadOf(t, database, parameters)
+		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
 		for _, list := range read.lists {
 			if list == searchListTitle {
@@ -139,15 +140,15 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
 		ranked := rankedTitleScansAlone(t, ctx, database, parameters)
-		old := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(ranked), ranked)
+		old := bm25ReadAnswerOf(t, ctx, database, text, path, ranked)
 		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
 			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
 			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
 		}
 		name := fmt.Sprintf("q=%q", c.q)
-		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters), titled)
+		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
-			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(ranked), ranked)
+			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, ranked)
 			explaintest.RequireControlFails(t, name+" through the ordered title scans alone", "the control",
 				"a title list that reads only the names holding every word from one that reads every name holding any", control,
 				func(tb testing.TB) {
@@ -158,11 +159,12 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 }
 
 // The keystroke tier's title scans keep a page of names of each kind (searchKeystrokeTitleDepth),
-// and the whole search's contracts.SearchKindDepth. Twenty documents are named orrery plan and
-// their markdown never writes orrery, so no body scan finds them and the title list holds only what
-// the title scans add: a keystroke search for `orrery` holds eight, through the ordered title scans,
-// since more names match than a page, and a whole search for `orrery.md` all twenty, through the
-// few names' scan.
+// and the whole search's contracts.SearchKindDepth. Twenty documents are named zyxel plan, and
+// their markdown writes zyxel, so the vocabulary, which counts a document's markdown and not its
+// name, completes zy to it; a keystroke search for `zy`, a word too short for the texts to complete
+// and that no vector holds, finds them through the title scans alone, which hold eight, since more
+// names match than a page; a whole search for `zyxel` holds all twenty in its title list, through
+// the few names' scan and the body scans.
 //
 // Negative control: a keystroke title depth of contracts.SearchKindDepth holds all twenty in the
 // keystroke tier too; seen failing so.
@@ -172,18 +174,19 @@ func TestTheKeystrokeTitleScansKeepAPageOfNames(t *testing.T) {
 	ctx := t.Context()
 	createSuggestionProject(t, handler, "RPAGE")
 	for n := range 20 {
-		createProjectDocument(t, handler, "RPAGE", fmt.Sprintf("orrery plan %d.md", n), "# Steps\n\nThe rollout.\n")
+		createProjectDocument(t, handler, "RPAGE", fmt.Sprintf("zyxel plan %d.md", n), "# Steps\n\nThe zyxel rollout.\n")
 	}
-	drainSearchItems(t, ctx, database)
+	refreshVocabulary(t, ctx, database)
 	documents, _ := parseSearchKinds([]string{"document"})
 	for _, c := range []struct {
 		q         string
 		keystroke bool
 		titled    int
-	}{{"orrery", true, 8}, {"orrery.md", false, 20}} {
+	}{{"zy", true, 8}, {"zyxel", false, 20}} {
 		parameters := searchParameters{text: c.q, kinds: documents, limit: searchDefaultLimit, keywordsOnly: c.keystroke,
 			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+		text, path := bm25ReadOf(t, database, parameters)
+		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
 		for _, list := range read.lists {
 			if list == searchListTitle {
@@ -218,7 +221,8 @@ func TestATwoLetterKeystrokeFindsNamesWhenMoreMatchThanAPage(t *testing.T) {
 	issues, _ := parseSearchKinds([]string{"issue"})
 	parameters := searchParameters{text: "pl", kinds: issues, limit: searchDefaultLimit, keywordsOnly: true,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-	read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+	text, path := bm25ReadOf(t, database, parameters)
+	read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 	titled := 0
 	for _, list := range read.lists {
 		if list == searchListTitle {
@@ -276,11 +280,11 @@ func rankedTitleScansAlone(t testing.TB, ctx context.Context, database *store.St
 	return parameters
 }
 
-// bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters, each row's list,
-// kind, id and written time in its order, run as readBM25 runs its read (explainBM25Read), once
-// search_items_queue is drained, binding parameters.names or the names statement's answer
-// (namesForTest).
-func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, parameters searchParameters) searchBM25Read {
+// bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters on path, each
+// row's list, kind, id and written time in its order, run as readBM25 runs its read
+// (explainBM25Read), once search_items_queue is drained, binding parameters.names or the names
+// statement's answer (namesForTest).
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path searchBM25Path, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -296,7 +300,8 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
-	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names, parameters.statements().bm25ReadUses)...)
+	_, uses := parameters.bm25Read(path)
+	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names, uses)...)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}

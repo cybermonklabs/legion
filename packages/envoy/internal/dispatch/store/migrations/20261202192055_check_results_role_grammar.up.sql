@@ -6,8 +6,8 @@
 -- role. The preceding release and this one can therefore share the schema during a roll.
 --
 -- Rows written before #6082 that do not meet the new rule stay as they are. `not valid` does not
--- scan them, and check_results rows are not updated. The census treats dropping a constraint
--- without cascade and adding a CHECK NOT VALID as catalog-only (catalogOnlyAlterTable).
+-- scan them, and check_results rows are not updated.
+-- replaces: 20261202192055_check_results_role_grammar.up.sql sha256:95d87f5fa83077cfb92c29667f34b69cf99f49c3ac999791f067668645c43d65
 --
 -- Once a result stores a role with a digit, restoring the old check would refuse that row.
 alter table check_results

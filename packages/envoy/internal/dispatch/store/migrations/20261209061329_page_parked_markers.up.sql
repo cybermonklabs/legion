@@ -1,4 +1,5 @@
 -- 20261209061329_page_parked_markers.up.sql
+-- replaces: 20261209061329_page_parked_markers.up.sql sha256:5ca6c6fc0145b4e283b394329ebbc9911853651980ab34d47b0bb98d246f8e47
 --
 -- The parts of a page's document updates that a room holds back until the edit they build on
 -- arrives, kept beside the stored bytes so a later read lands them only through the room's check
@@ -19,8 +20,7 @@
 --                      rows, in its own transaction (docs.landedGuardRewrites); a refusal deletes
 --                      the rows of the clocks it refuses (docs.PgVersioned.RefuseGuarded); a
 --                      rebuild, a prune and a deletion of the room's stored history
---                      (docs.PgVersioned.Delete) delete them with the history they mark. A
---                      document's delete and its restore keep them, as they keep that history.
+--                      (docs.PgVersioned.Delete) delete them with the history they mark.
 --
 --   doc_refused_clients
 --                      one row per document and Yjs client whose guarded part the check refused,
@@ -29,8 +29,7 @@
 --                      past that clock out of every doc_updates row, doc_checkpoints.state and
 --                      doc_snapshots.state of the document, in the same transaction, under the
 --                      document's advisory lock; a later append under that lock stores none of
---                      those clocks. No statement deletes a row: a document's delete and its
---                      restore keep it.
+--                      those clocks. No statement deletes a row.
 --
 -- A row of either table goes with the artifacts row it names (on delete cascade).
 --

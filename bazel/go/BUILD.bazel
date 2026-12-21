@@ -28,15 +28,15 @@ exports_files(
     ],
 )
 
-# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin step to the build tags
-# go_build_tags.py prints.
+# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin and go_code_rules_vet
+# steps to the build tags go_build_tags.py prints.
 exports_files(
     ["defs.bzl"],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The runner of the public test of a tagged or checked Go wrapper (defs.bzl), in every package
-# that writes one.
+# The runner of the public test of a tagged, checked or sharded Go wrapper (defs.bzl), in every
+# package that writes one.
 exports_files(
     ["wrapper.sh"],
     visibility = ["//visibility:public"],
@@ -45,7 +45,8 @@ exports_files(
 # wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
 # inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
 # that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the
-# deadline's TERM is kept, and the seconds left of a deadline the inner reads as TEST_TIMEOUT.
+# deadline's TERM is kept, the seconds left of a deadline the inner reads as TEST_TIMEOUT, and an
+# inner run as one shard of its tests, with the shard refusals.
 harness_test(
     name = "wrapper_test",
     src = "wrapper.test.sh",
@@ -53,6 +54,22 @@ harness_test(
         "wrapper.sh",
         "//bazel/sh:deadline.sh",
     ],
+)
+
+# The program of each go_test with shards' `<name>_shards_test` (defs.bzl): each test the inner
+# lists runs in exactly one shard.
+exports_files(
+    ["shard-partition-check.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# shard-partition-check.sh over a stand-in binary: a deal that holds passes, and so does one whose
+# benchmarks every shard lists; a dropped test (the control), an example or a fuzz target every
+# shard lists, a binary that ignores its shard, an undeclared name and an empty listing each fail.
+harness_test(
+    name = "shard_partition_check_test",
+    src = "shard-partition-check.test.sh",
+    data = ["shard-partition-check.sh"],
 )
 
 # required-cases-check.sh, the check of a required_cases_check target (required_cases.bzl), over
@@ -67,11 +84,16 @@ harness_test(
 
 # The Go SDK's test2json, built from that SDK's source (sdk_command.bzl): the checks of
 # packages/envoy/scripts (database_skips_check, backend_count_check and require_one_go_test_pass)
-# hold it in their data and convert a Go test's log with it, so none runs a go command.
+# hold it in their data and convert a Go test's log with it, so none runs a go command; a test
+# leg's prepare step builds it for the evidence step (.github/scripts/ci-leg.sh), whose test holds
+# it too (//.github/scripts:leg_evidence_test).
 go_sdk_command(
     name = "test2json",
     command = "cmd/test2json",
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 # The test each go_test with services runs inside its service_test (defs.bzl): a src of the

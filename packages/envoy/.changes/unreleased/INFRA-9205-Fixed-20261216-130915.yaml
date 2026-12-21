@@ -1,0 +1,32 @@
+kind: Fixed
+body: |-
+  A NATS connection that stays up no longer reads as lost because nats.go's connection lock kept a
+  read of its status waiting. A request made under a caller's own lock (a role's keep guard, a
+  session's lock) and every request on the session consumers' connection read the status within
+  `bus.ConnLockWait` (100 ms) and, before this, read a connection whose status read took longer
+  as down, answered the request as lost with its connection, unsent, and the caller skipped or
+  delayed its work: on a loaded machine a write holding that lock was enough. Such a read now
+  answers from the status nats.go last reported for the connection, which the bus client follows
+  from the moment it installs a connection: the connection reads up when nats.go reported it
+  connected, has reported nothing since, and can have dropped no report in between. nats.go
+  reports a reconnect before its attempt takes the lock, so a request made during a reconnect's
+  dial and handshake is still answered as lost at once. A report nats.go may have dropped, which
+  it can only do while the listener the bus reads is full, leaves the status unsure, and a slow
+  read then reads down as before, until a read with the lock answers or a later report arrives
+  with none dropped next to it.
+
+  Dispatch's intake reads its connection the same way at its stop: a slow read on a live link no
+  longer cuts the drain of its subscription short with an ERROR line, nor withholds the stop's
+  hand-backs.
+
+  Callers that turned such a loss into another answer now keep it a loss, so they wait for the
+  connection and try again when it is real: the kept-role walk's checks of a late forward, the
+  consumer naming's read of a candidate consumer after a failed create, the takeover passes' read
+  of the session consumers' grant (a loss is no longer "no grant"), and the count of messages a
+  filter change passes over. In the fresh naming mode, a relay whose write of the session's last
+  floor lost its connection waits for it and writes the floor again, rather than leave the older
+  start a removed consumer would be created again at, and deliver again what the session had
+  acknowledged.
+time: 2026-12-16T13:09:15Z
+custom:
+  Issue: INFRA-9205

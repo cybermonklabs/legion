@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `envoy-infra topology apply` runs again after each pause of 1 second, a chosen length, for up to
+  11 seconds (one nats-server STATSZ interval and one pause, a bound that holds for any pause longer
+  than one run), while a run's only failure is a stream create, or an update that raises a stream's
+  replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub
+  answers for a moment after a member's route pool registers again, and reports that answer only
+  once the wait has passed.
+time: 2026-12-19T05:13:28Z
+custom:
+  Issue: INFRA-8489

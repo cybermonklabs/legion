@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A node's inbound reference read (`GET /api/v1/references?to=<node>`, which every `dispatch
+  read` of a node sends) reads the links of each block that mentions the node, not every link into
+  the node again for each such block. Migration `20261218043224_graph_edges_block_ref_probe_by_source`
+  restates `graph_edges` with its tuple arm's check of a block's link read by the block alone; the
+  view answers the same rows. On production, that check read the 2,951 links into the most
+  referenced document once for each of its 2,950 linking blocks, 460 ms of the read's 559 ms.
+time: 2026-12-18T05:02:43Z
+custom:
+    Issue: graph-edges-block-ref-probe

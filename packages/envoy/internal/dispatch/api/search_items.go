@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -16,8 +17,8 @@ const searchItemsWorkerInterval = time.Second
 
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // every searchItemsWorkerInterval it drains the queue 20261201082432's triggers fill
-// (store.DrainSearchItemsQueue), and drains again at once while a batch comes back full, until ctx
-// ends. The boot starts it in every process (cmd/dispatch/startup_store_loops.go).
+// (store.DrainSearchItemsQueue), and drains again at once after a full store.SearchItemsQueueBatch,
+// until ctx ends.
 //
 // It polls rather than waking on a notification because no trigger notifies: inside a person's
 // transaction the trigger writes at most one queue row and nothing else, so the poll is what finds
@@ -28,8 +29,8 @@ const searchItemsWorkerInterval = time.Second
 // processes' workers and the fill write the table one batch at a time, and each batch reads the
 // live tables only once it holds the lock.
 //
-// A batch that fails is logged and its queue rows stay for the next tick, since they go only with
-// the batch's commit; ctx ending is how the loop stops and is no failure.
+// A failed batch is logged at ERROR; its rows are deleted only on commit, so they wait for the
+// next tick. Cancellation is not a failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	tick := time.NewTicker(searchItemsWorkerInterval)
 	defer tick.Stop()
@@ -85,6 +86,10 @@ const searchItemsFillRetry = 5 * time.Minute
 // ending is no failure. The one failure it stops on for good is the fill's record not being there
 // to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
 // table back.
+//
+// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
+// lock. It starts every pass and every kind at one item so a worker need not wait behind an
+// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }
@@ -102,4 +107,70 @@ func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.St
 		doneFailedLine: "dispatch: reading whether the search items fill is finished failed",
 		goneLine:       "dispatch: the search items fill has no record to keep its place in, so this process will not try to fill again",
 	})
+}
+
+// untilServing waits for serving to close and answers true, or answers false once ctx ends first:
+// the wait of a pass whose pause reads the answers reads this process serves
+// (RunSearchItemsRefresh).
+func untilServing(ctx context.Context, serving <-chan struct{}) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-serving:
+		return true
+	}
+}
+
+// answersPause is the pause a paced pass asks before each batch: sessionanswers.Pause on latency,
+// on c and in lines' words, or one that never waits where latency is nil.
+func answersPause(c clock.Clock, latency *sessionanswers.Latency, lines sessionanswers.PauseLines) func(context.Context) error {
+	if latency == nil {
+		return func(context.Context) error { return nil }
+	}
+	return sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), lines)
+}
+
+// searchItemsRefreshPauseLines are the search items refresh's own words for the pause it shares
+// with the keyword fill (sessionanswers.Pause).
+var searchItemsRefreshPauseLines = sessionanswers.PauseLines{
+	Paused:    "dispatch: the search items refresh paused for slow answers reads",
+	Continues: "dispatch: the search items refresh continues",
+}
+
+// RunSearchItemsRefresh makes the search items refresh's pass (store.RefreshSearchItemsWhen) under
+// searchItemsFillLease, pausing before each batch while the answers reads are slow and resting
+// after each as long as it took, since each row it rewrites costs the database an entry in every
+// index on search_items. The boot runs it on the search items fill's goroutine once
+// RunSearchItemsFill returns, so it holds the same reservation and lease
+// (cmd/dispatch/startup_store_loops.go).
+//
+// It takes nothing and writes nothing until serving closes, once the process listens and the
+// registry of live server processes admitted it, as the keyword fill does (textversions'
+// Config.Serving): its pause reads the answers reads this process serves, and a process the
+// registry has not admitted serves none, so before then the pause would never hold the refresh
+// back. ctx ending before serving closes returns at once. A search of the present never waits for
+// it (searchItemsReady reads the fill alone).
+func RunSearchItemsRefresh(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+	if untilServing(ctx, serving) {
+		runSearchItemsRefreshOn(ctx, clock.Real(), database, leases, latency)
+	}
+}
+
+// runSearchItemsRefreshOn is RunSearchItemsRefresh once the process serves, with its wait between
+// tries and its pause on c; a nil latency pauses never, and the refresh still rests after each
+// batch. A finished refresh, the state of every boot after the pass, takes no lease and writes no
+// line.
+func runSearchItemsRefreshOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+	pause := answersPause(c, latency, searchItemsRefreshPauseLines)
+	loop := fillLoop{
+		fill:           func(ctx context.Context) (int64, error) { return database.RefreshSearchItemsWhen(ctx, pause) },
+		done:           database.SearchItemsRefreshDone,
+		retry:          searchItemsFillRetry,
+		gone:           store.ErrSearchItemsRefreshGone,
+		table:          "search_items_refresh",
+		failedLine:     "dispatch: the search items refresh failed",
+		doneFailedLine: "dispatch: reading whether the search items refresh is finished failed",
+		goneLine:       "dispatch: the search items refresh has no record to keep its place in, so this process will not try to refresh again",
+	}
+	loop.runLeasedUnlessDone(ctx, c, leases, searchItemsFillLease)
 }

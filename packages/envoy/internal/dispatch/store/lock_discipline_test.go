@@ -185,7 +185,7 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 // make a try for the key that a session the runner closed may still hold: before it moves the
 // clock past the pause after an attempt at a concurrent build, whose connection the runner closes.
 //
-// The runner frees the key before each step returns, with pg_advisory_unlock (unlockMigrations,
+// The runner frees the key before each step returns, with pg_advisory_unlock (unlockSessionKey,
 // freeKeyThenClose). Where it cannot - an unlock that fails or answers false, a lock that failed
 // after it may have been granted, a connection pgx closed when a context ended inside a statement -
 // it closes the connection instead, and the key goes only once Postgres has ended that backend:
@@ -317,7 +317,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 // IndexBuildLockTimeout and LockTimeoutRetryBudget, and its Clock is nil, which pgmigrate reads as
 // clock.Real(), the clock of the runner's pauses and lock watch, and which clk reads the same way
 // for lockMigrations' pause and the held time a search items fill batch answers
-// (fillSearchItemsBatch) alone. They are read from the store (locking) and from Postgres: a
+// (walkSearchItemsBatch) alone. They are read from the store (locking) and from Postgres: a
 // migration the store applies records the lock_timeout it ran under, 5s. The pauses between
 // attempts are pgmigrate's, the same for every Locking: 2 s, doubling from LockTimeoutRetryPause
 // up to LockTimeoutRetryPauseMax, 10 s, and the runner tries a step again only while what is left

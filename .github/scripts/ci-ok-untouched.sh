@@ -5,7 +5,7 @@
 # only on pass.
 #
 # Env beside what Actions sets (the job needs actions: read): CHECK_RUN_ID, ci-ok's own
-# job.check_run_id; STAGING, true on the merge bot's staging dispatch; JOB_TIMEOUT_MINUTES, for
+# job.check_run_id; STAGING, true on the merge bot's staging push; JOB_TIMEOUT_MINUTES, for
 # gh-read.sh; MERGE_BOT_CHECK, optional, the command that runs merge-bot-check.
 set -uo pipefail
 shopt -s inherit_errexit

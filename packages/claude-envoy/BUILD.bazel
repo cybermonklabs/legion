@@ -24,6 +24,14 @@ _BUILD_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
+# What a target that packs or probes the install reads beside its data: the install's inputs
+# (//:bun_install_inputs), not only its key. tests/build-inputs.test.ts probes the root manifest,
+# bun.lock, the patches and the manifest of each workspace package a bundle reads, and the packs
+# (`bun pm pack`: tests/pack-check.sh and the packed-plugin tests) resolve each `workspace:`
+# dependency through the manifests of the install's workspaces. bun_test, bun_test_build_inputs
+# and pack hold it.
+_PACKS = ["//:bun_install_inputs"]
+
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their
 # own and run (with scripts/daemon-contract.sh beside them), the marketplace manifests, the Claude
 # Code pin, the test helpers of envoy-client and pi-shared, and contracts' fixtures.
@@ -57,7 +65,8 @@ tar -xf "$TEST_TMPDIR/claude-envoy-built.tar" -C packages/claude-envoy --no-same
 # false`, no `extends`); unnamed, Biome would check the copy under the root biome.json, whose
 # formatting differs (the root's `"semicolons": "always"`, this file's `"asNeeded"`): named, it is
 # the one configuration Biome reads, so the root biome.json and .gitignore are no input of this
-# target.
+# target. An override of it names the sleep rule's plugin (.github/biome/no-test-sleep.grit), which
+# Biome must read to run under it, so the plugin is.
 bun_script_test(
     name = "lint",
     bun_args = [
@@ -65,15 +74,18 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE,
+    data = _PACKAGE + ["//:biome_sleep_plugin"],
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# resources:memory: its processes held 1,084 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:56Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["resources:memory:1200"],
 )
 
 # Job test-arm64: the release's build and check of the plugin
@@ -126,10 +138,12 @@ bun_test(
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _ALONE,
+        # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
+        # case), so no CI run reports its opt-in skip as a pass.
+        exclude = _ALONE + ["tests/codex-shared-real.test.ts"],
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE,
+    data = _TEST_DATA + _ALONE + _PACKS,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     store_in_copy = True,
@@ -142,8 +156,8 @@ bun_test(
 )
 
 # Job test-arm64: the test script's second command (`bun run test:alone`): the files of _ALONE one
-# after another in one process, after the build (_BUILT), each beside no other test file and with
-# no bound changed, as the package's `"//"` note sets out.
+# after another in one process, each beside no other test file and with no bound changed, as the
+# package's `"//"` note sets out. None reads the package's dist/ or legion/, so no build runs first.
 # tests/open-asks-hook.test.ts: the hook's Dispatch read ends at 3 s (OPEN_ASKS_TIMEOUT_MS), a
 # production bound; above the file's calibrated rung a starved host may not finish the credential
 # trade (the six broker-route rows) or the 2 MB read (the large-summary row) inside it. It
@@ -154,17 +168,17 @@ bun_test(
 # LEGION_TEST_CLAUDE and LEGION_TEST_CODEX to the binary .claude-code-pin and .codex-pin name, so
 # no leg installs either. codex-real.test.ts's real-references row hung beside other files in
 # bun_test in CI (job 150545040111) and passed in runs of the files one after another.
-# stop-open-asks-claude.test.ts runs Claude Code with this package as its plugin directory, whose
-# dist/ the build gives; the other three build the plugin they run themselves. The reference rows
-# of answers-claude.test.ts and codex-real.test.ts relay over the NATS server LEGION_TEST_NATS_URL
-# names, which the target inherits from the run, and start one under the runner's Docker when it
-# is unset, as on the test-arm64 leg; that daemon is outside the sandbox's mounts, so the target
-# runs outside it. None of the five reads LEGION_E2E.
+# answers-claude.test.ts, legion-phase-hook-claude.test.ts, stop-open-asks-claude.test.ts and
+# codex-real.test.ts each build the plugin they run (scripts/build.ts) into a temporary directory
+# outside the copy. The reference rows of answers-claude.test.ts and codex-real.test.ts relay over
+# the NATS server LEGION_TEST_NATS_URL names, which the target inherits from the run, and start one
+# under the runner's Docker when it is unset, as on the test-arm64 leg; that daemon is outside the
+# sandbox's mounts, so the target runs outside it. None of the five reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
     timeout = "long",
     srcs = _ALONE,
-    before = _SAME_TEST_SCRIPT + _BUILT,
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
     env_inherit = ["LEGION_TEST_NATS_URL"],
     script = "test:alone",
@@ -191,7 +205,7 @@ bun_test(
     name = "bun_test_build_inputs",
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
-    data = _BUILD_DATA + ["//packages/test-fixtures:srcs"],
+    data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
     tmpdir_left_empty = True,
@@ -208,7 +222,7 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_DATA + [
+    data = _BUILD_DATA + _PACKS + [
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
@@ -313,10 +327,11 @@ exports_files(
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
