@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // boundRig is a paced daemon of stale idle claims behind one RefreshGate, sharing one store,
@@ -225,9 +226,9 @@ func (r *boundRig) postAdmitted(m *Machine) {
 // waitAll waits for every machine in the rig (and h.m) to settle.
 func (r *boundRig) waitAll() {
 	r.t.Helper()
-	r.h.m.Wait()
+	testwait.Returns(r.t, "the decisions in flight of "+string(r.h.token)+" to end", r.h.m.Wait)
 	for _, m := range r.machines {
-		m.Wait()
+		testwait.Returns(r.t, "the decisions in flight of "+string(m.View().Token)+" to end", m.Wait)
 	}
 }
 

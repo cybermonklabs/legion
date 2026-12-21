@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A resume the runtime answers with runtime.ErrSessionFileMissing — which both runtimes answer for
@@ -130,7 +131,7 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	go func() {
 		dying <- h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
 	}()
-	<-started
+	testwait.Receive(t, "the relaunch at the runtime", started)
 
 	// The suspension arrives while the relaunch is in the runtime: it stops that start before it
 	// waits for the machine's decision, which the start is holding.
@@ -138,11 +139,11 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	go func() {
 		suspended <- h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator})
 	}()
-	if err := <-cut; err == nil {
+	if err := testwait.Receive(t, "the start's cut", cut); err == nil {
 		t.Fatal("the start ran to completion, want it cut short by the suspension")
 	}
-	<-dying
-	if err := <-suspended; err != nil {
+	testwait.Receive(t, "the relaunch decision", dying)
+	if err := testwait.Receive(t, "the suspension decision", suspended); err != nil {
 		t.Fatalf("the suspend answered %v, want the claim suspended", err)
 	}
 	h.rt.OnResume = nil

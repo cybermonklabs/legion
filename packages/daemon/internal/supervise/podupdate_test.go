@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -574,7 +575,7 @@ func TestPodUpdatePublishUpdateAskWaitsForNoLock(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		h.m.mu.Unlock()
-		<-done
+		testwait.Receive(t, "the ask, which waited for the held lock, to return once the lock is free", done)
 		t.Fatal("the ask over a held lock did not return: it waited for the lock")
 	}
 	if reached.calls != 0 || h.claim().UpdateTaskedAt != nil {

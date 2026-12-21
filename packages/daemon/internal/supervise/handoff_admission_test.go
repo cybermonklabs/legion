@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The rows of this file are one boundary: a prompt of the claim's task and its turn around a
@@ -58,7 +59,7 @@ func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndA
 	waitForCompacting(t, h)
 
 	close(minted) // the adoption runs out its wait, before any prompt is written
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	owed := h.pending()
 	if !owed.ConfirmedAt.IsZero() {
@@ -73,10 +74,10 @@ func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndA
 	}
 
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
 	h.wantState(StateSuspended)
 
@@ -135,7 +136,7 @@ func sendRunsOutUnderTheHandoff(t *testing.T, h *harness, gated *gatedConn, sent
 			gated.release <- struct{}{}
 		}
 	}()
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.pending(); p.ID != sent || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the send ran out the claim holds %+v, want %s owed and unconfirmed", p, sent)
 	}
@@ -159,10 +160,10 @@ func TestAPromptHeldPastItsWaitByTheHandoffIsConfirmedByATurnBeforeTheCompaction
 	}
 	h.must(StreamTurnEnd{Claim: testToken})
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.must(StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true})
 
 	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
@@ -185,10 +186,10 @@ func TestAPromptHeldPastItsWaitByTheHandoffIsSentOnceWhenTheCompactionEndsFirst(
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
 
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if prompts := gated.Prompts(); len(prompts) != 1 {
 		t.Fatalf("after the compaction's end the task was prompted %d times, %+v, want once", len(prompts), prompts)
@@ -221,14 +222,14 @@ func TestAPromptHeldPastItsWaitWhoseTurnNeverStartsGoesAgainUncharged(t *testing
 	gated, sent, release, compacted := takeCompactionWithSendInFlight(t, h, unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	before := h.claim().Budgets
 
 	h.advance(2 * testRPC)
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if got := h.claim().Budgets; got != before {
 		t.Fatalf("the claim's budgets are %+v after the held prompt's wait ran out, want %+v: it is charged nothing", got, before)
@@ -257,10 +258,10 @@ func heldPhasePrompt(t *testing.T) (*harness, *gatedConn, string, *bool) {
 		unansweredPrompt)
 	sendRunsOutUnderTheHandoff(t, h, gated, sent)
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantCalls("AdoptWorkingCopy", 1)
 	return h, gated, sent, otherInTurn
 }
@@ -412,10 +413,10 @@ func TestACompactionTakenWhileTheOwedPromptIsInFlightLeavesTheTaskToThatPromptsT
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: sent, AgentInvoked: true})
 
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if owed := h.claim().Pending; owed != nil {
 		t.Fatalf("the claim still owes %+v after the turn of the task's accepted prompt settled it", owed)
 	}
@@ -444,7 +445,7 @@ func TestACompactionRefusedWhileTheOwedPromptIsAcceptedSendsTheTaskNoSecondTime(
 	if reason := runtimeRefusalReason(err); reason != inATurn {
 		t.Fatalf("compact answered %v, want Oh My Pi's own refusal", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if got := h.state(); got != StateIdle {
 		t.Fatalf("the claim is %s after the refused compaction, want it idle waiting for the turn", got)
 	}
@@ -480,10 +481,10 @@ func TestTheWaitForTheAcceptedPromptsTurnStartsAgainWhenTheCompactionEnds(t *tes
 	h.advance(2 * testRPC) // the wait armed at the acknowledgement runs out under the compaction
 
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantPrompts(ladderSends + 1)
 	if owed := h.claim().Pending; owed == nil || owed.ID != sent || !owed.ConfirmedAt.IsZero() {
 		t.Fatalf("the claim holds %+v after the compaction, want the task unconfirmed under the id its accepted prompt carries, %q", owed, sent)
@@ -527,16 +528,16 @@ func TestAnAcknowledgementThatLandsUnderTheCompactionIsTheTaskSent(t *testing.T)
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if p := h.pending(); p.ID != sent || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("the claim holds %+v after the acknowledgement under the compaction, want %s read and unconfirmed", p, sent)
 	}
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if got := h.state(); got != StateReady {
 		t.Fatalf("the claim is %s after the compaction, want the ready it was", got)
 	}
@@ -574,10 +575,10 @@ func TestATurnThatRanUnderTheCompactionIsChargedNothingWhileItsResultIsLate(t *t
 	h.must(StreamTurnStart{Claim: h.token})
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.advance(2 * testRPC) // past the wait a turn that never started would be charged at
 
 	if got := h.claim().Budgets; got != before {
@@ -631,12 +632,12 @@ func TestAnAcknowledgementAfterItsPromptsResultUnderTheCompactionIsDropped(t *te
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if owed := h.claim().Pending; owed != nil {
 		t.Fatalf("the claim still owes %+v after its prompt's turn and result, and the compaction's end", owed)
@@ -682,7 +683,7 @@ func TestAForeignTurnUnderTheCompactionRetiresNothingWhileTheSendIsInFlight(t *t
 		}
 	}
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
 	if p := h.claim().Pending; p == nil || p.ID != sent {
@@ -690,7 +691,7 @@ func TestAForeignTurnUnderTheCompactionRetiresNothingWhileTheSendIsInFlight(t *t
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if p := h.pending(); p.ID != sent || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending %+v after the send failed, want %s unconfirmed and owed", p, sent)
