@@ -1022,6 +1022,10 @@ theorem returnLacking_asked_input (st : Stepping) (hc : Contract st.s) (t : Task
           exact readForward_asked p t _)
     exact hinv.2 ht
 
+@[simp] theorem rejoined_state (t : Task) : (Rejoined t).state = TaskRunning := rfl
+
+@[simp] theorem rejoined_wait (t : Task) : (Rejoined t).wait = WaitJoin := rfl
+
 /-- A task that is neither passed nor waiting for an attestation cannot need a forward read. -/
 theorem forwardWaits_no_state (s : State) (t : Task) (hs : t.state ≠ TaskPassed)
     (hw : t.state = TaskRunning → t.wait ≠ WaitAttestation) : (forwardWaits s t).2 = false := by
@@ -1080,10 +1084,12 @@ theorem returnLacking_forward_asked (st : Stepping) (hc : Contract st.s) (t : Ta
             contradiction
         exact ⟨he, by simp [hempty], fun _ => rfl⟩
       · have he : t = Rejoined X := hget.symm.trans ((hJ hq).1 hok)
-        have hs : t.state ≠ TaskPassed := by rw [he]; decide
+        have hs : t.state ≠ TaskPassed := by
+          rw [he, rejoined_state]
+          decide
         have hw : t.state = TaskRunning → t.wait ≠ WaitAttestation := by
           intro _
-          rw [he]
+          rw [he, rejoined_wait]
           decide
         have hn := forwardWaits_no_state (returnLacking st).s t hs hw
         rw [hf] at hn
