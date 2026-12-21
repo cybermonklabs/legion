@@ -749,7 +749,7 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     split
     · exact frame_holdRetro _ _ _ _ _ hid
     · exact ((same_tellEnded st n).whole.frame _).trans (frame_awaitChildren _ _ _ _ _ _
-        (by rw [tellEnded_spec]; exact hid))
+        (by rw [(same_tellEnded st n).1]; exact hid))
 
 theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)

@@ -937,7 +937,7 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
   -- no held start of a task of `t`'s id that waits for nothing
   have hnone : t'.id = t.id → t'.wait = "" → ∀ j, ¬ HeldStart s' t' j := by
     intro hid hw0 j hj
-    obtain ⟨-, htask, -, -, -, hv, -⟩ := hj
+    obtain ⟨-, htask, -, -, -, hv⟩ := hj
     obtain ⟨-, -, ⟨hwa, -, -⟩, -⟩ := valid_wait hv
     rw [htask, hid, hti'] at hwa
     exact absurd (hwa.symm.trans hw0) (by decide)
