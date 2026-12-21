@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1308,6 +1309,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
 		p.refusedSenderNotices.Add(1)
 	}
+	p.report(src, result)
 	if result.Pending != nil {
 		p.held = &heldSource{src: src, before: before}
 		return p.resolve(ctx)
@@ -1343,6 +1345,46 @@ func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *
 		}
 	}
 	return o
+}
+
+// report hands Config.OnDecided result, the core's decision of src.
+func (p *Partition) report(src protocol.Source, result protocol.Result) {
+	if p.cfg.OnDecided == nil {
+		return
+	}
+	d := Decision{Arm: ArmScan, Partition: p.partition, Seq: src.Seq, Subject: src.Subject, Family: result.Class, Withheld: result.Withheld}
+	if p.routed {
+		d.Arm = ArmRouter
+	}
+	for _, w := range result.Writes {
+		if key := (protocol.ContextKey{Session: w.Session, Context: w.Context}); w.Kind == protocol.WriteCopy && !slices.Contains(d.Recipients, key) {
+			d.Recipients = append(d.Recipients, key)
+		}
+	}
+	switch {
+	case result.Pending != nil:
+		d.Decision, d.Reason = DecisionHeld, string(result.Pending.Kind)
+	case len(d.Recipients) > 0:
+		d.Decision = DecisionCopied
+	case len(result.Withheld) > 0:
+		reasons := make([]string, len(result.Withheld))
+		for i, w := range result.Withheld {
+			reasons[i] = string(w.Reason)
+		}
+		slices.Sort(reasons)
+		d.Decision, d.Reason = DecisionWithheld, strings.Join(slices.Compact(reasons), ",")
+	default:
+		d.Decision = DecisionNone
+		switch {
+		case result.AgentInput != "":
+			d.Reason = result.AgentInput
+		case result.Unreadable != nil:
+			d.Reason = result.Unreadable.Error()
+		case result.Class == protocol.ClassUnroutable:
+			d.Reason = protocol.Classify(src.Subject).Reason
+		}
+	}
+	p.cfg.OnDecided(d)
 }
 
 // enqueue queues o behind the decided sources, or, with none unsettled before it and nothing to
@@ -1407,6 +1449,7 @@ func (p *Partition) resolve(ctx context.Context) error {
 		return nil
 	}
 	p.held = nil
+	p.report(h.src, result)
 	p.enqueue(p.owedOf(h.src, result, h.before, h.backfill))
 	return nil
 }

@@ -204,6 +204,9 @@ type Config struct {
 	BeforePull func(ctx context.Context) error
 	// AfterOwnerKey, which only a test sets, is each owner's contender's store.Config.AfterOwnerKey.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
+	// OnDecided, which only the benchmark's program and tests set, takes each source an owner's
+	// core decides, on the owner's goroutine, so it returns at once; nil takes none.
+	OnDecided func(Decision)
 }
 
 // DefaultRetryEvery is Config.RetryEvery's default.
@@ -211,6 +214,48 @@ const DefaultRetryEvery = 250 * time.Millisecond
 
 // DefaultBatch is Config.Batch's default.
 const DefaultBatch = 256
+
+// Decision is one source as a partition owner's core decided it, which Config.OnDecided takes,
+// once for each decision: a source the core holds for a read is taken held when the core takes it,
+// and again once the read resumes it, and a source a rebuild decides again is taken again.
+type Decision struct {
+	// Arm is ArmScan, or ArmRouter for an owner the router hands its sources (ActivateRouted).
+	Arm       string
+	Partition uint32
+	Seq       uint64
+	Subject   string
+	// Family is the source's class (protocol.Classify).
+	Family protocol.Class
+	// Decision is DecisionCopied where the core copies the source to a context, DecisionWithheld
+	// where it copies it to none and withholds it from one, DecisionHeld where it holds it for a
+	// read, and DecisionNone otherwise.
+	Decision string
+	// Reason is a withheld source's reasons (protocol.WithheldReason), each once, in ascending order
+	// and comma-separated; a held source's read (protocol.PendingKind); and for a source of neither
+	// that the core copies nowhere, its agent-input outcome, why its record or notice is unreadable,
+	// or why its subject is unroutable, where the core names one.
+	Reason string
+	// Recipients are the contexts the core copies the source to, each once, in its copies' order,
+	// and Withheld each context it withholds the source from, with why. A registration whose
+	// transfer the core backfills (protocol.PendingBackfill) has the copies and withholdings of the
+	// sources it backfills.
+	Recipients []protocol.ContextKey
+	Withheld   []protocol.Withheld
+}
+
+// The arms a Decision names.
+const (
+	ArmScan   = "scan"
+	ArmRouter = "router"
+)
+
+// The decisions a Decision names.
+const (
+	DecisionCopied   = "copied"
+	DecisionWithheld = "withheld"
+	DecisionHeld     = "held"
+	DecisionNone     = "none"
+)
 
 // check refuses a configuration the arm cannot run with, naming what is missing.
 func (cfg Config) check() error {

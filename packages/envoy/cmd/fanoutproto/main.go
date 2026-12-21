@@ -5,8 +5,9 @@
 // router and for partitions. It reads its settings from one table (settings) and nothing else of
 // its environment, and serves no port: the benchmark reads its costs from the NATS servers, and it
 // logs its counts, the gauge of its clock's skew against the servers'
-// (envoy_fanout_clock_skew_seconds) and the count of the expect-empty guard's unreadable subjects
-// of each stream it guards (envoy_unreadable_subject_total), which it exports at 0 from its start.
+// (envoy_fanout_clock_skew_seconds), the count of the expect-empty guard's unreadable subjects
+// of each stream it guards (envoy_unreadable_subject_total), which it exports at 0 from its start,
+// and each source each of its owners decides (logDecision).
 package main
 
 import (
@@ -283,8 +284,8 @@ func dial(v values, logger *slog.Logger) (*nats.Conn, error) {
 // authority writer reading v's projects from Cipher as the projected token the token file holds, and
 // the contracts' scope predicate with the private projects bucket's visibility; every interval the
 // store's and the arm's own constant. Each owner reads envoy_context_records through the store's
-// head-record adapter, from the first epoch of the bucket's source, and counts the guard's
-// unreadable subjects on unreadable.
+// head-record adapter, from the first epoch of the bucket's source, counts the guard's unreadable
+// subjects on unreadable, and logs each source it decides on logger.
 func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter) scan.Config {
 	return scan.Config{
 		Partitions:      v.partitions,
@@ -301,7 +302,25 @@ func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable
 		},
 		Logger:     logger,
 		Unreadable: unreadable,
+		OnDecided:  func(d scan.Decision) { logDecision(logger, d) },
 	}
+}
+
+// logDecision logs d, a source as an owner's core decided it, as one line: its arm, partition,
+// sequence, subject and class (family), the decision and its reason, each context the core copies
+// it to, as session/context (recipients), and each it withholds it from, as
+// session/context:reason (withheld).
+func logDecision(logger *slog.Logger, d scan.Decision) {
+	recipients := make([]string, len(d.Recipients))
+	for i, key := range d.Recipients {
+		recipients[i] = key.Session + "/" + key.Context
+	}
+	withheld := make([]string, len(d.Withheld))
+	for i, w := range d.Withheld {
+		withheld[i] = w.Session + "/" + w.Context + ":" + string(w.Reason)
+	}
+	logger.Info("fan-out decided a source", "arm", d.Arm, "partition", d.Partition, "seq", d.Seq, "subject", d.Subject,
+		"family", d.Family, "decision", d.Decision, "reason", d.Reason, "recipients", recipients, "withheld", withheld)
 }
 
 // visibilityFor is how long privateProjects keeps a project's visibility before it reads it again.

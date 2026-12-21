@@ -289,18 +289,20 @@ type bearer string
 func (b bearer) Read() (string, error) { return string(b), nil }
 
 // cipherStandIn stands in for Cipher's GET /v1/project-repositories, answering each project with
-// no repository in Cipher's own declaration of the body (wire.ProjectRepositoriesResponse).
+// repositories, none where a test names none, in Cipher's own declaration of the body
+// (wire.ProjectRepositoriesResponse).
 type cipherStandIn struct{ url string }
 
-func startCipher(t *testing.T) *cipherStandIn {
+func startCipher(t *testing.T, repositories ...string) *cipherStandIn {
 	t.Helper()
+	answer := append([]string{}, repositories...)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/project-repositories" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(wire.ProjectRepositoriesResponse{Project: r.URL.Query().Get("project"), Repositories: []string{}})
+		_ = json.NewEncoder(w).Encode(wire.ProjectRepositoriesResponse{Project: r.URL.Query().Get("project"), Repositories: answer})
 	}))
 	t.Cleanup(server.Close)
 	return &cipherStandIn{url: server.URL}
