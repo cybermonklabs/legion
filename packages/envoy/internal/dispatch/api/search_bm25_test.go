@@ -886,7 +886,9 @@ func drainThenAnalyze(t testing.TB, ctx context.Context, database *store.Store, 
 func presentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, arguments []any) []any {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
-	return bm25ReadAnswered(t, ctx, database, parameters, arguments)
+	answered := bm25ReadAnswered(t, ctx, database, parameters, arguments)
+	requireParallelBM25Matches(t, ctx, database, parameters)
+	return answered
 }
 
 // bm25ReadAnswered is arguments with the words, the conditions, the answer of the bm25 read of

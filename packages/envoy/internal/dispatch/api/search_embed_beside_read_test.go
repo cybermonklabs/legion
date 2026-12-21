@@ -51,7 +51,8 @@ func newBM25ReadTracer() *bm25ReadTracer {
 type bm25ReadTraceKey struct{}
 
 func (r *bm25ReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, bm25ReadTraceKey{}, r.armed.Load() && strings.HasPrefix(data.SQL, bm25ReadSQLStart))
+	read := strings.HasPrefix(data.SQL, bm25ReadSQLStart) || data.SQL == searchKindMergeSQL
+	return context.WithValue(ctx, bm25ReadTraceKey{}, r.armed.Load() && read)
 }
 
 func (r *bm25ReadTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -214,7 +215,7 @@ func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, m
 	testwait.Until(t, "the search's BM25 read to wait on search_items", func() (string, bool) {
 		events := trace.recorded()[mark:]
 		at := slices.IndexFunc(events, func(event statementTraceEvent) bool {
-			return !event.ended && strings.HasPrefix(event.sql, bm25ReadSQLStart)
+			return !event.ended && (strings.HasPrefix(event.sql, bm25ReadSQLStart) || strings.Contains(event.sql, "bm25_get_current_score()"))
 		})
 		if at < 0 {
 			return "it has not begun", false
@@ -289,7 +290,8 @@ func (h heldBM25Read) endRead(t *testing.T) {
 	}
 	testwait.Until(t, "the cancelled read to end", func() (string, bool) {
 		ended := slices.ContainsFunc(h.trace.recorded()[h.mark:], func(event statementTraceEvent) bool {
-			return event.ended && event.err != nil && event.pid == h.pid && strings.HasPrefix(event.sql, bm25ReadSQLStart)
+			return event.ended && event.err != nil && event.pid == h.pid &&
+				(strings.HasPrefix(event.sql, bm25ReadSQLStart) || strings.Contains(event.sql, "bm25_get_current_score()"))
 		})
 		return fmt.Sprintf("the read on backend %d has ended with an error: %t", h.pid, ended), ended
 	})
