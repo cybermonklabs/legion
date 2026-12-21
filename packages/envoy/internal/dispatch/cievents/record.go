@@ -315,7 +315,15 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	}
 	slices.Sort(named)
 	named = slices.Compact(named)
-	suiteCreated, err := head.readSuites(ctx, q, repo, sha, named, runIDs, &newest, cutoff, ruled)
+	// A suite's GitHub created_at, where its row lacks it, is the one its runs' own deliveries
+	// carried (check_run.check_suite.created_at).
+	runSuites := map[int64]*time.Time{}
+	for _, r := range held {
+		if r.SuiteCreatedAt != nil {
+			runSuites[r.CheckSuiteID] = r.SuiteCreatedAt
+		}
+	}
+	suiteCreated, err := head.readSuites(ctx, q, repo, sha, named, runIDs, &newest, cutoff, ruled, runSuites)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the suites of %s@%s: %w", repo, sha, err)
 	}
@@ -378,10 +386,11 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 
 // readSuites reads the suites of the head, their attempts and its runs' placements, and adds the
 // suites' gaps (Read). named are the suite ids its named runs name, sorted. Where ruled, a suite
-// whose GitHub created_at is not after cutoff, and a suite whose newest attempt of a run started at
-// no time after cutoff, gets a GapBeforeActivation gap. It answers each held suite's created_at.
+// whose GitHub created_at (its row's, else runSuites', its runs' deliveries') is not after cutoff,
+// and a suite whose newest attempt of a run started at no time after cutoff, gets a
+// GapBeforeActivation gap. It answers each held suite's created_at.
 func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string, named, runIDs []int64, newest *position,
-	cutoff time.Time, ruled bool) (map[int64]*time.Time, error) {
+	cutoff time.Time, ruled bool, runSuites map[int64]*time.Time) (map[int64]*time.Time, error) {
 	suites, err := collect(ctx, q, headSuites, func(r *heldSuite) []any { return r.scanTargets() }, repo, sha, named)
 	if err != nil {
 		return nil, err
@@ -418,9 +427,13 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 		}
 		h.Known = true
 		stored[r.ID] = true
-		created[r.ID] = r.CreatedAt
+		source := r.CreatedAt
+		if source == nil {
+			source = runSuites[r.ID]
+		}
+		created[r.ID] = source
 		newest.see(r.StreamEpoch, r.StreamSeq)
-		if ruled && (!madeAfter(r.CreatedAt, cutoff) || !newestAttemptsAfter(bySuite[r.ID], cutoff)) {
+		if ruled && (!madeAfter(source, cutoff) || !newestAttemptsAfter(bySuite[r.ID], cutoff)) {
 			h.laneHolds = append(h.laneHolds, Gap{SuiteID: r.ID, Reason: GapBeforeActivation})
 			h.anyBefore = true
 		}

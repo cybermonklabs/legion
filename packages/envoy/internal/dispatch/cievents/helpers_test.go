@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -306,4 +307,16 @@ func deref[T any](p *T) any {
 		return "null"
 	}
 	return *p
+}
+
+// laneReasons are the gaps of the lane's activation rules (lanestart.go), which their own tests
+// read; a test of another rule of the record reads its head without them (ownRecord).
+var laneReasons = []string{GapLaneNotActive, GapLaneSuspended, GapBeforeActivation, GapHeadBeforeActivation}
+
+// ownRecord is head without the lane's gaps: what the record's other rules leave of it, for a test
+// of one of those rules whose fixture holds facts with no GitHub source time (a null run start, a
+// status marker), which the lane's rules hold by design.
+func ownRecord(head Head) Head {
+	head.Missing = slices.DeleteFunc(slices.Clone(head.Missing), func(gap Gap) bool { return slices.Contains(laneReasons, gap.Reason) })
+	return head
 }

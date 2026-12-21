@@ -249,7 +249,10 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	if len(statusesOf(head, "ci/legacy")) != 0 {
 		t.Errorf("a marker with no status held serves %+v, want no status", statusesOf(head, "ci/legacy"))
 	}
-	if gap, ok := head.Touched("ci/other"); ok {
+	// The marker holds no creation time, so the lane's rule holds the head as a whole by design
+	// (TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation); this test reads the
+	// marker's own gap.
+	if gap, ok := ownRecord(head).Touched("ci/other"); ok {
 		t.Errorf("another context is touched by %+v", gap)
 	}
 	applyEach(t, pool, statusAnswer(t, sha, "ci/legacy", []testStatus{{sha, "ci/other", "success", 30, stamp(10), botA}}, 2, stamp(30), seq.take()))

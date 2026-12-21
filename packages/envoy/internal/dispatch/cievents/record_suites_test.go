@@ -415,7 +415,9 @@ func TestANullRunStartIsOrderedByTheLane(t *testing.T) {
 		t.Fatalf("attempt 2's completion with 45 of 46 = current %t, short %t; want current and short", suite.Current, suite.Short)
 	}
 	placedRuns(t, pool, &seq, 8060, 9060, 806045, 1, 2, sha, stamp(160), stamp(170))
-	if head := readHead(t, pool, testRepo, sha); !head.Whole() {
+	// The null run starts are made before the activation by the lane's rule, which holds them by
+	// design (TestAJobIsDatedByItsOwnAttemptsStart); this test reads the suite rules' gaps.
+	if head := ownRecord(readHead(t, pool, testRepo, sha)); !head.Whole() {
 		t.Errorf("46 of 46: %s, want whole", gapText(head))
 	}
 }
