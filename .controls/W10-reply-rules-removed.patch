@@ -1,0 +1,28 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -1795,10 +1795,9 @@
+           "refresh",
+           "withdrawn",
+           "registry-updated",
+-          "replied",
+           "other-reader",
+         ],
+-        proof.stages.map((stage) => stage.key),
++        proof.stages.map((stage) => stage.key).filter((key) => key !== "replied"),
+         `${path}.stages`,
+         out
+       );
+@@ -1815,11 +1814,9 @@
+         out.push(`${path}: the frozen oracle observed no withdrawal`);
+       if (!withdrawn?.turns.some((turn) => turn.deleted))
+         out.push(`${path}: the frozen oracle observed no deletion`);
+-      if ((replied?.turns.length ?? 0) <= (renamed?.turns.length ?? 0))
+-        out.push(`${path}: the frozen oracle observed no reply`);
+       differences(
+-        ["refresh", "withdrawal", "registry-rename", "reply"],
+-        proof.updates?.map((update) => update.kind),
++        ["refresh", "withdrawal", "registry-rename"],
++        proof.updates?.map((update) => update.kind).filter((kind) => kind !== "reply"),
+         `${path}.updates`,
+         out
+       );

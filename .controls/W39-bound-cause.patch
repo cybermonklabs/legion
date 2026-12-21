@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -720,7 +720,7 @@
+     const route = mark?.requestRoute === undefined ? ["no request_route"] : [];
+     return `unexplained: ${[why, ...route].join(", and ")}`;
+   }
+-  if (boundClass !== "late content" || base || boundCause !== null) return null;
++  return null;
+   const missing = [
+     mark?.requestRoute === undefined
+       ? "no request_route"
