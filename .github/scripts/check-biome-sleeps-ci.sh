@@ -15,12 +15,16 @@
 # Bazel's output base, ~/.cache/bazel, its scanner then loads no nested configuration, and Biome
 # lints packages/claude-envoy and packages/test-fixtures with the root's, whose plugin override
 # leaves them out; the policy's canaries in those two packages fail such a run. Biome reads the
-# working directory's real path, so a link from /tmp does not help. Under linux-sandbox /tmp is the
-# action's own; this script removes the copy when it ends.
+# working directory's real path, so a link from /tmp to the tree does not help. Under linux-sandbox
+# /tmp is the action's own; this script removes the copy when it ends.
 #
-# In the copy, the index then takes every declared file, a file a .gitignore matches too: each is
-# a file the checkout tracks, and the policy reads `git ls-files` as the tracked files, where
-# source_tree_git's `git add -A` leaves out the ignored ones.
+# The copy holds the declared files and the git repository; each node_modules directory of the
+# install is a link to the one bun_checkout published, not a copy of its 1.5 GB: Biome runs only
+# the plugin and syntax rules here, which read no dependency, and skips node_modules by name, and
+# Bun imports TypeScript through the root's link. In the copy, the index then takes every declared
+# file, a file a .gitignore matches too: each is a file the checkout tracks, and the policy reads
+# `git ls-files` as the tracked files, where source_tree_git's `git add -A` leaves out the ignored
+# ones.
 set -euo pipefail
 
 fail() {
@@ -36,7 +40,13 @@ state=${TEST_SRCDIR:?the script runs under bazel test, which sets TEST_SRCDIR}/$
 
 tree=$(mktemp -d /tmp/check-biome-sleeps.XXXXXX)
 trap 'rm -rf -- "$tree"' EXIT
-cp -a "$LEGION_TEST_CHECKOUT/." "$tree/"
+tar -C "$LEGION_TEST_CHECKOUT" --exclude=node_modules -cf - . | tar -C "$tree" -xf -
+while IFS= read -r -d '' modules; do
+  link=$tree/${modules#"$LEGION_TEST_CHECKOUT"/}
+  mkdir -p "$(dirname "$link")"
+  ln -s "$modules" "$link"
+done < <(find "$LEGION_TEST_CHECKOUT" -name node_modules -prune -print0)
+[ -L "$tree/node_modules" ] || fail "the source tree at $LEGION_TEST_CHECKOUT holds no node_modules: the target's tools name bun_checkout, which publishes the declared Bun install there"
 git -C "$tree" add --force --all -- . ':(exclude,glob)**/node_modules' ':(exclude,glob)**/node_modules/**'
 
 BIOME_SLEEP_BASE_STATE=$state "$tree/.github/scripts/check-biome-sleeps.sh"
