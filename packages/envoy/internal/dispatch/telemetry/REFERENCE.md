@@ -984,6 +984,8 @@ SELECT * FROM events.issue_ci_waits(project = 'VLX', issue_key = 'VLX-4526');
 
 The parameters let the store read the issue's PR heads and CI facts by their keys. A public view also excludes private repositories; a public issue total is withheld when it includes jobs or runs from a private repository. The totals are raw CI observations, not the R16 wait inside a step: they are not clipped to an issue's life or to times when no agent works. `issue_intervals` and the stored `issue_timeline` do not include CI segments. A marker without any captured job or run remains in `events.ci_markers`; these views cannot derive its time interval.
 
+The migration fills none of `events.pull_request_head_events`, `events.ci_jobs_by_head` and `events.ci_runs_by_head` from rows already stored. Until an agent's one-time fill runs after the apply, heads, jobs and runs delivered before the apply are absent, and no count shows them as missing.
+
 ### events.pull_request_head_events
 
 Recorded head changes, keyed by repository, pull request, delivery and SHA. Copies use the earliest delivery time.
