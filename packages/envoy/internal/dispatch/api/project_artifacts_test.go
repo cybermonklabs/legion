@@ -340,12 +340,13 @@ func isProjectOrderPage(sql string) bool {
 }
 
 // A page of one project's artifacts (GET /api/v2/projects/{key}/artifacts) reads its count and
-// its page through artifacts_project_order, keyed on its first column, project_key: the count
-// reads the index alone, and the page reads it in the page's order, created_at and then the id's
-// text, so no sort takes the project's rows into it, those created at one instant among them. It
-// holds on a table of 40 projects' artifacts, issues' specs among them, under the plan made for
-// the request's values and the generic plan a cached statement settles on. Without the index each
-// statement reads every row of artifacts, and the page sorts its project's rows to answer one page.
+// its page through artifacts_project_order, keyed on its first column, project_key: each reads no
+// more rows of artifacts than the project holds, and the page reads the index in the page's order,
+// created_at and then the id's text, so no sort takes the project's rows into it, those created at
+// one instant among them. It holds on a table of 40 projects' artifacts, issues' specs among them,
+// under the plan made for the request's values, run and measured, and the generic plan a cached
+// statement settles on. Without the index each statement reads every row of artifacts, and the
+// page sorts its project's rows to answer one page.
 func TestTheProjectArtifactListReadsItsCountAndPageThroughTheProjectOrderIndex(t *testing.T) {
 	t.Parallel()
 	trace := newCrossRankTrace(nil)
@@ -359,17 +360,17 @@ func TestTheProjectArtifactListReadsItsCountAndPageThroughTheProjectOrderIndex(t
 	}
 	keys := explaintest.NewIndexKeys(r.db.Pool)
 	for _, read := range []struct {
-		name           string
-		statement      *crossRankStatement
-		alone, ordered bool
+		name      string
+		statement *crossRankStatement
+		ordered   bool
 	}{
-		{name: "the list's count", statement: projectOrderStatement(t, trace, target, isProjectOrderCount), alone: true},
+		{name: "the list's count", statement: projectOrderStatement(t, trace, target, isProjectOrderCount)},
 		{name: "the list's page", statement: projectOrderStatement(t, trace, target, isProjectOrderPage), ordered: true},
 	} {
 		custom := explaintest.AnalyzedPlanUnder(t, ctx, r.db.Pool, read.statement.SQL, nil, read.statement.Args...)
-		requireProjectOrderRead(t, keys, read.name+", planned for the request's values", custom, read.alone, read.ordered)
+		requireProjectOrderRead(t, keys, read.name+", planned for the request's values", custom, read.ordered, true)
 		generic := genericPlanOf(t, ctx, r, read.statement.SQL)
-		requireProjectOrderRead(t, keys, read.name+", under the generic plan", generic, read.alone, read.ordered)
+		requireProjectOrderRead(t, keys, read.name+", under the generic plan", generic, read.ordered, false)
 	}
 }
 
@@ -473,10 +474,15 @@ func projectOrderPageIDs(t *testing.T, r *crossRankRig, statement, project strin
 
 // requireProjectOrderRead holds plan, a plan of a project artifact list's count or page, to reading
 // artifacts through artifacts_project_order under a condition on project_key, and never by a
-// sequential scan; where alone, the count's, to reading that index by index-only scans; and where
-// ordered, the page's, to no sort above its read of that index, which answers the page in its
-// order. subject names the plan in each failure.
-func requireProjectOrderRead(t *testing.T, keys *explaintest.IndexKeys, subject string, plan json.RawMessage, alone, ordered bool) {
+// sequential scan; where ordered, the page's, to no sort above its read of that index, which
+// answers the page in its order; and where analyzed, run and measured, to reading no more rows of
+// artifacts than the project holds, every row a Filter or a recheck removed included
+// (explaintest.ScanReads), a Bitmap Index Scan's rows counted once, in the Bitmap Heap Scan that
+// reads them. The count may read the index alone, by an index-only scan, or the index and the heap
+// pages it names, by a bitmap heap scan: a vacuum marks a heap page all-visible only where every
+// transaction still open in the database sees each row on it, and the planner reads the heap for
+// the rest. subject names the plan in each failure.
+func requireProjectOrderRead(t *testing.T, keys *explaintest.IndexKeys, subject string, plan json.RawMessage, ordered, analyzed bool) {
 	t.Helper()
 	explaintest.LogPlan(t, subject, plan)
 	if explaintest.SeqScansRelation(t, plan, "artifacts") {
@@ -488,13 +494,27 @@ func requireProjectOrderRead(t *testing.T, keys *explaintest.IndexKeys, subject 
 		if node.Index != "artifacts_project_order" {
 			continue
 		}
-		if alone && node.Type != "Index Only Scan" {
-			t.Errorf("%s reads artifacts_project_order by %s, not by an index-only scan:\n%s", subject, node, explaintest.Outline(t, plan))
-		}
 		for above := node.Parent; ordered && above >= 0; above = nodes[above].Parent {
 			if nodes[above].Type == "Sort" || nodes[above].Type == "Incremental Sort" {
 				t.Errorf("%s sorts what it reads of artifacts_project_order (%s):\n%s", subject, nodes[above], explaintest.Outline(t, plan))
 			}
 		}
+	}
+	if !analyzed {
+		return
+	}
+	var read float64
+	var reads []string
+	for _, scan := range explaintest.ScanReads(t, plan) {
+		if scan.Relation != "artifacts" || scan.Node.Type == "Bitmap Index Scan" {
+			continue
+		}
+		read += scan.RowsRead
+		reads = append(reads, scan.String())
+	}
+	t.Logf("%s reads:\n  %s", subject, strings.Join(reads, "\n  "))
+	if read > projectOrderPlanArtifacts {
+		t.Errorf("%s reads %.0f rows of artifacts, more than the project's %d of the table's %d:\n%s",
+			subject, read, projectOrderPlanArtifacts, projectOrderPlanProjects*projectOrderPlanArtifacts, explaintest.Outline(t, plan))
 	}
 }
