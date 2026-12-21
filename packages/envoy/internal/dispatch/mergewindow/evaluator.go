@@ -1418,9 +1418,10 @@ func (e *Evaluator) post(p *publication, c change) {
 	// A create of a success holds its head from before it is sent until createHeld after the
 	// reservation, the longest it can still become a run, so a pass cut off during the create
 	// leaves the hold behind; a lost answer moves the hold to createLands after the answer, below.
-	// A failure holds nothing: a new failure posts at once, and a success after it races no run of
-	// its own verdict.
-	holdsHead := c.create && c.verdict.Conclusion == "success"
+	// A window failure holds nothing: a new failure posts at once, and a success after it races no
+	// run of its own verdict. A named check keeps one run at a head, so its create of either
+	// conclusion holds the head, and no second create goes while the first can still land.
+	holdsHead := c.create && (j.named() || c.verdict.Conclusion == "success")
 	var hold time.Time
 	if holdsHead {
 		hold = reservedAt.Add(createHeld)

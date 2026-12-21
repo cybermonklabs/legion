@@ -558,3 +558,19 @@ func TestAConclusionUpdateSendsTheNewOutput(t *testing.T) {
 		t.Fatalf("the conclusion update did not carry the new output: %+v, writes=%+v", out, writes)
 	}
 }
+
+func TestThePublisherHoldsAHeadAfterALostFailureCreate(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+	f.publish(post)
+	f.Clock.Advance(10 * time.Second)
+	out := f.publish(post)
+	if out.Complete || out.RetryAt.IsZero() || f.GitHub.Attempts() != 1 {
+		t.Fatalf("created a second run while the first create could still land: %+v, writes=%d", out, f.GitHub.Attempts())
+	}
+	f.Clock.Advance(20 * time.Second)
+	if out := f.publish(post); !out.Complete || out.Created != 1 || f.GitHub.Attempts() != 2 {
+		t.Fatalf("hold did not end: %+v, writes=%d", out, f.GitHub.Attempts())
+	}
+}
