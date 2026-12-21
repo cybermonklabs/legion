@@ -1341,6 +1341,7 @@ case $verb in
         fi
         ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
+      "tail -n 40 -- /work/logs/"*.log) echo 'fake runner log tail' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;
       # loadgen pr-subscribers' record (replay_pr_subscribers_start), which the job writes once the
       # listener has taken its sessions. FAKE_PR_SUBSCRIBERS_DOWN: a job that registers none.
@@ -10403,6 +10404,7 @@ for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|a
   "--seed --private-projects ACME|it takes no --multiple" \
   "--seed --seed-image ghcr.io/cybermonklabs/legion/envoy:old|is not registry/repository@sha256:<digest>" \
   "--seed --seed-multiple 0|--seed-multiple '0' is not a whole number >= 1" \
+  "--seed --background-multiple 2 --phase-duration 5m --embed-pending 1500|give a --seed-multiple of at least 2" \
   "--seed-multiple 2 --dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none|belong to --seed" \
   "--seed-image $oldimg --dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none|belong to --seed"; do
   read -r -a flags <<<"${bad%%|*}"
@@ -10484,7 +10486,16 @@ awk -v c="$head_create" 'NR < c && /scale deployment dispatch --replicas [1-9]/'
   fail "the older build served no seed before the head's migrate Job"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed --seed-image did not run down"
 unset FAKE_MIGRATE_IMAGE
-pass "tenfold --seed --seed-image makes the seed with the older build, then applies the head's build in its place, whose migrate Job runs on the seed and completes before any pod of the head's build is scaled, and the head's servers are waited for on /readyz; --seed-multiple 2 multiplies the seed twice"
+
+# In-cluster, a stop that names a log in the runner pod prints that log's last lines, read from the
+# pod, since the pod goes with the run.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log
+FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" --seed "${mix_args[@]}"
+{ ((RC != 0)) && grep -qF 'its log is /work/logs/stub-broker.log in the runner pod' "$tmp/out" &&
+  grep -qF 'the last 40 lines of /work/logs/stub-broker.log in the runner pod:' "$tmp/out" && grep -qxF 'fake runner log tail' "$tmp/out"; } ||
+  fail "in-cluster, the stop that names the stand-in's log in the runner pod did not print its last lines (exit $RC): $(tail -n 5 "$tmp/out")"
+pass "tenfold --seed --seed-image makes the seed with the older build, then applies the head's build in its place, whose migrate Job runs on the seed and completes before any pod of the head's build is scaled, and the head's servers are waited for on /readyz; --seed-multiple 2 multiplies the seed twice; --background-multiple above --seed-multiple is refused; in-cluster, a stop naming a log in the runner pod prints its last lines"
 }
 
 # run_cluster_override CODE ARGS: run_cluster ARGS with cluster.sh sourced and CODE evaluated after

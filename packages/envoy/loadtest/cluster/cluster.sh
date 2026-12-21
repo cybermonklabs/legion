@@ -529,8 +529,9 @@
 #       image, or --dispatch-commit's image) is then applied in its place and started on the seed,
 #       its migrate step first, so that step runs on a database the older build's migrations made.
 #       --seed refuses the dump's flags, --database cloudsql, --reuse-copy, and copy's --multiple,
-#       --baseline-*, --private-projects, --recovery-point and --run-start, by name, before
-#       anything is created; the claim is up's --pg-volume (default 100Gi).
+#       --baseline-*, --private-projects, --recovery-point and --run-start, by name, and a
+#       --background-multiple above --seed-multiple (the phase writes each item to that many
+#       replicas), before anything is created; the claim is up's --pg-volume (default 100Gi).
 #   cluster.sh run-job --name RUN --namespace dispatch-scratch --image REF@sha256:DIGEST
 #                  --active-deadline-seconds N -- <cluster.sh args...>
 #       Prints (never applies) the run's manifest for INFRA's controller to submit from a comment
@@ -1029,17 +1030,23 @@ RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35
 # in-cluster section documents it -- the pod's ServiceAccount token, no gh/GitHub/Google credential,
 # the head's image by digest, the baked loadgen, no checker, and --fleet-image for fleet builds.
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
-# die_context: in-cluster, the Job's log is the run's one record, since the run's directory goes
-# with the Job's pod, so a stop that names a file of the run prints that file's last lines too.
+# die_context: in-cluster, the Job's log is the run's one record, since the run's directory and the
+# runner pod go with the Job's pod, so a stop that names a file of the run prints that file's last
+# lines too, and one that names a log in the runner pod reads that log's last lines from the pod.
 if [ -n "$IN_CLUSTER" ]; then
   die_context() {
     local word words
     read -ra words <<<"$1"
     for word in "${words[@]}"; do
       while [[ $word == *[\;,:.\)] ]]; do word=${word%?}; done
-      [ -f "$word" ] || continue
-      printf '%s: the last 40 lines of %s:\n' "${0##*/}" "$word" >&2
-      tail -n 40 -- "$word" >&2 || true
+      if [ -f "$word" ]; then
+        printf '%s: the last 40 lines of %s:\n' "${0##*/}" "$word" >&2
+        tail -n 40 -- "$word" >&2 || true
+      elif [[ $word == /work/*.log && -n "$RUNNER_POD" ]]; then
+        printf '%s: the last 40 lines of %s in the runner pod:\n' "${0##*/}" "$word" >&2
+        kube_read exec "$RUNNER_POD" -c runner -- tail -n 40 -- "$word" >&2 2>/dev/null ||
+          printf '%s: (kubectl could not read it)\n' "${0##*/}" >&2
+      fi
     done
   }
 fi
@@ -9452,6 +9459,8 @@ cmd_tenfold() {
       die "tenfold: --seed copies the seed at --seed-multiple (default 1), with no private project, from the seed's own snapshot time; it takes no --multiple, --baseline-*, --private-projects, --recovery-point or --run-start"
     seed_multiple=${seed_multiple:-1}
     [[ $seed_multiple =~ ^[1-9][0-9]*$ ]] || die "tenfold: --seed-multiple '$seed_multiple' is not a whole number >= 1"
+    [[ ! ${OPT[background-multiple]:-} =~ ^[0-9]+$ ]] || ((OPT[background-multiple] <= seed_multiple)) ||
+      die "tenfold: --background-multiple ${OPT[background-multiple]} writes each phase item to that many replicas, and --seed copies the seed at --seed-multiple $seed_multiple; give a --seed-multiple of at least ${OPT[background-multiple]}"
     [ -z "$seed_image" ] || valid image "$seed_image" ||
       die "tenfold: --seed-image '$seed_image' is not registry/repository@sha256:<digest>"
     OPT[multiple]=$seed_multiple
