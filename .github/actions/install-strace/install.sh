@@ -149,8 +149,11 @@ if [[ $reused == false ]]; then
     # The compiler whose version the identity records. No -g: debug info would hold this run's
     # random build directory, and the build-id hashes it, so two builds of one recipe would differ,
     # and with them the key of every test that runs the recorder (the prepush_strace tool of
-    # bazel/tools/defs.bzl) wherever two runners build it.
-    CC=gcc CFLAGS=-O2 ./configure --prefix="$stage" --enable-mpers=no --enable-stacktrace=no --with-libselinux=no
+    # bazel/tools/defs.bzl) wherever two runners build it. --enable-bundled=yes: strace's own copy
+    # of the kernel's UAPI headers, not the host's linux-headers, whose version the action's key
+    # does not hold: 6.8 refuses newer headers at a static assertion (macros.h, the size of
+    # arg.resv), so a host with them could not build it at all.
+    CC=gcc CFLAGS=-O2 ./configure --prefix="$stage" --enable-mpers=no --enable-stacktrace=no --with-libselinux=no --enable-bundled=yes
     make -j2 SUBDIRS="bundled src"
     install -D -m 0755 src/strace "$stage/bin/strace"
     "$stage/bin/strace" -V
