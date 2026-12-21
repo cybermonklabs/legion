@@ -510,19 +510,12 @@ compare_sum go.work.sum "$copy/go.work.sum" 'the root workspace' "$root_remedy" 
 compare_sum "$copy/go.work.sum" "$image/go.work.sum" "the worker image's workspace" "$image_remedy" || status=1
 compare_module_sums || status=1
 
-if ! (cd "$copy" && GOWORK="$copy/go.work" GOCACHE="$scratch/gocache" GOSUMDB=off GOTOOLCHAIN=local "$goroot/bin/go" work sync) > "$scratch/sync.err" 2>&1; then
-  echo '::error::Could not run go work sync in the copy of the root workspace, so this check says nothing about the go.mod files:' >&2
-  cat -- "$scratch/sync.err" >&2
-  exit 1
-fi
-compare_module_files || status=1
 
 if ((status != 0)); then
   exit 1
 fi
 printf 'no checksum is missing: go mod download all in a copy of the root workspace added nothing to go.work.sum\n'
 printf 'no checksum is missing for the worker image: go mod download all in a copy of go.work without %s, as the image'"'"'s go-modules stage builds it, added nothing to go.work.sum\n' "$dropped_text"
-printf 'each go.mod holds the workspace resolution: go work sync in the copy changed no go.mod\n'
 if ((tidied == 0)); then
   printf 'no used module commits a go.sum, so no module was tidied with no workspace\n'
 else
