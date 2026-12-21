@@ -423,6 +423,23 @@ and does not register.
   `bun ./dist/envoy-channel.js --host codex`, run in the plugin's own directory (`"cwd": "./"`;
   Codex expands no `${PLUGIN_ROOT}` in a server's arguments). Codex hands a plugin's server only
   `HOME`, `PATH` and a few more, so `env_vars` names the ones the server reads.
+- When Codex installs a plugin version (`codex plugin add`, or the marketplace sync of a plain
+  start), it deletes every other version's directory in its plugin cache, also while plugin
+  servers it started from one still run (`remove_old_plugin_versions` in Codex 0.179.0's
+  `codex-rs/plugin-materialization/src/store.rs`). So a server Codex started there copies the
+  build's `dist/` and `package.json` once into the plugin's state directory,
+  `runtime/<version>-<digest>/` (`src/codex/codex-runtime.ts`), and works in that copy: the
+  `dispatch` tool's command and the owner's standby run from it, and the children that take the
+  server's directory, such as `codex queue`, start in it. Each server and standby that runs from
+  a copy records itself in the copy's `users/` (its pid and its start) and touches the copy at
+  start and every hour, which keeps it from a server that cannot see the process. The
+  next server to start deletes a copy only when it was last touched three days ago or more and
+  none of the processes it records still runs. A server that cannot make the copy runs where
+  Codex installed it and says so on stderr.
+  Codex checks a plugin's hooks against the version's directory before each run
+  (`codex-rs/hooks/src/engine/plugin_trust.rs`), so the hooks of a session started from a deleted
+  version fail until the session restarts, and each new version's hooks wait for a person's
+  approval; no path in `hooks/hooks.json` changes either.
 - At the first prompt, the trusted `SessionStart` hook records the thread id. One plugin server
   in the process registers the threads and serves Envoy tool calls from their MCP servers.
   Each shared thread shows on the Agents page with its directory name and short id. It leaves
@@ -483,8 +500,8 @@ and does not register.
   Its child gets that thread as `CODEX_THREAD_ID` and none of the other variables a `dispatch` command reads a session from (`ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `DISPATCH_SESSION_ID`).
   With a pinned Dispatch server, the child uses the thread's latest turn directory, then its own record's directory, then the current same-process record's directory, then the user's home.
   Before starting it, the server pins `DISPATCH_URL` from its own environment or chosen envoy.json, so a checkout's `.envoy/envoy.json` cannot select a server or credential.
-  Relative credential-file and sign-in-directory settings resolve against the server's directory, not the checkout's.
-  If that configuration names no Dispatch, the child runs in the plugin's own directory instead, so no checkout file can turn Dispatch on.
+  Relative credential-file and sign-in-directory settings resolve against the server's directory (the copy of its build, for a build Codex installed in its plugin cache), not the checkout's.
+  If that configuration names no Dispatch, the child runs in the server's directory instead, so no checkout file can turn Dispatch on.
   Bun's `--no-env-file --config=/dev/null` stops a checkout's `.env` and `bunfig.toml` preload from changing the child before the CLI starts.
   The child's `PATH` keeps only the server's absolute `PATH` entries, else `/usr/local/bin:/usr/bin:/bin`, so an empty or relative entry cannot make a checkout's program run as the `tmux`, `jj` or `git` that the CLI starts.
   On the shared Codex app server, Envoy tools also require `_meta.threadId`; alternate turn metadata no longer supplies a thread.
@@ -1081,7 +1098,8 @@ missing file contributes nothing (each section is then on only when its variable
 `DISPATCH_URL`, `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN`, `ENVOY_URL`, `ENVOY_NATS_URL`,
 `ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_AUTH` and
 `ENVOY_INBOUND` each override their own field; a file's token or seed goes with a variable's server
-only when it is the file's own. With
+only when it is the file's own. A `wss://` NATS URL uses TLS WebSocket; see
+`packages/envoy-client/README.md`, "NATS connection", for certificate trust and reconnects. With
 `NATS_AUTH=broker` and no seed the NATS connection presents the session's own broker token, which
 a hub's NATS auth service admits to that session's subjects alone, and a `/clear` moves it to the
 new id's token before the new id's relay subject is subscribed. With `ENVOY_INBOUND=listener` (or
@@ -1215,14 +1233,18 @@ reference documents and its `dist/envoy-channel.js` as the session, and reads ea
 through the listener's `GET /v1/sessions`: the chosen name registers alone, a rename replaces it,
 taking the name away brings the folder-and-short-id title back, and the `dispatch` command's stamp
 in the session's Dispatch state directory carries the same name. Its negative control runs the
-first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (default
-`0306bcbe16df-`, the last revision without the fallback), which registers the folder name instead.
-It needs `bun`, `curl`, `jq`, `go` and `nats-server`
+first case again against `BASE_REV` whole (default `0306bcbe16df-`, the last revision without the
+chosen name): that revision's committed `dist/envoy-channel.js` against a listener built from that
+revision, on a nats-server of its own, which registers the folder name instead. A listener built
+from this tree refuses a registration from a bundle that old outright. `BASE_REV` must be a
+revision that commits `dist/envoy-channel.js`. It needs `bun`, `curl`, `jq`, `go`, `git`, `jj` and
+`nats-server`
 (`GOWORK=off go -C packages/envoy build -o "$(go env GOPATH)/bin/nats-server" github.com/nats-io/nats-server/v2`
 builds the version `packages/envoy/go.mod` pins, from that module's go.mod and go.sum: the listener
 refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
 authentication: the two hook payloads are written by the script, and that the field arrives
-at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
+at all rests on Claude Code's documentation. A host without `/proc/net/tcp` also needs `lsof`,
+which reads the port the base listener bound. Claude Code is not installed in an issue pod's
 image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
 `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
 

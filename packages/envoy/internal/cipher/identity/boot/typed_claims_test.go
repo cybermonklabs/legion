@@ -36,7 +36,7 @@ type typedClaimsRow struct {
 // TestEveryIdentityProviderHasATypedClaimsFixture: each verified token shape a provider consumes
 // has an observed row, read through that provider's own typed reader (kubernetes.ReadPodToken,
 // google.ReadIdentity for a machine and a sign-in's delegation actor, google.ReadPerson,
-// github.ReadWorkflowClaims and ReadResultClaims), with the captured JSON types: a pod's uid and
+// github.ReadWorkflowClaims and ReadResultClaims), with the captured JSON types: a pod's uid, name and
 // registered fields, Compute's project, zone, instance and id strings, a non-Compute identity's
 // email with no instance, a person's sub, email and hd, email_verified a JSON boolean, and the
 // four workflow strings and seven result strings of the GitHub corpus. The derived controls are
@@ -84,10 +84,10 @@ func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 	rows := []typedClaimsRow{
 		{shape: "kubernetes-pod", observed: true, claims: fixture.Shapes["kubernetes-pod"], check: func(t *testing.T, claims map[string]any) {
 			pod, err := kubernetes.ReadPodToken(claims)
-			if err != nil || pod.PodUID != "00000000-0000-4000-8000-000000000003" || pod.Subject != "system:serviceaccount:example-ns:example-worker" ||
+			if err != nil || pod.PodUID != "00000000-0000-4000-8000-000000000003" || pod.PodName != "example-worker-0" || pod.Subject != "system:serviceaccount:example-ns:example-worker" ||
 				pod.Issuer != "https://kubernetes.example/cluster" || !slices.Equal(pod.Audience, []string{"https://broker.example"}) ||
 				pod.Expiry != 1794903600 || pod.IssuedAt != 1794900000 || pod.NotBefore != 1794900000 {
-				t.Errorf("the pod token reads as %+v, %v; want its uid and registered fields", pod, err)
+				t.Errorf("the pod token reads as %+v, %v; want its uid, name and registered fields", pod, err)
 			}
 		}},
 		{shape: "google-compute", observed: true, claims: fixture.Shapes["google-compute"], check: func(t *testing.T, claims map[string]any) {

@@ -150,8 +150,9 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // session, so a job pod registers as a person's pod does, and none where it fixes one.
 //
 // It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
-// for an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS (entry.IssueCreate), which
-// never fixes a session and keeps its pod uid as Instance.
+// for a token bound to the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for the account
+// (entry.IssueCreatePod, read against the token's signed pod name), whose entry never fixes a
+// session and keeps its pod uid as Instance.
 //
 // An account no entry lists is a person's pod's where the broker's decision says so (personPod):
 // ctx is the request's and raw the token as the request carried it, which that decision has the
@@ -190,7 +191,10 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 		return exchange.Claims{}, err
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
-	claims.IssueCreate = entry.IssueCreate
+	if entry.IssueCreatePod != "" {
+		// The API server binds the signed pod name to its UID and account.
+		claims.IssueCreate = read.PodName == entry.IssueCreatePod
+	}
 	if entry.Session == "" {
 		claims.Instance = uid
 	}
@@ -404,6 +408,9 @@ type PodToken struct {
 	Expiry, IssuedAt, NotBefore int64
 	// PodUID is the bound pod's uid.
 	PodUID string
+	// PodName is the bound pod's name, kubernetes.io → pod → name, which the API server signs
+	// with its uid.
+	PodName string
 }
 
 // ReadPodToken is token, a verified claim map, as a PodToken. A token whose `sub` is absent, null,
@@ -431,6 +438,7 @@ func ReadPodToken(token map[string]any) (PodToken, error) {
 	kubernetes, _ := token["kubernetes.io"].(map[string]any)
 	pod, _ := kubernetes["pod"].(map[string]any)
 	read.PodUID, _ = pod["uid"].(string)
+	read.PodName, _ = pod["name"].(string)
 	return read, nil
 }
 
