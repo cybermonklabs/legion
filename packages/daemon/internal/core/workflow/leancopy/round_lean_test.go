@@ -1005,7 +1005,8 @@ var resetRerun = leanlink.NewTheorems("../../lean", "Cores.Workflow.ResetRerun",
 	"Workflow.ResetRerun.resetApproval_owes_undelivered",
 	"Workflow.ResetRerun.resetApproval_keeps_delivered",
 	"Workflow.ResetRerun.resetOn_owes_newCommit",
-	"Workflow.ResetRerun.supersedeReruns_starts")
+	"Workflow.ResetRerun.supersedeReruns_starts",
+	"Workflow.ResetRerun.resetApproval_joins_only_at_merge")
 
 func TestLean_ResetRerun_rerunAgain_owes(t *testing.T) {
 	resetRerun.Check(t, "Workflow.ResetRerun.rerunAgain_owes")
@@ -1033,6 +1034,42 @@ func TestLean_ResetRerun_resetOn_owes_newCommit(t *testing.T) {
 
 func TestLean_ResetRerun_supersedeReruns_starts(t *testing.T) {
 	resetRerun.Check(t, "Workflow.ResetRerun.supersedeReruns_starts")
+}
+
+func TestLean_ResetRerun_resetApproval_joins_only_at_merge(t *testing.T) {
+	resetRerun.Check(t, "Workflow.ResetRerun.resetApproval_joins_only_at_merge")
+}
+
+var resetFaultJoinsWaiting = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ResetJoinsWaiting",
+	"Workflow.Faults.ResetJoinsWaiting.fires",
+	"Workflow.Faults.ResetJoinsWaiting.refutes",
+	"Workflow.Faults.ResetJoinsWaiting.control",
+	"Workflow.Faults.ResetJoinsWaiting.control_here",
+	"Workflow.Faults.ResetJoinsWaiting.control_atMerge",
+	"Workflow.Faults.ResetJoinsWaiting.control_atMerge_here")
+
+func TestLean_Faults_ResetJoinsWaiting_fires(t *testing.T) {
+	resetFaultJoinsWaiting.Check(t, "Workflow.Faults.ResetJoinsWaiting.fires")
+}
+
+func TestLean_Faults_ResetJoinsWaiting_refutes(t *testing.T) {
+	resetFaultJoinsWaiting.Check(t, "Workflow.Faults.ResetJoinsWaiting.refutes")
+}
+
+func TestLean_Faults_ResetJoinsWaiting_control(t *testing.T) {
+	resetFaultJoinsWaiting.Check(t, "Workflow.Faults.ResetJoinsWaiting.control")
+}
+
+func TestLean_Faults_ResetJoinsWaiting_control_here(t *testing.T) {
+	resetFaultJoinsWaiting.Check(t, "Workflow.Faults.ResetJoinsWaiting.control_here")
+}
+
+func TestLean_Faults_ResetJoinsWaiting_control_atMerge(t *testing.T) {
+	resetFaultJoinsWaiting.Check(t, "Workflow.Faults.ResetJoinsWaiting.control_atMerge")
+}
+
+func TestLean_Faults_ResetJoinsWaiting_control_atMerge_here(t *testing.T) {
+	resetFaultJoinsWaiting.Check(t, "Workflow.Faults.ResetJoinsWaiting.control_atMerge_here")
 }
 
 var resetFaultReruns = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ResetReruns",

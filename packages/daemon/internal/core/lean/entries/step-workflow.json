@@ -90,6 +90,7 @@
       "Cores.Workflow.Faults.ResetReruns",
       "Cores.Workflow.Faults.ResetWithdrawsHeld",
       "Cores.Workflow.Faults.RerunRunEnds",
+      "Cores.Workflow.Faults.ResetJoinsWaiting",
       "Cores.Workflow.Faults.RoundMergedReturns",
       "Cores.Workflow.StepKeepsMerge",
       "Cores.Workflow.Faults.StepLeavesMerge",
@@ -174,6 +175,7 @@
       "Cores.Workflow.ProgressReportRound",
       "Cores.Workflow.ProgressReportStill",
       "Cores.Workflow.ProgressReportTaken",
+      "Cores.Workflow.ProgressRoundEvent",
       "Cores.Workflow.ProgressSelfCovered",
       "Cores.Workflow.ProgressSettle",
       "Cores.Workflow.ProgressStalls",
@@ -6931,6 +6933,11 @@
       "test": "TestLean_ResetRerun_supersedeReruns_starts"
     },
     {
+      "name": "Workflow.ResetRerun.resetApproval_joins_only_at_merge",
+      "module": "Cores.Workflow.ResetRerun",
+      "test": "TestLean_ResetRerun_resetApproval_joins_only_at_merge"
+    },
+    {
       "name": "Workflow.Faults.ResetReruns.fires_newCommit",
       "module": "Cores.Workflow.Faults.ResetReruns",
       "test": "TestLean_Faults_ResetReruns_fires_newCommit"
@@ -7039,6 +7046,26 @@
       "name": "Workflow.Faults.RerunRunEnds.control_left",
       "module": "Cores.Workflow.Faults.RerunRunEnds",
       "test": "TestLean_Faults_RerunRunEnds_control_left"
+    },
+    {
+      "name": "Workflow.Faults.ResetJoinsWaiting.fires",
+      "module": "Cores.Workflow.Faults.ResetJoinsWaiting",
+      "test": "TestLean_Faults_ResetJoinsWaiting_fires"
+    },
+    {
+      "name": "Workflow.Faults.ResetJoinsWaiting.control_here",
+      "module": "Cores.Workflow.Faults.ResetJoinsWaiting",
+      "test": "TestLean_Faults_ResetJoinsWaiting_control_here"
+    },
+    {
+      "name": "Workflow.Faults.ResetJoinsWaiting.control_atMerge",
+      "module": "Cores.Workflow.Faults.ResetJoinsWaiting",
+      "test": "TestLean_Faults_ResetJoinsWaiting_control_atMerge"
+    },
+    {
+      "name": "Workflow.Faults.ResetJoinsWaiting.control_atMerge_here",
+      "module": "Cores.Workflow.Faults.ResetJoinsWaiting",
+      "test": "TestLean_Faults_ResetJoinsWaiting_control_atMerge_here"
     },
     {
       "name": "Workflow.Faults.RoundMergedReturns.fires",
@@ -9136,6 +9163,11 @@
       "test": "TestLean_Progress_Close_returnLacking_keeps"
     },
     {
+      "name": "Workflow.Progress.Close.frame_rerun_rows_witness",
+      "module": "Cores.Workflow.ProgressCloseAvail",
+      "test": "TestLean_Progress_Close_frame_rerun_rows_witness"
+    },
+    {
       "name": "Workflow.Progress.Close.Cx.closeCx_static",
       "module": "Cores.Workflow.ProgressCloseCx",
       "test": "TestLean_Progress_Close_Cx_closeCx_static"
@@ -9721,6 +9753,11 @@
       "test": "TestLean_ProgressEvents_endHold_keeps"
     },
     {
+      "name": "Workflow.ProgressEvents.pullRequestEvent_keeps_of",
+      "module": "Cores.Workflow.ProgressEvents",
+      "test": "TestLean_ProgressEvents_pullRequestEvent_keeps_of"
+    },
+    {
       "name": "Workflow.ProgressEvents.eventKeeps_pullRequest_of",
       "module": "Cores.Workflow.ProgressEvents",
       "test": "TestLean_ProgressEvents_eventKeeps_pullRequest_of"
@@ -10116,6 +10153,41 @@
       "test": "TestLean_ProgressReport_taken_keeps_of"
     },
     {
+      "name": "Workflow.ProgressRoundEvent.putStart_keeps",
+      "module": "Cores.Workflow.ProgressRoundEvent",
+      "test": "TestLean_ProgressRoundEvent_putStart_keeps"
+    },
+    {
+      "name": "Workflow.ProgressRoundEvent.rerunAgain_keeps_of",
+      "module": "Cores.Workflow.ProgressRoundEvent",
+      "test": "TestLean_ProgressRoundEvent_rerunAgain_keeps_of"
+    },
+    {
+      "name": "Workflow.ProgressRoundEvent.resetOn_keeps",
+      "module": "Cores.Workflow.ProgressRoundEvent",
+      "test": "TestLean_ProgressRoundEvent_resetOn_keeps"
+    },
+    {
+      "name": "Workflow.ProgressRoundEvent.changeOn_keeps",
+      "module": "Cores.Workflow.ProgressRoundEvent",
+      "test": "TestLean_ProgressRoundEvent_changeOn_keeps"
+    },
+    {
+      "name": "Workflow.ProgressRoundEvent.reviewOn_keeps",
+      "module": "Cores.Workflow.ProgressRoundEvent",
+      "test": "TestLean_ProgressRoundEvent_reviewOn_keeps"
+    },
+    {
+      "name": "Workflow.ProgressRoundEvent.roundAfter_keeps",
+      "module": "Cores.Workflow.ProgressRoundEvent",
+      "test": "TestLean_ProgressRoundEvent_roundAfter_keeps"
+    },
+    {
+      "name": "Workflow.ProgressRoundEvent.roundEvent_keeps",
+      "module": "Cores.Workflow.ProgressRoundEvent",
+      "test": "TestLean_ProgressRoundEvent_roundEvent_keeps"
+    },
+    {
       "name": "Workflow.Progress.write_selfCovered",
       "module": "Cores.Workflow.ProgressSelfCovered",
       "test": "TestLean_Progress_write_selfCovered"
@@ -10224,6 +10296,16 @@
       "name": "Workflow.ProgressSettle.eventKeeps_settle_of",
       "module": "Cores.Workflow.ProgressSettle",
       "test": "TestLean_ProgressSettle_eventKeeps_settle_of"
+    },
+    {
+      "name": "Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed",
+      "module": "Cores.Workflow.ProgressSettle",
+      "test": "TestLean_ProgressSettle_SettleStartExemptCx_exempt_needed"
+    },
+    {
+      "name": "Workflow.ProgressSettle.SettleStartExemptCx.exempt_control",
+      "module": "Cores.Workflow.ProgressSettle",
+      "test": "TestLean_ProgressSettle_SettleStartExemptCx_exempt_control"
     },
     {
       "name": "Workflow.Progress.Stalls.Stalls.refutes",
@@ -12580,6 +12662,16 @@
       "test": "TestLean_Faults_ResetWithdrawsHeld_refutes_offRerun",
       "valid": "Workflow.Faults.ResetWithdrawsHeld.control_offRerun",
       "valid_test": "TestLean_Faults_ResetWithdrawsHeld_control_offRerun"
+    },
+    {
+      "id": "reset-joins-task-waiting-for-join",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ResetJoinsWaiting",
+      "refutes": "Workflow.ResetRerun.ResetJoinsOnlyAtMerge",
+      "witness": "Workflow.Faults.ResetJoinsWaiting.refutes",
+      "test": "TestLean_Faults_ResetJoinsWaiting_refutes",
+      "valid": "Workflow.Faults.ResetJoinsWaiting.control",
+      "valid_test": "TestLean_Faults_ResetJoinsWaiting_control"
     },
     {
       "id": "round-merged-work-returns",

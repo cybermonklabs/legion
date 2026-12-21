@@ -796,6 +796,10 @@ MODULES = {
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
         "Cores.Workflow.RejoinRound",
     ],
+    "Cores.Workflow.Faults.ApprovalBool": [
+        "Cores.Workflow.ApprovalBool",
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
     ],
@@ -1452,6 +1456,7 @@ MODULES = {
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressAvailable",
         "Cores.Workflow.ProgressEntryMoves",
+        "Cores.Workflow.ProgressRoundEvent",
     ],
     "Cores.Workflow.ProgressFact": [
         "Cores.Workflow.ProgressCloseWhole",
@@ -1520,6 +1525,11 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReportTaken": [
         "Cores.Workflow.ProgressReportStill",
+    ],
+    "Cores.Workflow.ProgressRoundEvent": [
+        "Cores.Workflow.ProgressEvents",
+        "Cores.Workflow.ProgressReportRound",
+        "Cores.Workflow.StaleGate",
     ],
     "Cores.Workflow.ProgressSelfCovered": [
         "Cores.Workflow.DoneOnly",
@@ -1988,6 +1998,7 @@ ENTRIES = {
             "Cores.Workflow.DoneKeptStep",
             "Cores.Workflow.Fact",
             "Cores.Workflow.Faults.ApprovalAfterRejoin",
+            "Cores.Workflow.Faults.ApprovalBool",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.ClarifySilent",
             "Cores.Workflow.Faults.ClearedEntryMoves",
@@ -2075,6 +2086,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressReportRound",
             "Cores.Workflow.ProgressReportStill",
             "Cores.Workflow.ProgressReportTaken",
+            "Cores.Workflow.ProgressRoundEvent",
             "Cores.Workflow.ProgressSelfCovered",
             "Cores.Workflow.ProgressSettle",
             "Cores.Workflow.ProgressStalls",
@@ -2098,6 +2110,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.SupersedingRules",
+            "Cores.Workflow.Witnesses.ApprovalBool",
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",

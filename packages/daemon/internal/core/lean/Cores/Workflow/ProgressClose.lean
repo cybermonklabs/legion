@@ -309,7 +309,7 @@ def AttestSettled (s : State) : Prop :=
 /-! ## Reading the invariant -/
 
 theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) : Carried s t :=
-  (h.2.2.1 t ht).2.2 (by simp)
+  ((h.2.2.1 t ht).2.2 (by simp)).carried fun _ _ => List.not_mem_nil
 
 theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := h.1.1.1
 
@@ -366,7 +366,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
       | nil => exact absurd h hrr.2
       | cons p _ => exact ⟨p, rfl⟩
     have hra : MergeRerunAt t p := ⟨hi, hrr.1, hp⟩
-    rcases hRC p hra with ho | ⟨r, hr, h1, h2, h3⟩ | ⟨i, hh⟩
+    rcases hRC p hra with ho | ⟨r, hr, h1, h2, h3⟩ | ⟨i, hh⟩ | hns
     · exact NextMove.rerunOwed hra ho
     · by_cases hc : (rowAt s.rows t.id p r.role).completed = 0 ∨ (stepAt t p).1.phase ≠ Reviewing
       · exact NextMove.rerunReport hra ⟨r, hr, h1, h2, h3, hc⟩
@@ -374,6 +374,7 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         refine hC.reviewRoundOpen t ht (Or.inr ⟨p, hra, ?_, r, hr, h1, h2, h3, fun h => hc (Or.inl h)⟩)
         exact Classical.byContradiction fun h => hc (Or.inr h)
     · exact hrh p i hra hh
+    · exact NextMove.rerunSettle hra hns
   have hMg' : phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := fun hp hmg => by
     rcases hMg hi hp hmg with h | h | h
@@ -631,7 +632,7 @@ theorem implementationInputs_rank {tasks : List Task} {rank : String → Nat}
 theorem downEdge_lower {s : State} (hI : Inv s) {rank : String → Nat}
     (hrank : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
     (h : DownEdge s t u) : merges u = false ∧ (rank u.id < rank t.id ∨ merges t = true) := by
-  have hM := hI.1.2.2.2.2.1
+  have hM := hI.1.2.2.2.2.1.1
   rcases h with h | ⟨hm, hne⟩
   · rcases List.mem_append.mp h with h | h
     · refine ⟨?_, Or.inl (hrank t ht _ h)⟩
@@ -661,7 +662,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
-  have hM := hI.1.2.2.2.2.1
+  have hM := hI.1.2.2.2.2.1.1
   suffices key : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → Finished t = false → ByRank t → NextMove reaches s t from
     fun t ht hF hb => key _ t ht rfl hF hb
   intro n

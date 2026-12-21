@@ -112,7 +112,7 @@ theorem ak_exact {st : Stepping} {a : Approval} {m0 : String} (ha : st.s.pullReq
   ⟨ha, fun _ => Or.inl hm⟩
 
 /-- `resetApproval` leaves no where the approval read yes, else the approval as it was; a stepping whose mark is `m0`
-or a hold keeps the frame of what it leaves. -/
+or a hold keeps the frame of what it leaves, whether or not the task stands at its merge (Go 095e77b9). -/
 theorem resetApproval_frame (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool)
     {m0 : String} (hm : HoldOr m0 st.s.pullRequest.mergerTold) :
     Ak ⟨if st.s.pullRequest.approval.yes = true then { yes := false } else st.s.pullRequest.approval, m0⟩
@@ -120,8 +120,11 @@ theorem resetApproval_frame (st : Stepping) (ti : Nat) (why : String) (stale : L
   unfold resetApproval
   by_cases hy : st.s.pullRequest.approval.yes = true
   · simp only [hy, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    exact Ak.rerunAgain (⟨rfl, fun _ => hm⟩ : Ak ⟨{ yes := false }, m0⟩
-      { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why })
+    have h0 : Ak ⟨{ yes := false }, m0⟩
+        { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } := ⟨rfl, fun _ => hm⟩
+    split
+    · exact Ak.rerunAgain h0
+    · exact h0
   · have hn : st.s.pullRequest.approval.yes = false := by simpa using hy
     simp only [hn, Bool.not_false, ↓reduceIte, Bool.false_eq_true]
     exact ⟨rfl, fun _ => hm⟩

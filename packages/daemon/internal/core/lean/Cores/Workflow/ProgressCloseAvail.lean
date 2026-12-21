@@ -15,22 +15,29 @@ it ran waiting for its agent, and now runs waiting for nothing, or, at a merge t
 the record of its retro holds may be cleared (`holdsStart`). Every task and place that held a run still holds one.
 `agentAvailable_fields` says which fields of the state it leaves as they were.
 
-The first loop withdraws only stale held starts (`mootAgentWait`): no task changes. The second releases each held start
-that may start (`invalidAgentWait`, `agentWaitReady`): its task, found by its id, waits for its agent and runs; its wait
-ends, `holdsStart` holds nothing where no tree hold stands (`holdsStart_free`) and at most clears its retro record, and
-`enterReady` with `fromAgent` writes the task only at a merge the step takes (`enterReady_agent_tasks`). A task already
-released waits for nothing, so a later held start of it is stale, and the loop skips it: the task at the found index is
-always the input's. That needs no distinct ids: the release writes only the index `taskIndex` finds, so
-`agentAvailable_frame` does not read its `Nodup` hypothesis (`_hN`).
+The first loop withdraws only stale held starts (`mootAgentWait`): no task changes. The start passes (`startPasses`,
+LEGION's ruling of 2026-12-19 11:23:24Z; each pass `startPass`) start each held start that may start
+(`invalidAgentWait`, `agentWaitReady`). A stale step's held start (`rerunWaits`, S3) is entered at that step's own place
+with every task kept (`inv2_rerun`): its task stands idle at its merge (`MergeRerunAt`), and the entry writes at most
+that task's rows. Any other's task, found by its id, waits for its agent and runs; its wait ends, `holdsStart` holds
+nothing where no tree hold stands (`holdsStart_free`) and at most clears its retro record, and `enterReady` with
+`fromAgent` writes the task only at a merge the step takes (`enterReady_agent_tasks`). A task already released waits
+for nothing, so a later held start of it is stale or a stale step's, and the pass never releases it again: the task at
+the found index is always the input's. That needs no distinct ids: the release writes only the index `taskIndex` finds,
+so `agentAvailable_frame` does not read its `Nodup` hypothesis (`_hN`).
 
 Controls, on `C5Witness.freed`: the release is reached (`frame_released_witness`), the merge taken at a merged pull
 request leaves the task verifying (`frame_merge_witness`), and with an open child, which the frame's hypotheses exclude,
-the start is held for the children and the task at the index is neither kept nor released (`frame_held_control`).
+the start is held for the children and the task at the index is neither kept nor released (`frame_held_control`). On
+`rerunRows`, the start of a stale step's held start writes its task's rows (`frame_rerun_rows_witness`), which is why
+the frame's rows clause excludes the ids of tasks idle at their merge with a stale step.
 
 `returnLacking_keeps` says what the settle's last pass (`returnLacking`, `Step.lean:999-1010`) leaves of the state's
 fields and runs. Both rest on `Fields`, proved through every function the parts call, one lemma per function chosen by
 the head of the term (`fields_step`, after `SettleKeeps.kept_step`): no part writes the fields, and the runs change only
-by `putRun` and by `awaitChildren`'s `beforeWait` mark, both of which keep a run of every task and place.
+by `putRun` and by `awaitChildren`'s `beforeWait` mark, both of which keep a run of every task and place. Since S3 an
+entry at a merge with stale steps tells the merger, which writes the pull request's told mark; the last pass enters each
+task it returns with no stale step (`reruns := []`), so that does not happen there (`Fields.enter`, `reruns_returned`).
 -/
 
 namespace Workflow
@@ -411,15 +418,97 @@ theorem Fields.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim re
   fields_unfold [Workflow.enterReady]
   repeat' fields_step
 
+/-- A write of the tasks alone, which `Fields` does not read. -/
+theorem fields_tasks {x : Stepping} {tasks : List Task} (h : Fields a x) : Fields a { x with s.tasks := tasks } := h
+
+/-! ## An entry of a task that owes no rerun
+
+Since S3 an entry at a merge with stale steps runs the first of them again and tells the merger (`afterEntry`,
+`tellMerger`), which writes the merger's told mark of the pull request, a field `Fields` reads. `afterEntry` reads the
+stale steps of the task `enter` re-reads by its id (`enterRest`), so an entry keeps `Fields` where that task owes no
+rerun. The settle's last pass enters each task it returns so: `returnInput` writes it with `reruns := []` at the index
+its id finds (`returnedInput`). -/
+
+/-- Of a task that owes no rerun, what follows its entry changes nothing. -/
+theorem Fields.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Fields a st) (hr : t.reruns = []) :
+    Fields a (afterEntry st t step) := by
+  have hne : (step.phase == Merging && !t.reruns.isEmpty) = false := by simp [hr]
+  rw [afterEntry_of_ne hne]
+  exact h
+
+/-- The work of an entry after its holds (`enterRest`), of a task that owes no rerun. -/
+theorem Fields.enterRest {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Fields a st) (hr : t.reruns = []) : Fields a (enterRest st t mb c reason n) := by
+  fields_unfold [Workflow.enterRest]
+  -- `afterEntry`'s step (`Fields.afterEntry`) leaves the task's no-rerun fact as a goal, which `fields_step` must not
+  -- take: it would name a lemma for `List.nil`.
+  repeat' (first | exact hr | fields_step)
+
+/-- A task written at the index its id finds, then found again by that id, is the one written (or the default, where
+the list is empty): it owes no rerun where the task written owes none. -/
+theorem reruns_reread {l : List Task} {x : String} {u : Task} (hu : u.id = x) (hr : u.reruns = []) :
+    ((l.set (taskIndex l x).1 u).getD (taskIndex (l.set (taskIndex l x).1 u) x).1 default).reruns = [] := by
+  have hi : (taskIndex (l.set (taskIndex l x).1 u) x).1 = (taskIndex l x).1 := taskIndex_replace_first l x u hu
+  rw [hi]
+  by_cases hlt : (taskIndex l x).1 < l.length
+  · rw [SettleFrame.getD_set_self hlt]
+    exact hr
+  · have hle : (l.set (taskIndex l x).1 u).length ≤ (taskIndex l x).1 := by rw [List.length_set]; omega
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hle]
+    rfl
+
+/-- Where `holdsStart` holds nothing, the task of `t`'s id it leaves owes no rerun, where `t` and the task of its id
+before owe none: it is that task, or `t` with its told retro holds cleared. -/
+theorem reruns_holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
+    (hh : ¬ (holdsStart st t mb c n).1 = true)
+    (hr : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).reruns = []) (ht : t.reruns = []) :
+    ((holdsStart st t mb c n).2.s.tasks.getD (taskIndex (holdsStart st t mb c n).2.s.tasks t.id).1
+      default).reruns = [] := by
+  cases hro : (retroHoldOf st.s t).2
+  · cases hch : childrenHold st t n.phase
+    · rw [holdsStart_none rfl hro hch]
+      dsimp only
+      split
+      · exact reruns_reread (l := st.s.tasks) (x := t.id) (u := { t with retroHeldTold := [] }) rfl ht
+      · exact hr
+    · rw [holdsStart_children rfl hro hch] at hh
+      exact absurd rfl hh
+  · rw [holdsStart_retro rfl hro] at hh
+    exact absurd rfl hh
+
+/-- A move's entry (`enter`) keeps `Fields` where the task it enters, and the task of its id it re-reads, owe no
+rerun. Restated for S3 (old form: no hypothesis on the reruns): an entry at a merge with stale steps tells the merger,
+which writes the merger's told mark. -/
 theorem Fields.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Fields a st) : Fields a (enter st t mb c reason n) := by
-  fields_unfold [Workflow.enter]
-  repeat' fields_step
+    (h : Fields a st) (hr : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).reruns = [])
+    (ht : t.reruns = []) : Fields a (enter st t mb c reason n) := by
+  rw [enter_eq]
+  dsimp only
+  split
+  · exact Fields.rememberHeldRetroAgent (Fields.holdsStart (Fields.forgetRunningAgent h))
+  · rename_i hh
+    refine Fields.enterRest (Fields.holdsStart (Fields.forgetRunningAgent h)) ?_
+    refine reruns_holdsStart hh ?_ ht
+    rw [SettleFrame.forgetRunningAgent_tasks]
+    exact hr
+
+/-- The input `returnInput` writes (`returnedInput`, `reruns := []`) at the index its id finds owes no rerun, and is the
+task of its id found again. -/
+theorem reruns_returned (st q : Stepping) (id : String) (hq : q.s.tasks = st.s.tasks) :
+    ((putTask q.s.tasks (taskIndex st.s.tasks id).1 (returnedInput st.s id)).getD
+      (taskIndex (putTask q.s.tasks (taskIndex st.s.tasks id).1 (returnedInput st.s id))
+        (returnedInput st.s id).id).1 default).reruns = [] := by
+  have hidx : (taskIndex st.s.tasks id).1 = (taskIndex st.s.tasks (returnedInput st.s id).id).1 :=
+    (Rows.taskIndex_getD_self st.s.tasks id).symm
+  rw [hq, hidx]
+  exact reruns_reread (l := st.s.tasks) (x := (returnedInput st.s id).id) (u := returnedInput st.s id) rfl rfl
 
 theorem Fields.returnMoved {st : Stepping} {id : String} {why : FailedInput} (h : Fields a st) :
     Fields a (returnMoved st id why) := by
-  fields_unfold [Workflow.returnMoved]
-  repeat' fields_step
+  unfold Workflow.returnMoved
+  dsimp only
+  exact Fields.markAgentWait (fields_mk (Fields.enter (fields_tasks (Fields.leftFrom h))
+    (reruns_returned st _ id (SettleFrame.same_leftFrom _ _ _).1) rfl))
 
 theorem Fields.lackingStep {s0 : State} {t : Task} {p : Stepping} (h : Fields a p) :
     Fields a (lackingStep s0 t p) := by
@@ -617,7 +706,7 @@ theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
   have key : ∀ q : Stepping, q.s.rows = agentRows st.s.rows t step → rowOf q.s.rows x p r = rowOf st.s.rows x p r :=
     fun q hq => by rw [hq]; exact rowOf_agentRows _ _ _ hx p r
   have hemit : ∀ (q : Stepping) (e : Effect), (emit q e).2.s.rows = q.s.rows := fun _ _ => rfl
-  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
+  cases ht : (step.phase == Merging && takesMergeNow st.s t)
   · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
       dsimp only
@@ -698,16 +787,17 @@ theorem forIn_fst_keeps {α β : Type} (P : Stepping → Prop) {l : List α} {in
     | yield y => exact ih h1 fun b hb => hf b (List.mem_cons_of_mem _ hb)
     | done y => exact h1
 
-/-! ## The two loops -/
+/-! ## The loops: the withdrawal of stale held starts, then the start passes -/
 
 /-- What the loops keep from the stepping `st0` they start from: the fields and runs (`Fields`), the tasks' ids, each
-task as it was or released from its wait for its agent, and the rows of every id no task of `st0` that runs and waits
-for its agent bears. -/
+task as it was or released from its wait for its agent, and the rows of every id no task of `st0` bears that runs and
+waits for its agent or, since S3, stands idle at its merge with a stale step to run again (`MergeRerunAt`), whose held
+start at that step's place the pass starts there (`rerunWaits`). -/
 def Inv2 (st0 b : Stepping) : Prop :=
   Fields st0 b ∧ b.s.tasks.map (·.id) = st0.s.tasks.map (·.id) ∧
     (∀ k, b.s.tasks.getD k default = st0.s.tasks.getD k default ∨
       Released (st0.s.tasks.getD k default) (b.s.tasks.getD k default)) ∧
-    ∀ x, (∀ u ∈ st0.s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) →
+    ∀ x, (∀ u ∈ st0.s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent) ∧ ∀ p, ¬ MergeRerunAt u p) →
       ∀ p r, rowOf b.s.rows x p r = rowOf st0.s.rows x p r
 
 theorem Inv2.refl (st0 : Stepping) : Inv2 st0 st0 :=
@@ -715,11 +805,30 @@ theorem Inv2.refl (st0 : Stepping) : Inv2 st0 st0 :=
 
 theorem wait_ne : WaitAgent ≠ "" := by decide
 
+/-- A task the start pass starts a stale step of at `p` (`rerunWaits`) stands idle at its merge with that step first. -/
+theorem mergeRerunAt_of_rerunWaits {t : Task} {p : Int64} (h : rerunWaits t p = true) : MergeRerunAt t p := by
+  unfold rerunWaits at h
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact ⟨⟨h.1.1.1, h.1.1.2⟩, h.1.2, h.2⟩
+
+theorem rerunWaits_of_mergeRerunAt {t : Task} {p : Int64} (h : MergeRerunAt t p) : rerunWaits t p = true := by
+  obtain ⟨⟨h1, h2⟩, h3, h4⟩ := h
+  unfold rerunWaits
+  simp only [Bool.and_eq_true, beq_iff_eq]
+  exact ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+
+/-- The release of a held start that is no stale step's (`rerunWaits` false): its task waits for its agent, so it is
+the task `st0` held there, and the release writes it `Released` and the rows of its id alone. -/
 theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = []) (hr : st0.s.resting = [])
     (hc : st0.s.openChildren = []) (h : Inv2 st0 st) (hv : invalidAgentWait st.s (heldW st i) = "")
-    (hre : agentWaitReady st.s i = true) : Inv2 st0 (releaseFree st i) := by
+    (hre : agentWaitReady st.s i = true) (hrr : rerunWaits (heldT st i) (heldW st i).place = false) :
+    Inv2 st0 (releaseFree st i) := by
   obtain ⟨hF, hI, hT, hR⟩ := h
-  obtain ⟨-, hf, hwait, -⟩ := invalidAgentWait_keeps hv
+  obtain ⟨-, hf, hw⟩ := invalidAgentWait_keeps hv
+  have hwait : (heldT st i).wait = WaitAgent := by
+    rcases hw with ⟨hw, -⟩ | ⟨h1, h2, h3, h4⟩
+    · exact hw
+    · exact absurd ((rerunWaits_of_mergeRerunAt ⟨⟨h1, h2⟩, h3, h4⟩).symm.trans hrr) (by decide)
   obtain ⟨-, hrun⟩ := ready_running hre
   have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
   have hx : heldT st i = st0.s.tasks.getD (heldIdx st i) default := by
@@ -752,11 +861,46 @@ theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = [])
       rw [← this]; exact hj
     have hne : (heldT st i).id ≠ x := by
       intro he
-      refine hxu _ (Rows.getD_mem hj0) (by rw [← hx]; exact he) ⟨?_, ?_⟩
+      refine (hxu _ (Rows.getD_mem hj0) (by rw [← hx]; exact he)).1 ⟨?_, ?_⟩
       · rw [← hx]; exact hrun
       · rw [← hx]; exact hwait
     rw [hrows x hne p r]
     exact hR x hxu p r
+
+/-- S3 (LEGION 2026-12-17 23:31Z, point 3): the start of a stale step's held start at its own place (`rerunWaits`)
+enters that place on the task as it stood there and keeps every task, so it writes the fields `Fields` keeps as the
+entry does, and of the rows those of the task's id alone. That task stands idle at its merge with that step first, or
+was released from its wait for its agent: either way `Inv2`'s rows clause does not read its id. -/
+theorem inv2_rerun {st0 st X : Stepping} {i : Nat} (h : Inv2 st0 st) (hF : Fields st X)
+    (ht : X.s.tasks = st.s.tasks) (hrw : X.s.rows = st.s.rows) (hv : invalidAgentWait st.s (heldW st i) = "")
+    (hrr : rerunWaits (heldT st i) (heldW st i).place = true) (p : Int64) (step : LineStep) (claim reason : String)
+    (mb : Bool) (c : Handoff) (n : Notice) (failed : FailedInput) :
+    Inv2 st0 { enterReady X { heldT st i with «at» := p } step claim mb c reason n true failed with
+      s.tasks := X.s.tasks } := by
+  obtain ⟨hF0, hI, hT, hR⟩ := h
+  refine ⟨hF0.trans (fields_tasks (Fields.enterReady hF)), ?_, fun k => ?_, fun x hxu p' r => ?_⟩
+  · show X.s.tasks.map (·.id) = _
+    rw [ht]; exact hI
+  · show X.s.tasks.getD k default = _ ∨ Released _ (X.s.tasks.getD k default)
+    rw [ht]; exact hT k
+  · have hf := (invalidAgentWait_keeps hv).2.1
+    have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
+    have hj0 : heldIdx st i < st0.s.tasks.length := by
+      have := congrArg List.length hI
+      simp only [List.length_map] at this
+      rw [← this]; exact hj
+    have hne : ({ heldT st i with «at» := p } : Task).id ≠ x := by
+      intro he
+      rcases hT (heldIdx st i) with hx | ⟨hrun, hwa, hy⟩
+      · refine (hxu _ (Rows.getD_mem hj0) (by rw [← hx]; exact he)).2 (heldW st i).place ?_
+        rw [← hx]
+        exact mergeRerunAt_of_rerunWaits hrr
+      · have hid : (st.s.tasks.getD (heldIdx st i) default).id = (st0.s.tasks.getD (heldIdx st i) default).id := by
+          rcases hy with ⟨r, hy⟩ | ⟨r, hy, -⟩ <;> rw [hy]
+        exact (hxu _ (Rows.getD_mem hj0) (hid.symm.trans he)).1 ⟨hrun, hwa⟩
+    show rowOf (enterReady X { heldT st i with «at» := p } step claim mb c reason n true failed).s.rows x p' r = _
+    rw [rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ hne, hrw]
+    exact hR x hxu p' r
 
 /-- The first loop withdraws stale held starts only: no task changes. -/
 theorem moot_loop {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping × Nat) (h0 : Inv2 st0 b0.1) :
@@ -774,33 +918,47 @@ theorem moot_loop {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping × Nat)
     · exact hb
   · exact hb
 
-/-- The second loop releases each held start that may start (`inv2_releaseFree`); no hold holds one where no tree
-hold stands (`holdsStart_free`). -/
-theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.resting = []) (hc : st0.s.openChildren = [])
-    (g : Int64) (point : Option WorkPoint) (l : List AgentWaiter) (b0 : Stepping × Nat) (h0 : Inv2 st0 b0.1) :
-    Inv2 st0 (Id.run (forIn l b0 fun _ b =>
-      if ((b.1.s.agentWaiters.getD b.2 default).episode == 0 || (b.1.s.agentWaiters.getD b.2 default).generation != g ||
-          invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) != "" ||
-          point.any (fun p => p.episode != (b.1.s.agentWaiters.getD b.2 default).episode ||
-            p.subject != agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) ||
-          !agentWaitReady b.1.s b.2) = true then
-        ForInStep.yield (b.1, b.2 + 1)
-      else if (heldHold b.1 b.2).1 = true then ForInStep.yield (releaseHeld b.1 b.2, b.2)
-      else ForInStep.yield (releaseFree b.1 b.2, b.2))).1 := by
-  refine forIn_fst_keeps (Inv2 st0) h0 fun _ _ b h0 => ?_
+/-- One start pass (`startPass`) keeps `Inv2`: each held start it starts is a stale step's, started at its own place
+with every task kept (`inv2_rerun`), or released (`inv2_releaseFree`); no hold holds one where no tree hold stands
+(`holdsStart_free`). -/
+theorem inv2_startPass {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.resting = [])
+    (hc : st0.s.openChildren = []) (g : Int64) (point : Option WorkPoint) {x : Stepping} (h : Inv2 st0 x) :
+    Inv2 st0 (startPass x g point) := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  refine forIn_inv (fun b : Stepping × Nat => Inv2 st0 b.1) h ?_
+  intro _ _ b hb0
   split
-  · exact h0
+  · exact hb0
   · rename_i hg
-    simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
-      Bool.not_eq_false] at hg
-    have hb' : (released b.1 b.2).s.beneath = [] := h0.1.2.2.2.1.trans hb
-    have hr' : (released b.1 b.2).s.resting = [] := h0.1.2.2.2.2.1.trans hr
-    have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.2.2.1.trans hc
+    simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hg
+    obtain ⟨⟨⟨⟨-, -⟩, h3⟩, -⟩, h5⟩ := hg
+    have hv : invalidAgentWait b.1.s (heldW b.1 b.2) = "" := by simpa using h3
+    have hre : agentWaitReady b.1.s b.2 = true := by simpa using h5
     split
-    · rename_i hh
-      rw [(holdsStart_free _ _ _ _ _ hb' hr' hc').1] at hh
-      exact absurd hh (by decide)
-    · exact inv2_releaseFree hb hr hc h0 hg.1.1.2 hg.2
+    · rename_i hrr
+      dsimp only [Id.run, ForInStep.value]
+      refine inv2_rerun hb0 ?_ ?_ ?_ hv (by simpa [heldIdx, heldT, heldW] using hrr) _ _ _ _ _ _ _ _
+      · exact Fields.removeAgentWait (fields_emit (Fields.refl _))
+      · rfl
+      · rfl
+    · rename_i hrr
+      have hb1 : (released b.1 b.2).s.beneath = [] := hb0.1.2.2.2.1.trans hb
+      have hr1 : (released b.1 b.2).s.resting = [] := hb0.1.2.2.2.2.1.trans hr
+      have hc1 : (released b.1 b.2).s.openChildren = [] := hb0.1.2.2.2.2.2.1.trans hc
+      have hfree := (holdsStart_free (released b.1 b.2) { heldT b.1 b.2 with wait := "" }
+        (heldW b.1 b.2).start.movedBack (heldW b.1 b.2).start.report default hb1 hr1 hc1).1
+      split
+      · rename_i hh
+        exact absurd (hfree.symm.trans hh) (by decide)
+      · dsimp only [Id.run, ForInStep.value]
+        exact inv2_releaseFree hb hr hc hb0 hv hre (by simpa [heldIdx, heldT, heldW] using hrr)
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep `Inv2`, as each pass does. -/
+theorem inv2_startPasses {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.resting = [])
+    (hc : st0.s.openChildren = []) (g : Int64) (point : Option WorkPoint) (n : Nat) {x : Stepping}
+    (h : Inv2 st0 x) : Inv2 st0 (startPasses g point n x) :=
+  StartPasses.startPasses_induct (P := Inv2 st0) g point (fun _ hy => inv2_startPass hb hr hc g point hy) n x h
 
 /-- The first loop keeps the fields. -/
 theorem moot_loop_fields {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping × Nat) (h0 : Fields st0 b0.1) :
@@ -818,30 +976,35 @@ theorem moot_loop_fields {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping 
     · exact hb
   · exact hb
 
-/-- The second loop keeps the fields, whether a hold holds a start or not. -/
-theorem start_loop_fields {st0 : Stepping} (g : Int64) (point : Option WorkPoint) (l : List AgentWaiter)
-    (b0 : Stepping × Nat) (h0 : Fields st0 b0.1) :
-    Fields st0 (Id.run (forIn l b0 fun _ b =>
-      if ((b.1.s.agentWaiters.getD b.2 default).episode == 0 || (b.1.s.agentWaiters.getD b.2 default).generation != g ||
-          invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) != "" ||
-          point.any (fun p => p.episode != (b.1.s.agentWaiters.getD b.2 default).episode ||
-            p.subject != agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) ||
-          !agentWaitReady b.1.s b.2) = true then
-        ForInStep.yield (b.1, b.2 + 1)
-      else if (heldHold b.1 b.2).1 = true then ForInStep.yield (releaseHeld b.1 b.2, b.2)
-      else ForInStep.yield (releaseFree b.1 b.2, b.2))).1 := by
-  refine forIn_fst_keeps (Fields st0) h0 fun _ _ b hb => ?_
+/-- One start pass keeps the fields: each held start it starts is a stale step's, entered at its own place with
+every task kept, or released, held by a hold or entered. -/
+theorem Fields.startPass {st : Stepping} {g : Int64} {point : Option WorkPoint} (h : Fields a st) :
+    Fields a (startPass st g point) := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  refine forIn_inv (fun b : Stepping × Nat => Fields a b.1) h ?_
+  intro _ _ b hb
   split
   · exact hb
   · split
-    · exact hb.trans (Fields.releaseHeld (Fields.refl _))
-    · exact hb.trans (Fields.releaseFree (Fields.refl _))
+    · dsimp only [Id.run, ForInStep.value]
+      exact fields_tasks (Fields.enterReady (Fields.removeAgentWait (fields_emit hb)))
+    · split
+      · dsimp only [Id.run, ForInStep.value]
+        exact Fields.rememberHeldRetroAgent (Fields.holdsStart (st := _) hb)
+      · dsimp only [Id.run, ForInStep.value]
+        exact Fields.enterReady (Fields.holdsStart (st := _) hb)
+
+/-- The start passes keep the fields, as each pass does. -/
+theorem Fields.startPasses {st : Stepping} {g : Int64} {point : Option WorkPoint} {n : Nat} (h : Fields a st) :
+    Fields a (startPasses g point n st) :=
+  StartPasses.startPasses_induct (P := Fields a) g point (fun _ hy => Fields.startPass hy) n st h
 
 theorem agentAvailable_inv (s : State) (at_ : Core.Time) (g : Int64) (hb : s.beneath = []) (hr : s.resting = [])
     (hc : s.openChildren = []) :
     ∃ st : Stepping, agentAvailable s at_ g none = (st.s, st.effects) ∧ Inv2 { s, effects := [], «at» := at_ } st := by
   have h0 := Inv2.refl { s, effects := [], «at» := at_ }
-  have hstart := start_loop (st0 := { s, effects := [], «at» := at_ }) hb hr hc g none
+  have hstart := inv2_startPasses (st0 := { s, effects := [], «at» := at_ }) hb hr hc g none
   unfold agentAvailable
   dsimp only [Id.run, pure, bind]
   split
@@ -849,15 +1012,14 @@ theorem agentAvailable_inv (s : State) (at_ : Core.Time) (g : Int64) (hb : s.ben
   · split
     · split
       · exact ⟨_, rfl, moot_loop _ _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (moot_loop _ _ h0)⟩
+      · exact ⟨_, rfl, hstart _ (moot_loop _ _ h0)⟩
     · split
       · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+      · exact ⟨_, rfl, hstart _ h0⟩
 
 theorem agentAvailable_inv_fields (s : State) (at_ : Core.Time) (g : Int64) :
     ∃ st : Stepping, agentAvailable s at_ g none = (st.s, st.effects) ∧ Fields { s, effects := [], «at» := at_ } st := by
   have h0 := Fields.refl { s, effects := [], «at» := at_ }
-  have hstart := start_loop_fields (st0 := { s, effects := [], «at» := at_ }) g none
   unfold agentAvailable
   dsimp only [Id.run, pure, bind]
   split
@@ -865,17 +1027,20 @@ theorem agentAvailable_inv_fields (s : State) (at_ : Core.Time) (g : Int64) :
   · split
     · split
       · exact ⟨_, rfl, moot_loop_fields _ _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (moot_loop_fields _ _ h0)⟩
+      · exact ⟨_, rfl, Fields.startPasses (moot_loop_fields _ _ h0)⟩
     · split
       · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+      · exact ⟨_, rfl, Fields.startPasses h0⟩
 
 /-! ## The statements -/
 
 /-- **What the close's `AgentAvailable` writes of the tasks.** Over a state with no tree holds, `agentAvailable` with
 no work point keeps the number of tasks; each task is as it was or released from its wait for its agent
-(`Released`); every task and place that held a run still holds one; and the rows of an id no task that runs and waits
-for its agent bears stand. -/
+(`Released`); every task and place that held a run still holds one; and the rows of an id stand that no task bears
+that runs and waits for its agent, or that stands idle at its merge with a stale step to run again (`MergeRerunAt`).
+Restated for S3 and the start passes (old form: the rows clause read the first condition alone): the passes start a
+stale step's held start at its own place (`rerunWaits`), an entry from a held start that clears a reviewer's decision no
+person made on that task's row there (`agentRows`; `frame_rerun_rows_witness`). -/
 theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64)
     (_hN : (s.tasks.map (·.id)).Nodup) (hb : s.beneath = []) (hr : s.resting = []) (hc : s.openChildren = []) :
     let out := (agentAvailable s at_ g none).1
@@ -883,7 +1048,7 @@ theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64)
     (∀ k, out.tasks.getD k default = s.tasks.getD k default ∨
       Released (s.tasks.getD k default) (out.tasks.getD k default)) ∧
     (∀ id p, (latestRunAt s.runs id p).2 = true → (latestRunAt out.runs id p).2 = true) ∧
-    (∀ x, (∀ u ∈ s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) →
+    (∀ x, (∀ u ∈ s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent) ∧ ∀ p, ¬ MergeRerunAt u p) →
       ∀ p r, rowOf out.rows x p r = rowOf s.rows x p r) := by
   intro out
   obtain ⟨st, hst, hF, hI, hT, hR⟩ := agentAvailable_inv s at_ g hb hr hc
@@ -967,6 +1132,44 @@ theorem frame_held_control :
   · exact absurd (hx.symm.trans hs) (by decide)
   · have : TaskVerifying = TaskHeldForChildren := hs
     exact absurd this (by decide)
+
+/-- A reviewer's step on agent `B`, at place 1 of `rerunTask`'s line. -/
+def rerunReviewStep : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "cx", agent := "B" }
+
+/-- Task `x` stands idle at its merge (place 2), its review step (place 1) stale (S3). -/
+def rerunTask : Task :=
+  { (default : Task) with
+    id := "x", line := [rerunReviewStep, { (default : LineStep) with phase := Merging, role := Merger }], «at» := 2,
+    state := TaskRunning, wait := "", reruns := [1] }
+
+/-- `x`'s held start of its stale review step at that step's own place, for `B` (episode 2). -/
+def rerunWait : AgentWaiter :=
+  { generation := 3, task := "x", place := 1, role := Reviewer, claim := "cx", agent := "B", claimAgent := "cx",
+    since := 0, episode := 2, childrenHeld := false,
+    start := { (default : Owe) with claim := "cx", role := Reviewer, task := "x", place := 1, phase := Reviewing } }
+
+/-- No tree hold; `x`'s reviewer row at its stale step holds a decision no person made. -/
+def rerunRows : State :=
+  { (default : State) with
+    issue := "L-1", tree := "L-1", generation := 3, owner := "L-1/architect", tasks := [rerunTask], lastEffect := 2,
+    agentWaiters := [rerunWait],
+    rows := [{ (default : Row) with
+      task := "x", place := 1, role := Reviewer, claim := "cx",
+      decision := { (default : ReviewDecision) with state := "approved" } }] }
+
+/-- Why the rows clause of `agentAvailable_frame` excludes a task idle at its merge with a stale step: at `rerunRows`,
+which meets the frame's hypotheses, task `x` neither runs waiting for its agent nor writes it, and the start passes
+start its stale review step's held start at that step's place, which clears the decision no person made on `x`'s
+reviewer row there (`agentRows`), so the rows clause in its old form fails for `x`. -/
+theorem frame_rerun_rows_witness :
+    (rerunRows.tasks.map (·.id)).Nodup ∧ rerunRows.beneath = [] ∧ rerunRows.resting = [] ∧
+      rerunRows.openChildren = [] ∧
+      (∀ u ∈ rerunRows.tasks, u.id = "x" → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) ∧
+      MergeRerunAt (rerunRows.tasks.getD 0 default) 1 ∧
+      (agentAvailable rerunRows 100 3 none).1.tasks = rerunRows.tasks ∧
+      rowOf (agentAvailable rerunRows 100 3 none).1.rows "x" 1 Reviewer ≠ rowOf rerunRows.rows "x" 1 Reviewer := by
+  decide +kernel
 
 /--
 info: 'Workflow.Progress.Close.agentAvailable_frame' depends on axioms: [propext, Classical.choice, Quot.sound]

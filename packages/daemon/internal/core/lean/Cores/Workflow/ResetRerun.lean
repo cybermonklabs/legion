@@ -19,8 +19,11 @@ The reset of a task's approval, and a new commit at its merge, run its stale ste
   task at a place of its reruns off its own, with an episode, as superseded at the state's generation and as its run's
   end at an earlier one (Go's `withdrawAgentWaits`, shared with `mootAgentTask`). The copy meets it
   (`supersedeReruns_starts`).
+- `ResetJoinsOnlyAtMerge`: a reset joins reruns only to a task standing at its merge; of a task anywhere else it writes
+  no task and owes nothing (Go 095e77b9). The copy meets it (`resetApproval_joins_only_at_merge`).
 
-`Faults/ResetReruns.lean` and `Faults/ResetWithdrawsHeld.lean` plant the versions before 84c51654 and refute each.
+`Faults/ResetReruns.lean` and `Faults/ResetWithdrawsHeld.lean` plant the versions before 84c51654 and refute each;
+`Faults/ResetJoinsWaiting.lean` plants the reset before 095e77b9 and refutes `ResetJoinsOnlyAtMerge`.
 -/
 
 namespace Workflow.ResetRerun
@@ -78,6 +81,15 @@ def SupersedesOnlyStaleStarts (sup : Stepping → Task → Stepping) : Prop :=
     ∃ w ∈ st.s.agentWaiters, w.task = t.id ∧ w.place ∈ t.reruns ∧ w.place ≠ t.«at» ∧ w.episode ≠ 0 ∧
       f.moot.episode = w.episode ∧
       f.moot.by_ = (if w.generation != st.s.generation then Core.RunEnd else Core.EntrySuperseded)
+
+/-- Go 095e77b9 (CHECK's ruling of 2026-12-20 17:21Z on its S3OnMain finding `joining_gains_reruns`): a reset joins the
+merge's reruns only to a task standing at its merge, as `resetOn`'s branch for an approval that already reads no
+requires. Of a task anywhere else it writes no task and owes nothing: a task that left its merge to wait for its join
+runs its steps again from its first attesting place, so reruns joined there would run the same steps a second time
+once it is back at its merge. -/
+def ResetJoinsOnlyAtMerge (reset : Stepping → Nat → String → List Int64 → Bool → Stepping) : Prop :=
+  ∀ st ti why stale newCommit, standing (st.s.tasks.getD ti default) ≠ Merging →
+    (reset st ti why stale newCommit).s.tasks = st.s.tasks ∧ (reset st ti why stale newCommit).effects = st.effects
 
 /-! ## The withdrawal of the reruns' unrun starts -/
 
@@ -264,12 +276,9 @@ theorem resetApproval_owes_undelivered : ResetOwesUndelivered resetApproval := b
   intro st ti why stale newCommit p
   dsimp only
   intro hti hstand hyes hp hok hm hund
-  unfold resetApproval
-  split
-  · rename_i hg
-    simp [hyes] at hg
-  · exact rerunAgain_owes { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale
-      newCommit p hti hstand hp hok hm hund
+  rw [Rows.resetApproval_merging hyes hstand]
+  exact rerunAgain_owes { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why } ti why stale
+    newCommit p hti hstand hp hok hm hund
 
 theorem resetApproval_keeps_delivered : ResetKeepsDelivered resetApproval := by
   intro st ti why stale p
@@ -278,8 +287,18 @@ theorem resetApproval_keeps_delivered : ResetKeepsDelivered resetApproval := by
   unfold resetApproval
   split
   · exact ⟨[], (List.append_nil _).symm, fun ⟨_, h, _⟩ => absurd h List.not_mem_nil⟩
-  · exact rerunAgain_keeps_delivered { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
-      ti why stale p hp hin hdel
+  · dsimp only
+    split
+    · exact rerunAgain_keeps_delivered { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
+        ti why stale p hp hin hdel
+    · exact ⟨[], (List.append_nil _).symm, fun ⟨_, h, _⟩ => absurd h List.not_mem_nil⟩
+
+/-- Go 095e77b9: the copy's reset joins no reruns to a task off its merge and owes nothing for it. -/
+theorem resetApproval_joins_only_at_merge : ResetJoinsOnlyAtMerge resetApproval := by
+  intro st ti why stale newCommit hstand
+  rcases Rows.resetApproval_off (why := why) (stale := stale) (newCommit := newCommit) hstand with h | h <;> rw [h]
+  · exact ⟨rfl, rfl⟩
+  · exact ⟨rfl, rfl⟩
 
 theorem resetOn_owes_newCommit : NewCommitOwesRerun resetOn := by
   intro st ti x why p
@@ -306,6 +325,10 @@ theorem resetOn_owes_newCommit : NewCommitOwesRerun resetOn := by
 #guard_msgs in #print axioms resetApproval_owes_undelivered
 /-- info: 'Workflow.ResetRerun.resetApproval_keeps_delivered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetApproval_keeps_delivered
+/--
+info: 'Workflow.ResetRerun.resetApproval_joins_only_at_merge' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms resetApproval_joins_only_at_merge
 /-- info: 'Workflow.ResetRerun.resetOn_owes_newCommit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms resetOn_owes_newCommit
 /-- info: 'Workflow.ResetRerun.supersedeReruns_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

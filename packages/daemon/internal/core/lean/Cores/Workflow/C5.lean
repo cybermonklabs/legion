@@ -4013,15 +4013,19 @@ theorem Ok.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List In
     | exact Or.inr rfl
     | exact Or.inr (Or.inl hev)
 
-/-- R13 v117: the approval resets and the stale steps run again (`rerunAgain`). -/
+/-- R13 v117: the approval resets, and where the task stands at its merge the stale steps run again (`rerunAgain`; Go
+095e77b9). -/
 theorem Ok.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (h : Ok s e A st) (hev : e.kind = EventPullRequest) (hstale : StaleOK s st ti stale) :
     Ok s e A (resetApproval st ti why stale newCommit) := by
   unfold Workflow.resetApproval
   split
   · exact h
-  · refine Ok.rerunAgain (ok_write h h.lines fun hp => hp) hev ⟨hstale.1, fun p hp => ?_⟩
-    exact hstale.2 p hp
+  · dsimp only
+    split
+    · refine Ok.rerunAgain (ok_write h h.lines fun hp => hp) hev ⟨hstale.1, fun p hp => ?_⟩
+      exact hstale.2 p hp
+    · exact ok_write h h.lines fun hp => hp
 
 /-- R13 v117: a reset event resets the approval, or, where it reads no, runs the stale steps again at a new commit at
 the merge, with the stale steps read on the input's tasks; any other event changes nothing. -/
