@@ -133,8 +133,8 @@ aearly_ask_exchange() {
     select((.ask.id // .id) == $ask) |
     [.replies[] | select(.id == $comment and .author.kind == "user")] as $people |
     [.replies[] | select(.author.id == $session and (.body | type) == "string") |
-      . as $reply | any($questions[]; .identity == ("dispatch:" + $comment) and
-        ($reply.body | contains("<!-- legion-answer:" + .id + " -->"))) as $matches |
+      . as $reply | any($questions[]; .id as $id | .identity == ("dispatch:" + $comment) and
+        ($reply.body | contains("<!-- legion-answer:" + $id + " -->"))) as $matches |
       select($matches)] as $answers |
     select(($people | length) == 1 and ($answers | length) == 1) | [$people[0], $answers[0]]
   ' <<<"$4"
