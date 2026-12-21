@@ -609,7 +609,8 @@ export function useAskAnswerForm({
     // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
     // it, since Dispatch dismisses the thread for its writer as it records the answer.
     removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
-    refreshesUnanswered: (press) => press.inboxSend,
+    // Both branches of onSuccess already refresh the reads a bodyless landing needs.
+    refreshesUnanswered: () => true,
     onPress: (press) => {
       if (!press.inboxSend) return;
       if (!changesAnswer(press)) inboxHost?.onAskSendStart(press, true);
@@ -677,7 +678,7 @@ export function useAskAnswerForm({
           changed || updatedAsk === null
             ? queryClient.invalidateQueries(
                 { queryKey: ["ask-thread", press.ask.id] },
-                { cancelRefetch: updatedAsk !== null }
+                { cancelRefetch: false }
               )
             : undefined;
         if (threadRead !== undefined) {
