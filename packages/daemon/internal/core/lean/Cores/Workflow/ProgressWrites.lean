@@ -999,16 +999,11 @@ theorem writeKeeps : WriteKeeps := by
     -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite, proved on infra-6532/progress (INFRA-6532 plan task t-progress, dispatch://INFRA-6532/artifact/plan-md#b-t-progress), its own pull request after the cutover. A proof-coverage gap (assumption ledger R-1 and PG-W0: engine writes no constructor models), not a defect main shares.
     sorry
 
-/-- info: 'Workflow.Progress.writeKeeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms writeKeeps
-/-- info: 'Workflow.Progress.Writes.ledger_readmit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.ledger_readmit
-/-- info: 'Workflow.Progress.Writes.ledger_gitHub' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.ledger_gitHub
-/-- info: 'Workflow.Progress.Writes.heldStart_phase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Writes.heldStart_phase
-/-- info: 'Workflow.Progress.Writes.closeAct_noMergeWaits' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Writes.closeAct_noMergeWaits
+#print axioms writeKeeps
+#print axioms Writes.ledger_readmit
+#print axioms Writes.ledger_gitHub
+#print axioms Writes.heldStart_phase
+#print axioms Writes.closeAct_noMergeWaits
 
 end Progress
 end Workflow

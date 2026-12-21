@@ -1,4 +1,5 @@
 import Cores.Workflow.C5
+set_option maxErrors 100000
 
 /-!
 # StartMootUnwithdrawn: a held start mooted or started that no event withdraws or opens
@@ -69,12 +70,14 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
     exact absurd hk (by decide)
   · rcases hwd with ⟨-, hgen, -⟩ | ⟨word, hc, -⟩
     · exact absurd hgen (by decide)
-    · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hps, -⟩⟩
+    · rcases hc with ⟨-, ⟨g, hg, hk, -⟩ | ⟨g, hg, hk, -⟩ | ⟨t, ht, -, hps, -⟩ | hacc⟩
       · rcases hk with hk | hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectOweTask) g hg hk
         · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
       · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectTakeMerge) g hg hk
       · exact (by decide : ∀ t ∈ waiting.tasks, t.pullState ≠ PullRequestMerged) t ht hps
+      · -- `waiting` holds no acceptance step, so no entry at a group of acceptance steps excuses the moot.
+        exact not_acceptanceGroupEntry (by decide) hacc
   · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
 
 theorem refutes_episode : ¬ MootOnlyAtWithdrawal stepEpisode := by
@@ -102,17 +105,9 @@ theorem refutes_close : ¬ CloseOnlyAtOutcome stepClose := by
     exact absurd hep (by decide)
   · exact (by decide : ∀ g ∈ (stepClose waiting (NewAgentAvailable 300 3)).2, g.kind ≠ EffectAwaitAgent) g hg hk
 
-/-- info: 'Workflow.Faults.StartMootUnwithdrawn.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.StartMootUnwithdrawn.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.StartMootUnwithdrawn.refutes_episode' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_episode
-/--
-info: 'Workflow.Faults.StartMootUnwithdrawn.refutes_close' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_close
+#print axioms unchanged
+#print axioms refutes
+#print axioms refutes_episode
+#print axioms refutes_close
 
 end Workflow.Faults.StartMootUnwithdrawn

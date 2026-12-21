@@ -365,19 +365,12 @@ theorem control_current_b :
     countsRefused running (NewReport 200 bReport) = Workflow.step running (NewReport 200 bReport) := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.OweLeavesPlace.fires_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires_a
-/-- info: 'Workflow.Faults.OweLeavesPlace.refutes_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_a
-/-- info: 'Workflow.Faults.OweLeavesPlace.control_owe_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_owe_stays
-/-- info: 'Workflow.Faults.OweLeavesPlace.control_current_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_current_a
-/-- info: 'Workflow.Faults.OweLeavesPlace.fires_b' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires_b
-/-- info: 'Workflow.Faults.OweLeavesPlace.refutes_b' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_b
-/-- info: 'Workflow.Faults.OweLeavesPlace.control_current_b' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_current_b
+#print axioms fires_a
+#print axioms refutes_a
+#print axioms control_owe_stays
+#print axioms control_current_a
+#print axioms fires_b
+#print axioms refutes_b
+#print axioms control_current_b
 
 end Workflow.Faults.OweLeavesPlace

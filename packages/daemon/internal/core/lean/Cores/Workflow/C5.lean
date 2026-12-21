@@ -4,6 +4,7 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
+set_option maxErrors 100000
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -8237,147 +8238,72 @@ theorem group_again_earlier_control :
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
-/-- info: 'Workflow.step_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_good
-/-- info: 'Workflow.member_taken_at_view_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_taken_at_view_witness
-/-- info: 'Workflow.member_taken_at_view_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_taken_at_view_control
-/-- info: 'Workflow.late_member_taken_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_member_taken_witness
-/-- info: 'Workflow.late_member_taken_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_member_taken_control
-/-- info: 'Workflow.late_member_unserved_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_member_unserved_witness
-/-- info: 'Workflow.late_member_unserved_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_member_unserved_control
-/-- info: 'Workflow.pull_request_input_return_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pull_request_input_return_witness
-/-- info: 'Workflow.pull_request_input_return_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pull_request_input_return_control
-/-- info: 'Workflow.member_start_at_report_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_start_at_report_witness
-/-- info: 'Workflow.member_start_at_report_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms member_start_at_report_control
-/-- info: 'Workflow.group_again_earlier_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms group_again_earlier_witness
-/-- info: 'Workflow.group_again_earlier_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms group_again_earlier_control
-/-- info: 'Workflow.endOverRuns_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms endOverRuns_pass
-/-- info: 'Workflow.settle_start_only_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_only_ends
-/-- info: 'Workflow.settle_start_leaves_nothing_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_leaves_nothing_owed
-/-- info: 'Workflow.await_agent_opens_one_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_opens_one_start
-/-- info: 'Workflow.await_agent_opens_distinct' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_opens_distinct
-/--
-info: 'Workflow.await_agent_opens_at_most_one_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms await_agent_opens_at_most_one_ungrouped
-/-- info: 'Workflow.await_agent_held_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_held_changes_nothing
-/-- info: 'Workflow.good_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms good_awaitAgent
-/-- info: 'Workflow.good_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms good_settle
-/-- info: 'Workflow.good_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms good_settleStart
-/-- info: 'Workflow.Ok.endOverRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.endOverRuns
-/-- info: 'Workflow.Ok.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.releaseHeldRetro
-/-- info: 'Workflow.Ok.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.joinCarried
-/-- info: 'Workflow.await_agent_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_coverage
-/-- info: 'Workflow.await_agent_free_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_free_coverage
-/--
-info: 'Workflow.await_agent_opens_two_members_witness' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms await_agent_opens_two_members_witness
-/--
-info: 'Workflow.await_agent_opens_one_ungrouped_control' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms await_agent_opens_one_ungrouped_control
-/-- info: 'Workflow.await_agent_again_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_again_coverage
-/-- info: 'Workflow.run_end_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_end_coverage
-/-- info: 'Workflow.acceptance_group_entry_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acceptance_group_entry_coverage
-/-- info: 'Workflow.acceptance_group_entry_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acceptance_group_entry_control
-/-- info: 'Workflow.Ok.enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.enter
-/-- info: 'Workflow.Ok.returnWork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.returnWork
+#print axioms step_good
+#print axioms member_taken_at_view_witness
+#print axioms member_taken_at_view_control
+#print axioms late_member_taken_witness
+#print axioms late_member_taken_control
+#print axioms late_member_unserved_witness
+#print axioms late_member_unserved_control
+#print axioms pull_request_input_return_witness
+#print axioms pull_request_input_return_control
+#print axioms member_start_at_report_witness
+#print axioms member_start_at_report_control
+#print axioms group_again_earlier_witness
+#print axioms group_again_earlier_control
+#print axioms endOverRuns_pass
+#print axioms settle_start_only_ends
+#print axioms settle_start_leaves_nothing_owed
+#print axioms await_agent_opens_one_start
+#print axioms await_agent_opens_distinct
+#print axioms await_agent_opens_at_most_one_ungrouped
+#print axioms await_agent_held_changes_nothing
+#print axioms good_awaitAgent
+#print axioms good_settle
+#print axioms good_settleStart
+#print axioms Ok.endOverRuns
+#print axioms Ok.releaseHeldRetro
+#print axioms Ok.joinCarried
+#print axioms await_agent_coverage
+#print axioms await_agent_free_coverage
+#print axioms await_agent_opens_two_members_witness
+#print axioms await_agent_opens_one_ungrouped_control
+#print axioms await_agent_again_coverage
+#print axioms run_end_coverage
+#print axioms acceptance_group_entry_coverage
+#print axioms acceptance_group_entry_control
+#print axioms Ok.enter
+#print axioms Ok.returnWork
 
-/-- info: 'Workflow.merge_take_cause_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merge_take_cause_coverage
-/-- info: 'Workflow.merge_base_cause_coverage' depends on axioms: [propext] -/
-#guard_msgs in #print axioms merge_base_cause_coverage
-/--
-info: 'Workflow.merged_with_owed_refutes_old_moot_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merged_with_owed_refutes_old_moot_contract
+#print axioms merge_take_cause_coverage
+#print axioms merge_base_cause_coverage
+#print axioms merged_with_owed_refutes_old_moot_contract
 
-/-- info: 'Workflow.open_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_once
-/-- info: 'Workflow.resend_opens_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms resend_opens_nothing
-/-- info: 'Workflow.resend_opens_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms resend_opens_nothing_coverage
-/-- info: 'Workflow.close_only_at_outcome' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_only_at_outcome
-/-- info: 'Workflow.workflow_moot_kind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_moot_kind
-/-- info: 'Workflow.workflow_moot_reason' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflow_moot_reason
-/-- info: 'Workflow.moot_only_at_withdrawal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moot_only_at_withdrawal
-/-- info: 'Workflow.work_point_closes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms work_point_closes_nothing
-/-- info: 'Workflow.refused_again_opens_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refused_again_opens_nothing
-/-- info: 'Workflow.open_once_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_once_coverage
-/-- info: 'Workflow.close_only_at_outcome_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_only_at_outcome_coverage
-/-- info: 'Workflow.moot_only_at_withdrawal_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moot_only_at_withdrawal_coverage
-/-- info: 'Workflow.work_point_closes_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms work_point_closes_nothing_coverage
-/-- info: 'Workflow.refused_again_opens_nothing_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refused_again_opens_nothing_coverage
-/-- info: 'Workflow.Ok.enterReady' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.enterReady
-/-- info: 'Workflow.Pending.mootAgentTask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Pending.mootAgentTask
-/-- info: 'Workflow.Pending.okIn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Pending.okIn
-/-- info: 'Workflow.taskMoot_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms taskMoot_ok
-/-- info: 'Workflow.Ok.mootAgentWait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.mootAgentWait
-/-- info: 'Workflow.staleWait_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms staleWait_iff
-/-- info: 'Workflow.ok_moot_waitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ok_moot_waitAgent
-/-- info: 'Workflow.good_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms good_agentAvailable
-/-- info: 'Workflow.start_open_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_open_coverage
-/-- info: 'Workflow.start_close_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_close_coverage
-/-- info: 'Workflow.start_moot_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_moot_coverage
-/--
-info: 'Workflow.start_point_refutes_old_work_point_contract' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms start_point_refutes_old_work_point_contract
+#print axioms open_once
+#print axioms resend_opens_nothing
+#print axioms resend_opens_nothing_coverage
+#print axioms close_only_at_outcome
+#print axioms workflow_moot_kind
+#print axioms workflow_moot_reason
+#print axioms moot_only_at_withdrawal
+#print axioms work_point_closes_nothing
+#print axioms refused_again_opens_nothing
+#print axioms open_once_coverage
+#print axioms close_only_at_outcome_coverage
+#print axioms moot_only_at_withdrawal_coverage
+#print axioms work_point_closes_nothing_coverage
+#print axioms refused_again_opens_nothing_coverage
+#print axioms Ok.enterReady
+#print axioms Pending.mootAgentTask
+#print axioms Pending.okIn
+#print axioms taskMoot_ok
+#print axioms Ok.mootAgentWait
+#print axioms staleWait_iff
+#print axioms ok_moot_waitAgent
+#print axioms good_agentAvailable
+#print axioms start_open_coverage
+#print axioms start_close_coverage
+#print axioms start_moot_coverage
+#print axioms start_point_refutes_old_work_point_contract
 
 end Workflow

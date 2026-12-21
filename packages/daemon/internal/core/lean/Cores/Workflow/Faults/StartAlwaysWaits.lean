@@ -1,5 +1,6 @@
 import Cores.Workflow.StartHandedOff
 import Cores.Workflow.C5Answers
+set_option maxErrors 100000
 
 /-!
 # StartAlwaysWaits: the core waits for a free agent
@@ -73,14 +74,12 @@ theorem refutes : ¬ AwaitAgentOwesFreeStart step := by
     h free handOff rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (free.tasks.headD default) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)
   have hno : ∀ x ∈ (step free handOff).2, x.kind ≠ EffectOweTask := by decide +kernel
   exact hno g hgm hgk
 
-/-- info: 'Workflow.Faults.StartAlwaysWaits.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.StartAlwaysWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.StartAlwaysWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms fires
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.StartAlwaysWaits

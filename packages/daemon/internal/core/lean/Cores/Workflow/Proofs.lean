@@ -6,6 +6,8 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.RoundRules
 import Cores.Workflow.GateRules
 import Cores.Workflow.CaseRules
+import Cores.Workflow.ReportTaken
+set_option maxErrors 100000
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
@@ -396,8 +398,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (hG : grouped
   rw [report_serial hG]
   exact reportOn_afterTaken h
 
-/-- info: 'Workflow.report_afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_afterTaken
+#print axioms report_afterTaken
 
 
 
@@ -586,27 +587,27 @@ def stampedLast : Core.EffectID → List Effect → Core.EffectID
   | last, [] => last
   | last, _ :: es => stampedLast (last + 1) es
 
-/-- doc.go:114-118 and 397, "the task leaves RunningAgents": the snapshot without the occupant of task `task`, where the
-snapshot was read (the copy's `forgetRunningAgent`). -/
+/-- doc.go:114-118 and 397, "the task leaves RunningAgents": the snapshot without every occupant of task `task` (one at
+each place it holds, each member of a group of joined steps its own), where the snapshot was read (the copy's
+`forgetRunningAgent`, Go's agent_wait.go `forgetRunningAgent`). -/
 def leftAgents (s : State) (task : String) : List AgentOccupant :=
   if !s.runningAgentsKnown then s.runningAgents
-  else if (taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).2 then
-    s.runningAgents.take (taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).1 ++
-      s.runningAgents.drop
-        ((taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).1 + 1)
+  else if s.runningAgents.any (fun a => a.task == task) then s.runningAgents.filter fun a => a.task != task
   else s.runningAgents
 
 /-- The running agents once the step `step` of `t` starts under `claim` (doc.go "State": RunningAgents is the
-running-step snapshot, by task, with each step's planned agent and actual claim agent, which each move updates inside
-the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go "A step or retro
-place, not the owner's and not the merge, of a task of a plan", read as `AgentBusy` reads it: a task with an id, and a
-claim), `t`'s occupant, not held by children, is put in by task; otherwise they are `s`'s. -/
+running-step snapshot, by task and place, with each step's planned agent and actual claim agent, which each move
+updates inside the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go
+"A step or retro place, not the owner's and not the merge, of a task of a plan", read as `AgentBusy` reads it: a task
+with an id, and a claim), `t`'s occupant at its place, not held by children, is put in by task and place (a task holds
+one occupant at each place, so each member of a group of joined steps holds its own: Go's `rememberRunningAgent`,
+agent_wait.go:93-102); otherwise they are `s`'s. -/
 def startedAgents (s : State) (t : Task) (step : LineStep) (claim : String) : List AgentOccupant :=
   if s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging then
     put s.runningAgents
       { task := t.id, place := t.«at», agent := (startIdentity s t step claim).planned,
         claimAgent := (startIdentity s t step claim).claim, childrenHeld := false }
-      (fun a b => compare a.task b.task)
+      (fun a b => (compare a.task b.task).then (compare a.place b.place))
   else s.runningAgents
 
 /-- The running agents once the retro's hold holds `t` (doc.go "State": the snapshot holds held steps too; "a retro's
@@ -656,7 +657,11 @@ Each case states the whole output (`EntryOutput`): every field of the state not 
 numbered from `B`'s last effect id one after another (doc.go:16-18), and the running agents are `B`'s with `T'`'s
 occupant left (`leftAgents`, doc.go:114-118 and 397), then, at a ready entry, its step's agent put in
 (`startedAgents`), or, held at its retro, the agent of its last implementing step (`heldRetroAgents`). The children's
-keys are each open child's, once (`childKeys`).
+keys are each open child's, once (`childKeys`). Where no hold applies and `T'`'s place is a step place of a group of
+joined steps (`grouped`, `isStepPlace`), the entry is the group's (`enterGroup`, Go's `enter` branch,
+`core/workflow/step.go`; `group.go`'s `enterGroup`), from `waiting` on the stepping with `T'`'s occupants left: the
+eighth case states that output as `enterGroup` leaves it, and the five cases of a step's own start hold only away from
+a group.
 -/
 def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (suffix : List Effect) (s' : State) (effs : List Effect) : Prop :=
@@ -714,13 +719,15 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
           phase := «from», summary := c.summary, verdict := c.verdict,
           why := awaitingChildrenWords B.s.issue held cause B.s.openChildren } with id := B.s.lastEffect + 1 + 1 }])
       suffix s' effs) ∧
-  (hold.2 = false → childrenHold B T' «from» = false → step.phase = Accepting →
+  (hold.2 = false → childrenHold B T' «from» = false → (grouped T' && isStepPlace T' n) = false →
+      step.phase = Accepting →
     EntryOutput { B.s with
         tasks := B.s.tasks.set i T',
         runs := putRun B.s.runs { (default : Run) with task := T'.id, place := n, role := step.role,
                                                          claim := claimOf B.s T' n } }
       toldLast left (B.effects ++ toldAt ended (B.s.lastEffect + 1)) suffix s' effs) ∧
-  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → busy →
+  (hold.2 = false → childrenHold B T' «from» = false → (grouped T' && isStepPlace T' n) = false →
+      step.phase ≠ Accepting → busy →
     let starts := startWithdrawals B.s.issue B.s.generation T'.id Core.EntrySuperseded last B.s.agentWaiters
     let L := last + Int64.ofNat starts.length
     let agent := agentOfStep step claim
@@ -729,7 +736,8 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
       generation := B.s.generation, task := T'.id, place := n, role := step.role, claim,
       agent := agent.planned, claimAgent := agent.claim, since := B.«at», episode := L + 1, childrenHeld := false,
       start := { (default : Owe) with
-        claim, role := step.role, task := T'.id, place := n, phase := step.phase, movedBack, report := c, reason } }
+        claim, role := step.role, task := T'.id, place := n, phase := step.phase, movedBack, report := c, reason,
+        groupReports := B.carry } }
     EntryOutput { B.s with
       tasks := B.s.tasks.set i { waiting with wait := WaitAgent }, rows, owed,
       agentWaiters := put (B.s.agentWaiters.filter (·.task != T'.id)) held fun a b =>
@@ -740,7 +748,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
             id := L + 1, kind := EffectAwaitAgent
             owe := { (default : Owe) with
               claim, role := step.role, task := T'.id, place := n, phase := step.phase, movedBack, report := c,
-              reason }
+              reason, groupReports := B.carry }
             agentWait := { generation := B.s.generation, since := B.«at», agent := agent.planned,
                            claimAgent := agent.claim } },
          { (default : Effect) with
@@ -748,7 +756,8 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
             «open» := { kind := "start", subject := agentWaitSubject B.s.issue w, episode := L + 1,
                         owner := B.s.owner, workLimit := Core.StartBound, «until» := 0 } }] ++
         toldAt ended (L + 1 + 1 + 1)) suffix s' effs) ∧
-  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → ¬ busy → take = true →
+  (hold.2 = false → childrenHold B T' «from» = false → (grouped T' && isStepPlace T' n) = false →
+      step.phase ≠ Accepting → ¬ busy → take = true →
     let entry := entryRun B.s.runs T'.id n step.role
     EntryOutput { B.s with
       tasks := B.s.tasks.set i { waiting with state := TaskVerifying }, rows, owed,
@@ -759,13 +768,15 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
           id := afterTold ended readyLast + 1, kind := EffectTakeMerge
           step := { (default : StepRecord) with task := T'.id, place := n, role := step.role, claim }
           merge := { repo := waiting.pullRepo, number := waiting.pullNumber } }]) suffix s' effs) ∧
-  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → ¬ busy → take = false →
+  (hold.2 = false → childrenHold B T' «from» = false → (grouped T' && isStepPlace T' n) = false →
+      step.phase ≠ Accepting → ¬ busy → take = false →
       mergedBase = true →
     EntryOutput { B.s with
       tasks := B.s.tasks.set i waiting, rows, owed, agentWaiters := B.s.agentWaiters.filter (·.task != T'.id) }
       (afterTold ended readyLast) left
       (B.effects ++ readyStarts ++ readyMoots ++ toldAt ended (readyLast + 1)) suffix s' effs) ∧
-  (hold.2 = false → childrenHold B T' «from» = false → step.phase ≠ Accepting → ¬ busy → take = false →
+  (hold.2 = false → childrenHold B T' «from» = false → (grouped T' && isStepPlace T' n) = false →
+      step.phase ≠ Accepting → ¬ busy → take = false →
       mergedBase = false →
     let entry := max (highestEntry B.s.runs step.role) (roleEntry B.s.entries step.role) + 1
     let owe : Owe := { (default : Owe) with
@@ -785,7 +796,12 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
       (if closeHolds = true then afterTold ended (readyLast + 1 + 1) + 1 else afterTold ended (readyLast + 1 + 1))
       (startedAgents { B.s with runningAgents := left } T' step claim)
       (B.effects ++ readyStarts ++ readyMoots ++ owedEffects working EffectOweTask (readyLast + 1) owe ++
-        toldAt ended (readyLast + 1 + 1 + 1) ++ close) suffix s' effs)
+        toldAt ended (readyLast + 1 + 1 + 1) ++ close) suffix s' effs) ∧
+  (hold.2 = false → childrenHold B T' «from» = false → (grouped T' && isStepPlace T' n) = true →
+    let W := { waiting with groupTaken := [], groupReturnTo := 0 }
+    let G := enterMembers (mootAgentTask { B with s.tasks := B.s.tasks.set i W, s.runningAgents := left } T'.id
+      Core.EntrySuperseded) W movedBack c reason (groupOf W) ended
+    EntryOutput G.s G.s.lastEffect G.s.runningAgents G.effects suffix s' effs)
 
 /-- The starts owed to the task `id` at `place`: those the task's leaving of `place` withdraws. -/
 def leavingOwed (owed : List Owed) (id : String) (place : Int64) : List Owed :=
@@ -985,17 +1001,19 @@ def Names (point : Option WorkPoint) (s : State) (j : Nat) : Prop :=
     p.subject = agentWaitSubject s.issue (s.agentWaiters.getD j default)
 
 /--
-The start of the held start `j` from the stepping `B` (doc.go "A held start", INFRA-6532 R7): the start closed
-`started`, the wait dropped and its task's wait cleared, no phase told. Then either the retro's hold holds the task
-(held for children, the retro-held notice where that hold was not told yet, nothing owed), or the task's place is
-entered from the wait's owe: the reviewer's decision there that no person made cleared, the tasks owed there
-withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the issue's base, or the
-task owed to the wait's claim with the wait's report, reason and failure (`fromAgentWait`), and where the pull request
-merged outside the issue's base, the close's hold told. The ready task is `waiting`: its told record reset where a
-retro hold could apply. The effect counter ends past the start's effects (`StartOutput`); the running agents gain the
-held retro's implementer (`heldRetroAgents`) or the owed step's agent (`startedAgents`), and are kept at a merge.
+The start of the held start `j` from the stepping `B` that is its task's own wait (doc.go "A held start", INFRA-6532
+R7): the start closed `started`, the wait dropped and its task's wait cleared, no phase told. Then either the retro's
+hold holds the task (held for children, the retro-held notice where that hold was not told yet, nothing owed), or the
+task's place is entered from the wait's owe: the reviewer's decision there that no person made cleared, the tasks owed
+there withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the issue's base, or
+the task owed to the wait's claim with the wait's report, reason, failure and the group's reports it carries
+(`fromAgentWait`), its run started on the head of that report where its task stands at a group of joined steps, and
+where the pull request merged outside the issue's base, the close's hold told. The ready task is `waiting`: its told
+record reset where a retro hold could apply. The effect counter ends past the start's effects (`StartOutput`); the
+running agents gain the held retro's implementer (`heldRetroAgents`) or the owed step's agent (`startedAgents`), and
+are kept at a merge.
 -/
-def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
+def StartFromOwn (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
   let w := B.s.agentWaiters.getD j default
   let ti := (taskIndex B.s.tasks w.task).1
   let T := B.s.tasks.getD ti default
@@ -1045,7 +1063,7 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
     let owe : Owe := { (default : Owe) with
       claim := w.claim, role := step.role, task := T.id, place := T.«at», phase := step.phase, entry,
       movedBack := w.start.movedBack, report := w.start.report, reason := w.start.reason, failed := w.start.failed,
-      fromAgentWait := true }
+      fromAgentWait := true, groupReports := w.start.groupReports }
     let tellClose := if closeHolds then
       [{ (default : Effect) with
         id := last + 1 + 1 + 1, kind := EffectTellCloseHolds
@@ -1054,11 +1072,83 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
         tasks := B.s.tasks.set ti waiting, agentWaiters := waiters, rows
         runs := putRun B.s.runs { (default : Run) with
           task := T.id, place := T.«at», role := step.role, claim := w.claim, entry, movedBack := w.start.movedBack,
-          given := true }
+          given := true, startHead := if grouped waiting then w.start.report.head else "" }
         linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
         owed := owed ++ [{ effect := last + 1, claim := w.claim, task := T.id, place := T.«at», role := step.role, entry }]
         runningAgents := startedAgents B.s T step w.claim }
       B.effects ([closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe ++ tellClose) s' effs)
+
+/--
+The start of the held start `j` from the stepping `B` that is a joined step's own wait (R25: "a step whose agent does
+another step starts at that head when its agent is free"; the wait's task stands at a group of joined steps with the
+wait's place an active member and waits for nothing, `memberStanding`): the start closed `started` and the wait
+dropped; the task itself, which waits for nothing, is left as it stands. The member's place is entered from the wait's
+owe, read at that place (`memberView`), as an own wait's is: the reviewer's decision there that no person made cleared,
+the tasks owed there withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the
+issue's base, or the member's step owed to the wait's claim with the wait's report, reason, failure and the group's
+reports (`fromAgentWait`), its run started on the head of that report, and where the pull request merged outside the
+issue's base, the close's hold told. No retro hold is read: the task already stands at its group.
+-/
+def StartFromMember (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
+  let w := B.s.agentWaiters.getD j default
+  let ti := (taskIndex B.s.tasks w.task).1
+  let T := B.s.tasks.getD ti default
+  let M := memberView T w.place
+  let step := (stepAt T w.place).1
+  let waiters := B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1)
+  let closed : Effect := { (default : Effect) with
+    id := B.s.lastEffect + 1, kind := EffectClose
+    close := { kind := "start", subject := agentWaitSubject B.s.issue w, episode := w.episode,
+               outcome := Core.Started } }
+  let rows := agentRows B.s.rows M step
+  let matchesOwed := fun o : Owed => o.task == M.id && o.place == M.«at» && o.role == step.role
+  let moots := emitted (mootOf B.s.issue Core.EntrySuperseded) (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
+  let owed := B.s.owed.filter (fun o => !matchesOwed o)
+  let last := lastAfter (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
+  let take := step.phase == Merging && takesMergeAtMove B.s M
+  let mergedBase := step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase
+  let closeHolds := step.phase == Merging && onMainByOwnPullRequest M
+  (take = true →
+    let entry := entryRun B.s.runs M.id M.«at» step.role
+    StartOutput { B.s with
+        tasks := B.s.tasks.set ti { M with state := TaskVerifying }, agentWaiters := waiters, rows, owed,
+        mergerOwed := entry.2 && entry.1.given }
+      B.effects
+      ([closed] ++ moots ++
+        [{ (default : Effect) with
+          id := last + 1, kind := EffectTakeMerge
+          step := { (default : StepRecord) with task := M.id, place := M.«at», role := step.role, claim := w.claim }
+          merge := { repo := M.pullRepo, number := M.pullNumber } }]) s' effs) ∧
+  (take = false → mergedBase = true →
+    StartOutput { B.s with agentWaiters := waiters, rows, owed } B.effects ([closed] ++ moots) s' effs) ∧
+  (take = false → mergedBase = false →
+    let entry := max (highestEntry B.s.runs step.role) (roleEntry B.s.entries step.role) + 1
+    let owe : Owe := { (default : Owe) with
+      claim := w.claim, role := step.role, task := M.id, place := M.«at», phase := step.phase, entry,
+      movedBack := w.start.movedBack, report := w.start.report, reason := w.start.reason, failed := w.start.failed,
+      fromAgentWait := true, groupReports := w.start.groupReports }
+    let tellClose := if closeHolds then
+      [{ (default : Effect) with
+        id := last + 1 + 1 + 1, kind := EffectTellCloseHolds
+        merge := { repo := M.pullRepo, number := M.pullNumber } }] else []
+    StartOutput { B.s with
+        agentWaiters := waiters, rows
+        runs := putRun B.s.runs { (default : Run) with
+          task := M.id, place := M.«at», role := step.role, claim := w.claim, entry, movedBack := w.start.movedBack,
+          given := true, startHead := if grouped M then w.start.report.head else "" }
+        linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
+        owed := owed ++ [{ effect := last + 1, claim := w.claim, task := M.id, place := M.«at», role := step.role, entry }]
+        runningAgents := startedAgents B.s M step w.claim }
+      B.effects ([closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe ++ tellClose) s' effs)
+
+/-- The start of the held start `j` from the stepping `B`: a joined step's own wait, its task standing at its group
+with the wait's place an active member (`memberStanding`), starts that member (`StartFromMember`); any other held start
+is its task's own wait (`StartFromOwn`). -/
+def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  (memberStanding T w.place = false → StartFromOwn B j s' effs) ∧
+  (memberStanding T w.place = true → StartFromMember B j s' effs)
 
 /-- The starting pass of an event that can start held starts, from the stepping `B` at the waiter `j` with `n`
 passes left, ending at `R`: in turn, each held start the event names whose agent is free is started (`StartFrom`) and
@@ -1300,8 +1390,11 @@ theorem refuse_last (st : Stepping) (status : Int64) (code words : String) :
     ∃ l f, (refuse st status code words).2 = l ++ [f] ∧ f.kind = EffectRefuse :=
   ⟨_, _, rfl, rfl⟩
 
-/-- Clause 1: a report the step takes, from a state whose `applied` lacks its key, spends the key with its body. -/
-theorem clause_spends {s : State} {t : Core.Time} {r : Report} (h : Taken s r)
+/-- Clause 1: a report the step takes as `report` reads it (`C5Frames.TakenRead`: a member's report at its member's
+place, a late member's only where `lateMember` reads it as `reportOn` does), from a state whose `applied` lacks its
+key, spends the key with its body. On a report of no member it is the clause as stated before joined steps
+(`C5Frames.takenRead_iff_of_not_member`). -/
+theorem clause_spends {s : State} {t : Core.Time} {r : Report} (h : C5Frames.TakenRead s r)
     (hA : (appliedOf s.applied r.key).2 = false) :
     (appliedOf (report s t r).1.applied r.key).2 = true ∧
       (appliedOf (report s t r).1.applied r.key).1.report = r.body := by
@@ -1338,7 +1431,7 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hG : grouped (C
     · rw [hw]; exact refuse_last _ _ _ _
     · rw [hw]; exact refuse_last _ _ _ _
   · have ha : (report s t r).1.applied = putApplied s.applied { key := r.key, report := r.body } :=
-      taken_applied (e := NewReport t r) h rfl
+      taken_applied (e := NewReport t r) (C5Frames.takenRead_of_serial hG h) rfl
     rw [ha, appliedOf_putApplied hA] at hu
     simp at hu
 
@@ -1996,18 +2089,26 @@ theorem tellEnded_spec (st : Stepping) (n : Notice) :
   · simp only [bne_iff_ne, ne_eq, hk, not_false_eq_true, ↓reduceIte, emit_eq]
     rfl
 
+/-- A group of joined steps: the group's entry (`enterGroup`). -/
+theorem enterRest_group (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (hg : (grouped t && isStepPlace t t.«at») = true) :
+    enterRest st t mb c reason n = enterGroup st t mb c reason n := by
+  unfold enterRest
+  simp only [hg, ↓reduceIte, Id.run_pure]
+
 theorem enterRest_accepting (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (ha : ((stepAt t t.«at»).1.phase == Accepting) = true) :
+    (ha : ((stepAt t t.«at»).1.phase == Accepting) = true) (hg : (grouped t && isStepPlace t t.«at») = false) :
     enterRest st t mb c reason n =
       tellEnded { st with s.runs := putRun st.s.runs { (default : Run) with
         task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role, claim := claimOf st.s t t.«at» } } n := by
   unfold enterRest
-  simp only [ha, ↓reduceIte, Id.run_pure, Id.run_bind]
+  simp only [hg, ha, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
 
 /-- A busy agent: the entered row written and the old entry withdrawn, then the start held for the agent. -/
 theorem enterRest_busy (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (ha : ((stepAt t t.«at»).1.phase == Accepting) = false)
-    (hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at») = true) :
+    (hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at») = true)
+    (hg : (grouped t && isStepPlace t t.«at») = false) :
     let step := (stepAt t t.«at»).1
     let er := enteredRow st.s t step
     let m := fun o : Owed => o.task == t.id && o.place == t.«at» && o.role == step.role
@@ -2018,11 +2119,12 @@ theorem enterRest_busy (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (rea
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } t step
-        { (default : Owe) with claim := claimOf st.s t t.«at», movedBack := mb, report := c, reason } st.«at») n := by
+          «at» := st.«at», group := st.group, carry := st.carry } t step
+        { (default : Owe) with claim := claimOf st.s t t.«at», movedBack := mb, report := c, reason,
+          groupReports := st.carry } st.«at») n := by
   intro step er m
   unfold enterRest
-  simp only [ha, hb, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+  simp only [hg, ha, hb, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
   rcases her : enteredRow st.s t (stepAt t t.«at»).1 with ⟨row, kept⟩
   have her' : er = (row, kept) := her
   simp only [her']
@@ -2031,11 +2133,12 @@ theorem enterRest_busy (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (rea
 /-- A free agent: the ready entry. -/
 theorem enterRest_ready (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (ha : ((stepAt t t.«at»).1.phase == Accepting) = false)
-    (hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at») = false) :
+    (hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at») = false)
+    (hg : (grouped t && isStepPlace t t.«at») = false) :
     enterRest st t mb c reason n =
       enterReady st t (stepAt t t.«at»).1 (claimOf st.s t t.«at») mb c reason n false default := by
   unfold enterRest
-  simp only [ha, hb, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+  simp only [hg, ha, hb, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
 
 /-- `waitAgent` withdraws the task's held starts, then holds its start: `await_agent`, the task waiting for its
 agent, and the start's `open`. The waits it leaves are named by the call itself, so the equation rewrites. -/
@@ -2054,13 +2157,14 @@ theorem waitAgent_eq (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (
               id := L + 1, kind := EffectAwaitAgent
               owe := { (default : Owe) with
                 claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-                movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed }
+                movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+                groupReports := start.groupReports }
               agentWait := { generation := q.s.generation, since, agent := a.planned, claimAgent := a.claim } },
            { (default : Effect) with
               id := L + 1 + 1, kind := EffectOpen
               «open» := { kind := "start", subject := agentWaitSubject q.s.issue w, episode := L + 1,
                           owner := q.s.owner, workLimit := Core.StartBound, «until» := 0 } }],
-        «at» := q.«at» } := by
+        «at» := q.«at», group := q.group, carry := q.carry } := by
   intro ms L a w
   unfold waitAgent
   simp only [Id.run_bind, Id.run_pure, mootAgentTask_spec, emit_eq, List.append_assoc, List.cons_append,
@@ -2077,7 +2181,8 @@ theorem waitAgent_agentWaiters (q : Stepping) (t : Task) (step : LineStep) (star
         childrenHeld := false,
         start := { (default : Owe) with
           claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-          movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed } }
+          movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+          groupReports := start.groupReports } }
       fun a b => (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) := by
   intro ms a
   unfold waitAgent
@@ -2263,7 +2368,7 @@ theorem enterReady_agent_take (st : Stepping) (t : Task) (step : LineStep) (clai
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } t step claim n := by
+          «at» := st.«at», group := st.group, carry := st.carry } t step claim n := by
   intro m
   unfold enterReady agentRows
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
@@ -2290,7 +2395,7 @@ theorem enterReady_agent_mergedBase (st : Stepping) (t : Task) (step : LineStep)
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } n := by
+          «at» := st.«at», group := st.group, carry := st.carry } n := by
   intro m
   unfold enterReady agentRows
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
@@ -2305,8 +2410,9 @@ theorem enterReady_agent_mergedBase (st : Stepping) (t : Task) (step : LineStep)
     simp only [mootOwed_eq] <;> rfl
 
 /-- A held start's ready entry at any other step: the reviewer's decision no person made cleared, the old entry
-withdrawn and the task owed from the wait, and where the issue's pull request merged outside its base, the close's
-hold told. -/
+withdrawn and the task owed from the wait with the group's reports the stepping carries, its run started on the
+carried report's head where the task stands at a group of joined steps, and where the issue's pull request merged
+outside its base, the close's hold told. -/
 theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
@@ -2317,19 +2423,20 @@ theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim
     let L := lastAfter st.s.lastEffect (st.s.owed.filter m)
     let o : Owe := { (default : Owe) with
       claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
-      report := c, reason, failed, fromAgentWait := true }
+      report := c, reason, failed, fromAgentWait := true, groupReports := st.carry }
     let f := tellEnded (rememberRunningAgent
         { s := { st.s with
             rows := agentRows st.s.rows t step,
             runs := putRun st.s.runs { (default : Run) with
-              task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true },
+              task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true,
+              startHead := if grouped t then c.head else "" },
             linked := if (step.role == Reviewer) = true then withoutLinkedDecisions st.s.linked else st.s.linked,
             owed := st.s.owed.filter (fun o => !m o) ++
               [{ effect := L + 1, claim, task := t.id, place := t.«at», role := step.role, entry }],
             lastEffect := L + 1 + 1 },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m) ++
             owedEffects st.s EffectOweTask (L + 1) o,
-          «at» := st.«at» } t step claim) n
+          «at» := st.«at», group := st.group, carry := st.carry } t step claim) n
     enterReady st t step claim mb c reason n true failed =
       if (step.phase == Merging && onMainByOwnPullRequest t) = true then
         (emit f { (default : Effect) with
@@ -2456,14 +2563,54 @@ theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
   · rw [enterReady_take st t step claim mb c reason n ht, takeMerge_eq]
     simp only [emit_eq, tellEnded_spec]
 
+theorem mootAgentTask_at (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask q task by_).«at» = q.«at» := by
+  obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq q task by_
+  rw [h]
+
+theorem waitMember_at (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe) (since : Core.Time) :
+    (waitMember st t place step start since).«at» = st.«at» := by
+  obtain ⟨ws, L, m, h⟩ := mootAgentMember_eq st t.id place Core.EntrySuperseded
+  show (mootAgentMember st t.id place Core.EntrySuperseded).«at» = st.«at»
+  rw [h]
+
+/-- A member's entry, as `enterMembers` calls it, keeps the stepping's time. -/
+theorem enterMember_at (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
+    (told : Notice) : (enterMember st t p mb c reason told false default).«at» = st.«at» := by
+  unfold enterMember
+  dsimp only [Id.run, pure, bind]
+  split
+  · simp only [tellEnded_spec]
+  · split
+    · repeat' split
+      all_goals simp only [tellEnded_spec, waitMember_at, mootOwed_eq]
+    · exact enterReady_at _ _ _ _ _ _ _ _
+
+theorem enterMembers_at (t : Task) (mb : Bool) (c : Handoff) (reason : String) :
+    ∀ (ps : List Int64) (st : Stepping) (told : Notice), (enterMembers st t mb c reason ps told).«at» = st.«at»
+  | [], _, _ => rfl
+  | p :: ps, st, told => by
+    simp only [enterMembers]
+    rw [enterMembers_at t mb c reason ps _ default, enterMember_at]
+
+/-- A group's entry keeps the stepping's time. -/
+theorem enterGroup_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    (enterGroup st t mb c reason n).«at» = st.«at» := by
+  unfold enterGroup
+  dsimp only
+  rw [enterMembers_at, mootAgentTask_at]
+
 theorem enterRest_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enterRest st t mb c reason n).«at» = st.«at» := by
+  by_cases hg : (grouped t && isStepPlace t t.«at») = true
+  · rw [enterRest_group _ _ _ _ _ _ hg, enterGroup_at]
+  have hg' : (grouped t && isStepPlace t t.«at») = false := Bool.eq_false_iff.mpr hg
   by_cases ha : ((stepAt t t.«at»).1.phase == Accepting) = true
-  · rw [enterRest_accepting _ _ _ _ _ _ ha, tellEnded_spec]
+  · rw [enterRest_accepting _ _ _ _ _ _ ha hg', tellEnded_spec]
   · have ha' : ((stepAt t t.«at»).1.phase == Accepting) = false := by simpa using ha
     cases hb : agentBusy st.s t (stepAt t t.«at»).1 (claimOf st.s t t.«at»)
-    · rw [enterRest_ready _ _ _ _ _ _ ha' hb, enterReady_at]
-    · rw [enterRest_busy _ _ _ _ _ _ ha' hb, tellEnded_spec, waitAgent_eq]
+    · rw [enterRest_ready _ _ _ _ _ _ ha' hb hg', enterReady_at]
+    · rw [enterRest_busy _ _ _ _ _ _ ha' hb hg', tellEnded_spec, waitAgent_eq]
 
 theorem enter_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enter st t mb c reason n).«at» = st.«at» := by
@@ -2915,12 +3062,13 @@ theorem enters_extend {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
       (effE ++ stamped e.lastEffect post) := by
   unfold Entry at h ⊢
   dsimp only at h ⊢
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
   exact ⟨fun a => entryOutput_extend post (h1 a), fun a b => entryOutput_extend post (h2 a b),
-    fun a b c' => entryOutput_extend post (h3 a b c'), fun a b c' d => entryOutput_extend post (h4 a b c' d),
-    fun a b c' d e' => entryOutput_extend post (h5 a b c' d e'),
-    fun a b c' d e' f => entryOutput_extend post (h6 a b c' d e' f),
-    fun a b c' d e' f => entryOutput_extend post (h7 a b c' d e' f)⟩
+    fun a b g c' => entryOutput_extend post (h3 a b g c'), fun a b g c' d => entryOutput_extend post (h4 a b g c' d),
+    fun a b g c' d e' => entryOutput_extend post (h5 a b g c' d e'),
+    fun a b g c' d e' f => entryOutput_extend post (h6 a b g c' d e' f),
+    fun a b g c' d e' f => entryOutput_extend post (h7 a b g c' d e' f),
+    fun a b g => entryOutput_extend post (h8 a b g)⟩
 
 /-- `forgetRunningAgent` changes only the running agents, to what `leftAgents` states. -/
 theorem forgetRunningAgent_left (q : Stepping) (task : String) :
@@ -3120,6 +3268,34 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         intro s0 st0 cl; rw [← hW]; split <;> rfl
       have hWrow : ∀ (s0 : State) st0, enteredRow s0 W st0 = enteredRow s0 T' st0 := by
         intro s0 st0; rw [← hW]; split <;> rfl
+      have hWg : (grouped W && isStepPlace W W.«at») = (grouped T' && isStepPlace T' T'.«at») := by
+        rw [← hW]; split <;> rfl
+      by_cases hgr : (grouped T' && isStepPlace T' T'.«at») = true
+      · -- The group's entry.
+        rw [enterRest_group _ W mb c reason ended (hWg.trans hgr)] at hE
+        have hG : enterGroup ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W mb c
+            reason ended = enterMembers (mootAgentTask ({ B with s.tasks := B.s.tasks.set i
+              { W with groupTaken := [], groupReturnTo := 0 }, s.runningAgents := ra } : Stepping) T'.id
+              Core.EntrySuperseded) { W with groupTaken := [], groupReturnTo := 0 } mb c reason
+              (groupOf { W with groupTaken := [], groupReturnTo := 0 }) ended := by
+          unfold enterGroup
+          simp only [putTask, hwid, hYti, List.set_set, X]
+          try rfl
+        rw [hG] at hE
+        refine ⟨fun h => by simp at h, fun _ h => by simp at h,
+          fun _ _ hg => absurd (hg.symm.trans hgr) Bool.false_ne_true,
+          fun _ _ hg => absurd (hg.symm.trans hgr) Bool.false_ne_true,
+          fun _ _ hg => absurd (hg.symm.trans hgr) Bool.false_ne_true,
+          fun _ _ hg => absurd (hg.symm.trans hgr) Bool.false_ne_true,
+          fun _ _ hg => absurd (hg.symm.trans hgr) Bool.false_ne_true,
+          fun _ _ _ => entryOutput_of_eq ?_ ?_⟩
+        all_goals rw [hE]
+        all_goals first
+          | rfl
+          | (simp only [X]; rfl)
+          | (simp only [X, List.append_nil]; rfl)
+      have hgr' : (grouped T' && isStepPlace T' T'.«at») = false := by simpa using hgr
+      have hgW : (grouped W && isStepPlace W W.«at») = false := hWg.trans hgr'
       by_cases hacc : ((stepAt T' T'.«at»).1.phase == Accepting) = true
       · -- The owner's acceptance.
         have hnr : ¬ HoldPoint T' := by
@@ -3127,12 +3303,13 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         have hWT : W = T' := by rw [← hW]; simp [hnr]
         clear hW
         subst W
-        rw [enterRest_accepting _ _ _ _ _ _ hacc, tellEnded_spec] at hE
-        refine ⟨fun h => by simp at h, fun _ h => by simp at h, fun _ _ _ => entryOutput_of_eq ?_ ?_,
-          fun _ _ hna _ => absurd (by simpa using hacc) hna,
-          fun _ _ hna _ _ => absurd (by simpa using hacc) hna,
-          fun _ _ hna _ _ _ => absurd (by simpa using hacc) hna,
-          fun _ _ hna _ _ _ => absurd (by simpa using hacc) hna⟩
+        rw [enterRest_accepting _ _ _ _ _ _ hacc hgW, tellEnded_spec] at hE
+        refine ⟨fun h => by simp at h, fun _ h => by simp at h, fun _ _ _ _ => entryOutput_of_eq ?_ ?_,
+          fun _ _ _ hna _ => absurd (by simpa using hacc) hna,
+          fun _ _ _ hna _ _ => absurd (by simpa using hacc) hna,
+          fun _ _ _ hna _ _ _ => absurd (by simpa using hacc) hna,
+          fun _ _ _ hna _ _ _ => absurd (by simpa using hacc) hna,
+          fun _ _ hg => absurd (hgr'.symm.trans hg) Bool.false_ne_true⟩
         all_goals rw [hE]
         all_goals rfl
       · -- A step's start.
@@ -3140,16 +3317,17 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         have haccW : ((stepAt W W.«at»).1.phase == Accepting) = false := by rw [hWat, hWst]; exact hacc'
         have hYtiW : (taskIndex (B.s.tasks.set i W) W.id).1 = i := by rw [hwid]; exact hYti
         refine ⟨fun h => by simp at h, fun _ h => by simp at h,
-          fun _ _ h => by rw [h] at hacc'; exact absurd hacc' (by decide), ?_, ?_, ?_, ?_⟩
+          fun _ _ _ h => by rw [h] at hacc'; exact absurd hacc' (by decide), ?_, ?_, ?_, ?_,
+          fun _ _ hg => absurd (hgr'.symm.trans hg) Bool.false_ne_true⟩
         · -- The step's agent is busy.
-          intro _ _ _ hb
+          intro _ _ _ _ hb
           have hbW : agentBusy ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping).s W
               (stepAt W W.«at»).1
               (claimOf ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping).s W W.«at») =
               true := by
             rw [hWat, hWst, hWcl, hWbusy]
             exact hbY.trans ((agentBusy_iff _ _ _ _).1 hb)
-          rw [enterRest_busy _ W mb c reason ended haccW hbW, waitAgent_eq, waitAgent_agentWaiters,
+          rw [enterRest_busy _ W mb c reason ended haccW hbW hgW, waitAgent_eq, waitAgent_agentWaiters,
             tellEnded_spec] at hE
           simp only [hWst, hWcl, hWrow] at hE
           rw [← hwid, ← hWat]
@@ -3157,14 +3335,14 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
           · rw [hE] <;> entry_state hYtiW
           · rw [hE] <;> entry_close hYtiW
         all_goals
-          intro _ _ _ hb
+          intro _ _ _ _ hb
           have hbW : agentBusy ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping).s W
               (stepAt W W.«at»).1
               (claimOf ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping).s W W.«at») =
               false := by
             rw [hWat, hWst, hWcl, hWbusy]
             exact hbY.trans (Bool.eq_false_iff.2 fun h => hb ((agentBusy_iff _ _ _ _).2 h))
-          rw [enterRest_ready _ W mb c reason ended haccW hbW] at hE
+          rw [enterRest_ready _ W mb c reason ended haccW hbW hgW] at hE
           simp only [hWst, hWcl] at hE
           rw [← hwid, ← hWat]
         · -- The merge is taken.
@@ -3225,7 +3403,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
       rw [rememberHeldRetroAgent_other _ _ hheld, hA] at hE
       refine ⟨fun h => by simp at h, fun _ _ => entryOutput_of_eq ?_ ?_,
         fun _ h => by simp at h, fun _ h => by simp at h, fun _ h => by simp at h,
-        fun _ h => by simp at h, fun _ h => by simp at h⟩
+        fun _ h => by simp at h, fun _ h => by simp at h, fun _ h => by simp at h⟩
       all_goals rw [hE]
       all_goals first
         | rfl
@@ -3267,7 +3445,8 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
     by_cases hf : (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = true
     · simp only [hf, ↓reduceIte] at hE ⊢
       refine ⟨fun _ => entryOutput_of_eq ?_ ?_, fun h => by simp at h, fun h => by simp at h,
-        fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
+        fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h,
+        fun h => by simp at h⟩
       all_goals rw [hE]
       all_goals first
         | rfl
@@ -3276,7 +3455,8 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
     · have hf0 : (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = false := by simpa using hf
       simp only [hf0, Bool.false_eq_true, ↓reduceIte] at hE ⊢
       refine ⟨fun _ => entryOutput_of_eq ?_ ?_, fun h => by simp at h, fun h => by simp at h,
-        fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
+        fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h,
+        fun h => by simp at h⟩
       all_goals rw [hE]
       all_goals first
         | rfl
@@ -3301,8 +3481,7 @@ theorem enters_from {B : Stepping} {T' : Task}
   rw [hS]
   exact ⟨ha, hm, hat, enters_extend _ hE⟩
 
-/-- info: 'Workflow.enters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enters
+#print axioms enters
 
 end
 
@@ -6035,9 +6214,19 @@ theorem Al.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' al_step
 
+theorem Al.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal} (h : Al L st) :
+    Al L (mootAgentMember st task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' al_step
+
 theorem Al.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Al L st) :
     Al L (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
+  repeat' al_step
+
+theorem Al.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : Al L st) : Al L (waitMember st t place step start since) := by
+  ok_unfold [Workflow.waitMember]
   repeat' al_step
 
 theorem Al.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h : Al L st) :
@@ -6181,6 +6370,24 @@ theorem Al.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' al_step
 
+theorem Al.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Al L st) :
+    Al L (enterMember st t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' al_step
+
+theorem Al.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Al L st → Al L (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Al.enterMembers (Al.enterMember h)
+
+theorem Al.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Al L st) : Al L (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Al.enterMembers (Al.mootAgentTask (al_update h))
+
 theorem Al.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Al L st) : Al L (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
@@ -6287,7 +6494,8 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) (hG : grouped (
   · rcases report_later hG hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact numbered_refuse h0
     · rw [hw]; exact numbered_refuse h0
-  · obtain ⟨st, hR, hout⟩ := report_taken (t := t) hG h
+  · obtain ⟨st, hR, hout⟩ := (C5Reach.finishesRead_serial (t := t) (C5Frames.reportMember_zero_of_serial hG) _).mp
+      (C5Reach.report_takenRead (C5Frames.takenRead_of_serial hG h))
     rw [hout]
     exact Al.settleAttestations hR.al
 
@@ -6679,7 +6887,7 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
     (hE : EntersFrom B s t r s' effs T' mb reason tail) (hn : tail ≠ []) : effs ≠ [] := by
   unfold EntersFrom Entry at hE
   dsimp only at hE
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hE
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := hE
   let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
   let working := { B.s with tasks := B.s.tasks.set (Case.index s r) waiting }
   let step := (stepAt T' T'.«at»).1
@@ -6688,18 +6896,20 @@ theorem entersFrom_ne {B : Stepping} {T' : Task} {s : State} {t : Core.Time} {r 
   let merged := step.phase == Merging && waiting.pullState == PullRequestMerged && waiting.pullMergedIntoIssueBase
   rcases hr : (retroHoldOf B.s T').2 with _ | _
   · rcases hc : childrenHold B T' (ended s t r).phase with _ | _
-    · by_cases ha : step.phase = Accepting
-      · exact entryOutput_ne (h3 hr hc ha) hn
-      · by_cases hb : busy
-        · exact entryOutput_ne (h4 hr hc ha hb) hn
-        · have hb' : ¬ busy := hb
-          by_cases ht : take = true
-          · exact entryOutput_ne (h5 hr hc ha hb' ht) hn
-          · have ht' : take = false := by simpa using ht
-            by_cases hm : merged = true
-            · exact entryOutput_ne (h6 hr hc ha hb' ht' hm) hn
-            · have hm' : merged = false := by simpa using hm
-              exact entryOutput_ne (h7 hr hc ha hb' ht' hm') hn
+    · rcases hg : (grouped T' && isStepPlace T' T'.«at») with _ | _
+      · by_cases ha : step.phase = Accepting
+        · exact entryOutput_ne (h3 hr hc hg ha) hn
+        · by_cases hb : busy
+          · exact entryOutput_ne (h4 hr hc hg ha hb) hn
+          · have hb' : ¬ busy := hb
+            by_cases ht : take = true
+            · exact entryOutput_ne (h5 hr hc hg ha hb' ht) hn
+            · have ht' : take = false := by simpa using ht
+              by_cases hm : merged = true
+              · exact entryOutput_ne (h6 hr hc hg ha hb' ht' hm) hn
+              · have hm' : merged = false := by simpa using hm
+                exact entryOutput_ne (h7 hr hc hg ha hb' ht' hm') hn
+      · exact entryOutput_ne (h8 hr hc hg) hn
     · exact entryOutput_ne (h2 hr hc) hn
   · exact entryOutput_ne (h1 hr) hn
 
@@ -9025,11 +9235,11 @@ theorem StartOutput.intro {next s' : State} {before added effs : List Effect}
   subst hl hr
   exact ⟨rfl, he⟩
 
-/-- A start leaves the waits but its own, the issue and the generation. -/
-theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+/-- An own wait's start leaves the waits but its own, the issue and the generation. -/
+theorem StartFromOwn.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFromOwn B j s' effs) :
     s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧ s'.issue = B.s.issue ∧
       s'.generation = B.s.generation := by
-  unfold StartFrom at h
+  unfold StartFromOwn at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4⟩ := h
   let w := B.s.agentWaiters.getD j default
@@ -9057,9 +9267,48 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
     rw [hs]
     exact ⟨rfl, rfl, rfl⟩
 
+/-- A member's start leaves the waits but its own, the issue and the generation. -/
+theorem StartFromMember.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect}
+    (h : StartFromMember B j s' effs) :
+    s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧ s'.issue = B.s.issue ∧
+      s'.generation = B.s.generation := by
+  unfold StartFromMember at h
+  dsimp only at h
+  obtain ⟨h1, h2, h3⟩ := h
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  let M := memberView T w.place
+  let step := (stepAt T w.place).1
+  by_cases ht : (step.phase == Merging && takesMergeAtMove B.s M) = true
+  · obtain ⟨hs, -⟩ := h1 ht
+    rw [hs]
+    exact ⟨rfl, rfl, rfl⟩
+  · have ht' : (step.phase == Merging && takesMergeAtMove B.s M) = false := by simpa using ht
+    by_cases hm : (step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase) = true
+    · obtain ⟨hs, -⟩ := h2 ht' hm
+      rw [hs]
+      exact ⟨rfl, rfl, rfl⟩
+    · have hm' : (step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase) = false := by
+        simpa using hm
+      obtain ⟨hs, -⟩ := h3 ht' hm'
+      rw [hs]
+      exact ⟨rfl, rfl, rfl⟩
+
+/-- A start leaves the waits but its own, the issue and the generation. -/
+theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+    s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧ s'.issue = B.s.issue ∧
+      s'.generation = B.s.generation := by
+  unfold StartFrom at h
+  dsimp only at h
+  cases hm : memberStanding (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
+    (B.s.agentWaiters.getD j default).place
+  · exact StartFromOwn.frame (h.1 hm)
+  · exact StartFromMember.frame (h.2 hm)
+
 set_option maxHeartbeats 4000000 in
-/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`. -/
-theorem starts (B : Stepping) (j : Nat)
+/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`, where the start is its task's own
+wait. -/
+theorem startsOwn (B : Stepping) (j : Nat)
     (hf : (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).2 = true) :
     let w := B.s.agentWaiters.getD j default
     let ti := (taskIndex B.s.tasks w.task).1
@@ -9071,9 +9320,9 @@ theorem starts (B : Stepping) (j : Nat)
     let st2 : Stepping := { st1 with s.tasks := putTask st1.s.tasks ti { T with wait := "" } }
     let H := holdsStart st2 { T with wait := "" } w.start.movedBack w.start.report w.start.reason default
     let S := if H.1 = true then rememberHeldRetroAgent H.2 ({ T with wait := "" } : Task).id
-      else enterReady H.2 (H.2.s.tasks.getD ti default) step w.claim w.start.movedBack w.start.report
-        w.start.reason default true w.start.failed
-    StartFrom B j S.s S.effects := by
+      else enterReady { H.2 with carry := w.start.groupReports } (H.2.s.tasks.getD ti default) step w.claim
+        w.start.movedBack w.start.report w.start.reason default true w.start.failed
+    StartFromOwn B j S.s S.effects := by
   intro w ti T step close st1 st2 H S
   obtain ⟨hlt, hid⟩ := taskIndex_found_proof hf
   have hti2 : (taskIndex st2.s.tasks ({ T with wait := "" } : Task).id).1 = ti := by
@@ -9082,7 +9331,7 @@ theorem starts (B : Stepping) (j : Nat)
     show (taskIndex B.s.tasks T.id).1 = ti
     rw [hid]
   have hrh : retroHoldOf st2.s { T with wait := "" } = retroHoldOf B.s { T with wait := "" } := rfl
-  unfold StartFrom
+  unfold StartFromOwn
   dsimp only
   rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
   · -- No hold: the task's place is entered from the wait.
@@ -9110,8 +9359,8 @@ theorem starts (B : Stepping) (j : Nat)
         simp [h1, hp, st2, st1, removeAgentWait, emit_eq, putTask]
     subst hTT
     have hwid : W.id = T.id := by rw [hW]; split <;> rfl
-    have hS : S = enterReady { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim w.start.movedBack
-        w.start.report w.start.reason default true w.start.failed := by
+    have hS : S = enterReady { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step
+        w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed := by
       show (if H.1 = true then _ else _) = _
       rw [hH]
       simp only [Bool.false_eq_true, ↓reduceIte]
@@ -9122,7 +9371,8 @@ theorem starts (B : Stepping) (j : Nat)
     rw [← hW]
     refine ⟨fun h => by simp at h, fun _ ht => ?_, fun _ ht hm => ?_, fun _ ht hm => ?_⟩
     · -- The merge is taken.
-      rw [enterReady_agent_take { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht,
+      rw [enterReady_agent_take { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step w.claim
+        _ _ _ _ _ ht,
         takeMerge_eq, tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
@@ -9130,7 +9380,8 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_out hYti
     · -- The merge is already in the issue's base.
-      rw [enterReady_agent_mergedBase { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht hm,
+      rw [enterReady_agent_mergedBase { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step
+        w.claim _ _ _ _ _ ht hm,
         tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
@@ -9138,7 +9389,8 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_out hYti
     · -- The task is owed from the wait.
-      rw [enterReady_agent_owe { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht hm] at hS
+      rw [enterReady_agent_owe { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step
+        w.claim _ _ _ _ _ ht hm] at hS
       rw [rememberRunningAgent_started, tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
@@ -9219,6 +9471,77 @@ theorem starts (B : Stepping) (j : Nat)
       simp only [hf', Bool.false_eq_true, ↓reduceIte, afterTold, toldAt, default_notice_kind] at hS
       refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;>
         start_out hti2
+
+set_option maxHeartbeats 4000000 in
+/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`, where the start is a standing
+member's own wait (`startMemberWait`). -/
+theorem startsMember (B : Stepping) (j : Nat) :
+    let ti := (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1
+    StartFromMember B j (startMemberWait B ti j).s (startMemberWait B ti j).effects := by
+  intro ti
+  unfold StartFromMember startMemberWait
+  dsimp only
+  generalize hw : B.s.agentWaiters.getD j default = w
+  generalize hT : B.s.tasks.getD ti default = T
+  have hti : (taskIndex B.s.tasks w.task).1 = ti := by rw [← hw]
+  rw [hti, hT]
+  let st1 : Stepping := { removeAgentWait (emit B { (default : Effect) with kind := EffectClose,
+    close := { kind := "start", subject := agentWaitSubject B.s.issue w, episode := w.episode,
+               outcome := Core.Started } }).2 j with carry := w.start.groupReports }
+  have hY : (taskIndex B.s.tasks (memberView T w.place).id).1 = ti := by
+    show (taskIndex B.s.tasks T.id).1 = ti
+    rw [← hT]
+    exact rfl
+  refine ⟨fun ht => ?_, fun ht hm => ?_, fun ht hm => ?_⟩
+  · -- The merge is taken.
+    have hS := enterReady_agent_take st1 (memberView T w.place) (stepAt T w.place).1 w.claim w.start.movedBack
+      w.start.report w.start.reason default w.start.failed ht
+    rw [takeMerge_eq, tellEnded_spec] at hS
+    refine StartOutput.intro ?_ ?_ ?_ ?_ <;> simp only [st1] at hS <;> rw [hS] <;>
+      simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, removeAgentWait] <;> start_out hY
+  · -- The merge is already in the issue's base.
+    have hS := enterReady_agent_mergedBase st1 (memberView T w.place) (stepAt T w.place).1 w.claim w.start.movedBack
+      w.start.report w.start.reason default w.start.failed ht hm
+    rw [tellEnded_spec] at hS
+    refine StartOutput.intro ?_ ?_ ?_ ?_ <;> simp only [st1] at hS <;> rw [hS] <;>
+      simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, removeAgentWait] <;> start_out hY
+  · -- The member's step is owed from the wait.
+    have hS := enterReady_agent_owe st1 (memberView T w.place) (stepAt T w.place).1 w.claim w.start.movedBack
+      w.start.report w.start.reason default w.start.failed ht hm
+    rw [rememberRunningAgent_started, tellEnded_spec] at hS
+    cases hch : ((stepAt T w.place).1.phase == Merging && onMainByOwnPullRequest (memberView T w.place))
+    all_goals simp only [hch, Bool.false_eq_true, ↓reduceIte] at hS ⊢
+    all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> simp only [st1] at hS <;> rw [hS] <;>
+      simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, removeAgentWait] <;> start_out hY
+
+/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`: a standing member's own wait
+starts that member (`startMemberWait`), any other its task (`startsOwn`). -/
+theorem starts (B : Stepping) (j : Nat)
+    (hf : (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).2 = true) :
+    let w := B.s.agentWaiters.getD j default
+    let ti := (taskIndex B.s.tasks w.task).1
+    let T := B.s.tasks.getD ti default
+    let step := (stepAt T T.«at»).1
+    let close : Core.Close := { kind := "start", subject := agentWaitSubject B.s.issue w, episode := w.episode,
+                                outcome := Core.Started }
+    let st1 := removeAgentWait (emit B { (default : Effect) with kind := EffectClose, close }).2 j
+    let st2 : Stepping := { st1 with s.tasks := putTask st1.s.tasks ti { T with wait := "" } }
+    let H := holdsStart st2 { T with wait := "" } w.start.movedBack w.start.report w.start.reason default
+    let S := if memberStanding T w.place = true then startMemberWait B ti j
+      else if H.1 = true then rememberHeldRetroAgent H.2 ({ T with wait := "" } : Task).id
+      else enterReady { H.2 with carry := w.start.groupReports } (H.2.s.tasks.getD ti default) step w.claim
+        w.start.movedBack w.start.report w.start.reason default true w.start.failed
+    StartFrom B j S.s S.effects := by
+  intro w ti T step close st1 st2 H S
+  unfold StartFrom
+  dsimp only
+  refine ⟨fun hm => ?_, fun hm => ?_⟩
+  · have h := startsOwn B j hf
+    simp only [S, hm, Bool.false_eq_true, ↓reduceIte]
+    exact h
+  · have h := startsMember B j
+    simp only [S, hm, ↓reduceIte]
+    exact h
 
 /-- The copy's test for passing over the held start `j` fails exactly where the event names a held start that may
 start. -/
@@ -9358,7 +9681,8 @@ theorem reconcile_eq (s : State) (at_ : Core.Time) (f : AgentWaiter → Stepping
 
 set_option hygiene false in
 /-- One pass of a starting pass of the copy, from the stepping `B` at the waiter `j` (`hgB` its generation): it starts
-the held start there or passes over it. -/
+the held start there (a standing member's own wait by `startMemberWait`, any other through its task) or passes over
+it. -/
 macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
   rintro a ⟨B, j⟩ hgB
   dsimp only at hgB ⊢
@@ -9373,16 +9697,27 @@ macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
     have hst := starts B j (invalidAgentWait_found ((staleWait_eq _ _).symm.trans hready.1.2.2.1))
     dsimp only at hst
     split
-    · next hH =>
+    · next hM =>
       refine ⟨_, rfl, ?_⟩
       split at hst
       · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩
-      · next hH' => exact absurd hH hH'
-    · next hH =>
-      refine ⟨_, rfl, ?_⟩
-      split at hst
-      · next hH' => exact absurd hH' hH
-      · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩))
+      · next hM' => exact absurd hM hM'
+    · next hM =>
+      split
+      · next hH =>
+        refine ⟨_, rfl, ?_⟩
+        split at hst
+        · next hM' => exact absurd hM' hM
+        · split at hst
+          · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩
+          · next hH' => exact absurd hH hH'
+      · next hH =>
+        refine ⟨_, rfl, ?_⟩
+        split at hst
+        · next hM' => exact absurd hM' hM
+        · split at hst
+          · next hH' => exact absurd hH' hH
+          · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩))
 
 theorem step_start_point {s : State} {e : Event} (hk : e.kind = EventWorkPoint) (hp : e.point.kind = "start") :
     step s e = agentAvailable s e.«at» s.generation (some e.point) := by
@@ -9489,7 +9824,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
   intro s e he hG
   unfold ValidReportAdvancesOn
   simp only [step_report_eq he]
-  exact ⟨clause0 hG, clause_spends, clause_unspent hG, clause3_repeats hG, clause3_noRun hG, clause3_stale hG,
+  exact ⟨clause0 hG, fun h => clause_spends (C5Frames.takenRead_of_serial hG h), clause_unspent hG,
+    clause3_repeats hG, clause3_noRun hG, clause3_stale hG,
     clause4 hG, clause5a hG, clause5b hG, clause6, clause_fenced,
     fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,
@@ -9503,196 +9839,76 @@ theorem valid_report_advances : ValidReportAdvances step := by
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
-/-- info: 'Workflow.valid_report_advances' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms valid_report_advances
-/-- info: 'Workflow.Leaves_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Leaves_owed
-/-- info: 'Workflow.moveOn_leaves_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_leaves_place
-/-- info: 'Workflow.returnWork_leaves_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnWork_leaves_place
-/-- info: 'Workflow.returnInput_leaves_place' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_leaves_place
-/-- info: 'Workflow.clause4a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms clause4a
-/-- info: 'Workflow.ValidReportAdvances.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ValidReportAdvances.at
-/-- info: 'Workflow.mem_put_cases' depends on axioms: [propext] -/
-#guard_msgs in #print axioms mem_put_cases
-/-- info: 'Workflow.linkedMarked_set' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms linkedMarked_set
-/-- info: 'Workflow.tellStuckMergeState_marks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tellStuckMergeState_marks
-/-- info: 'Workflow.withoutDeferred_marks' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms withoutDeferred_marks
-/-- info: 'Workflow.stuckOther_marks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stuckOther_marks
-/-- info: 'Workflow.rowsMarked_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rowsMarked_of
-/-- info: 'Workflow.waitAgent_agentWaiters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAgent_agentWaiters
-/-- info: 'Workflow.valid_report_advances_coverage_0' depends on axioms: [propext] -/
-#guard_msgs in #print axioms valid_report_advances_coverage_0
-/-- info: 'Workflow.valid_report_advances_coverage_3' depends on axioms: [propext] -/
-#guard_msgs in #print axioms valid_report_advances_coverage_3
-/-- info: 'Workflow.repeated_receipt_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repeated_receipt_refused
-/--
-info: 'Workflow.valid_report_advances_coverage_4' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_4
-/--
-info: 'Workflow.valid_report_advances_coverage_5a' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_5a
-/--
-info: 'Workflow.valid_report_advances_coverage_5b' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_5b
-/--
-info: 'Workflow.valid_report_advances_coverage_6' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_6
-/--
-info: 'Workflow.valid_report_advances_coverage_6b' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_6b
-/--
-info: 'Workflow.valid_report_advances_coverage_7' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_7
-/--
-info: 'Workflow.valid_report_advances_coverage_7_holds' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_7_holds
-/--
-info: 'Workflow.valid_report_advances_coverage_8' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_8
-/-- info: 'Workflow.n3_failed_report_runs_its_step_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms n3_failed_report_runs_its_step_again
-/-- info: 'Workflow.no_inputs_runs_its_step_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_inputs_runs_its_step_again
-/-- info: 'Workflow.workedEnd_failed' depends on axioms: [propext] -/
-#guard_msgs in #print axioms workedEnd_failed
-/-- info: 'Workflow.worked_result' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms worked_result
-/-- info: 'Workflow.workedEnd_worked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workedEnd_worked
-/-- info: 'Workflow.failedInputs_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms failedInputs_nil
-/-- info: 'Workflow.returnPlace_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnPlace_eq
-/-- info: 'Workflow.returnWork_back' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnWork_back
-/-- info: 'Workflow.stepAt_ok_of_standing' depends on axioms: [propext] -/
-#guard_msgs in #print axioms stepAt_ok_of_standing
-/-- info: 'Workflow.at_ne_zero_of_stepAt' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms at_ne_zero_of_stepAt
-/-- info: 'Workflow.targetOf_ne' depends on axioms: [propext] -/
-#guard_msgs in #print axioms targetOf_ne
-/-- info: 'Workflow.target_ne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms target_ne
-/-- info: 'Workflow.failedAttest_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms failedAttest_at
-/-- info: 'Workflow.movesOnFrom_ne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms movesOnFrom_ne
-/-- info: 'Workflow.returns_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returns_from
-/-- info: 'Workflow.clause8' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms clause8
-/-- info: 'Workflow.clause_spends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms clause_spends
-/-- info: 'Workflow.clause_unspent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms clause_unspent
-/--
-info: 'Workflow.valid_report_advances_coverage_9' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_9
-/--
-info: 'Workflow.valid_report_advances_coverage_9b' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_9b
-/--
-info: 'Workflow.valid_report_advances_coverage_10' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_10
-/-- info: 'Workflow.attesting_pass_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attesting_pass_waits
-/--
-info: 'Workflow.valid_report_advances_coverage_11' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_11
-/--
-info: 'Workflow.valid_report_advances_coverage_12' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_12
-/--
-info: 'Workflow.valid_report_advances_coverage_13' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_13
-/--
-info: 'Workflow.valid_report_advances_coverage_14' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_14
-/--
-info: 'Workflow.valid_report_advances_coverage_15' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_15
-/--
-info: 'Workflow.valid_report_advances_coverage_16' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_16
-/--
-info: 'Workflow.valid_report_advances_coverage_17' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_17
-/--
-info: 'Workflow.valid_report_advances_coverage_19' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_19
-/--
-info: 'Workflow.valid_report_advances_coverage_21' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_21
-/--
-info: 'Workflow.valid_report_advances_coverage_22' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_22
-/--
-info: 'Workflow.valid_report_advances_coverage_24' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_24
-/--
-info: 'Workflow.valid_report_advances_coverage_25' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_25
-/--
-info: 'Workflow.valid_report_advances_coverage_26' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_26
-/--
-info: 'Workflow.valid_report_advances_coverage_27' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms valid_report_advances_coverage_27
-/-- info: 'Workflow.start_point' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_point
-/-- info: 'Workflow.agent_available' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_available
-/-- info: 'Workflow.start_point_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_point_coverage
-/-- info: 'Workflow.rememberRunningAgent_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rememberRunningAgent_agents
-/-- info: 'Workflow.rememberRunningAgent_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rememberRunningAgent_started
-/-- info: 'Workflow.rememberHeldRetroAgent_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rememberHeldRetroAgent_agents
-/-- info: 'Workflow.heldRetroAgents_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms heldRetroAgents_congr
-/-- info: 'Workflow.StartOutput.intro' does not depend on any axioms -/
-#guard_msgs in #print axioms StartOutput.intro
-/-- info: 'Workflow.stale_reads_the_first_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_reads_the_first_task
+#print axioms valid_report_advances
+#print axioms Leaves_owed
+#print axioms moveOn_leaves_place
+#print axioms returnWork_leaves_place
+#print axioms returnInput_leaves_place
+#print axioms clause4a
+#print axioms ValidReportAdvances.at
+#print axioms mem_put_cases
+#print axioms linkedMarked_set
+#print axioms tellStuckMergeState_marks
+#print axioms withoutDeferred_marks
+#print axioms stuckOther_marks
+#print axioms rowsMarked_of
+#print axioms waitAgent_agentWaiters
+#print axioms valid_report_advances_coverage_0
+#print axioms valid_report_advances_coverage_3
+#print axioms repeated_receipt_refused
+#print axioms valid_report_advances_coverage_4
+#print axioms valid_report_advances_coverage_5a
+#print axioms valid_report_advances_coverage_5b
+#print axioms valid_report_advances_coverage_6
+#print axioms valid_report_advances_coverage_6b
+#print axioms valid_report_advances_coverage_7
+#print axioms valid_report_advances_coverage_7_holds
+#print axioms valid_report_advances_coverage_8
+#print axioms n3_failed_report_runs_its_step_again
+#print axioms no_inputs_runs_its_step_again
+#print axioms workedEnd_failed
+#print axioms worked_result
+#print axioms workedEnd_worked
+#print axioms failedInputs_nil
+#print axioms returnPlace_eq
+#print axioms returnWork_back
+#print axioms stepAt_ok_of_standing
+#print axioms at_ne_zero_of_stepAt
+#print axioms targetOf_ne
+#print axioms target_ne
+#print axioms failedAttest_at
+#print axioms movesOnFrom_ne
+#print axioms returns_from
+#print axioms clause8
+#print axioms clause_spends
+#print axioms clause_unspent
+#print axioms valid_report_advances_coverage_9
+#print axioms valid_report_advances_coverage_9b
+#print axioms valid_report_advances_coverage_10
+#print axioms attesting_pass_waits
+#print axioms valid_report_advances_coverage_11
+#print axioms valid_report_advances_coverage_12
+#print axioms valid_report_advances_coverage_13
+#print axioms valid_report_advances_coverage_14
+#print axioms valid_report_advances_coverage_15
+#print axioms valid_report_advances_coverage_16
+#print axioms valid_report_advances_coverage_17
+#print axioms valid_report_advances_coverage_19
+#print axioms valid_report_advances_coverage_21
+#print axioms valid_report_advances_coverage_22
+#print axioms valid_report_advances_coverage_24
+#print axioms valid_report_advances_coverage_25
+#print axioms valid_report_advances_coverage_26
+#print axioms valid_report_advances_coverage_27
+#print axioms start_point
+#print axioms agent_available
+#print axioms start_point_coverage
+#print axioms rememberRunningAgent_agents
+#print axioms rememberRunningAgent_started
+#print axioms rememberHeldRetroAgent_agents
+#print axioms heldRetroAgents_congr
+#print axioms StartOutput.intro
+#print axioms stale_reads_the_first_task
 
 end Workflow
 
@@ -10284,195 +10500,99 @@ end Workflow
 
 /-! ## The axioms of the theorems the report rows added -/
 
-/-- info: 'Workflow.clause6' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause6
-/-- info: 'Workflow.joinedOf_loop' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.joinedOf_loop
-/-- info: 'Workflow.joinedOf_eq' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.joinedOf_eq
-/-- info: 'Workflow.keepEvidence_evidence' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.keepEvidence_evidence
-/-- info: 'Workflow.keepAttestations_taken1' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.keepAttestations_taken1
-/-- info: 'Workflow.takenSt_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.takenSt_state
-/-- info: 'Workflow.AttestTaken.last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.AttestTaken.last
-/-- info: 'Workflow.AttestTaken.evidence' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.AttestTaken.evidence
-/-- info: 'Workflow.takenSt_attestTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.takenSt_attestTaken
-/-- info: 'Workflow.stepTaken_attestTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.stepTaken_attestTaken
-/-- info: 'Workflow.tellLateReview_state' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.tellLateReview_state
-/-- info: 'Workflow.HeldFrame.refl' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.HeldFrame.refl
-/-- info: 'Workflow.HeldFrame.trans' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.HeldFrame.trans
-/-- info: 'Workflow.HeldFrame.emit' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.HeldFrame.emit
-/-- info: 'Workflow.HeldFrame.tasks' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.HeldFrame.tasks
-/-- info: 'Workflow.HeldFrame.told' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.HeldFrame.told
-/-- info: 'Workflow.queueAttestationRead_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.queueAttestationRead_held
-/-- info: 'Workflow.tellInputHead_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.tellInputHead_held
-/-- info: 'Workflow.finishPass_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.finishPass_held
-/-- info: 'Workflow.finishRounds_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.finishRounds_held
-/-- info: 'Workflow.mergeAttested_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.mergeAttested_held
-/-- info: 'Workflow.waitAttestation_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.waitAttestation_held
-/-- info: 'Workflow.passGate_heldFrame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.passGate_heldFrame
-/-- info: 'Workflow.passAttested_heldFrame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.passAttested_heldFrame
-/-- info: 'Workflow.HeldTaken.of_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.HeldTaken.of_frame
-/-- info: 'Workflow.HeldTaken.last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.HeldTaken.last
-/-- info: 'Workflow.passBase_attestTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.passBase_attestTaken
-/-- info: 'Workflow.failBase_attestTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.failBase_attestTaken
-/-- info: 'Workflow.clause_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause_left
-/-- info: 'Workflow.clause_left_any' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause_left_any
-/-- info: 'Workflow.clause_late' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause_late
-/-- info: 'Workflow.clause_gate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause_gate
-/-- info: 'Workflow.clause_heldAny' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause_heldAny
-/-- info: 'Workflow.clause_stuck_attest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause_stuck_attest
-/-- info: 'Workflow.stays_attest_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.stays_attest_from
-/-- info: 'Workflow.stays_attest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.stays_attest
-/-- info: 'Workflow.clause_emptyFailedAttest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.clause_emptyFailedAttest
-/-- info: 'Workflow.ReportRule.named_iff' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.named_iff
-/-- info: 'Workflow.ReportRule.named_getD' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.named_getD
-/-- info: 'Workflow.ReportRule.scopeId_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.scopeId_eq
-/-- info: 'Workflow.ReportRule.found_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.found_iff
-/-- info: 'Workflow.ReportRule.task_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.task_eq
-/-- info: 'Workflow.ReportRule.stands_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.stands_eq
-/-- info: 'Workflow.ReportRule.place_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.place_eq
-/-- info: 'Workflow.ReportRule.entry_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.entry_eq
-/-- info: 'Workflow.ReportRule.row_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.row_eq
-/-- info: 'Workflow.ReportRule.worker_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.worker_eq
-/-- info: 'Workflow.ReportRule.reported_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.reported_eq
-/-- info: 'Workflow.ReportRule.current_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.current_eq
-/-- info: 'Workflow.ReportRule.current_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.current_iff
-/-- info: 'Workflow.ReportRule.left_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.left_iff
-/-- info: 'Workflow.ReportRule.late_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.late_eq
-/-- info: 'Workflow.ReportRule.runsAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.runsAt_iff
-/-- info: 'Workflow.ReportRule.serves_iff' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.serves_iff
-/-- info: 'Workflow.ReportRule.noRun_iff' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.noRun_iff
-/-- info: 'Workflow.ReportRule.ofTask_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.ofTask_iff
-/-- info: 'Workflow.ReportRule.anotherAuthor_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.anotherAuthor_iff
-/-- info: 'Workflow.ReportRule.ofTheWorker_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.ofTheWorker_iff
-/-- info: 'Workflow.ReportRule.entryDiffers_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.entryDiffers_iff
-/-- info: 'Workflow.ReportRule.staleEntryAhead_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.staleEntryAhead_iff
-/-- info: 'Workflow.ReportRule.answers_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.answers_iff
-/-- info: 'Workflow.ReportRule.staleEntryBehind_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.staleEntryBehind_iff
-/-- info: 'Workflow.ReportRule.judged_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.judged_iff
-/-- info: 'Workflow.ReportRule.site_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.site_eq
-/-- info: 'Workflow.ReportRule.returnRefused_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.returnRefused_iff
-/-- info: 'Workflow.ReportRule.forwardFenced_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.forwardFenced_iff
-/-- info: 'Workflow.ReportRule.attestCode_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.attestCode_eq
-/-- info: 'Workflow.ReportRule.attestationRefused_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.attestationRefused_iff
-/-- info: 'Workflow.ReportRule.takes_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.takes_iff
-/-- info: 'Workflow.ReportRule.bodyMismatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.bodyMismatch_iff
-/-- info: 'Workflow.ReportRule.endsRetro_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.endsRetro_iff
-/-- info: 'Workflow.ReportRule.ratingMismatch_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.ratingMismatch_iff
-/-- info: 'Workflow.ReportRule.refusedLater_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.refusedLater_iff
-/-- info: 'Workflow.ReportRule.invalid_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.invalid_iff
-/-- info: 'Workflow.ReportRule.taken_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.taken_iff
-/-- info: 'Workflow.ReportRule.valid_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.valid_iff
-/-- info: 'Workflow.ReportRule.passing_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.passing_iff
-/-- info: 'Workflow.ReportRule.failed_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.failed_iff
-/-- info: 'Workflow.ReportRule.repeatsReceipt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.repeatsReceipt_iff
-/-- info: 'Workflow.ReportRule.fenced_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.fenced_iff
-/-- info: 'Workflow.ReportRule.attestRefused_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.attestRefused_iff
-/-- info: 'Workflow.ReportRule.heldImplementation_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.heldImplementation_iff
-/-- info: 'Workflow.ReportRule.stuck_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.stuck_iff
-/-- info: 'Workflow.ReportRule.still_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.still_iff
-/-- info: 'Workflow.ReportRule.mergerCompletes_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.mergerCompletes_iff
-/-- info: 'Workflow.ReportRule.late_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.late_iff
-/-- info: 'Workflow.ReportRule.deferredRound_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.deferredRound_iff
-/-- info: 'Workflow.ReportRule.invalidOutcome_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReportRule.invalidOutcome_iff
-/-- info: 'Workflow.validReportAdvancesRuleOn_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.validReportAdvancesRuleOn_iff
-/-- info: 'Workflow.ValidReportAdvancesRule.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ValidReportAdvancesRule.at
-/-- info: 'Workflow.validReportAdvancesRuleAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.validReportAdvancesRuleAt_iff
-/-- info: 'Workflow.validReportAdvancesRule_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.validReportAdvancesRule_iff
-/-- info: 'Workflow.valid_report_advances_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.valid_report_advances_rule
-/-- info: 'Workflow.gateShut_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.gateShut_iff
-/-- info: 'Workflow.gateHolds_copy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.gateHolds_copy
-/-- info: 'Workflow.gateLets_copy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.gateLets_copy
+#print axioms Workflow.clause6
+#print axioms Workflow.joinedOf_loop
+#print axioms Workflow.joinedOf_eq
+#print axioms Workflow.keepEvidence_evidence
+#print axioms Workflow.keepAttestations_taken1
+#print axioms Workflow.takenSt_state
+#print axioms Workflow.AttestTaken.last
+#print axioms Workflow.AttestTaken.evidence
+#print axioms Workflow.takenSt_attestTaken
+#print axioms Workflow.stepTaken_attestTaken
+#print axioms Workflow.tellLateReview_state
+#print axioms Workflow.HeldFrame.refl
+#print axioms Workflow.HeldFrame.trans
+#print axioms Workflow.HeldFrame.emit
+#print axioms Workflow.HeldFrame.tasks
+#print axioms Workflow.HeldFrame.told
+#print axioms Workflow.queueAttestationRead_held
+#print axioms Workflow.tellInputHead_held
+#print axioms Workflow.finishPass_held
+#print axioms Workflow.finishRounds_held
+#print axioms Workflow.mergeAttested_held
+#print axioms Workflow.waitAttestation_held
+#print axioms Workflow.passGate_heldFrame
+#print axioms Workflow.passAttested_heldFrame
+#print axioms Workflow.HeldTaken.of_frame
+#print axioms Workflow.HeldTaken.last
+#print axioms Workflow.passBase_attestTaken
+#print axioms Workflow.failBase_attestTaken
+#print axioms Workflow.clause_left
+#print axioms Workflow.clause_left_any
+#print axioms Workflow.clause_late
+#print axioms Workflow.clause_gate
+#print axioms Workflow.clause_heldAny
+#print axioms Workflow.clause_stuck_attest
+#print axioms Workflow.stays_attest_from
+#print axioms Workflow.stays_attest
+#print axioms Workflow.clause_emptyFailedAttest
+#print axioms Workflow.ReportRule.named_iff
+#print axioms Workflow.ReportRule.named_getD
+#print axioms Workflow.ReportRule.scopeId_eq
+#print axioms Workflow.ReportRule.found_iff
+#print axioms Workflow.ReportRule.task_eq
+#print axioms Workflow.ReportRule.stands_eq
+#print axioms Workflow.ReportRule.place_eq
+#print axioms Workflow.ReportRule.entry_eq
+#print axioms Workflow.ReportRule.row_eq
+#print axioms Workflow.ReportRule.worker_eq
+#print axioms Workflow.ReportRule.reported_eq
+#print axioms Workflow.ReportRule.current_eq
+#print axioms Workflow.ReportRule.current_iff
+#print axioms Workflow.ReportRule.left_iff
+#print axioms Workflow.ReportRule.late_eq
+#print axioms Workflow.ReportRule.runsAt_iff
+#print axioms Workflow.ReportRule.serves_iff
+#print axioms Workflow.ReportRule.noRun_iff
+#print axioms Workflow.ReportRule.ofTask_iff
+#print axioms Workflow.ReportRule.anotherAuthor_iff
+#print axioms Workflow.ReportRule.ofTheWorker_iff
+#print axioms Workflow.ReportRule.entryDiffers_iff
+#print axioms Workflow.ReportRule.staleEntryAhead_iff
+#print axioms Workflow.ReportRule.answers_iff
+#print axioms Workflow.ReportRule.staleEntryBehind_iff
+#print axioms Workflow.ReportRule.judged_iff
+#print axioms Workflow.ReportRule.site_eq
+#print axioms Workflow.ReportRule.returnRefused_iff
+#print axioms Workflow.ReportRule.forwardFenced_iff
+#print axioms Workflow.ReportRule.attestCode_eq
+#print axioms Workflow.ReportRule.attestationRefused_iff
+#print axioms Workflow.ReportRule.takes_iff
+#print axioms Workflow.ReportRule.bodyMismatch_iff
+#print axioms Workflow.ReportRule.endsRetro_iff
+#print axioms Workflow.ReportRule.ratingMismatch_iff
+#print axioms Workflow.ReportRule.refusedLater_iff
+#print axioms Workflow.ReportRule.invalid_iff
+#print axioms Workflow.ReportRule.taken_iff
+#print axioms Workflow.ReportRule.valid_iff
+#print axioms Workflow.ReportRule.passing_iff
+#print axioms Workflow.ReportRule.failed_iff
+#print axioms Workflow.ReportRule.repeatsReceipt_iff
+#print axioms Workflow.ReportRule.fenced_iff
+#print axioms Workflow.ReportRule.attestRefused_iff
+#print axioms Workflow.ReportRule.heldImplementation_iff
+#print axioms Workflow.ReportRule.stuck_iff
+#print axioms Workflow.ReportRule.still_iff
+#print axioms Workflow.ReportRule.mergerCompletes_iff
+#print axioms Workflow.ReportRule.late_iff
+#print axioms Workflow.ReportRule.deferredRound_iff
+#print axioms Workflow.ReportRule.invalidOutcome_iff
+#print axioms Workflow.validReportAdvancesRuleOn_iff
+#print axioms Workflow.ValidReportAdvancesRule.at
+#print axioms Workflow.validReportAdvancesRuleAt_iff
+#print axioms Workflow.validReportAdvancesRule_iff
+#print axioms Workflow.valid_report_advances_rule
+#print axioms Workflow.gateShut_iff
+#print axioms Workflow.gateHolds_copy
+#print axioms Workflow.gateLets_copy

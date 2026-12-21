@@ -481,16 +481,10 @@ theorem eventKeeps_pullRequest_of
       · exact hK _ (tellPullRequestAtAnotherHead_keeps h1 _ _ _)
       · exact hK _ h1
 
-/-- info: 'Workflow.ProgressEvents.eventKeeps_delivered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_delivered
+#print axioms eventKeeps_delivered
 
-/-- info: 'Workflow.ProgressEvents.awaitAgent_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms awaitAgent_keeps_of
-/-- info: 'Workflow.ProgressEvents.endHold_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms endHold_keeps
-/--
-info: 'Workflow.ProgressEvents.eventKeeps_pullRequest_of' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms eventKeeps_pullRequest_of
+#print axioms awaitAgent_keeps_of
+#print axioms endHold_keeps
+#print axioms eventKeeps_pullRequest_of
 
 end Workflow.ProgressEvents

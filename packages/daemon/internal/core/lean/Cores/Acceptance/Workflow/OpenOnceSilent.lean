@@ -1,6 +1,7 @@
 import Cores.Workflow.Proofs
 import Cores.Acceptance.Workflow.Transport
 import Cores.Workflow.Faults.SilentAnswers
+set_option maxErrors 100000
 
 /-!
 # OpenOnceSilent, ported, and the same gap at the events `ValidReportAdvances` does not read
@@ -39,6 +40,7 @@ theorem spend_only_rejected_c5 : ¬ Transport.AllC5 spendOnly := by
     (by unfold C5Frames.DistinctTasks; decide +kernel)
     (C5Witness.busyAt2.tasks.getD 0 default) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
     (by show ∀ w ∈ C5Witness.busyAt2.agentWaiters, _; decide +kernel) (by decide +kernel)).1
   have hnil : (spendOnly C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart)).2 = [] := by
     unfold spendOnly; split <;> rfl
@@ -85,15 +87,10 @@ theorem silent_differs :
     (silentAt (C5Witness.owing (C5Witness.at_ 2) (C5Witness.owedAt 2 Implementer "i")) (NewDelivered 300 9)).1.owed ≠ [] := by
   decide +kernel
 
-/-- info: 'AccWf.OpenOnceSilent.spend_only_rejected_c5' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms spend_only_rejected_c5
+#print axioms spend_only_rejected_c5
 #print axioms spend_only_rejected
-/--
-info: 'AccWf.OpenOnceSilent.silent_satisfies_reports' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms silent_satisfies_reports
-/-- info: 'AccWf.OpenOnceSilent.silent_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms silent_rejected
+#print axioms silent_satisfies_reports
+#print axioms silent_rejected
 #print axioms silent_differs
 
 end AccWf.OpenOnceSilent

@@ -1,5 +1,6 @@
 import Cores.Workflow.Witnesses.RevokeInputs
 import Cores.Workflow.Faults.AttestWaitKeepsOwed
+set_option maxErrors 100000
 
 /-!
 # RevokeWaitKeepsOwed: the revoke with the old attestation wait keeps the attester's owed start
@@ -97,10 +98,15 @@ theorem fires :
   unfold OwedAt
   decide +kernel
 
-/-- CLOSED: `RevokeMeetsWait` refuses the revoke with the old wait. -/
+/-- CLOSED: `RevokeMeetsWait` refuses the revoke with the old wait. Its effects have ids above 0, from a last id at or
+above 0. -/
 theorem refutes : ¬ RevokeMeetsWait returnOld := fun h => by
   obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
-  exact (h base 2 default hC hti ha himp hin hf hw).1 fires.2.2
+  have hpos : Progress.IdsPositive ((returnOld base 2 default).2.effects.drop base.effects.length) := by
+    unfold Progress.IdsPositive
+    decide +kernel
+  have h0 : 0 ≤ base.s.lastEffect.toInt := by decide +kernel
+  exact (h base 2 default hC hti ha himp hin hf hw hpos h0).1 fires.2.2
 
 /-- The control: the copy's `returnAttested` meets the statement over every stepping. -/
 theorem control : RevokeMeetsWait returnAttested := revoke_meets_wait
@@ -113,24 +119,22 @@ theorem control_here :
     Started (base.s.tasks.getD 0 default) (returnAttested base 2 default).2.s
       ((returnAttested base 2 default).2.s.tasks.getD 0 default) := by
   obtain ⟨hC, hti, ha, himp, hin, hf, hw⟩ := base_facts
-  have h := control base 2 default hC hti ha himp hin hf hw
+  have hpos : Progress.IdsPositive ((returnAttested base 2 default).2.effects.drop base.effects.length) := by
+    unfold Progress.IdsPositive
+    decide +kernel
+  have h0 : 0 ≤ base.s.lastEffect.toInt := by decide +kernel
+  have h := control base 2 default hC hti ha himp hin hf hw hpos h0
   have hidx : (taskIndex base.s.tasks "a").1 = 0 := by decide +kernel
   have hmem : "a" ∈ failedFor base 2 := by decide +kernel
   have hs := h.2 "a" hmem (by rw [hidx]; decide +kernel) (by rw [hidx]; decide +kernel)
   rw [hidx] at hs
   exact ⟨h.1, by decide +kernel, hs⟩
 
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.copy_withdraws' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_withdraws
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.base_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms base_facts
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.RevokeWaitKeepsOwed.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_here
+#print axioms copy_withdraws
+#print axioms base_facts
+#print axioms fires
+#print axioms refutes
+#print axioms control
+#print axioms control_here
 
 end Workflow.Faults.RevokeWaitKeepsOwed

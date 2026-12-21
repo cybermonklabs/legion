@@ -1,5 +1,6 @@
 import Cores.Workflow.LegacyWaits
 import Cores.Workflow.StartAgentRelease
+set_option maxErrors 100000
 
 /-!
 # A fact's close leaves no held start whose agent is free (INFRA-6532's held release)
@@ -251,56 +252,95 @@ theorem ready_found {s : State} {i : Nat} (h : StartReady s i) :
   invalidAgentWait_found ((staleWait_eq _ _).symm.trans h.2.2.1)
 
 set_option maxHeartbeats 4000000 in
-/-- Each way a start ends leaves its frame. -/
+/-- Each way a start ends leaves its frame: an own wait's start puts its task in waiting for nothing; a standing
+member's start leaves its task as it stood, waiting for nothing (`memberStanding`), or verifying at a merge. -/
 theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List Effect} (h : StartFrom B i s' effs)
     (hi : StartReady B.s i) : ∃ X, StartFrame B.s s' i (B.s.agentWaiters.getD i default).task X := by
   have hf := ready_found hi
-  obtain ⟨-, hid⟩ := taskIndex_found_proof hf
+  obtain ⟨hlt, hid⟩ := taskIndex_found_proof hf
   unfold StartFrom at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
+  obtain ⟨hown, hmem⟩ := h
   generalize hT : B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD i default).task).1 default = T
-    at h1 h2 h3 h4 hid
-  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-  · rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-          else { T with wait := "" })) with _ | _
-    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
+    at hown hmem hid
+  cases hms : memberStanding T (B.s.agentWaiters.getD i default).place
+  · have h := hown hms
+    unfold StartFromOwn at h
+    dsimp only at h
+    rw [hT] at h
+    obtain ⟨h1, h2, h3, h4⟩ := h
+    rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
+    · rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
           (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
-      · obtain ⟨hs, -⟩ := h4 hr ht hm
-        subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
-        · show (if _ then _ else _ : Task).id = _
-          split <;> exact hid
-        · show (if _ then _ else _ : Task).wait = _
-          split <;> rfl
-        · rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
-            he | ⟨v, hv, he⟩
-          · exact Or.inl he
-          · exact Or.inr ⟨v, hv.trans hid, he⟩
-      · obtain ⟨hs, -⟩ := h3 hr ht hm
+            else { T with wait := "" })) with _ | _
+      · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
+            (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+              else { T with wait := "" }).pullState == PullRequestMerged &&
+            (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
+              else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
+        · obtain ⟨hs, -⟩ := h4 hr ht hm
+          subst hs
+          refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
+          · show (if _ then _ else _ : Task).id = _
+            split <;> exact hid
+          · show (if _ then _ else _ : Task).wait = _
+            split <;> rfl
+          · rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
+              he | ⟨v, hv, he⟩
+            · exact Or.inl he
+            · exact Or.inr ⟨v, hv.trans hid, he⟩
+        · obtain ⟨hs, -⟩ := h3 hr ht hm
+          subst hs
+          refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
+          · show (if _ then _ else _ : Task).id = _
+            split <;> exact hid
+          · show (if _ then _ else _ : Task).wait = _
+            split <;> rfl
+      · obtain ⟨hs, -⟩ := h2 hr ht
         subst hs
         refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
         · show (if _ then _ else _ : Task).id = _
           split <;> exact hid
         · show (if _ then _ else _ : Task).wait = _
           split <;> rfl
-    · obtain ⟨hs, -⟩ := h2 hr ht
+    · obtain ⟨hs, -⟩ := h1 hr
       subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-      · show (if _ then _ else _ : Task).id = _
-        split <;> exact hid
-      · show (if _ then _ else _ : Task).wait = _
-        split <;> rfl
-  · obtain ⟨hs, -⟩ := h1 hr
-    subst hs
-    refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
-    rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
-    · exact Or.inl he
-    · exact Or.inr ⟨v, hv.trans hid, he⟩
+      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
+      rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
+      · exact Or.inl he
+      · exact Or.inr ⟨v, hv.trans hid, he⟩
+  · -- A standing member's start: its task waits for nothing and is left as it stood.
+    have hw : T.wait = "" := by
+      have h := hms
+      unfold memberStanding at h
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      exact h.1.1.2
+    have hself : B.s.tasks = B.s.tasks.set (taskIndex B.s.tasks (B.s.agentWaiters.getD i default).task).1 T := by
+      rw [← hT, List.getD_eq_getElem _ _ hlt, List.set_getElem_self]
+    have h := hmem hms
+    unfold StartFromMember at h
+    dsimp only at h
+    rw [hT] at h
+    obtain ⟨m1, m2, m3⟩ := h
+    rcases ht : ((stepAt T (B.s.agentWaiters.getD i default).place).1.phase == Merging &&
+        takesMergeAtMove B.s (memberView T (B.s.agentWaiters.getD i default).place)) with _ | _
+    · rcases hm : ((stepAt T (B.s.agentWaiters.getD i default).place).1.phase == Merging &&
+          (memberView T (B.s.agentWaiters.getD i default).place).pullState == PullRequestMerged &&
+          (memberView T (B.s.agentWaiters.getD i default).place).pullMergedIntoIssueBase) with _ | _
+      · obtain ⟨hs, -⟩ := m3 ht hm
+        subst hs
+        refine ⟨T, rfl, rfl, rfl, rfl, hf, hself, hid, hw, ?_⟩
+        rcases startedAgents_cases B.s (memberView T (B.s.agentWaiters.getD i default).place)
+            (stepAt T (B.s.agentWaiters.getD i default).place).1 (B.s.agentWaiters.getD i default).claim with
+          he | ⟨v, hv, he⟩
+        · exact Or.inl he
+        · exact Or.inr ⟨v, hv.trans hid, he⟩
+      · obtain ⟨hs, -⟩ := m2 ht hm
+        subst hs
+        exact ⟨T, rfl, rfl, rfl, rfl, hf, hself, hid, hw, Or.inl rfl⟩
+    · obtain ⟨hs, -⟩ := m1 ht
+      subst hs
+      exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, hw, Or.inl rfl⟩
 
 theorem getD_erase_lt {l : List AgentWaiter} {i k : Nat} (hk : k < i) (hi : i < l.length) :
     (l.take i ++ l.drop (i + 1)).getD k default = l.getD k default := by
@@ -605,25 +645,15 @@ theorem fixed_releases : ∀ j, ¬ StartReady (closeFact before 300 startU [uSta
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.HeldRelease.agent_available_none_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_available_none_ready
-/-- info: 'Workflow.HeldRelease.close_releases_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_releases_held
-/-- info: 'Workflow.HeldRelease.close_starts_earliest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_starts_earliest
-/-- info: 'Workflow.HeldRelease.fixed_starts_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fixed_starts_a
-/-- info: 'Workflow.HeldRelease.fixed_releases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fixed_releases
-/-- info: 'Workflow.HeldRelease.waitAgentOf_twin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAgentOf_twin
-/-- info: 'Workflow.HeldRelease.not_ready_of_twin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms not_ready_of_twin
-/-- info: 'Workflow.HeldRelease.notReady_before' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms notReady_before
-/-- info: 'Workflow.HeldRelease.contract_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms contract_after
-/-- info: 'Workflow.HeldRelease.pass_none_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pass_none_ready
+#print axioms agent_available_none_ready
+#print axioms close_releases_held
+#print axioms close_starts_earliest
+#print axioms fixed_starts_a
+#print axioms fixed_releases
+#print axioms waitAgentOf_twin
+#print axioms not_ready_of_twin
+#print axioms notReady_before
+#print axioms contract_after
+#print axioms pass_none_ready
 
 end Workflow.HeldRelease

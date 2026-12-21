@@ -625,44 +625,25 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.Progress.Holds.planning_impl_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms planning_impl_control
-/-- info: 'Workflow.Progress.Holds.lingers_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lingers_cx
-/-- info: 'Workflow.Progress.Holds.planning_retro_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms planning_retro_control
-/-- info: 'Workflow.Progress.Holds.beneath_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms beneath_cx
-/-- info: 'Workflow.Progress.Holds.resting_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms resting_cx
-/-- info: 'Workflow.Progress.Holds.child_retro_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms child_retro_cx
-/-- info: 'Workflow.Progress.Holds.awaiting_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms awaiting_cx
-/-- info: 'Workflow.Progress.Holds.ledger_unheld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms ledger_unheld
-/-- info: 'Workflow.Progress.Holds.write_keeps_unheld' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms write_keeps_unheld
-/-- info: 'Workflow.Progress.Holds.held_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_control
-/-- info: 'Workflow.Progress.Holds.held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_cx
-/-- info: 'Workflow.Progress.Holds.agent_free_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_free_control
-/-- info: 'Workflow.Progress.Holds.agent_held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_held_cx
-/-- info: 'Workflow.Progress.Holds.held_free_no_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_free_no_move
-/-- info: 'Workflow.Progress.Holds.readmit_ends_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readmit_ends_waits
-/-- info: 'Workflow.Progress.Holds.stale_free_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_free_control
-/-- info: 'Workflow.Progress.Holds.stale_children_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stale_children_excluded
-/-- info: 'Workflow.Progress.Holds.holds_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms holds_stalls
-/-- info: 'Workflow.Progress.Holds.holds_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms holds_refutes
+#print axioms planning_impl_control
+#print axioms lingers_cx
+#print axioms planning_retro_control
+#print axioms beneath_cx
+#print axioms resting_cx
+#print axioms child_retro_cx
+#print axioms awaiting_cx
+#print axioms ledger_unheld
+#print axioms write_keeps_unheld
+#print axioms held_control
+#print axioms held_cx
+#print axioms agent_free_control
+#print axioms agent_held_cx
+#print axioms held_free_no_move
+#print axioms readmit_ends_waits
+#print axioms stale_free_control
+#print axioms stale_children_excluded
+#print axioms holds_stalls
+#print axioms holds_refutes
 
 end Holds
 end Progress

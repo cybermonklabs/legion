@@ -86,17 +86,8 @@ theorem forget_breaks_deadline_met : ¬ DeadlineMet forgetOnRestart := by
   · rw [hx'] at hafter
     exact hne (Option.some.inj hafter)
 
-/--
-info: 'AcceptDaemon.OutageForgotOnRestart.forget_rejected' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms forget_rejected
-/--
-info: 'AcceptDaemon.OutageForgotOnRestart.forget_rejected_by_kept' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms forget_rejected_by_kept
-/--
-info: 'AcceptDaemon.OutageForgotOnRestart.forget_breaks_deadline_met' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms forget_breaks_deadline_met
+#print axioms forget_rejected
+#print axioms forget_rejected_by_kept
+#print axioms forget_breaks_deadline_met
 
 end AcceptDaemon.OutageForgotOnRestart

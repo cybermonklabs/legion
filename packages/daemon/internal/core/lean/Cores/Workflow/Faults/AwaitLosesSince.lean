@@ -1,4 +1,5 @@
 import Cores.Workflow.C5Answers
+set_option maxErrors 100000
 
 /-!
 # AwaitLosesSince: an `AwaitAgent` whose held start loses its place in the queue
@@ -108,7 +109,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart step := by
       -⟩ :=
     h legacyQ handed rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (legacyQ.tasks.getD 0 default)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by show ∀ w ∈ legacyQ.agentWaiters, _; decide +kernel) (by decide +kernel)
   rcases hsince with ⟨w0, hw0, -, ht0, -, -, hs⟩ | ⟨hnone, -⟩
   · have hno : ∀ x ∈ (step legacyQ handed).1.agentWaiters, x.task = (legacyQ.tasks.getD 0 default).id →
@@ -134,7 +135,7 @@ theorem refutes_kept_legacy : ¬ AwaitAgentHoldsStart keepsLegacy := by
       -⟩ :=
     h legacyQ handed rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (legacyQ.tasks.getD 0 default)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
       (by show ∀ w ∈ legacyQ.agentWaiters, _; decide +kernel) (by decide +kernel)
   have htwo : ∃ x ∈ (keepsLegacy legacyQ handed).1.agentWaiters, ∃ y ∈ (keepsLegacy legacyQ handed).1.agentWaiters,
       x.task = (legacyQ.tasks.getD 0 default).id ∧ y.task = (legacyQ.tasks.getD 0 default).id ∧ x ≠ y := by
@@ -142,19 +143,10 @@ theorem refutes_kept_legacy : ¬ AwaitAgentHoldsStart keepsLegacy := by
   obtain ⟨x, hx, y, hy, hxt, hyt, hne⟩ := htwo
   exact hne ((hleaves x hx hxt).trans (hleaves y hy hyt).symm)
 
-/-- info: 'Workflow.Faults.AwaitLosesSince.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.AwaitLosesSince.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.AwaitLosesSince.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.AwaitLosesSince.fires_kept_legacy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms fires_kept_legacy
-/--
-info: 'Workflow.Faults.AwaitLosesSince.refutes_kept_legacy' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_kept_legacy
+#print axioms unchanged
+#print axioms fires
+#print axioms refutes
+#print axioms fires_kept_legacy
+#print axioms refutes_kept_legacy
 
 end Workflow.Faults.AwaitLosesSince

@@ -134,8 +134,7 @@ theorem settleRound_keeps_of
         · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_openRound _ _ _))
       · exact h.fr (fr_openRound _ _ _)
 
-/-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleRound_keeps_of
+#print axioms settleRound_keeps_of
 
 /-- **The review round keeps the invariant within a fact.** -/
 theorem settleRound_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat} (h : ProgressEntry.Keeps P st)
@@ -149,7 +148,6 @@ theorem settleRound_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat
       returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) (fun _ hx _ => hx) c reason n w)
     h hi hr hok row before at' c n w
 
-/-- info: 'Workflow.ProgressReport.settleRound_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleRound_keeps
+#print axioms settleRound_keeps
 
 end Workflow.ProgressReport

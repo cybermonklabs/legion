@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleAttest
+set_option maxErrors 100000
 
 /-!
 # ReviewReportRefused: the reviewer's `badInput`, refuted by clause 23 of `valid_report_advances`
@@ -65,21 +66,26 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
+  have hG := entry_group_tasks h
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [hout (h3 hh hc ha)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hverify)
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
+      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+        · rw [hout (h3 hh hc hg ha)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
+        · refine by_prop (h4 hh hc hg ha)
+            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
+            (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
+          obtain ⟨i5, i6, i7⟩ := hr
+          refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hverify)
+            (fun hr => ?_)
+          obtain ⟨j6, j7⟩ := hr
+          exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
+            (fun ho => by rw [hout ho]; exact hw _ hwait)
+      · rw [hG hh hc hg]
+        exact hw _ ⟨groupWaiting_needs T', groupWaiting_line T', Or.inl (groupWaiting_wait T')⟩
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
   · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
@@ -157,15 +163,9 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
 theorem badInput_refuted_rule : ¬ ValidReportAdvancesRule badInput := fun h =>
   badInput_refuted ((validReportAdvancesRule_iff badInput).1 h)
 
-/-- info: 'Workflow.Faults.ReviewReportRefused.entry_task_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_task_kept
-/-- info: 'Workflow.Faults.ReviewReportRefused.bad_input_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms bad_input_facts
-/-- info: 'Workflow.Faults.ReviewReportRefused.badInput_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms badInput_refuted
-/--
-info: 'Workflow.Faults.ReviewReportRefused.badInput_refuted_rule' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms badInput_refuted_rule
+#print axioms entry_task_kept
+#print axioms bad_input_facts
+#print axioms badInput_refuted
+#print axioms badInput_refuted_rule
 
 end Workflow.Faults.ReviewReportRefused

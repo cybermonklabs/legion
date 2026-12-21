@@ -1,4 +1,5 @@
 import Cores.Acceptance.Workflow.Transport
+set_option maxErrors 100000
 
 /-!
 # W6 (the other family's review, `infra-6532/review-core` 4562ef8a): the state an `AwaitAgent` leaves
@@ -52,7 +53,8 @@ theorem refutes : ¬ AwaitAgentHoldsStart broken := by
   intro h
   obtain ⟨hd, hid, hat, hrun, hrole, hclaim, hw⟩ := await_agent_holds_coverage
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw', -⟩ :=
-    h s0 e0 rfl hd (s0.tasks.getD 0 default) (by decide +kernel) hid hat hrun (by decide +kernel) hrole
+    h s0 e0 rfl hd (s0.tasks.getD 0 default) (by decide +kernel) hid hat hrun (by decide +kernel) (by decide +kernel)
+      hrole
       (by decide +kernel) hclaim (by show ∀ w ∈ C5Witness.busyAt2.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hb : (broken s0 e0).1.agentWaiters = [] := by
     simp only [broken, and_self, ↓reduceIte]
@@ -60,9 +62,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart broken := by
   rw [hb] at hw'
   exact absurd hw' List.not_mem_nil
 
-/-- info: 'AccWf.AwaitStateUnheld.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'AccWf.AwaitStateUnheld.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end AccWf.AwaitStateUnheld

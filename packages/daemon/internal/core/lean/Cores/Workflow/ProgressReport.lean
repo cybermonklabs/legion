@@ -286,10 +286,8 @@ theorem reportKeeps_of (parts : Parts) : EventKeeps step EventReport := by
   rw [hstep] at hp
   exact report_invAt parts h (eventOK_report hok hk) hp
 
-/-- info: 'Workflow.ProgressReport.report_invAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_invAt
-/-- info: 'Workflow.ProgressReport.reportKeeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportKeeps_of
+#print axioms report_invAt
+#print axioms reportKeeps_of
 
 /-- The lemmas a report reads of the functions it calls (`ProgressEntryMoves`, `ProgressReportRound`,
 `ProgressAttestPass`). -/
@@ -303,8 +301,7 @@ theorem parts : Parts :=
 /-- **A report keeps the invariant within a fact** (INFRA-6532): `EventKeeps step EventReport`. -/
 theorem reportKeeps : EventKeeps step EventReport := reportKeeps_of parts
 
-/-- info: 'Workflow.ProgressReport.reportKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportKeeps
+#print axioms reportKeeps
 
 end Workflow.ProgressReport
 

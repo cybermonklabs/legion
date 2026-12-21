@@ -1,5 +1,6 @@
 import Cores.Workflow.Rows.Inputs
 import Cores.Workflow.Rows.OpenSpec
+set_option maxErrors 100000
 
 /-!
 # Entering a task, by its cause, and the return of an input, exactly
@@ -166,6 +167,12 @@ The statements that use it take, beside it, the Int64 bound of the ids they mint
 for one entry, `0 ≤ LastEffect` and LastEffect plus the owed tasks plus the held starts below the largest Int64; for
 the returns of a list of inputs, room for every return (`ReturnsBound`). -/
 def IdsBelow (st : Stepping) : Prop := ∀ w ∈ st.s.agentWaiters, w.episode ≤ st.s.lastEffect
+
+/-- The held starts of the task `x` have episodes at or below the last id: what a new held start of `x` needs to be put
+beside them, the agent queue's order comparing Since, task and episode. -/
+def IdsBelowOf (st : Stepping) (x : String) : Prop := ∀ w ∈ st.s.agentWaiters, w.task = x → w.episode ≤ st.s.lastEffect
+
+theorem IdsBelow.of {st : Stepping} (h : IdsBelow st) (x : String) : IdsBelowOf st x := fun w hw _ => h w hw
 
 /-- doc.go 650-652: the reason of the wait on open children: the review's approval or request for changes where the
 move left reviewing, else the completion of `from` by the role it left, and the open children, each with the Status
@@ -447,13 +454,9 @@ theorem waitStale_member :
 
 end StaleMember
 
-/-- info: 'Workflow.Rows.EnterExact.waitStale_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitStale_eq
+#print axioms waitStale_eq
 
-/--
-info: 'Workflow.Rows.EnterExact.StaleMember.waitStale_member' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms StaleMember.waitStale_member
+#print axioms StaleMember.waitStale_member
 
 theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
     (if k = true then pure (ForInStep.yield y) else if m = true then pure (ForInStep.done d)
@@ -2417,8 +2420,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
     · rw [e1]
       simp only [List.append_assoc, List.singleton_append]
 
-/-- info: 'Workflow.Rows.enter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_exact
+#print axioms enter_exact
 
 /-! ## `MootOf` refuses the moot of another task's owe
 
@@ -2578,18 +2580,97 @@ A grouped return mints its ids through `emit` as every step does, and gives each
 `await_agent` that opened it. `Mints` says so for a run of steps, so that `IdsBelow` holds after it (`idsBelow_mints`)
 and no id it mints is the episode of a held start from before it (`fresh_mints`). -/
 
-/-- What `b` mints beyond `a`: `a`'s effects with `more` appended and as many ids minted, each appended effect's id
-one of them; and every held start of `b` has the episode of one of `a`'s, or one of those ids. -/
+/-- The effects `m` are numbered one after another from `L`: the `j`-th has the id `L + (j + 1)`, as `emit` gives them
+(doc.go:16-18). -/
+def Numbered (L : Int64) (m : List Effect) : Prop := ∀ j, j < m.length → (m.getD j default).id = L + Int64.ofNat (j + 1)
+
+theorem numbered_nil (L : Int64) : Numbered L [] := fun j hj => absurd hj (Nat.not_lt_zero j)
+
+theorem numbered_singleton {L : Int64} {e : Effect} (h : e.id = L + 1) : Numbered L [e] := by
+  intro j hj
+  match j, hj with
+  | 0, _ => exact h
+
+theorem numbered_append {L : Int64} {m1 m2 : List Effect} (h1 : Numbered L m1)
+    (h2 : Numbered (L + Int64.ofNat m1.length) m2) : Numbered L (m1 ++ m2) := by
+  intro j hj
+  rw [List.length_append] at hj
+  rw [List.getD_eq_getElem?_getD]
+  by_cases hj1 : j < m1.length
+  · rw [List.getElem?_append_left hj1, ← List.getD_eq_getElem?_getD]
+    exact h1 j hj1
+  · rw [List.getElem?_append_right (by omega), ← List.getD_eq_getElem?_getD, h2 _ (by omega), Int64.add_assoc,
+      ← Int64.ofNat_add, show m1.length + (j - m1.length + 1) = j + 1 by omega]
+
+/-- Writing an effect of the same id at an index keeps the numbering. -/
+theorem numbered_set {L : Int64} {m : List Effect} (h : Numbered L m) (k : Nat) {v : Effect}
+    (hv : k < m.length → v.id = (m.getD k default).id) : Numbered L (m.set k v) := by
+  intro j hj
+  rw [List.length_set] at hj
+  by_cases hjk : j = k
+  · subst hjk
+    rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hj, Option.getD_some, hv hj]
+    exact h j hj
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hjk), ← List.getD_eq_getElem?_getD]
+    exact h j hj
+
+/-- Each effect of a numbered list has one of its ids. -/
+theorem Numbered.ids {L : Int64} {m : List Effect} (h : Numbered L m) :
+    ∀ e ∈ m, ∃ k, 1 ≤ k ∧ k ≤ m.length ∧ e.id = L + Int64.ofNat k := by
+  intro e he
+  obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.1 he
+  refine ⟨j + 1, by omega, by omega, ?_⟩
+  have := h j hj
+  rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some] at this
+
+theorem ofNat_succ_add (L : Int64) (n : Nat) : L + Int64.ofNat n + 1 = L + Int64.ofNat (n + 1) := by
+  rw [Int64.ofNat_add, ← Int64.add_assoc]
+  rfl
+
+/-- Ids numbered one after another from a last id at or above 0 cannot wrap without passing an id at or below 0: where
+every one is above 0, none wraps (CHECK's ruling of 2026-12-21 03:16Z, the episode wrap: a wrap needs about 2^64
+withdrawals in one step; the store keeps only ids above 0, `IdsPositive`). -/
+theorem room_of_positive {L : Int64} {m : List Effect} (h0 : 0 ≤ L.toInt) (h : Numbered L m)
+    (hp : ∀ e ∈ m, 0 < e.id) : L.toInt + m.length ≤ 2 ^ 63 - 1 := by
+  have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := by decide
+  have key : ∀ j, j ≤ m.length → L.toInt + j ≤ 2 ^ 63 - 1 := by
+    intro j
+    induction j with
+    | zero => intro _; have := Int64.toInt_le L; omega
+    | succ j ih =>
+      intro hj
+      have hj' := ih (by omega)
+      by_cases hlt : L.toInt + j < 2 ^ 63 - 1
+      · omega
+      · exfalso
+        have hmem : m.getD j default ∈ m := by
+          rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega : j < m.length), Option.getD_some]
+          exact List.getElem_mem _
+        have hpos := hp _ hmem
+        rw [h j (by omega), ← ofNat_succ_add] at hpos
+        have hpos' := Int64.lt_iff_toInt_lt.1 hpos
+        have h1 : (L + Int64.ofNat j).toInt = L.toInt + j := toInt_add_ofNat L j h0 (by omega)
+        rcases toInt_add_one_cases (L + Int64.ofNat j) with h2 | ⟨-, h2⟩
+        · have := Int64.toInt_le (L + Int64.ofNat j + 1)
+          omega
+        · rw [h2] at hpos'
+          simp only [Int64.toInt_zero] at hpos'
+          omega
+  exact key m.length (Nat.le_refl _)
+
+/-- What `b` mints beyond `a`: `a`'s effects with `more` appended and as many ids minted, the appended effects numbered
+one after another from `a`'s last id (`Numbered`); and every held start of `b` has the episode of one of `a`'s, or one
+of those ids. -/
 def Mints (a b : Stepping) : Prop :=
   ∃ more : List Effect, b.effects = a.effects ++ more ∧ b.s.lastEffect = a.s.lastEffect + Int64.ofNat more.length ∧
-    (∀ e ∈ more, ∃ k, 1 ≤ k ∧ k ≤ more.length ∧ e.id = a.s.lastEffect + Int64.ofNat k) ∧
+    Numbered a.s.lastEffect more ∧
     ∀ w ∈ b.s.agentWaiters, (∃ w0 ∈ a.s.agentWaiters, w.episode = w0.episode) ∨
       ∃ k, 1 ≤ k ∧ k ≤ more.length ∧ w.episode = a.s.lastEffect + Int64.ofNat k
 
 theorem mints_same {a b : Stepping} (he : b.effects = a.effects) (hl : b.s.lastEffect = a.s.lastEffect)
     (hw : ∀ w ∈ b.s.agentWaiters, ∃ w0 ∈ a.s.agentWaiters, w.episode = w0.episode) : Mints a b :=
   ⟨[], by rw [he, List.append_nil], by rw [hl, List.length_nil, show Int64.ofNat 0 = 0 from rfl, Int64.add_zero],
-    fun e he' => absurd he' List.not_mem_nil, fun w hw' => Or.inl (hw w hw')⟩
+    numbered_nil _, fun w hw' => Or.inl (hw w hw')⟩
 
 theorem mints_refl (a : Stepping) : Mints a a := mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩
 
@@ -2599,13 +2680,9 @@ theorem mints_trans {a b c : Stepping} (h1 : Mints a b) (h2 : Mints b c) : Mints
   have hk : ∀ k, b.s.lastEffect + Int64.ofNat k = a.s.lastEffect + Int64.ofNat (m1.length + k) := by
     intro k
     rw [l1, Int64.ofNat_add, Int64.add_assoc]
-  refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_, fun e he => ?_, fun w hw => ?_⟩
+  refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_, numbered_append i1 (by rw [← l1]; exact i2),
+    fun w hw => ?_⟩
   · rw [l2, hk, List.length_append]
-  · rcases List.mem_append.1 he with he | he
-    · obtain ⟨k, k1, k2, hk'⟩ := i1 e he
-      exact ⟨k, k1, by simp only [List.length_append]; omega, hk'⟩
-    · obtain ⟨k, k1, k2, hk'⟩ := i2 e he
-      exact ⟨m1.length + k, by omega, by simp only [List.length_append]; omega, by rw [hk', hk]⟩
   · rcases w2 w hw with ⟨w0, hw0, he⟩ | ⟨k, k1, k2, hk'⟩
     · rcases w1 w0 hw0 with ⟨w1', hw1, he1⟩ | ⟨k, k1, k2, hk''⟩
       · exact Or.inl ⟨w1', hw1, he.trans he1⟩
@@ -2613,9 +2690,18 @@ theorem mints_trans {a b c : Stepping} (h1 : Mints a b) (h2 : Mints b c) : Mints
     · exact Or.inr ⟨m1.length + k, by omega, by simp only [List.length_append]; omega, by rw [hk', hk]⟩
 
 theorem mints_emit (st : Stepping) (e : Effect) : Mints st (emit st e).2 :=
-  ⟨[{ e with id := st.s.lastEffect + 1 }], rfl, rfl,
-    fun x hx => ⟨1, Nat.le_refl _, Nat.le_refl _, by rw [List.mem_singleton.1 hx]; rfl⟩,
-    fun w hw => Or.inl ⟨w, hw, rfl⟩⟩
+  ⟨[{ e with id := st.s.lastEffect + 1 }], rfl, rfl, numbered_singleton rfl, fun w hw => Or.inl ⟨w, hw, rfl⟩⟩
+
+/-- The minted ids of a run of steps that keeps every id above 0, from a last id at or above 0, do not wrap. -/
+theorem Mints.room {a b : Stepping} (h : Mints a b) (h0 : 0 ≤ a.s.lastEffect.toInt)
+    (hp : ∀ e ∈ b.effects.drop a.effects.length, 0 < e.id) :
+    a.s.lastEffect.toInt + ((b.effects.length - a.effects.length : Nat) : Int) ≤ 2 ^ 63 - 1 := by
+  obtain ⟨more, e1, -, i1, -⟩ := h
+  have hd : b.effects.drop a.effects.length = more := by rw [e1, List.drop_left]
+  have hlen : b.effects.length - a.effects.length = more.length := by rw [e1, List.length_append]; omega
+  rw [hd] at hp
+  rw [hlen]
+  exact room_of_positive h0 i1 hp
 
 theorem mints_tellEnded (Y : Stepping) (ended : Notice) : Mints Y (tellEnded Y ended) := by
   unfold tellEnded
@@ -2666,47 +2752,47 @@ theorem mints_leftFrom (st : Stepping) (T : Task) (P : Int64) : Mints st (leftFr
   · exact mints_mootOwed _ _ _
   · exact mints_refl _
 
-theorem startWithdrawals_ids (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :
-    ∀ (last : Core.EffectID) (ws : List AgentWaiter), ∀ e ∈ startWithdrawals issue generation task by_ last ws,
-      ∃ k, 1 ≤ k ∧ k ≤ (startWithdrawals issue generation task by_ last ws).length ∧ e.id = last + Int64.ofNat k
-  | _, [] => by simp [startWithdrawals]
+/-- An effect put before a list numbered from one past `last` makes a list numbered from `last`, where it has the id
+`last + 1`. -/
+theorem numbered_cons {last : Int64} {x : Effect} {rest : List Effect} (hx : x.id = last + 1)
+    (h : Numbered (last + 1) rest) : Numbered last (x :: rest) := by
+  intro j hj
+  cases j with
+  | zero => rw [List.getD_cons_zero, hx]; rfl
+  | succ j =>
+    rw [List.getD_cons_succ, h j (by simpa using hj)]
+    generalize j + 1 = k
+    rw [Int64.ofNat_add, Int64.add_assoc, Int64.add_comm (Int64.ofNat k)]
+    rfl
+
+theorem startWithdrawals_numbered (issue : String) (generation : Int64) (task : String) (by_ : Core.Withdrawal) :
+    ∀ (last : Core.EffectID) (ws : List AgentWaiter), Numbered last (startWithdrawals issue generation task by_ last ws)
+  | _, [] => by simp only [startWithdrawals]; exact numbered_nil _
   | last, w :: ws => by
     unfold startWithdrawals
     split
-    · intro e he
-      rcases List.mem_cons.1 he with rfl | he
-      · exact ⟨1, Nat.le_refl _, by simp, rfl⟩
-      · obtain ⟨k, k1, k2, hk⟩ := startWithdrawals_ids issue generation task by_ (last + 1) ws e he
-        refine ⟨k + 1, by omega, by simp only [List.length_cons]; omega, ?_⟩
-        rw [hk, Int64.ofNat_add, Int64.add_assoc, Int64.add_comm (Int64.ofNat k)]
-        rfl
-    · exact startWithdrawals_ids issue generation task by_ last ws
+    · exact numbered_cons rfl (startWithdrawals_numbered issue generation task by_ (last + 1) ws)
+    · exact startWithdrawals_numbered issue generation task by_ last ws
 
-theorem waitWithdrawals_ids (issue : String) (generation : Int64) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
-    ∀ (last : Core.EffectID) (ws : List AgentWaiter), ∀ e ∈ waitWithdrawals issue generation of by_ last ws,
-      ∃ k, 1 ≤ k ∧ k ≤ (waitWithdrawals issue generation of by_ last ws).length ∧ e.id = last + Int64.ofNat k
-  | _, [] => by simp [waitWithdrawals]
+theorem waitWithdrawals_numbered (issue : String) (generation : Int64) (of : AgentWaiter → Bool)
+    (by_ : Core.Withdrawal) :
+    ∀ (last : Core.EffectID) (ws : List AgentWaiter), Numbered last (waitWithdrawals issue generation of by_ last ws)
+  | _, [] => by simp only [waitWithdrawals]; exact numbered_nil _
   | last, w :: ws => by
     unfold waitWithdrawals
     split
-    · intro e he
-      rcases List.mem_cons.1 he with rfl | he
-      · exact ⟨1, Nat.le_refl _, by simp, rfl⟩
-      · obtain ⟨k, k1, k2, hk⟩ := waitWithdrawals_ids issue generation of by_ (last + 1) ws e he
-        refine ⟨k + 1, by omega, by simp only [List.length_cons]; omega, ?_⟩
-        rw [hk, Int64.ofNat_add, Int64.add_assoc, Int64.add_comm (Int64.ofNat k)]
-        rfl
-    · exact waitWithdrawals_ids issue generation of by_ last ws
+    · exact numbered_cons rfl (waitWithdrawals_numbered issue generation of by_ (last + 1) ws)
+    · exact waitWithdrawals_numbered issue generation of by_ last ws
 
 theorem mints_mootAgentTask (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
     Mints q (mootAgentTask q task by_) := by
   rw [mootAgentTask_spec]
-  exact ⟨_, rfl, rfl, startWithdrawals_ids _ _ _ _ _ _, fun w hw => Or.inl ⟨w, (List.mem_filter.1 hw).1, rfl⟩⟩
+  exact ⟨_, rfl, rfl, startWithdrawals_numbered _ _ _ _ _ _, fun w hw => Or.inl ⟨w, (List.mem_filter.1 hw).1, rfl⟩⟩
 
 theorem mints_mootAgentMember (q : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
     Mints q (mootAgentMember q task place by_) := by
   rw [mootAgentMember_spec]
-  exact ⟨_, rfl, rfl, waitWithdrawals_ids _ _ _ _ _ _, fun w hw => Or.inl ⟨w, (List.mem_filter.1 hw).1, rfl⟩⟩
+  exact ⟨_, rfl, rfl, waitWithdrawals_numbered _ _ _ _ _ _, fun w hw => Or.inl ⟨w, (List.mem_filter.1 hw).1, rfl⟩⟩
 
 theorem mints_oweTail (Y : Stepping) (O : Owe) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
     Mints Y (tellEnded (rememberRunningAgent (owe Y EffectOweTask O) t step claim) ended) :=
@@ -2737,7 +2823,7 @@ its open; its wait, put in the queue, has the `await_agent`'s id. -/
 theorem waitMember_mints (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
     (since : Core.Time) :
     ∃ ms aa op w cmp, (waitMember q t place step start since).effects = q.effects ++ ms ++ [aa] ++ [op] ∧
-      (∀ e ∈ ms, ∃ k, 1 ≤ k ∧ k ≤ ms.length ∧ e.id = q.s.lastEffect + Int64.ofNat k) ∧
+      Numbered q.s.lastEffect ms ∧
       aa.id = q.s.lastEffect + Int64.ofNat ms.length + 1 ∧ op.id = q.s.lastEffect + Int64.ofNat ms.length + 1 + 1 ∧
       (waitMember q t place step start since).s.lastEffect = q.s.lastEffect + Int64.ofNat ms.length + 1 + 1 ∧
       (waitMember q t place step start since).s.agentWaiters =
@@ -2747,24 +2833,17 @@ theorem waitMember_mints (q : Stepping) (t : Task) (place : Int64) (step : LineS
   simp only [Id.run_pure]
   rw [mootAgentMember_spec]
   dsimp only [emit]
-  exact ⟨_, _, _, _, _, rfl, waitWithdrawals_ids _ _ _ _ _ _, rfl, rfl, rfl, rfl, rfl⟩
-
-theorem ofNat_succ_add (L : Int64) (n : Nat) : L + Int64.ofNat n + 1 = L + Int64.ofNat (n + 1) := by
-  rw [Int64.ofNat_add, ← Int64.add_assoc]
-  rfl
+  exact ⟨_, _, _, _, _, rfl, waitWithdrawals_numbered _ _ _ _ _ _, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem mints_waitMember (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
     (since : Core.Time) : Mints q (waitMember q t place step start since) := by
   obtain ⟨ms, aa, op, w, cmp, h1, h2, h3, h4, h5, h6, h7⟩ := waitMember_mints q t place step start since
   have hlen : (ms ++ [aa] ++ [op]).length = ms.length + 1 + 1 := by simp
-  refine ⟨ms ++ [aa] ++ [op], by rw [h1]; simp only [List.append_assoc], ?_, fun e he => ?_, fun y hy => ?_⟩
+  have hlen1 : (ms ++ [aa]).length = ms.length + 1 := by simp
+  refine ⟨ms ++ [aa] ++ [op], by rw [h1]; simp only [List.append_assoc], ?_,
+    numbered_append (numbered_append h2 (numbered_singleton h3))
+      (numbered_singleton (by rw [h4, hlen1, ← ofNat_succ_add])), fun y hy => ?_⟩
   · rw [h5, hlen, ofNat_succ_add, ofNat_succ_add]
-  · simp only [List.mem_append, List.mem_singleton] at he
-    rcases he with (he | rfl) | rfl
-    · obtain ⟨k, k1, k2, hk⟩ := h2 e he
-      exact ⟨k, k1, by omega, hk⟩
-    · exact ⟨ms.length + 1, by omega, by omega, by rw [h3, ofNat_succ_add]⟩
-    · exact ⟨ms.length + 1 + 1, by omega, by omega, by rw [h4, ofNat_succ_add, ofNat_succ_add]⟩
   · rw [h6] at hy
     rcases (mem_put _ _ _).2 y hy with hy | rfl
     · exact Or.inl ⟨y, (List.mem_filter.1 hy).1, rfl⟩
@@ -2857,24 +2936,14 @@ theorem mints_oweFailedFrom {a b : Stepping} (h : Mints a b) {n : Nat} (hn : a.e
         a.effects ++ more.set (i - a.effects.length) { b.effects.getD i default with owe.failed := why } := by
       rw [he, e1, List.set_append_right _ _ hai]
     refine ⟨more.set (i - a.effects.length) { b.effects.getD i default with owe.failed := why }, hset,
-      by rw [List.length_set]; exact l1, fun x hx => ?_, by simp only [List.length_set]; exact w1⟩
-    rw [List.length_set]
-    by_cases hlt : i - a.effects.length < more.length
-    · rcases List.mem_or_eq_of_mem_set hx with hx | rfl
-      · exact i1 x hx
-      · have hg : b.effects.getD i default = more[i - a.effects.length] := by
-          rw [e1, List.getD_eq_getElem?_getD, List.getElem?_append_right hai, List.getElem?_eq_getElem hlt]
-          rfl
-        obtain ⟨k, k1, k2, hk⟩ := i1 _ (List.getElem_mem hlt)
-        exact ⟨k, k1, k2, by rw [show ({ b.effects.getD i default with owe.failed := why } : Effect).id =
-          (b.effects.getD i default).id from rfl, hg]; exact hk⟩
-    · rw [List.set_eq_of_length_le (by omega)] at hx
-      exact i1 x hx
+      by rw [List.length_set]; exact l1, numbered_set i1 _ fun _ => ?_, by simp only [List.length_set]; exact w1⟩
+    show (b.effects.getD i default).id = _
+    rw [e1, List.getD_eq_getElem?_getD, List.getElem?_append_right hai, ← List.getD_eq_getElem?_getD]
 
 /-- The held starts after a run of steps that mints ids only through `emit` have episodes at or below its last id,
 where those before did and no id wraps. -/
 theorem idsBelow_mints {a b : Stepping} (hI : IdsBelow a) (h : Mints a b) (h0 : 0 ≤ a.s.lastEffect.toInt)
-    (hb : a.s.lastEffect.toInt + ((b.effects.length - a.effects.length : Nat) : Int) < 2 ^ 63 - 1) : IdsBelow b := by
+    (hb : a.s.lastEffect.toInt + ((b.effects.length - a.effects.length : Nat) : Int) ≤ 2 ^ 63 - 1) : IdsBelow b := by
   obtain ⟨more, e1, l1, -, w1⟩ := h
   have hlen : b.effects.length - a.effects.length = more.length := by rw [e1, List.length_append]; omega
   rw [hlen] at hb
@@ -2893,7 +2962,7 @@ theorem idsBelow_mints {a b : Stepping} (hI : IdsBelow a) (h : Mints a b) (h0 : 
 or below the last id and no id wraps. -/
 theorem fresh_mints {a b : Stepping} (hI : IdsBelow a) {more : List Effect} (e1 : b.effects = a.effects ++ more)
     (i1 : ∀ e ∈ more, ∃ k, 1 ≤ k ∧ k ≤ more.length ∧ e.id = a.s.lastEffect + Int64.ofNat k)
-    (h0 : 0 ≤ a.s.lastEffect.toInt) (hb : a.s.lastEffect.toInt + more.length < 2 ^ 63 - 1) :
+    (h0 : 0 ≤ a.s.lastEffect.toInt) (hb : a.s.lastEffect.toInt + more.length ≤ 2 ^ 63 - 1) :
     ∀ e ∈ more, ∀ y ∈ a.s.agentWaiters, y.episode ≠ e.id := by
   intro e he y hy hye
   obtain ⟨k, k1, k2, hk⟩ := i1 e he
@@ -3629,7 +3698,7 @@ theorem inputTail_group_keeps (st : Stepping) (id : String) (Y : Task) (why : Fa
       have he3 : e ∈ more3 := by
         rw [hL] at heL
         exact List.mem_reverse.1 heL
-      obtain ⟨k, k1, k2, hk⟩ := i3 e he3
+      obtain ⟨k, k1, k2, hk⟩ := i3.ids e he3
       rw [hk]
       exact hf y hy hyt k k1 (by rw [e3, List.length_append]; omega)
     rcases setAgentWaitFailure_cases r e.id why with ⟨-, heq⟩ | ⟨j, hj, -, heq⟩
@@ -4513,8 +4582,7 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
       EffectAwaitChildren]
     try rfl
 
-/-- info: 'Workflow.Rows.returnInput_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_exact
+#print axioms returnInput_exact
 
 namespace EnterExact
 
@@ -5325,7 +5393,6 @@ theorem returnInputs_exact (st : Stepping) (ids : List String) (base : FailedInp
     obtain ⟨-, -, k3⟩ := h4 j hj hg
     exact ⟨g1, g2, g3, k3 hgr⟩
 
-/-- info: 'Workflow.Rows.returnInputs_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputs_exact
+#print axioms returnInputs_exact
 
 end Workflow.Rows

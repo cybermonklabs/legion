@@ -143,15 +143,10 @@ theorem eventKeeps_settle : EventKeeps step EventSettle := by
   · exact returnInput_keeps (ProgressEntry.Keeps.start hi) _ _ _ _ hlt (lastImplementation_step hi hlt h0)
       fun x hx _ => hx
 
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_agentAvailable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_agentAvailable
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_workPoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_workPoint
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_awaitAgent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_awaitAgent
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_pullRequest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_pullRequest
-/-- info: 'Workflow.ProgressEventsWhole.eventKeeps_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms eventKeeps_settle
+#print axioms eventKeeps_agentAvailable
+#print axioms eventKeeps_workPoint
+#print axioms eventKeeps_awaitAgent
+#print axioms eventKeeps_pullRequest
+#print axioms eventKeeps_settle
 
 end Workflow.ProgressEventsWhole

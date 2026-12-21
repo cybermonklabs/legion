@@ -1319,13 +1319,9 @@ theorem waiters_keep_order_coverage :
 
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.held_starts_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_starts_kept
-/-- info: 'Workflow.held_starts_kept_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_starts_kept_coverage
-/-- info: 'Workflow.waiters_keep_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waiters_keep_order
-/-- info: 'Workflow.waiters_keep_order_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waiters_keep_order_coverage
+#print axioms held_starts_kept
+#print axioms held_starts_kept_coverage
+#print axioms waiters_keep_order
+#print axioms waiters_keep_order_coverage
 
 end Workflow

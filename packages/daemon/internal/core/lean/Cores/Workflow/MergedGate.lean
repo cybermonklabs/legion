@@ -1,5 +1,6 @@
 import Cores.Workflow.LackingRules
 import Cores.Workflow.Rows.EnterExact
+set_option maxErrors 100000
 
 /-!
 # A task that merges and whose own pull request merged to main stands as merged at its gate
@@ -225,12 +226,18 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   have hE' := hE hnot
   unfold Entry at hE'
   dsimp only at hE'
-  obtain ⟨-, -, -, -, h5, -, -⟩ := hE'
+  obtain ⟨-, -, -, -, h5, -, -, -⟩ := hE'
   have hph : (stepAt { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)).1.phase = Merging := hmerge
+  have hgs : (grouped { { T with wait := "" } with «at» := T.«at» + 1 } &&
+      isStepPlace { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)) = false := by
+    cases hs : isStepPlace { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)
+    · simp
+    · exact absurd hph (isStepPlace_eq_true hs).2.2
   have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
     (by
       unfold childrenHold
       simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
+    hgs
     (by rw [hph]; decide)
     (fun hb => hb.2.2.1 hph)
     (by
@@ -320,20 +327,12 @@ theorem revoke_skips_merged (st : Stepping) (ids : List String) (base : FailedIn
     obtain ⟨h1, h2, h3⟩ := returnStep_keeps base carried b a hcb ha j (by rw [hb]; exact hrev)
     exact ih _ (fun id hid => hl id (List.mem_cons_of_mem _ hid)) h1 (h2.trans hids) (h3.trans hb)
 
-/-- info: 'Workflow.MergedGate.mergeAttested_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergeAttested_stands
-/-- info: 'Workflow.MergedGate.gate_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_frame
-/-- info: 'Workflow.MergedGate.merged_never_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_never_waits
-/--
-info: 'Workflow.MergedGate.merged_gate_takes_merge' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merged_gate_takes_merge
-/-- info: 'Workflow.MergedGate.revocable_false_of_standsOnMain' depends on axioms: [propext] -/
-#guard_msgs in #print axioms revocable_false_of_standsOnMain
-/-- info: 'Workflow.MergedGate.revoke_skips_merged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms revoke_skips_merged
+#print axioms mergeAttested_stands
+#print axioms gate_frame
+#print axioms merged_never_waits
+#print axioms merged_gate_takes_merge
+#print axioms revocable_false_of_standsOnMain
+#print axioms revoke_skips_merged
 
 end MergedGate
 

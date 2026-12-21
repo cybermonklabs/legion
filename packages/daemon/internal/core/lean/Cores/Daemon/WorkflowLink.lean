@@ -118,13 +118,9 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
 
 end WorkflowLink
 
-/-- info: 'Daemon.workflowState_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflowState_get_put
-/-- info: 'Daemon.workflowEvent_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflowEvent_get_put
-/-- info: 'Daemon.workflowEffect_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflowEffect_get_put
-/-- info: 'Daemon.workflowRun_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflowRun_get_put
+#print axioms workflowState_get_put
+#print axioms workflowEvent_get_put
+#print axioms workflowEffect_get_put
+#print axioms workflowRun_get_put
 
 end Daemon

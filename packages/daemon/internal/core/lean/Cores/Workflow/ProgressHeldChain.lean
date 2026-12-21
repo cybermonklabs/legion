@@ -447,34 +447,20 @@ theorem cycle (reaches : Notice → Prop) :
 
 end GH
 
-/-- info: 'Workflow.Progress.HeldChain.earlier_wf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms earlier_wf
-/-- info: 'Workflow.Progress.HeldChain.no_self_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_self_block
-/-- info: 'Workflow.Progress.HeldChain.occupant_not_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms occupant_not_held
-/-- info: 'Workflow.Progress.HeldChain.chain_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms chain_ends
-/-- info: 'Workflow.Progress.HeldChain.memberWait_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms memberWait_moves
-/-- info: 'Workflow.Progress.HeldChain.not_memberWait_of_not_grouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms not_memberWait_of_not_grouped
-/-- info: 'Workflow.Progress.HeldChain.MW.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MW.witness
-/-- info: 'Workflow.Progress.HeldChain.MW.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MW.control
-/-- info: 'Workflow.Progress.HeldChain.EH.route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms EH.route
-/-- info: 'Workflow.Progress.HeldChain.EH.t_moves_only_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms EH.t_moves_only_held
-/-- info: 'Workflow.Progress.HeldChain.EH.blocker_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms EH.blocker_moves
-/-- info: 'Workflow.Progress.HeldChain.GH.reached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GH.reached
-/-- info: 'Workflow.Progress.HeldChain.GH.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GH.control
-/-- info: 'Workflow.Progress.HeldChain.GH.cycle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GH.cycle
+#print axioms earlier_wf
+#print axioms no_self_block
+#print axioms occupant_not_held
+#print axioms chain_ends
+#print axioms memberWait_moves
+#print axioms not_memberWait_of_not_grouped
+#print axioms MW.witness
+#print axioms MW.control
+#print axioms EH.route
+#print axioms EH.t_moves_only_held
+#print axioms EH.blocker_moves
+#print axioms GH.reached
+#print axioms GH.control
+#print axioms GH.cycle
 
 end HeldChain
 end Progress

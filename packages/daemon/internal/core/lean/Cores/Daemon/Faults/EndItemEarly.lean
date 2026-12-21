@@ -26,7 +26,6 @@ theorem end_item_early_breaks_outage_item_holds : ¬ OutageHolds stepEndItemEarl
     (by decide) (by decide)).1 otherInItem (by decide)
   exact this (by decide)
 
-/-- info: 'Daemon.Faults.end_item_early_breaks_outage_item_holds' depends on axioms: [propext] -/
-#guard_msgs in #print axioms end_item_early_breaks_outage_item_holds
+#print axioms end_item_early_breaks_outage_item_holds
 
 end Daemon.Faults

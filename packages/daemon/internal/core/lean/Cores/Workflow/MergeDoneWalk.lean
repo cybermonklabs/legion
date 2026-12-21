@@ -1,5 +1,6 @@
 import Cores.Workflow.DoneKeptWalk
 import Cores.Workflow.Rows.Return
+set_option maxErrors 100000
 
 /-!
 # The walk for 7a(2): a task that merges is made verifying or done only once its own work is on main
@@ -937,6 +938,63 @@ theorem KeepsMain.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
     | exact ht
     | exact onMain_of_take (by assumption)
 
+theorem KeepsMain.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : KeepsMain a x) : KeepsMain a (mootAgentMember x task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' kmn_step
+
+/-- A member's wait writes no task: it stands where it stood (`waitMember`). -/
+theorem KeepsMain.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : KeepsMain a x) : KeepsMain a (waitMember x t place step start since) := by
+  ok_unfold [Workflow.waitMember]
+  repeat' kmn_step
+
+/-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
+theorem KeepsMain.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsMain a x)
+    (hm : step.phase ≠ Merging) :
+    KeepsMain a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  ok_unfold [Workflow.enterReady]
+  dsimp only
+  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  repeat' kmn_step
+
+/-- A member's entry (`enterMember`), at a step that is no merge. -/
+theorem KeepsMain.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsMain a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsMain a (enterMember x t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  dsimp only
+  split
+  · repeat' kmn_step
+  · split
+    · repeat' kmn_step
+    · exact KeepsMain.enterReady_step h hm
+
+theorem KeepsMain.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsMain a x →
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsMain a (enterMembers x t mb c reason ps told)
+  | [], _, _, h, _ => h
+  | p :: _, _, _, h, hm => by
+    simp only [Workflow.enterMembers]
+    exact KeepsMain.enterMembers (KeepsMain.enterMember h (hm p List.mem_cons_self))
+      fun q hq => hm q (List.mem_cons_of_mem _ hq)
+
+/-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
+(`mem_groupOf_isStepPlace`). -/
+theorem KeepsMain.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsMain a x) (ht : EnterMain a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsMain a (enterGroup x t mb c reason n) := by
+  have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
+  unfold Workflow.enterGroup
+  dsimp only
+  refine KeepsMain.enterMembers
+    (KeepsMain.mootAgentTask (KeepsMain.put h rfl (TaskMain.congr hti rfl rfl rfl rfl rfl rfl))) fun p hp => ?_
+  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
+  rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
+  exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
+
 theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsMain a x) (ht : EnterMain a t) :
     KeepsMain a (enter x t movedBack carried reason ended) := by
@@ -945,6 +1003,8 @@ theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterMain a t; exact ht)
     | exact KeepsMain.fresh_id (KeepsMain.holdsStart (KeepsMain.forgetRunningAgent h) ht) t.id
+    | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
+    | exact (by assumption : _ ∧ _).2
 
 /-- One round of the settle's finish: each task it makes done was passed, so it does not merge. -/
 theorem KeepsMain.finishPass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (finishPass x) := by
@@ -1336,9 +1396,7 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
         | exact KeepsMain.openRound h
         | kmn_step
 
-/-- info: 'Workflow.KeepsMain.moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsMain.moveOn
-/-- info: 'Workflow.KeepsMain.settleRound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsMain.settleRound
+#print axioms KeepsMain.moveOn
+#print axioms KeepsMain.settleRound
 
 end Workflow

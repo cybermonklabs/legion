@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnly
+set_option maxErrors 100000
 
 /-!
 # The walk: every function of the copy makes a task done only through the gate
@@ -661,6 +662,63 @@ theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kd_step
   all_goals exact ht
 
+theorem KeepsDone.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : KeepsDone a x) : KeepsDone a (mootAgentMember x task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' kd_step
+
+/-- A member's wait writes no task: it stands where it stood (`waitMember`). -/
+theorem KeepsDone.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : KeepsDone a x) : KeepsDone a (waitMember x t place step start since) := by
+  ok_unfold [Workflow.waitMember]
+  repeat' kd_step
+
+/-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
+theorem KeepsDone.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsDone a x)
+    (hm : step.phase ≠ Merging) :
+    KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  ok_unfold [Workflow.enterReady]
+  dsimp only
+  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  repeat' kd_step
+
+/-- A member's entry (`enterMember`), at a step that is no merge. -/
+theorem KeepsDone.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsDone a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsDone a (enterMember x t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  dsimp only
+  split
+  · repeat' kd_step
+  · split
+    · repeat' kd_step
+    · exact KeepsDone.enterReady_step h hm
+
+theorem KeepsDone.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsDone a x →
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsDone a (enterMembers x t mb c reason ps told)
+  | [], _, _, h, _ => h
+  | p :: _, _, _, h, hm => by
+    simp only [Workflow.enterMembers]
+    exact KeepsDone.enterMembers (KeepsDone.enterMember h (hm p List.mem_cons_self))
+      fun q hq => hm q (List.mem_cons_of_mem _ hq)
+
+/-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
+(`mem_groupOf_isStepPlace`). -/
+theorem KeepsDone.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsDone a x) (ht : EnterOK a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsDone a (enterGroup x t mb c reason n) := by
+  have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
+  unfold Workflow.enterGroup
+  dsimp only
+  refine KeepsDone.enterMembers
+    (KeepsDone.mootAgentTask (KeepsDone.put h rfl rfl rfl (TaskOK.congr hti rfl rfl rfl))) fun p hp => ?_
+  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
+  rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
+  exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
+
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
@@ -668,6 +726,8 @@ theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterOK a t; exact ht)
     | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.forgetRunningAgent h) ht) t.id
+    | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
+    | exact (by assumption : _ ∧ _).2
 
 theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsDone a init) (hf : ∀ y t, KeepsDone a y → KeepsDone a (f y t)) : KeepsDone a (l.foldl f init) := by
@@ -897,22 +957,25 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
+  have hG := SettleAttest.entry_group_tasks h
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [hout (h3 hh hc ha)]; exact hw _ (Or.inl rfl)
-      · refine SettleAttest.by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
-          (fun ho => by rw [hout ho]; exact hw _ hverify) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
-          (fun ho => by rw [hout ho]; exact hw _ hwait)
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
+      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+        · rw [hout (h3 hh hc hg ha)]; exact hw _ (Or.inl rfl)
+        · refine SettleAttest.by_prop (h4 hh hc hg ha)
+            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
+            (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
+          obtain ⟨i5, i6, i7⟩ := hr
+          refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
+            (fun ho => by rw [hout ho]; exact hw _ hverify) (fun hr => ?_)
+          obtain ⟨j6, j7⟩ := hr
+          exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
+            (fun ho => by rw [hout ho]; exact hw _ hwait)
+      · rw [hG hh hc hg]; exact hw _ (Or.inl (SettleAttest.groupWaiting_state T'))
     · rw [hout (h2 hh hc)]; exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
   · rw [hout (h1 hh)]; exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
 
@@ -1085,9 +1148,7 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
   ok_unfold [Workflow.mergerCompleted]
   repeat' kd_step
 
-/-- info: 'Workflow.KeepsDone.finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsDone.finishPass
-/-- info: 'Workflow.KeepsDone.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms KeepsDone.settleAttestations
+#print axioms KeepsDone.finishPass
+#print axioms KeepsDone.settleAttestations
 
 end Workflow

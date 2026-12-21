@@ -3,6 +3,7 @@ import Cores.Workflow.ProofsAttest
 import Cores.Workflow.Rows.Inputs
 import Cores.Workflow.GateRules
 import Cores.Workflow.SettleAttest
+set_option maxErrors 100000
 
 /-!
 # The walk: no function of the copy sends back a task whose work is on main
@@ -850,6 +851,63 @@ theorem KeepsMerged.enterReady {a x : Stepping} {t : Task} {step : LineStep} {cl
   repeat' km_step
   all_goals exact ht
 
+theorem KeepsMerged.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : KeepsMerged a x) : KeepsMerged a (mootAgentMember x task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' km_step
+
+/-- A member's wait writes no task: it stands where it stood (`waitMember`). -/
+theorem KeepsMerged.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : KeepsMerged a x) : KeepsMerged a (waitMember x t place step start since) := by
+  ok_unfold [Workflow.waitMember]
+  repeat' km_step
+
+/-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
+theorem KeepsMerged.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsMerged a x)
+    (hm : step.phase ≠ Merging) :
+    KeepsMerged a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  ok_unfold [Workflow.enterReady]
+  dsimp only
+  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  repeat' km_step
+
+/-- A member's entry (`enterMember`), at a step that is no merge. -/
+theorem KeepsMerged.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsMerged a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsMerged a (enterMember x t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  dsimp only
+  split
+  · repeat' km_step
+  · split
+    · repeat' km_step
+    · exact KeepsMerged.enterReady_step h hm
+
+theorem KeepsMerged.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsMerged a x →
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsMerged a (enterMembers x t mb c reason ps told)
+  | [], _, _, h, _ => h
+  | p :: _, _, _, h, hm => by
+    simp only [Workflow.enterMembers]
+    exact KeepsMerged.enterMembers (KeepsMerged.enterMember h (hm p List.mem_cons_self))
+      fun q hq => hm q (List.mem_cons_of_mem _ hq)
+
+/-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
+(`mem_groupOf_isStepPlace`). -/
+theorem KeepsMerged.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : KeepsMerged a x) (ht : StartOK a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsMerged a (enterGroup x t mb c reason n) := by
+  obtain ⟨hti, -⟩ := StartOK.at_index h ht
+  unfold Workflow.enterGroup
+  dsimp only
+  refine KeepsMerged.enterMembers
+    (KeepsMerged.mootAgentTask (KeepsMerged.put h rfl (TaskOK.congr hti rfl rfl rfl rfl rfl rfl))) fun p hp => ?_
+  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
+  rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
+  exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
+
 theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
@@ -857,6 +915,8 @@ theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carrie
   all_goals first
     | (guard_target =ₛ StartOK a t; exact ht)
     | exact ht.2
+    | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
+    | exact (by assumption : _ ∧ _).2
 
 theorem km_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsMerged a init) (hf : ∀ y t, KeepsMerged a y → KeepsMerged a (f y t)) :

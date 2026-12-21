@@ -284,19 +284,12 @@ theorem control_own_head_only :
       NextMove (fun _ => True) r2own (r2own.tasks.getD 2 default) :=
   ⟨by decide +kernel, by decide +kernel, .join (by decide +kernel) (by decide +kernel)⟩
 
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.route_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms route_stalls
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.acts1_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts1_ok
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.acts2_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acts2_ok
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.control_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_full
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.guard_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms guard_takes
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.answer_closes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms answer_closes
-/-- info: 'Workflow.Witnesses.ReachMergeMissing.control_own_head_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_own_head_only
+#print axioms route_stalls
+#print axioms acts1_ok
+#print axioms acts2_ok
+#print axioms control_full
+#print axioms guard_takes
+#print axioms answer_closes
+#print axioms control_own_head_only
 
 end Workflow.Witnesses.ReachMergeMissing

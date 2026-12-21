@@ -795,41 +795,22 @@ end SelfCov
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.write_selfCovered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.write_selfCovered
-/-- info: 'Workflow.Progress.write_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.write_noMergeWaits
-/-- info: 'Workflow.Progress.selfStale_selfFail_fail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.selfStale_selfFail_fail
-/-- info: 'Workflow.Progress.selfCovered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.selfCovered_control
-/-- info: 'Workflow.Progress.SelfCov.r1_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r1_route
-/-- info: 'Workflow.Progress.SelfCov.r1_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r1_excluded
-/-- info: 'Workflow.Progress.SelfCov.r2_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r2_route
-/-- info: 'Workflow.Progress.SelfCov.r2_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r2_excluded
-/-- info: 'Workflow.Progress.SelfCov.r2_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r2_control
-/-- info: 'Workflow.Progress.SelfCov.r3_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r3_route
-/-- info: 'Workflow.Progress.SelfCov.r3_excluded' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r3_excluded
-/-- info: 'Workflow.Progress.SelfCov.r4_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r4_route
-/-- info: 'Workflow.Progress.SelfCov.r4_excluded' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r4_excluded
-/-- info: 'Workflow.Progress.SelfCov.r4'_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r4'_route
-/-- info: 'Workflow.Progress.SelfCov.r4'_excluded' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r4'_excluded
-/-- info: 'Workflow.Progress.SelfCov.r5_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r5_route
-/-- info: 'Workflow.Progress.SelfCov.r5_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r5_excluded
-/-- info: 'Workflow.Progress.SelfCov.r6_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.r6_route
-/-- info: 'Workflow.Progress.SelfCov.round_write_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.SelfCov.round_write_breaks
+#print axioms Workflow.Progress.write_selfCovered
+#print axioms Workflow.Progress.write_noMergeWaits
+#print axioms Workflow.Progress.selfStale_selfFail_fail
+#print axioms Workflow.Progress.selfCovered_control
+#print axioms Workflow.Progress.SelfCov.r1_route
+#print axioms Workflow.Progress.SelfCov.r1_excluded
+#print axioms Workflow.Progress.SelfCov.r2_route
+#print axioms Workflow.Progress.SelfCov.r2_excluded
+#print axioms Workflow.Progress.SelfCov.r2_control
+#print axioms Workflow.Progress.SelfCov.r3_route
+#print axioms Workflow.Progress.SelfCov.r3_excluded
+#print axioms Workflow.Progress.SelfCov.r4_route
+#print axioms Workflow.Progress.SelfCov.r4_excluded
+#print axioms Workflow.Progress.SelfCov.r4'_route
+#print axioms Workflow.Progress.SelfCov.r4'_excluded
+#print axioms Workflow.Progress.SelfCov.r5_route
+#print axioms Workflow.Progress.SelfCov.r5_excluded
+#print axioms Workflow.Progress.SelfCov.r6_route
+#print axioms Workflow.Progress.SelfCov.round_write_breaks

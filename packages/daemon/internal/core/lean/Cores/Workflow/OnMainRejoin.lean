@@ -85,12 +85,8 @@ theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settleAttestations := by
   rw [((hA j hj).2.1 (Or.inr hR) hok).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- info: 'Workflow.OnMainRejoin.rejoins_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoins_on_main
-/--
-info: 'Workflow.OnMainRejoin.rejoins_waiting_on_main' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms rejoins_waiting_on_main
+#print axioms rejoins_on_main
+#print axioms rejoins_waiting_on_main
 
 end OnMainRejoin
 

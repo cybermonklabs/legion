@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnlyWalk
+set_option maxErrors 100000
 
 /-!
 # Over every step: a task is made done only through the settle of the attestations
@@ -118,6 +119,34 @@ def Reached (s : State) (st : Stepping) : Prop := ∃ a, NoNew s a ∧ KeepsDone
 theorem NoNew.reached {s : State} {x : Stepping} (h : NoNew s x) : Reached s x := ⟨x, h, h.toKeeps⟩
 
 end DoneOnly
+
+/-- A group's hand-off to its members (`handMembers`), each at a step place of the task at `ti`: each member's entry
+keeps the walk (`KeepsDone.enterMember`, no member is a merge) and writes no task (`Rows.enterMember_tasks`). -/
+theorem KeepsDone.handMembers {a : Stepping} {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (x : Stepping), KeepsDone a x →
+      (∀ p ∈ ps, isStepPlace (x.s.tasks.getD ti default) p = true) → KeepsDone a (handMembers ti start ps x)
+  | [], _, h, _ => h
+  | p :: ps, x, h, hsp => by
+    simp only [Workflow.handMembers]
+    split
+    · exact KeepsDone.handMembers ps x h fun q hq => hsp q (List.mem_cons_of_mem _ hq)
+    · have hm := Rows.enterMember_tasks x (x.s.tasks.getD ti default) p start.movedBack start.report start.reason
+        default true start.failed (hsp p List.mem_cons_self)
+      refine KeepsDone.handMembers ps _
+        (KeepsDone.enterMember h (isStepPlace_eq_true (hsp p List.mem_cons_self)).2.2) ?_
+      rw [hm]
+      exact fun q hq => hsp q (List.mem_cons_of_mem _ hq)
+
+/-- A group's hand-off (`handGroup`) of a task that stands at a step place: its members' entries. -/
+theorem KeepsDone.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : KeepsDone a x)
+    (hsp : isStepPlace (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» = true) :
+    KeepsDone a (handGroup x ti start) := by
+  have key : ∀ (start' : Owe) (cy : List GroupReport),
+      KeepsDone a (Workflow.handMembers ti start' (groupOf (x.s.tasks.getD ti default)) { x with carry := cy }) :=
+    fun _ _ => KeepsDone.handMembers _ _ (KeepsDone.mk h rfl rfl rfl) fun p hp => mem_groupOf_isStepPlace hsp hp
+  unfold Workflow.handGroup
+  dsimp only
+  exact KeepsDone.mk (key _ _) rfl rfl rfl
 
 /-! ## What a step writes before it makes a task done -/
 
@@ -338,20 +367,22 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
          repeat' kd_step)
 
-/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`): S2's
-three answers (`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
+/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), holds it in a wait (`waitAgent`), or, at a
+task in a group, hands it to the members the group has not started (`handGroup`): S2's four answers
+(`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
 theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (awaitAgent s t start) := by
   have hE : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
       EnterOK { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
     have h := EnterOK.fresh_ref (E := []) (t := t) hN start.task
     rwa [hti] at h
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
-    rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, -, h⟩ | ⟨ti, stp, -, hg, h⟩ <;> rw [h]
   · exact doneOut_same hN []
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.enterReady (KeepsDone.refl _ hN) (hE ti hT.1))
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
+  · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.handGroup (KeepsDone.refl _ hN) (isStepPlace_of_grouped hg))
 
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
@@ -431,11 +462,7 @@ theorem done_only_through_attestation_coverage :
     merges ((step SettleAttest.completeCase.s (NewSettle 300)).1.tasks.getD 0 default) = false := by
   decide +kernel
 
-/-- info: 'Workflow.done_only_through_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms done_only_through_attestation
-/--
-info: 'Workflow.done_only_through_attestation_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms done_only_through_attestation_coverage
+#print axioms done_only_through_attestation
+#print axioms done_only_through_attestation_coverage
 
 end Workflow

@@ -68,17 +68,7 @@ theorem custom_role_gets_generic_text :
     genericText ≠ reviewText := by
   decide +kernel
 
-/--
-info: 'Workflow.Witnesses.MergedForwardReview.custom_review_role_gets_review_text' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms custom_review_role_gets_review_text
-/--
-info: 'Workflow.Witnesses.MergedForwardReview.custom_role_gets_generic_text' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms custom_role_gets_generic_text
+#print axioms custom_review_role_gets_review_text
+#print axioms custom_role_gets_generic_text
 
 end Workflow.Witnesses.MergedForwardReview

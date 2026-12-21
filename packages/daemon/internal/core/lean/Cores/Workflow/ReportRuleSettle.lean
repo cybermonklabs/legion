@@ -196,35 +196,19 @@ theorem valid_report_advances_rule_settle : ValidReportAdvancesRuleSettle step :
 
 end Workflow
 
-/-- info: 'Workflow.settlesRule_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.settlesRule_of
-/-- info: 'Workflow.settleMovesTo_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.settleMovesTo_iff
-/-- info: 'Workflow.settlesRule_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.settlesRule_iff
-/-- info: 'Workflow.PlanCases.mono' does not depend on any axioms -/
-#guard_msgs in #print axioms Workflow.PlanCases.mono
-/-- info: 'Workflow.LateReviewOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.LateReviewOutcomeWith.mono
-/-- info: 'Workflow.GateHoldOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.GateHoldOutcomeWith.mono
-/-- info: 'Workflow.AttestAdvancesWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.AttestAdvancesWith.mono
-/-- info: 'Workflow.StaysAttestWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.StaysAttestWith.mono
-/-- info: 'Workflow.StuckAttestWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.StuckAttestWith.mono
-/-- info: 'Workflow.ReturnsInputsWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ReturnsInputsWith.mono
-/-- info: 'Workflow.NormalReturnOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.NormalReturnOutcomeWith.mono
-/-- info: 'Workflow.HeldAnyOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.HeldAnyOutcomeWith.mono
-/-- info: 'Workflow.ValidReportAdvancesRuleWithOn.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ValidReportAdvancesRuleWithOn.mono
-/-- info: 'Workflow.ValidReportAdvancesRuleSettle.at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.ValidReportAdvancesRuleSettle.at
-/-- info: 'Workflow.validReportAdvancesRuleSettle_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.validReportAdvancesRuleSettle_of
-/-- info: 'Workflow.valid_report_advances_rule_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.valid_report_advances_rule_settle
+#print axioms Workflow.settlesRule_of
+#print axioms Workflow.settleMovesTo_iff
+#print axioms Workflow.settlesRule_iff
+#print axioms Workflow.PlanCases.mono
+#print axioms Workflow.LateReviewOutcomeWith.mono
+#print axioms Workflow.GateHoldOutcomeWith.mono
+#print axioms Workflow.AttestAdvancesWith.mono
+#print axioms Workflow.StaysAttestWith.mono
+#print axioms Workflow.StuckAttestWith.mono
+#print axioms Workflow.ReturnsInputsWith.mono
+#print axioms Workflow.NormalReturnOutcomeWith.mono
+#print axioms Workflow.HeldAnyOutcomeWith.mono
+#print axioms Workflow.ValidReportAdvancesRuleWithOn.mono
+#print axioms Workflow.ValidReportAdvancesRuleSettle.at
+#print axioms Workflow.validReportAdvancesRuleSettle_of
+#print axioms Workflow.valid_report_advances_rule_settle

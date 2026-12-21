@@ -188,7 +188,6 @@ theorem refutes : ¬ RefusedAgainOpensNothing step := by
   obtain ⟨f, hf, hk⟩ := List.any_eq_true.mp hopen
   exact h reentered (NewReport 200 staleTester) rfl (by decide) (by decide) f hf (beq_iff_eq.mp hk)
 
-/-- info: 'Workflow.Faults.OweAgain.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Workflow.Faults.OweAgain

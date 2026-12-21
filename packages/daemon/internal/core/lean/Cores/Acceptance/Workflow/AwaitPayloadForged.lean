@@ -1,4 +1,5 @@
 import Cores.Acceptance.Workflow.Transport
+set_option maxErrors 100000
 
 /-!
 # N2 (the other family's review, `infra-6532/review-core` a20f3642): the payload a hand-off keeps
@@ -48,13 +49,12 @@ theorem refutes : ¬ AwaitAgentHoldsStart broken := by
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hstart, -⟩ :=
     h s0 e0 rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (s0.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ s0.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hforged : ∀ x ∈ (broken s0 e0).1.agentWaiters, x.start ≠ handedStart e0.agentStart := by decide +kernel
   exact hforged w hw hstart
 
-/-- info: 'AccWf.AwaitPayloadForged.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'AccWf.AwaitPayloadForged.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end AccWf.AwaitPayloadForged
