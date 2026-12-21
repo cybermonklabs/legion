@@ -10,19 +10,22 @@ import (
 )
 
 // Three containers of HubImage form one JetStream cluster, as the clustered hub's servers do: a
-// client of each member reaches that member, a server of the hub's nats-server version, and a
-// stream of three copies has one on each member, a leader and two current replicas.
+// client of each member reaches that member, a server of the nats-server version HubImage's row of
+// .github/ci-images.yaml names, and a stream of three copies has one on each member, a leader and
+// two current replicas.
 // MoveStreamLeader hands the stream's lead to each member in turn. With the leader on member 0, a
 // stopped member 2 leaves the other two storing writes, and once it starts again on its store the
 // stream holds three current copies again; a paused member 1 is the same until it is unpaused.
 func TestThreeHubImageServersFormOneJetStreamCluster(t *testing.T) {
+	upstream, hub := hubServerVersion(t)
 	cluster := StartImageCluster(t, HubImage, 3, "")
 	for i, url := range cluster.URLs() {
 		conn := Connect(t, url)
 		version, name := conn.ConnectedServerVersion(), conn.ConnectedServerName()
 		conn.Close()
-		if version != "2.15.3" || name != cluster.Name(i) {
-			t.Fatalf("member %d's URL reached server %q of nats-server %s, want %q of the hub's 2.15.3", i, name, version, cluster.Name(i))
+		if version != hub || name != cluster.Name(i) {
+			t.Fatalf("member %d's URL reached server %q of nats-server %s, want %q of the hub's %s (HubImage, whose %s row is %s)",
+				i, name, version, cluster.Name(i), hub, repoPath(ciImagesFile), upstream)
 		}
 	}
 
