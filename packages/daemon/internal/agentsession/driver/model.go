@@ -61,7 +61,9 @@ func (s *session) callModel(e core.CallModel) error {
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
 	build := func(route modelcall.Route) (modelcall.Request, error) {
-		req, err := reqctx.Build(current, window, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
+		req, err := reqctx.Build(current, window, reqctx.Target{
+			Provider: route.Provider, API: route.Model.Endpoint.Kind, Model: route.Model.ID, Vision: route.Entry.Vision,
+		})
 		if err != nil {
 			return req, err
 		}
@@ -246,7 +248,7 @@ func (s *session) compact(e core.Compact) error {
 				return err
 			}
 			s.d.cfg.Logger.Warn("driver: compaction method fell through", "session", s.id, "method", method, "error", err)
-			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
+			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: &usage})
 			continue
 		}
 		state, f := s.at(e.CoversTo)
@@ -258,7 +260,7 @@ func (s *session) compact(e core.Compact) error {
 		if err != nil {
 			return err
 		}
-		cp.Attempts, cp.Usage, cp.Totals = attempts, usage, f.totals
+		cp.Attempts, cp.Usage, cp.Totals = attempts, &usage, f.totals
 		if cp.Totals.ChangedFiles == nil {
 			cp.Totals.ChangedFiles = []string{}
 		}
