@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "age_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "age_ms"
+  ],
+  "type": "object"
+}

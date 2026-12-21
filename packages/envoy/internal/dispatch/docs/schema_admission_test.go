@@ -1312,9 +1312,10 @@ func requireNothingAfterTheRevoke(t *testing.T, writes []socketWrite, stream []b
 	}
 }
 
-// admitSchemaSocket is one document socket of room, admitted as presented and writable, on a
-// request context of its own, as Service.ServeHTTP and authorize make it: the admission holds
-// that context's cancel, and the context carries the admission.
+// admitSchemaSocket is one document socket of room, admitted as presented and writable while
+// creation is allowed, on a request context of its own, as Service.ServeHTTP and authorize make
+// it: the admission holds that context's cancel and the word allowed, and the context carries the
+// admission.
 func admitSchemaSocket(t *testing.T, service *Service, room, token string, presented schemaPage, writable bool) (context.Context, *schemaAdmission) {
 	t.Helper()
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -1323,6 +1324,7 @@ func admitSchemaSocket(t *testing.T, service *Service, room, token string, prese
 		key:      schemaAdmissionKey{room: room, token: token},
 		page:     presented,
 		writable: writable,
+		word:     allowedWord,
 		cancel:   cancel,
 	}
 	service.schemaAdmissions.admit(admission)
@@ -1525,4 +1527,84 @@ func slowPageDocumentSize(t *testing.T, grant int) int {
 			grant, size)
 	}
 	return size
+}
+
+// The re-check closes each socket, writable or read-only, whose word on creation no longer holds,
+// with the close on which a page reconnects (4412): a page admitted while creation was allowed,
+// once a live process of the release before registers; one admitted under the roll, once that
+// process is gone; one admitted while D1 and D2 had no record, once D2 declares the contract and
+// D1 alone holds creation; and a read-only page whose word changed, as a writable one. A page
+// whose word is unchanged stays admitted through two passes, and a pass whose read of the creation
+// hold fails closes nothing and is not counted, however the hold has changed.
+func TestTheRecheckClosesASocketWhoseCreationWordChanged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	revoked := func(t *testing.T, p *statusFramePage, what string) {
+		t.Helper()
+		readToTheEndWithin(t, p, what)
+		if !closedWith(p, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
+			t.Fatalf("%s: the page ended with %v, want the close %d", what, p.ended, contracts.DocumentAdmissionRevokedCloseCode)
+		}
+	}
+	for _, row := range []struct {
+		name     string
+		before   func(*testing.T, *Service)
+		after    func(*testing.T, *Service)
+		writable bool
+	}{
+		{"allowed, then held by the roll", func(*testing.T, *Service) {}, func(t *testing.T, s *Service) { registerTheRoll(t, s.store) }, true},
+		{"held by the roll, then allowed", func(t *testing.T, s *Service) { registerTheRoll(t, s.store) }, func(t *testing.T, s *Service) {
+			if _, err := s.store.Pool.Exec(ctx, `delete from server_processes`); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+		{"held by D1 and D2, then by D1 alone", func(t *testing.T, s *Service) { nameDaemons(t, s.store, "D1", "D2") }, func(t *testing.T, s *Service) {
+			recordDaemon(t, s, "D2", new(contractN), time.Now())
+		}, true},
+		{"a read-only page, allowed then held", func(*testing.T, *Service) {}, func(t *testing.T, s *Service) { registerTheRoll(t, s.store) }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, room, serverURL, _ := holdRoom(t, pageCheckSeed, seesD1)
+			row.before(t, s)
+			version := listVersion
+			if !row.writable {
+				version = belowList
+			}
+			p := dialPageAt(t, serverURL, room, version, true)
+			requireAdmitted(t, p, row.writable)
+			unchanged := dialPageAt(t, serverURL, room, version, true)
+			if err := s.recheckSchemaAdmissions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireAdmitted(t, unchanged, row.writable)
+			row.after(t, s)
+			if err := s.recheckSchemaAdmissions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			revoked(t, p, "the page whose word changed")
+			revoked(t, unchanged, "the second page, whose word changed too")
+		})
+	}
+	t.Run("an unchanged word, and a failed read", func(t *testing.T) {
+		t.Parallel()
+		s, room, serverURL, _ := holdRoom(t, pageCheckSeed, seesD1)
+		p := dialPageAt(t, serverURL, room, listVersion, true)
+		for pass := range 2 {
+			if err := s.recheckSchemaAdmissions(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireAdmitted(t, p, true)
+			requireRecheckCounts(t, s, fmt.Sprintf("after pass %d", pass+1), int64(pass+1), 0)
+		}
+		registerTheRoll(t, s.store)
+		if err := s.FailCreationHoldRead(CreationHoldSettingsRead); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.recheckSchemaAdmissions(ctx); err == nil {
+			t.Fatal("the pass whose read of the creation hold failed answered no error")
+		}
+		requireAdmitted(t, p, true)
+		requireRecheckCounts(t, s, "after the pass whose read failed", 2, 0)
+	})
 }

@@ -134,6 +134,8 @@ type AppContextOptions struct {
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
 	DashboardEntry string
+	// DeclarationLog is where a Legion daemon's declaration line goes; see api.Deps.DeclarationLog.
+	DeclarationLog *slog.Logger
 	// BuildCommit is the commit this process was built from, which main holds in its own
 	// `buildCommit`; "" for a build nothing stamped. See api.DepsInput.
 	BuildCommit string
@@ -427,6 +429,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AnswersLatency:           opts.AnswersLatency,
 		DashboardEntry:           opts.DashboardEntry,
 		BuildCommit:              opts.BuildCommit,
+		DeclarationLog:           opts.DeclarationLog,
 		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,

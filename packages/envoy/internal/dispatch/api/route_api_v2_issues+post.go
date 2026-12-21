@@ -77,13 +77,14 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{
 				{Status: http.StatusConflict, Body: issueDuplicateError{}},
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+				creationHeldRefusalAnswer,
 			},
 		},
 		Scope: scopeProjectInBody,
 		// The spec is seeded straight into the store (docs.SeedText), which opens no room.
 		Refusals: issueFieldRefusals(markdownWriteRefusals(
 			dependencyLoopRefusal, issueRefInvalidRefusal,
-			parentStatusConflictRefusal,
+			parentStatusConflictRefusal, creationHeldRefusal,
 			apicode.Refusal{Condition: apicode.IssueCreateWithoutScope, Code: apicode.IssueCreateScopeRequired},
 			apicode.Refusal{Condition: apicode.IssueRefAmbiguous, Code: apicode.AmbiguousIssueRef},
 			apicode.Refusal{Condition: apicode.ExternalOfAnotherProject, Code: apicode.ExternalProjectMismatch},

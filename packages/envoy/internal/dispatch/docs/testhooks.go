@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -189,7 +190,9 @@ const clearSeededTaskProgress = `
 // until the version commits, so the settlement the room's append of the tree leaves owed, which
 // takes that lock, runs after the version and writes none. The document's lock
 // (lockDocumentRoom), which the room's append takes too, comes once the room has stored the tree,
-// and the head is read under it.
+// and the head is read under it. The transaction declares this build's schema version
+// (store.SchemaVersionSetting) first, as the offline seed's store does, so the storage guard takes
+// the version of a floored document whatever the service's store declares.
 func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error) {
 	if progress != SeedCounted && progress != SeedUncounted {
 		return model.Version{}, fmt.Errorf("%w: %q", ErrSeedTaskProgress, progress)
@@ -211,6 +214,9 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 		return model.Version{}, fmt.Errorf("begin the seeded version: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select set_config($1, $2, true)`, store.SchemaVersionSetting, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		return model.Version{}, fmt.Errorf("declare the seeded version's schema version: %w", err)
+	}
 	_, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err

@@ -113,6 +113,8 @@ func init() {
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
+	// The creation hold's read: the live fleet, the recorded declarations and legion_settings.
+	read("/block-schema/creation", "/block-schema/creation", `\bfrom\s+legion_settings\s+order\s+by\s+project\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",

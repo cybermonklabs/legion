@@ -371,10 +371,12 @@
 //
 // GET /api/v1/artifacts/_test/schema-rechecks reads the current process.
 //
-// It returns {"passes": n, "closed": n, "live_window_ms": n}: the passes its schema-admission
-// re-check made since it started, the writable document sockets those passes closed, and the live
-// window of the registry that paces them. The re-check reports nowhere else, so a test that needs
-// a pass to have run reads passes and waits for it to rise.
+// It returns {"passes": n, "closed": n, "skipped": n, "live_window_ms": n}: the passes its
+// schema-admission re-check made since it started, the document sockets those passes closed (each
+// writable one the fleet no longer admitted and each one whose word on creation changed), the ticks
+// a test's hold let go by, and the live window of the registry that paces them. The re-check
+// reports nowhere else, so a test that needs a pass to have run reads passes and waits for it to
+// rise.
 //
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.

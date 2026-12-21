@@ -40,6 +40,7 @@ go_test(
         "gcs_test.go",
         "s3_server_test.go",
         "s3_test.go",
+        "storage_guard_writers_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/files/filestest:all_files",  # keep
@@ -52,7 +53,9 @@ go_test(
         "seaweedfs",
     ],
     deps = [
+        "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/files/filestest",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/tests3",

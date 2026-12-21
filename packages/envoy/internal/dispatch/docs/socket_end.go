@@ -10,7 +10,7 @@ import (
 )
 
 // A document socket ends in one of four ways, each of which ends a context: a re-check's revoke
-// and a schema switch cancel the socket's own context (revokeUnless, CloseDocumentSockets), and
+// and a schema switch cancel the socket's own context (revokeWhere, CloseDocumentSockets), and
 // the API's heartbeat cancels the request's context when the credential the socket was opened with
 // expires (whileCallerResolves, errCredentialExpired, which closes with the admission-revoked code
 // too) or no longer resolves (which closes with no frame). From that moment the page is owed no
@@ -84,11 +84,17 @@ type socketEnd struct {
 	// parts is decide's answer, reused from one write to the next: a connection takes one write
 	// at a time (socketEndConn), which clears it once it is done with it.
 	parts [][]byte
+	// closing is set once a close frame's header is let out, and closed is closed once the write
+	// that carries that frame's last byte has gone out, or a write has failed: either way the page
+	// is written nothing more (closeWritten). shut records that closed is closed.
+	closing bool
+	shut    bool
+	closed  chan struct{}
 }
 
 // newSocketEnd is the end of the socket served on own, a child of request.
 func newSocketEnd(own, request context.Context) *socketEnd {
-	return &socketEnd{own: own, request: request}
+	return &socketEnd{own: own, request: request, closed: make(chan struct{})}
 }
 
 // noteEnd marks the socket ended once either context has, keeping the count of the frames let
@@ -161,6 +167,9 @@ func (e *socketEnd) decide(p []byte) ([][]byte, bool) {
 			whole = false
 		} else {
 			e.frames++
+			if e.header[0]&0x0f == gws.CloseMessage {
+				e.closing = true
+			}
 			if headerAt >= 0 {
 				e.parts = append(e.parts, p[headerAt:i])
 			} else {
@@ -182,6 +191,22 @@ func (e *socketEnd) admits(first byte) bool {
 	return !e.ended || first&0x0f == gws.CloseMessage
 }
 
+// wrote notes the end of one write to the connection, failed where err is not nil.
+func (e *socketEnd) wrote(err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.shut && (err != nil || e.closing && e.left == 0 && len(e.header) == 0) {
+		e.shut = true
+		close(e.closed)
+	}
+}
+
+// closeWritten is closed once the socket's close frame has gone out whole, or its connection has
+// failed a write.
+func (e *socketEnd) closeWritten() <-chan struct{} {
+	return e.closed
+}
+
 // socketEndConn is a document socket's connection under ygo's writes: each write puts on the
 // connection underneath what end lets out of it. ygo writes from one goroutine at a time and
 // gorilla serialises that writer against WriteControl, so the frames arrive here in the order
@@ -191,10 +216,11 @@ type socketEndConn struct {
 	end *socketEnd
 }
 
-func (c *socketEndConn) Write(p []byte) (int, error) {
+func (c *socketEndConn) Write(p []byte) (n int, err error) {
 	parts, whole := c.end.decide(p)
 	// The parts are the caller's bytes; none is kept past this write.
 	defer clear(parts)
+	defer func() { c.end.wrote(err) }()
 	if whole {
 		return c.Conn.Write(p)
 	}

@@ -424,12 +424,14 @@ export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
  * The close code the document websocket (`/ws/doc/{room}`) uses to refuse one page's update.
  * The server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
  * inserts a node, mark or attribute the Proof schema never admits at its place, including the
- * node-depth and decoded attribute-value nesting bounds, and when it introduces a content shape (a
+ * node-depth and decoded attribute-value nesting bounds; when it introduces a content shape (a
  * typed block's children that keep a wider rule its `content_versions` entry declares) that this
- * build reads but does not create into a document that holds none. It does not send that refusal
- * for a deletion, a child count or order rule, an update that only waits for a predecessor, or a
- * value the decoder could not decode. A later refusal of a parked part closes no page.
- *
+ * build reads but does not create into a document that holds none; and when it gives a document
+ * whose landed content holds no such shape its first one while the creation hold holds that
+ * creation, a refusal whose payload names the hold (`DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`). It
+ * does not send that refusal for a deletion, a child count or order rule, an update that only
+ * waits for a predecessor, or a value the decoder could not decode. A later refusal of a parked
+ * part closes no page.
  * No server sends the other reasons for this code yet. Those reasons are reserved for bounds of
  * the document: the size bound every server write obeys (`pmdoc.MaxDocumentBytes`, with a small
  * allowance past it for the editor's own derived writes and for typing, and nothing at all once
@@ -473,14 +475,17 @@ export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
 
 /** The reason the document websocket closes with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when a page
  *  update's own apply inserts a node, mark or attribute the Proof schema never admits at its
- *  place, or introduces a content shape this build reads but does not create into a document that
- *  holds none. This includes the node-depth and decoded attribute-value nesting bounds. The server
- *  stores and relays nothing of the refused update. It does not send this refusal for a deletion,
- *  a child count or order rule, an update that only waits for a predecessor, or a value the
- *  decoder could not decode. A later refusal of a parked part closes no page.
+ *  place, introduces a content shape this build reads but does not create into a document that
+ *  holds none, or gives a document its first widened content while the creation hold holds it.
+ *  This includes the node-depth and decoded attribute-value nesting bounds. The server stores and
+ *  relays nothing of the refused update. It does not send this refusal for a deletion, a child
+ *  count or order rule, an update that only waits for a predecessor, or a value the decoder could
+ *  not decode. A later refusal of a parked part closes no page.
  *  Permanent like the size refusal, and for the same reason: the page that sent it would send it
  *  again on every reconnect, so the dashboard must drop the refused edit and re-read the
- *  document. Generated into Go as `contracts.DocumentUpdateRefusedCloseReason`. */
+ *  document, keeping the edit among the person's unsent edits; one the hold refused is kept with
+ *  what held it and never sent again. Generated into Go as
+ *  `contracts.DocumentUpdateRefusedCloseReason`. */
 export const DOCUMENT_UPDATE_REFUSED_CLOSE_REASON = "DOC_UPDATE_REFUSED";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
@@ -544,9 +549,23 @@ export const DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX = "dispatch.update_refused:"
  *  for this page at its admission, and why. A process of the release before sends no such message,
  *  so a page that reads any other frame right after Authenticated takes creation as held by the
  *  roll; a later stateless message with this prefix is another peer's broadcast and decides
- *  nothing. proof-editor's `transport.ts` reads it into the connection's creation state
+ *  nothing. A re-check closes a socket whose word the hold no longer gives with
+ *  `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`, and the reconnect's admission sends the new word.
+ *  proof-editor's `transport.ts` reads it into the connection's creation state
  *  (`creation-hold.ts`). Generated into Go as `contracts.DocumentCreationMessagePrefix`. */
 export const DOCUMENT_CREATION_MESSAGE_PREFIX = "dispatch.creation:";
+
+/** N, the number of the daemon contract entry `gate-blocks-from-dispatch`
+ *  (`packages/daemon/internal/api/contract_20261221072851_gate-blocks-from-dispatch.go`): the
+ *  first contract whose daemon reads requirements and checks only from Dispatch's own block reads,
+ *  and so reads a typed block that holds a list. The daemon numbers an entry by its place in main's
+ *  first-parent order of entries, after `LastNumberedContract`
+ *  (`packages/daemon/internal/api/contracts.go`, `scripts/daemon-contract-order.sh`), and no file
+ *  of the daemon holds the number, so this is the number main's order gives the entry. A named
+ *  Legion daemon whose declared contract is below it holds creation (`CreationHoldCause` `below`),
+ *  and the page names it beside the daemon's own. Generated into Go as
+ *  `contracts.GateBlocksFromDispatchContract`. */
+export const GATE_BLOCKS_FROM_DISPATCH_CONTRACT = 379;
 
 /** Why a named Legion daemon holds creation: `none` for no declaration on record or a request with
  *  no contract header, `below` for a declared contract below the one widened content needs, and
@@ -580,12 +599,15 @@ export type CreationHoldShown =
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) closes a page with, with
- * `DOCUMENT_BUSY_CLOSE_REASON`, when its update introduces a content shape (a typed block's
- * children that keep a wider rule its `content_versions` entry declares) into a document that holds
- * none and the server could not store the document's read floor first, within its bound: nothing of
- * the update is stored or relayed, and the page's reconnect sends it again. That is the one cause
- * a server sends this code for yet. It is also to refuse when the memory
- * budget over the documents it holds open is full and no room can be closed: a browser asking for
+ * `DOCUMENT_BUSY_CLOSE_REASON`, when the server cannot judge or store its update now, storing and
+ * relaying nothing of it, and the page's reconnect sends it again. The server sends it for an
+ * update that introduces a content shape (a typed block's children that keep a wider rule its
+ * `content_versions` entry declares) into a document that holds none where it could not store the
+ * document's read floor first, within its bound, or could not read the creation hold; and for an
+ * update whose part would wait for an earlier edit and may hold a block other than a paragraph,
+ * while the creation hold holds creation or where its read or the floor fails. It is also to
+ * refuse when the memory budget over the documents it holds open is full and no room can be
+ * closed: a browser asking for
  * one more document is to be closed with it before any room is made, and an update that would
  * grow a document already open is to be closed with it too, while an update that shrinks one must
  * still apply. A browser asking for a document is to be closed with

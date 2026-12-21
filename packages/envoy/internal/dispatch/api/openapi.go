@@ -288,7 +288,7 @@ func openAPIRequestBodyTypes(routes []apiRoute) (map[reflect.Type]bool, []reflec
 		for _, advice := range slices.Concat([]any{shape.Advice}, shape.OtherAdvice) {
 			reach(advice, response, nil)
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, openAPIRefusals(route, shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				reach(carried, response, nil)
 			}
@@ -729,7 +729,7 @@ func openAPIDeclarersOf(routes []apiRoute) map[reflect.Type]bool {
 				openAPIReach(reflect.TypeOf(value), reached, nil)
 			}
 		}
-		for _, answer := range slices.Concat(shape.Also, shape.Refusals) {
+		for _, answer := range slices.Concat(shape.Also, openAPIRefusals(route, shape)) {
 			for _, carried := range slices.Concat([]any{answer.Body, answer.Advice}, answer.OtherAdvice) {
 				if carried != nil {
 					openAPIReach(reflect.TypeOf(carried), reached, nil)
@@ -1736,8 +1736,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		return nil, err
 	}
 	// The decoder's refusal of an undeclared query key is one more refusal of a route it reads,
-	// appended to a clipped copy so that the shape's own slice is never written.
-	refusals := shape.Refusals
+	// appended to a copy so that the shape's own slice is never written.
+	refusals := openAPIRefusals(route, shape)
 	if route.decoded() {
 		refusals = append(slices.Clip(refusals), routeAnswer{Status: http.StatusBadRequest, Body: queryKeyUnknownBody{}})
 	}
@@ -1796,6 +1796,19 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
 		"not give a richer body writes (writeError).")})
 	return responses, nil
+}
+
+// openAPIRefusals are route's refusal bodies richer than errorBody: its shape's own, and the body
+// of each code its row names that refusalAnswers holds, appended to a clipped copy so that the
+// shape's own slice is never written.
+func openAPIRefusals(route apiRoute, shape routeShape) []routeAnswer {
+	refusals := shape.Refusals
+	for _, refusal := range route.Refusals {
+		if rich, declared := refusalAnswers[refusal.Code]; declared {
+			refusals = append(slices.Clip(refusals), rich)
+		}
+	}
+	return refusals
 }
 
 // advisedAnswer is the schema of an answer that carries body, and where it carries advice beside

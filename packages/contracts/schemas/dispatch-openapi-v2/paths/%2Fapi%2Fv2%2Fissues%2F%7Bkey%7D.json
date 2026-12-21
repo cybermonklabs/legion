@@ -274,6 +274,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/StatusChangeRefusal"
+                },
+                {
+                  "$ref": "#/components/schemas/DocSchemaError"
                 }
               ]
             }

@@ -18,6 +18,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -38,37 +40,30 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
-// readFloorWriteTimeout bounds the page apply check's store of a document's read floor
-// (raiseReadFloor): the wait for a rooms-pool connection and the statement together, since the
-// check runs on whatever goroutine applies the frame, under the room's write lock, and has no
-// request context. It runs on the service's clock (Deps.Clock), so a test that holds the write
-// ends it by moving a fake past it.
+// readFloorWriteTimeout bounds the page apply check's store of what an introduction of a content
+// shape needs first (storeIntroduction): the read of the creation hold and the store of the
+// document's read floor together, each with its wait for a rooms-pool connection, since the check
+// runs on whatever goroutine applies the frame, under the room's write lock, and has no request
+// context. It runs on the service's clock (Deps.Clock), so a test that holds the write ends it by
+// moving a fake past it.
 const readFloorWriteTimeout = 5 * time.Second
-
-// raiseReadFloor stores room's read floor at version, on the rooms pool (PgVersioned.RaiseReadFloor)
-// under a context of its own bounded by readFloorWriteTimeout: the page apply check's write before
-// a frame that introduces a content shape commits.
-func (s *Service) raiseReadFloor(room string, version int) error {
-	ctx, cancel := s.clock.WithTimeout(context.Background(), readFloorWriteTimeout)
-	defer cancel()
-	return s.persistence.RaiseReadFloor(ctx, room, version)
-}
 
 // installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
 // queue and page apply check therefore never see that load. The check reads rendering's facts
 // (roomFacts) and the counts it admits as held (roomRendering.sizeHolds), which the room's commit
-// note keeps under the same lock, and stores the room's read floor through raiseReadFloor.
+// note keeps under the same lock, and stores what an introduction needs first through
+// storeIntroduction.
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, rendering *roomRendering) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	rendering.sizeHolds = heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
 	doc.SetApplyCheck(pageCheck{
-		fragment:   fragment,
-		room:       rendering,
-		holds:      rendering.sizeHolds,
-		raiseFloor: func(version int) error { return s.raiseReadFloor(room, version) },
-		judged:     s.pageCheckJudged,
+		fragment: fragment,
+		room:     rendering,
+		holds:    rendering.sizeHolds,
+		store:    func(in introduction) error { return s.storeIntroduction(room, rendering, in) },
+		judged:   s.pageCheckJudged,
 	}.check)
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 }
@@ -177,13 +172,17 @@ func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func
 
 // onRoomReady restores guarded bytes the load cut out. Persistence is registered by now, so a
 // complete group's landing commit is stored as an ordinary durable update whose append moves the
-// landed bytes out of their guarded rows (landedGuardRewrites).
+// landed bytes out of their guarded rows (landedGuardRewrites). The room records the markers the
+// load read, with their reads, first, since the restore can land a part at once.
 func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	value, ok := s.roomLoads.Load(room)
 	if !ok {
 		return
 	}
-	guarded := value.(*roomLoad).takeGuarded()
+	guarded, markers := value.(*roomLoad).takeGuarded()
+	if rendering := s.renderingOf(doc); rendering != nil {
+		rendering.parts.add(markers, guarded)
+	}
 	if len(guarded) == 0 {
 		return
 	}
@@ -192,8 +191,12 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	}
 }
 
-// refusePageUpdate is the closing answer for an immediate membership refusal. Every other apply
-// error returns unchanged, including decode failures and pending-queue overflow.
+// refusePageUpdate is the closing answer for an immediate refusal of the page apply check: the
+// membership step's, whose payload after contracts.DocumentUpdateRefusedMessagePrefix is the JSON
+// array of the refused [client, clock] pairs, and the creation hold's (creationHeldRefusal), whose
+// payload is the object {"items": those pairs, "held": the hold as the socket's viewer is shown
+// it}. Every other apply error returns unchanged, including decode failures and pending-queue
+// overflow.
 func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) error {
 	// A RefusedItemsError wraps ErrApplyCheck: one in err makes err an apply check's refusal.
 	var refused *crdt.RefusedItemsError
@@ -201,19 +204,34 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) err
 		return err
 	}
 	pairs := refusedClientClocks(refused.Items)
-	// A slice of uint64 pairs always marshals.
-	payload, _ := json.Marshal(pairs)
 	var connection uint64
 	var actor any
-	if info.Context != nil {
-		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
-			connection, actor = state.id, state.caller.Actor
+	var viewer model.Viewer
+	if state := peerConnection(info); state != nil {
+		connection, actor = state.id, state.caller.Actor
+		if state.admission != nil {
+			viewer = state.admission.viewer
 		}
 	}
-	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
-	s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
-		"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
-		"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
+	var payload []byte
+	var held *creationHeldRefusal
+	if errors.As(err, &held) {
+		// Pairs of uint64 and a Shown always marshal.
+		payload, _ = json.Marshal(struct {
+			Items [][2]uint64        `json:"items"`
+			Held  creationhold.Shown `json:"held"`
+		}{pairs, held.hold.For(viewer)})
+		s.log().Warn("dispatch: refuse a page's document update that gives its document first widened content while creation is held",
+			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0], "roll", held.hold.Roll,
+			"holding_daemons", len(held.hold.Holding()))
+	} else {
+		// A slice of uint64 pairs always marshals.
+		payload, _ = json.Marshal(pairs)
+		block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
+		s.log().Warn("dispatch: refuse a page's document update that inserts what the Proof schema never admits",
+			"room", info.Room, "connection", connection, "actor", actor, "client", pairs[0][0],
+			"block", block, "type", typ, "inserted", inserted, "rule", rule, "error", LoggedError(err))
+	}
 	return &websocket.PeerClose{
 		Code:      contracts.DocumentTooLargeCloseCode,
 		Reason:    contracts.DocumentUpdateRefusedCloseReason,
@@ -334,49 +352,57 @@ func (f floorWriteFailure) Unwrap() error { return f.err }
 // membership step reads only inserted items and their parent chains, never a block's children or
 // the whole document. holds is the counts outside the bound of a `minutes` attribute this build
 // creates (pmdoc.SetOutsideBound) that the membership step admits as held (heldSizes), nil for
-// none. raiseFloor stores the document's read floor, nil for a scratch, which stores none. judged
-// is nil in production; a test records exactly the items the check visits.
+// none. store stores what an introduction of a content shape needs before the apply commits (the
+// room's storeIntroduction: the creation hold's read where the room's content holds none, then
+// the read floor), nil for a scratch, which stores none. judged is nil in production; a test
+// records exactly the items the check visits.
 type pageCheck struct {
-	fragment   *crdt.YXmlFragment
-	room       roomFacts
-	holds      *heldSizes
-	raiseFloor func(version int) error
-	judged     func(crdt.InsertedItem)
+	fragment *crdt.YXmlFragment
+	room     roomFacts
+	holds    *heldSizes
+	store    func(introduction) error
+	judged   func(crdt.InsertedItem)
 }
 
 // check judges one apply, in this order: a drain of the ordinary pending queue passes; every
 // inserted item the schema never admits is refused, and so is a content shape this build does not
 // create into a room that holds none (pmdoc.AdmitsChildHolding), and a count outside a `minutes`
 // attribute's bound that holds does not name; and an apply that inserts a content shape the room
-// does not hold stores the document's read floor at that shape's read version before it commits,
-// or is refused: a page's with floorWriteFailure, a guarded landing's with a plain error, on which
-// ygo keeps its structs guarded for a later try rather than dropping them as it drops a refusal's
-// items.
+// does not hold stores what that introduction needs before it commits (store), or is refused: a
+// page's frame the creation hold holds with the hold's refusal (creationHeldRefusal, which ygo
+// answers as it answers the membership step's), a page's frame whose hold could not be read or
+// whose floor could not be stored with floorWriteFailure, and a guarded landing that cannot be
+// stored with a plain error, on which ygo keeps its structs guarded for a later try rather than
+// dropping them as it drops a refusal's items.
 func (c pageCheck) check(origin any, view *crdt.ApplyView) error {
 	if view.Drained() {
 		// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
 		// content lands in a separate transaction, whose view is not a drain.
 		return nil
 	}
-	introduced, err := c.membership(view)
-	if err != nil || introduced == 0 || c.raiseFloor == nil {
+	introduced, items, err := c.membership(view)
+	if err != nil || introduced == 0 || c.store == nil {
 		return err
 	}
-	if err := c.raiseFloor(introduced); err != nil {
-		if isGuardedLanding(origin) {
-			return fmt.Errorf("store the document's read floor at %d before a guarded landing that introduces its content: %w", introduced, err)
-		}
-		return floorWriteFailure{since: introduced, err: err}
+	err = c.store(introduction{origin: origin, since: introduced, items: items})
+	var refused *crdt.RefusedItemsError
+	var failure floorWriteFailure
+	var landing landingNotStored
+	switch {
+	case err == nil, errors.As(err, &refused), errors.As(err, &failure), errors.As(err, &landing):
+		return err
+	case isGuardedLanding(origin):
+		return fmt.Errorf("store the document's read floor at %d before a guarded landing that introduces its content: %w", introduced, err)
 	}
-	return nil
+	return floorWriteFailure{since: introduced, err: err}
 }
 
 // membership judges every item the apply inserts against the schema's alphabets, and answers the
 // highest read version among the content shapes it inserts that the room does not hold, 0 where it
-// inserts none, or the refusal of the items it does not admit. A count an update writes outside
-// the bound of a `minutes` attribute this build creates (pmdoc.SetOutsideBound) is refused unless
-// holds says the block held it (heldSizes).
-func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, err error) {
+// inserts none, with each item that inserts such a shape, or the refusal of the items it does not
+// admit. A count an update writes outside the bound of a `minutes` attribute this build creates
+// (pmdoc.SetOutsideBound) is refused unless holds says the block held it (heldSizes).
+func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, items []introducingItem, err error) {
 	locations := membershipLocations{view: view, root: c.fragment, memo: make(map[crdt.SharedType]membershipLocation)}
 	var refusal pageUpdateRefusal
 	seen := make(map[crdt.SharedType]bool)
@@ -456,7 +482,10 @@ func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, err error) 
 					id: item.ID, block: place.block, typ: place.typ, inserted: inserted, rule: rule,
 				})
 			}
-			introduced = max(introduced, since)
+			if since > 0 {
+				introduced = max(introduced, since)
+				items = append(items, introducingItem{id: item.ID, since: since})
+			}
 			if item.Type != nil && item.Key == "" {
 				// Newly inserted types need not be in ChangedTypes. Their own inserted items
 				// belong to this apply too, including a child of a newly inserted typed block.
@@ -465,13 +494,13 @@ func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, err error) 
 		}
 	}
 	if len(refusal.failures) == 0 {
-		return introduced, nil
+		return introduced, items, nil
 	}
 	ids := make([]crdt.ID, len(refusal.failures))
 	for index, failure := range refusal.failures {
 		ids[index] = failure.id
 	}
-	return 0, &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
+	return 0, nil, &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 }
 
 // arrivesDeleted reports whether item is deleted as the apply leaves it: such an item inserts

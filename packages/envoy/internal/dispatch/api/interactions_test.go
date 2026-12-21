@@ -126,7 +126,7 @@ func replaceDocumentText(database *store.Store, documentService docs.API, artifa
 	}
 	joined, ledger := documentService.Join(ctx, tx)
 	defer ledger.Discard()
-	canonical, err := documentService.ReplaceText(joined, artifactID, markdown, actor, precondition)
+	canonical, err := documentService.ReplaceTextFrom(joined, artifactID, markdown, actor, precondition, false)
 	if err != nil {
 		return "", err
 	}

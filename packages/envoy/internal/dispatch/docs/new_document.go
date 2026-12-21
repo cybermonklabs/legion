@@ -241,13 +241,14 @@ type WrittenText struct {
 // the document's next version (Ledger.QueueVersion, which numbers it), crediting actor alone,
 // with summary naming the version (nil for an unnamed one). created says the transaction created
 // the document, which holds no text yet, so its text is seeded (SeedText); otherwise the text
-// replaces the document's (ReplaceText), which holds the replacement to precondition, the token
-// of the version the caller believes it replaces: nil for a new document, and for a replacement
-// that names no token, which ReplaceText takes unchecked (the upload route counts those,
-// INFRA-4980). It then records the version over the write (Ledger.WroteVersion), which clears the
+// replaces the document's (ReplaceTextFrom), which holds the replacement to precondition, the
+// token of the version the caller believes it replaces: nil for a new document, and for a
+// replacement that names no token, which ReplaceTextFrom takes unchecked (the upload route counts
+// those), unless fromPage, a page sent it, and the document has a read floor or holds widened
+// content. It then records the version over the write (Ledger.WroteVersion), which clears the
 // credit of every edit the write read when it changed the document, queues the count of the
-// document's task items after the version's insert, so the count names that version (LEGION-542),
-// and indexes the version's references. ctx is the context Join returned: every read runs in the
+// document's task items after the version's insert, so the count names that version, and indexes
+// the version's references. ctx is the context Join returned: every read runs in the
 // transaction it joined, and every write is queued on its ledger. It answers whether the write
 // left the document owing a settlement (WrittenText.OwesSettlement): a replacement does, and so
 // does a seed, unless CreateDocument made it and its tree needs no settlement (SeedText). It
@@ -257,7 +258,7 @@ type WrittenText struct {
 // It appends no event, so it states none of Blocks: the caller appends them under the event
 // that records the write (graphstore.QueueCaused). An upload appends its event after any
 // approval moves the replacement makes.
-func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown string, actor model.Actor, summary *string, created bool, precondition *model.EditPrecondition) (WrittenText, error) {
+func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown string, actor model.Actor, summary *string, created bool, precondition *model.EditPrecondition, fromPage bool) (WrittenText, error) {
 	ledger := ledgerFrom(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -268,7 +269,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if created {
 		stored, err = documents.SeedText(ctx, artifactID, markdown, actor)
 	} else {
-		stored, err = documents.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+		stored, err = documents.ReplaceTextFrom(ctx, artifactID, markdown, actor, precondition, fromPage)
 	}
 	if err != nil {
 		return WrittenText{}, err
@@ -323,7 +324,7 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}
-	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil)
+	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil, false)
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}

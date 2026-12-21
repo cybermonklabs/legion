@@ -3,6 +3,8 @@ package creationhold
 import (
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // GateBlocksFromDispatch is the number of the daemon contract entry gate-blocks-from-dispatch
@@ -11,8 +13,9 @@ import (
 // reads a typed block that holds a list. The daemon numbers an entry by its place in main's
 // first-parent order of entries, after LastNumberedContract (packages/daemon/internal/api/
 // contracts.go, scripts/daemon-contract-order.sh), and no file of the daemon holds the number;
-// Dispatch cannot import that registry, so this is the number main's order gives the entry.
-const GateBlocksFromDispatch = 379
+// Dispatch cannot import that registry, so this is the number main's order gives the entry. It
+// is the contracts kit's, which the page reads too when it names N.
+const GateBlocksFromDispatch = contracts.GateBlocksFromDispatchContract
 
 // DeclarationPeriod is the daemon's fixed period between two declarations of its contract
 // (contractDeclarationEvery in packages/daemon/internal/daemon/daemon_credentials.go): it repeats

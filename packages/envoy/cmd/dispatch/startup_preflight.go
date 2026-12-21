@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
+	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
@@ -42,6 +43,11 @@ func prepareStartup() *startupState {
 	if boot.ProcessHeartbeat > 0 {
 		processes.HeartbeatInterval = boot.ProcessHeartbeat
 		processes.LiveWindow = 3 * boot.ProcessHeartbeat
+	}
+	// The creation hold's lease of a Legion daemon's declaration, before any request records one
+	// or any write reads it: a test boot shortens it as it shortens the registry's pace.
+	if boot.DeclarationPeriod > 0 {
+		creationhold.SetLeasePeriodForTest(boot.DeclarationPeriod)
 	}
 
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})

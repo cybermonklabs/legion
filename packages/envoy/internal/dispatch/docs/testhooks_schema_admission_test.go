@@ -2,86 +2,55 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A pass of the schema-admission re-check that reads the live fleet raises the count the test
-// hooks serve by one, as each of the ticker's passes does (RunSchemaAdmission makes no other
-// call), and the hook serves the registry's live window, the ticker's period. That a pass that
-// cannot read the fleet is not counted is TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo's.
-func TestASchemaRecheckPassRaisesTheServedCountByOne(t *testing.T) {
+// A test hook holds one process's re-check: held, at the row's own 100 ms window, the process runs
+// no pass, counts each tick it lets go by, and closes no socket, though creation is held by the roll
+// since its page was admitted while it was allowed; released, its next pass is counted and closes
+// that page.
+func TestAHeldRecheckRunsNoPassUntilReleased(t *testing.T) {
 	t.Parallel()
-	service, _ := newTestService(t)
-	service.hooks = newTestHooks()
-
-	before := readSchemaRechecks(t, service)
-	if before.Passes != 0 || before.Closed != 0 {
-		t.Fatalf("a service that has made no pass serves %+v, want no pass and no closed socket", before)
+	s, room, serverURL, _ := holdRoom(t, pageCheckSeed, nil)
+	s.schemaRecheckWindow = 100 * time.Millisecond
+	p := dialPageAt(t, serverURL, room, listVersion, true)
+	requireAdmitted(t, p, true)
+	held, err := s.HoldSchemaRecheck()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if want := processes.LiveWindow.Milliseconds(); before.LiveWindowMs != want {
-		t.Errorf("the hook serves a live window of %d ms, want the registry's %d ms", before.LiveWindowMs, want)
-	}
-
-	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
-		t.Fatalf("re-check the sockets' admission: %v", err)
-	}
-	if after := readSchemaRechecks(t, service); after.Passes != before.Passes+1 || after.Closed != before.Closed {
-		t.Fatalf("after one pass that closed nothing the hook serves %+v, want %d passes and %d closed", after, before.Passes+1, before.Closed)
-	}
-}
-
-// The server's own re-check, RunSchemaAdmission as cmd/dispatch starts it, raises the count the
-// test hooks serve on its ticker, with no call from the test: that count is what the
-// concurrent-edit witness waits for, so a ticker that never makes a pass
-// (packages/dispatch/e2e/planted-faults/concurrent_witness/recheck-never-runs.patch) fails here as
-// well as in the browser lane. The service's period is 100 ms (schemaRecheckWindow), where the
-// registry's is 15 s, and the hook serves it.
-func TestTheServersOwnRecheckRaisesTheServedCount(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	service.hooks = newTestHooks()
-	period := 100 * time.Millisecond
-	service.schemaRecheckWindow = period
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunSchemaAdmission(ctx)
+		s.RunSchemaAdmission(ctx)
 	}()
-	testcleanup.Add(t, func() {
+	t.Cleanup(func() {
 		cancel()
 		<-stopped
 	})
-
-	counts := testwait.Until(t, "the server's own re-check to count two passes", func() (SchemaRecheckCounts, bool) {
-		counts := readSchemaRechecks(t, service)
-		return counts, counts.Passes >= 2
+	registerTheRoll(t, s.store)
+	testwait.Until(t, "the held re-check to let three ticks go by", func() (int64, bool) {
+		counts, err := s.SchemaRechecks()
+		return counts.Skipped, err == nil && counts.Skipped >= held.Skipped+3
 	})
-	if counts.LiveWindowMs != period.Milliseconds() {
-		t.Errorf("the hook serves a period of %d ms, want the service's %d ms", counts.LiveWindowMs, period.Milliseconds())
+	if counts, _ := s.SchemaRechecks(); counts.Passes != held.Passes || counts.Closed != 0 {
+		t.Fatalf("the held re-check counted %d passes and %d closed sockets, want %d and none", counts.Passes, counts.Closed, held.Passes)
 	}
-}
-
-// A service built without test hooks refuses the count, as every test hook does.
-func TestSchemaRechecksAreRefusedWithoutTestHooks(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	if counts, err := service.SchemaRechecks(); !errors.Is(err, ErrTestHooksOff) {
-		t.Fatalf("a service without test hooks answered %+v, %v, want ErrTestHooksOff", counts, err)
-	}
-}
-
-func readSchemaRechecks(t *testing.T, service *Service) SchemaRecheckCounts {
-	t.Helper()
-	counts, err := service.SchemaRechecks()
+	requireAdmitted(t, p, true)
+	released, err := s.ReleaseSchemaRecheck()
 	if err != nil {
-		t.Fatalf("read the schema re-check counts: %v", err)
+		t.Fatal(err)
 	}
-	return counts
+	testwait.Until(t, "a pass of the released re-check", func() (int64, bool) {
+		counts, err := s.SchemaRechecks()
+		return counts.Passes, err == nil && counts.Passes > released.Passes
+	})
+	readToTheEndWithin(t, p, "the released re-check's pass")
+	if counts, _ := s.SchemaRechecks(); counts.Closed != 1 {
+		t.Fatalf("the released re-check closed %d sockets, want the page's", counts.Closed)
+	}
 }

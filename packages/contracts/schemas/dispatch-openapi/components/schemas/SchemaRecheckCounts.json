@@ -11,11 +11,16 @@
     "passes": {
       "format": "int64",
       "type": "integer"
+    },
+    "skipped": {
+      "format": "int64",
+      "type": "integer"
     }
   },
   "required": [
     "passes",
     "closed",
+    "skipped",
     "live_window_ms"
   ],
   "type": "object"

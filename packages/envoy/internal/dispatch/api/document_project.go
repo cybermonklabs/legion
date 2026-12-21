@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -139,7 +140,8 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 
 // documentSocket is the document service as the document socket's chain hands it a socket
 // (documentSocketHandler): ServeHTTP, which takes the caller the chain decided
-// (docs.WithSocketCaller), and the refusal of a room whose project that caller does not read.
+// (docs.WithSocketCaller) and the projects it sees (docs.WithSocketViewer), and the refusal of a
+// room whose project that caller does not read.
 type documentSocket interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 	RefuseHiddenDocument(http.ResponseWriter)
@@ -150,14 +152,15 @@ type documentSocket interface {
 // person's browser, or a broker-issued token's caller as the upgrade decided it, with the token's
 // credential and its list (documentSocketReaderKey, which the credential rule and the token's
 // caller (decideDocumentSocketCaller) put on the request beside the caller they hand the
-// service). It asks whether that credential reads the room's document (roomReadBy). A room it
-// reads is handed to the service, which takes the caller handed on the request and reads no
-// credential of its own; one it does not read is refused as the service refuses a room no
-// document has (docs.Service.RefuseHiddenDocument), so the access log names the same caller for
-// both refusals. A room the service refuses by its spelling (no id as Dispatch writes it) goes on
-// to the service, which refuses it before it reads anything. A request that reaches this with no
-// credential judged, which the mounted chain never sends, is refused as a credential the socket
-// does not admit, so the service opens no socket the check did not judge.
+// service). It asks whether that credential reads the room's document (roomViewedBy). A room it
+// reads is handed to the service with the projects that credential sees (docs.WithSocketViewer),
+// by which the socket is shown what holds creation; the service takes the caller handed on the
+// request and reads no credential of its own. One it does not read is refused as the service
+// refuses a room no document has (docs.Service.RefuseHiddenDocument), so the access log names the
+// same caller for both refusals. A room the service refuses by its spelling (no id as Dispatch
+// writes it) goes on to the service, which refuses it before it reads anything. A request that
+// reaches this with no credential judged, which the mounted chain never sends, is refused as a
+// credential the socket does not admit, so the service opens no socket the check did not judge.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
@@ -165,12 +168,39 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader) {
+		if !canonicalUUID(r.PathValue("room")) {
+			socket.ServeHTTP(w, r)
+			return
+		}
+		viewer, reads := s.roomViewedBy(r, reader)
+		if !reads {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
-		socket.ServeHTTP(w, r)
+		socket.ServeHTTP(w, r.WithContext(docs.WithSocketViewer(r.Context(), viewer)))
 	}
+}
+
+// roomViewedBy answers whether reader, a document socket's credential as seenDocumentSocket reads
+// it, reads the room's document, as roomReadBy does, and the projects reader sees (viewerOf), nil
+// where they could not be read: a room of no project is read by everyone, whether or not their
+// projects read.
+func (s *server) roomViewedBy(r *http.Request, reader model.Actor) (*model.Viewer, bool) {
+	room := r.PathValue("room")
+	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
+	if err == nil {
+		viewer, viewerErr := s.viewerOf(r.Context(), reader)
+		switch {
+		case viewerErr == nil:
+			return &viewer, project == "" || viewerReads(viewer, project)
+		case project == "":
+			s.log().Error("dispatch: read the projects of a document socket's caller", "room", room, "error", viewerErr)
+			return nil, true
+		}
+		err = viewerErr
+	}
+	s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+	return nil, false
 }
 
 // roomReadBy is whether reader, a document socket's credential as seenDocumentSocket reads it,

@@ -99,8 +99,10 @@ type roomLoad struct {
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
 	// nil once taken, and for a load that read an empty history.
 	state []byte
-	// guarded is restored only in OnRoomReady, after persistence and relay observers exist.
+	// guarded is restored only in OnRoomReady, after persistence and relay observers exist, and
+	// markers, the markers the load read with their reads, are recorded just before it.
 	guarded []byte
+	markers []partMarker
 	// appended are the versions took recorded before the instance existed, folded into its cursor
 	// when it does (start). instance is that instance, which took advances directly from then on.
 	appended []int64
@@ -137,7 +139,7 @@ func (load *roomLoad) read(loaded guardedLoadResult, rendered admissionRendering
 	defer load.mu.Unlock()
 	load.head = int64(loaded.Version)
 	load.state, load.size, load.rendered = loaded.Update, len(loaded.Update), rendered
-	load.guarded = loaded.guarded
+	load.guarded, load.markers = loaded.guarded, loaded.markers
 }
 
 // takeState hands over the state the load read, once, so the record holds no copy of it for as
@@ -150,12 +152,12 @@ func (load *roomLoad) takeState() []byte {
 	return state
 }
 
-func (load *roomLoad) takeGuarded() []byte {
+func (load *roomLoad) takeGuarded() ([]byte, []partMarker) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	guarded := load.guarded
-	load.guarded = nil
-	return guarded
+	guarded, markers := load.guarded, load.markers
+	load.guarded, load.markers = nil, nil
+	return guarded, markers
 }
 
 // takeLoaded is the size of the history the load read, and what a socket's admission read and

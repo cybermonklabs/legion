@@ -109,7 +109,7 @@ var NonRoomCommitSites = map[string]string{
 	"issueRestore.writeDecisionsDocument":         "the decisions step's write's fork (applyDecisionsStep)",
 	"issueRestore.writeSpec":                      "the decisions step's write's fork (applyDecisionsStep)",
 	"issueRestore.writePresentDocuments":          "the decisions step's write's fork (applyDecisionsStep)",
-	"Service.ReplaceText":                         "a scratch document of the replacement",
+	"Service.ReplaceTextFrom":                     "a scratch document of the replacement",
 	"Service.storedWithUpdates":                   "a stored document's decode with the room's unstored updates",
 	"refuseUpdateItemCap":                         "a fresh copy of the update it checks",
 	"roomShadow.applyLocked":                      "a write's shadow, a fork of the room",
@@ -121,6 +121,7 @@ var NonRoomCommitSites = map[string]string{
 	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
+	"Service.storedPartItems":                     "a clone of the room that takes a page's frame, to compare a stored part's items with the frame's",
 }
 
 // CommitNothingApplies are the functions of package docs whose Server.Apply commits nothing to the

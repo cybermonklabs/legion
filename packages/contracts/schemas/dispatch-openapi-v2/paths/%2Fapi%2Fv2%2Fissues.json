@@ -364,6 +364,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ParentStatusConflictBody"
+                },
+                {
+                  "$ref": "#/components/schemas/CreationHeldError"
                 }
               ]
             }
@@ -389,6 +392,7 @@
       "BROKER_UNAVAILABLE": 503,
       "CAP_EXCEEDED": 400,
       "COMPONENTS_INPUT": 400,
+      "CREATION_HELD": 409,
       "DELEGATION_ONLY_TOKEN": 403,
       "DUE_DATE_INPUT": 400,
       "EXTERNAL_PROJECT_MISMATCH": 400,

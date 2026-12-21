@@ -7,7 +7,7 @@
 //   - the earlier build loads, compacts and serves a document whose parked page part this tree
 //     stored with a marker, which this tree then still keeps apart and judges when P arrives;
 //   - after this tree refuses a mixed frame's parked invalid part and rewrites the stored history,
-//     the earlier build loads and serves the document with the valid part and without the list;
+//     the earlier build loads and serves the document with the valid part and without that part;
 //   - two concurrent body-row deletions that break a table's count rule produce the same rooms,
 //     real stored load and API answers on this tree as on the earlier build.
 //
@@ -40,9 +40,10 @@ import (
 var checkedPageSettleEnv = map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "1h"}
 
 // previousBuildChecksPages sends, from a page of the running earlier build, an update that puts a
-// list in a requirement into a document of its own, and answers whether the build refused it: its
-// socket closed with the refusal code and the store held nothing of it. A build without the check
-// stores it, and its API then reads the document as outside the schema.
+// bare list item, which no version admits, in a requirement of a document of its own, and answers
+// whether the build refused it: its socket closed with the refusal code and the store held nothing
+// of it. A build without the check stores it, and its API then reads the document as outside the
+// schema.
 func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 	t.Helper()
 	project := uniqueProjectKey(t, "PRB")
@@ -50,8 +51,8 @@ func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 	_, id := b.previous().createIssueIn(t, project, "The earlier build's page update check", checkedPageSeed)
 	page := checkedPageRoom(t, b.previous(), id)
 	base := checkedPageRoomDoc(t, page)
-	update := checkedPageChild(t, checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(base, nil), checkedPageInvalidClient), "requirement", "bullet_list")
-	t.Logf("the %s's page sends a list in a requirement (%d bytes): %x", b.previousName(), len(update), update)
+	update := checkedPageChild(t, checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(base, nil), checkedPageInvalidClient), "requirement", checkedPageParkedChild)
+	t.Logf("the %s's page sends a bare list item in a requirement (%d bytes): %x", b.previousName(), len(update), update)
 	if err := page.Write(ygsync.EncodeUpdate(update)); err != nil {
 		t.Fatalf("send the update: %v", err)
 	}
@@ -71,7 +72,7 @@ func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 		return true
 	}
 	if status, _ := checkedPageAPI(t, b.previous(), id); status == http.StatusOK {
-		t.Fatalf("the %s stored a list in a requirement and still reads the document", b.previousName())
+		t.Fatalf("the %s stored a bare list item in a requirement and still reads the document", b.previousName())
 	}
 	return false
 }
@@ -80,7 +81,7 @@ func previousBuildChecksPages(t *testing.T, b *twoBuilds) bool {
 func skipBesideAChecker(t *testing.T, b *twoBuilds) {
 	t.Helper()
 	if previousBuildChecksPages(t, b) {
-		t.Skipf("the %s refuses a page's list in a requirement, so it is no build without the page update check, which this row runs beside: the multiprocess rows prove this tree's refusals", b.previousName())
+		t.Skipf("the %s refuses a page's bare list item in a requirement, so it is no build without the page update check, which this row runs beside: the multiprocess rows prove this tree's refusals", b.previousName())
 	}
 }
 
@@ -147,8 +148,8 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 
 // This tree's process stores a page update U that parks on a predecessor P, with its marker. The
 // earlier build then boots alone, its boot's compaction sweep folds the document's rows, U's
-// bytes among them, into one row, and it serves the document without U's list. This tree boots
-// again, loads the compacted history, still keeps U apart by its marker, which now names the
+// bytes among them, into one row, and it serves the document without U's list item. This tree
+// boots again, loads the compacted history, still keeps U apart by its marker, which now names the
 // folded row, and when a page sends P it refuses U, keeps the page open and removes U's client
 // from the store.
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
@@ -265,17 +266,17 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 	if got := current.documentText(t, id); !strings.Contains(got, checkedPageValidPart) || !strings.Contains(got, checkedPagePredecessorText) {
 		t.Fatalf("this tree reads the document as %q, want both the valid edit and P's text", got)
 	}
-	fields := checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", current)
+	fields := checkedPageOneLog(t, id, checkedPageParkedLog, checkedPageParkedChild, current)
 	if fields["clock"] != "0" {
 		t.Fatalf("the refusal line names clock %q, want U's first clock, 0: %v", fields["clock"], fields)
 	}
 }
 
-// This tree's process receives the mixed frame (a valid edit and a parked invalid list), then its
-// predecessor P: it keeps the valid edit, refuses the parked list and rewrites the stored history
-// without the refused client's structs. The earlier build then boots alone on the same database
-// and loads and serves the document through both the API and a page's socket, with the valid edit
-// and P and without the list.
+// This tree's process receives the mixed frame (a valid edit and a parked invalid list item), then
+// its predecessor P: it keeps the valid edit, refuses the parked list item and rewrites the stored
+// history without the refused client's structs. The earlier build then boots alone on the same
+// database and loads and serves the document through both the API and a page's socket, with the
+// valid edit and P and without the list item.
 func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
@@ -297,16 +298,16 @@ func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	withValid := checkedPageCopy(t, state, checkedPageControlClient)
 	checkedPageApply(t, withValid, parking.valid)
 	awaitCheckedPageDoc(t, observer.Doc, withValid, "this tree's observer once the mixed frame parked")
-	testwait.Until(t, "this tree to store the parked list with its marker", func() (int, bool) {
+	testwait.Until(t, "this tree to store the parked list item with its marker", func() (int, bool) {
 		var markers int
 		if err := b.database.Pool.QueryRow(ctx, `select count(*) from doc_guarded_ranges where artifact_id = $1 and client = $2`, id, int64(checkedPageInvalidClient)).Scan(&markers); err != nil {
-			t.Fatalf("read the parked list's markers: %v", err)
+			t.Fatalf("read the parked list item's markers: %v", err)
 		}
 		return markers, markers > 0
 	})
 	logCheckedPageRows(t, b.database, id, "once the mixed frame parked")
 	if !checkedPageStoredHolds(t, b.database, id, checkedPageInvalidClient) {
-		t.Fatal("no stored row holds the parked list's client once its marker is stored")
+		t.Fatal("no stored row holds the parked list item's client once its marker is stored")
 	}
 	requireNoCheckedPageRefusal(t, id, current)
 
@@ -324,9 +325,9 @@ func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
 	})
 	logCheckedPageRows(t, b.database, id, "after the durable refusal")
 	requireCheckedPageOpenPeer(t, supplier, "the page that sent P")
-	fields := checkedPageOneLog(t, id, checkedPageParkedLog, "bullet_list", current)
+	fields := checkedPageOneLog(t, id, checkedPageParkedLog, checkedPageParkedChild, current)
 	if fields["clock"] != "0" {
-		t.Fatalf("the refusal line names clock %q, want the parked list's first clock, 0: %v", fields["clock"], fields)
+		t.Fatalf("the refusal line names clock %q, want the parked list item's first clock, 0: %v", fields["clock"], fields)
 	}
 	headText := current.documentText(t, id)
 	if !strings.Contains(headText, checkedPageValidPart) || !strings.Contains(headText, checkedPagePredecessorText) {

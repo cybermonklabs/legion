@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "schema_version"
+  ],
+  "type": "object"
+}

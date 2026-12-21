@@ -1,0 +1,16 @@
+{
+  "properties": {
+    "read": {
+      "enum": [
+        "fleet",
+        "declarations",
+        "legion_settings"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "read"
+  ],
+  "type": "object"
+}

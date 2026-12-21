@@ -88,14 +88,25 @@ begin
   return new;
 end $$;
 
+-- The document a text key names, or null for a key that is no artifact id: those three tables
+-- also hold rows keyed by other ids, which no read floor names, and a cast would refuse them.
+create function public.dispatch_storage_guard_document(key text) returns pg_catalog.uuid
+language plpgsql immutable as $$
+begin
+  if key operator(pg_catalog.~) '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then
+    return key::pg_catalog.uuid;
+  end if;
+  return null;
+end $$;
+
 -- A mention row of refs names its document in from_id, the artifact's id as text.
 create function public.dispatch_storage_guard_refs() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then
-    perform public.dispatch_storage_guard_refuses(old.from_id::pg_catalog.uuid, tg_table_name);
+    perform public.dispatch_storage_guard_refuses(public.dispatch_storage_guard_document(old.from_id), tg_table_name);
     return old;
   end if;
-  perform public.dispatch_storage_guard_refuses(new.from_id::pg_catalog.uuid, tg_table_name);
+  perform public.dispatch_storage_guard_refuses(public.dispatch_storage_guard_document(new.from_id), tg_table_name);
   return new;
 end $$;
 
@@ -103,10 +114,10 @@ end $$;
 create function public.dispatch_storage_guard_embeddings() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then
-    perform public.dispatch_storage_guard_refuses(pg_catalog.split_part(old.id, '#', 1)::pg_catalog.uuid, tg_table_name);
+    perform public.dispatch_storage_guard_refuses(public.dispatch_storage_guard_document(pg_catalog.split_part(old.id, '#', 1)), tg_table_name);
     return old;
   end if;
-  perform public.dispatch_storage_guard_refuses(pg_catalog.split_part(new.id, '#', 1)::pg_catalog.uuid, tg_table_name);
+  perform public.dispatch_storage_guard_refuses(public.dispatch_storage_guard_document(pg_catalog.split_part(new.id, '#', 1)), tg_table_name);
   return new;
 end $$;
 
@@ -114,10 +125,10 @@ end $$;
 create function public.dispatch_storage_guard_embedding_window_states() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then
-    perform public.dispatch_storage_guard_refuses(old.owner_key::pg_catalog.uuid, tg_table_name);
+    perform public.dispatch_storage_guard_refuses(public.dispatch_storage_guard_document(old.owner_key), tg_table_name);
     return old;
   end if;
-  perform public.dispatch_storage_guard_refuses(new.owner_key::pg_catalog.uuid, tg_table_name);
+  perform public.dispatch_storage_guard_refuses(public.dispatch_storage_guard_document(new.owner_key), tg_table_name);
   return new;
 end $$;
 

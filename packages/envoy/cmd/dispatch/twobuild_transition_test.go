@@ -44,8 +44,8 @@ const readOnlyEditSettle = 4 * time.Second
 
 // admissionRecheck is how long a writable socket is held open while the previous build is live
 // before the row asks whether it is still open: a live window, which is how often each process
-// checks its writable sockets against the fleet again and closes each one the fleet no longer
-// admits (docs.Service.RunSchemaAdmission), and the slack above.
+// checks its sockets again and closes each writable one the fleet no longer admits and each one
+// whose word on creation changed (docs.Service.RunSchemaAdmission), and the slack above.
 func admissionRecheck() time.Duration {
 	return processes.LiveWindow + fleetDepartureSlack
 }

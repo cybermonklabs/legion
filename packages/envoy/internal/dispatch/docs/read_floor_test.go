@@ -705,8 +705,11 @@ func TestAFloorWriteThatFailsRefusesTheIntroduction(t *testing.T) {
 			run.Insert(tx, 0, "Parked.", nil)
 		})
 		parked := listInto("requirement", "Listed in the parked requirement.")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 855))
-		store.raiseErr.Store(&storeDown)
+		// The part is stored, with the floor a part that may hold a block needs first
+		// (storeParked); the floor's store then goes down before the landing's own write of it.
 		p.sendSync(ygsync.EncodeUpdate(parked))
+		p.readUntil("the room's answer to the parked list", func() bool { return len(p.statuses) == 3 })
+		store.raiseErr.Store(&storeDown)
 		p.sendSync(ygsync.EncodeUpdate(predecessor))
 		p.readUntil("the room's answers to the parked list and its predecessor", func() bool { return len(p.statuses) == 4 })
 		if p.statuses[2] != 1 || p.statuses[3] != 1 {

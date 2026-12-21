@@ -45,6 +45,9 @@
 // NoteInboxPage), and how many rows of an Inbox read carry an approval gate or quote document text
 // (NoteInboxGated, NoteInboxQuoted).
 //
+// A request that a Legion daemon made with its own broker token names the daemon's session and
+// the contract it declared (NoteDaemon), after read_shape; no other request carries them.
+//
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
@@ -70,6 +73,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -188,6 +192,9 @@ type recorder struct {
 	// readShape is the form a route that reads in more than one form read the request in
 	// (NoteReadShape).
 	readShape string
+	// daemonSession and daemonContract are the Legion daemon note (NoteDaemon): the session the
+	// daemon's own broker token proved, and the contract its request declared or "none".
+	daemonSession, daemonContract string
 	// observer times the request into RequestDurationMetric (WithObserver), nil when nothing does,
 	// and clock, start and method are what it reads beside route, set only beside it. streaming
 	// says whether the response streams (streams), set with status once its status and headers are
@@ -757,6 +764,26 @@ func NoteReadShape(ctx context.Context, shape string) {
 	rec.mu.Unlock()
 }
 
+// NoteDaemon records on its request's line the Legion daemon note: session, the session
+// legion-daemon:<P> that the daemon's own broker token proved, as daemon_session, and contract,
+// the number its Legion-Daemon-Contract header declared, as daemon_contract, or none where it
+// declared none. Only the request that api's daemon declaration layer accepted as its project's
+// daemon's (callerIsProjectDaemon) calls it: the line's caller can name a session that a request's
+// body wrote, so the note never comes from the caller.
+func NoteDaemon(ctx context.Context, session string, contract *int) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	declared := "none"
+	if contract != nil {
+		declared = strconv.Itoa(*contract)
+	}
+	rec.mu.Lock()
+	rec.daemonSession, rec.daemonContract = session, declared
+	rec.mu.Unlock()
+}
+
 // CutSource is where the cut of a past-time request came from. Zero means no cut.
 type CutSource uint8
 
@@ -1168,6 +1195,14 @@ const (
 	// parsed query and never from its text. A request with no shape noted omits it.
 	fieldReadShape = "read_shape"
 
+	// fieldDaemonSession and fieldDaemonContract are the Legion daemon note (NoteDaemon), written
+	// after read_shape: the session legion-daemon:<P> the daemon's own broker token proved, and
+	// the contract its Legion-Daemon-Contract header declared, or none. Only a request api's daemon
+	// declaration layer accepted as its project's daemon's carries them; the caller field can name
+	// a session a body wrote, so it is never their source.
+	fieldDaemonSession  = "daemon_session"
+	fieldDaemonContract = "daemon_contract"
+
 	// fieldCredential appears only when a session was noted with a credential, in the forms
 	// documented by Note. The broker token proves its session; other session IDs are caller-written.
 	fieldCredential = "credential"
@@ -1280,6 +1315,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+	daemonSession, daemonContract := rec.daemonSession, rec.daemonContract
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -1333,6 +1369,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)
+	}
+	if daemonSession != "" {
+		attrs = append(attrs, fieldDaemonSession, Clip(daemonSession), fieldDaemonContract, daemonContract)
 	}
 	if credential != "" {
 		attrs = append(attrs, fieldCredential, credential)

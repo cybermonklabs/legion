@@ -123,6 +123,17 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		t.Fatal("U's held append became durable before the refusal")
 	}
 
+	// P's answer waits behind the held lock, so a landing that commits U, which no refusal
+	// follows, ends the wait for the refusal.
+	service.srv.GetDoc(room).OnUpdate(func(_ []byte, origin any) {
+		if _, landing := origin.(*crdt.GuardedLanding); landing {
+			select {
+			case refused <- refusalResult{err: errors.New("the landing committed U")}:
+			default:
+			}
+		}
+	})
+
 	// The real page apply supplies P. Its judged landing refuses U, and the real asynchronous
 	// refusal transaction commits on the lock-holding session before U's append may continue.
 	predecessorPage.sendSync(ygsync.EncodeUpdate(f.predecessor))
@@ -278,6 +289,15 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			}
 			done := make(chan error, 1)
 			s.afterGuardedRefusal = func(_ string, _ []crdt.ID, e error) { done <- e }
+			// A landing that commits U, which no refusal follows, ends the wait for the refusal.
+			s.srv.GetDoc(room).OnUpdate(func(_ []byte, origin any) {
+				if _, landing := origin.(*crdt.GuardedLanding); landing {
+					select {
+					case done <- errors.New("the landing committed U"):
+					default:
+					}
+				}
+			})
 			b.sendSync(ygsync.EncodeUpdate(f.predecessor))
 			b.readUntil("predecessor page's answer", func() bool { return len(b.statuses) == 2 })
 			if b.statuses[1] != 1 {
@@ -292,7 +312,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 				requireGuardedClient(t, row.update, f.client, f.clock, false)
 			}
 			lines := logs.Lines("dispatch: refuse a parked part")
-			if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, "client=72") || !strings.Contains(lines, room) || !strings.Contains(lines, "bullet_list") {
+			if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, "client=72") || !strings.Contains(lines, room) || !strings.Contains(lines, "unknown_element_for_page_check") {
 				t.Fatalf("parked refusal log = %s", lines)
 			}
 			loaded, e := s.persistence.Load(context.Background(), room)
@@ -325,6 +345,12 @@ func TestAResentRefusedPartIsRefusedAtOnce(t *testing.T) {
 	if e := s.warmLiveDocument(context.Background(), room); e != nil {
 		t.Fatal(e)
 	}
+	// The load's landing has run: one that took U, or kept it guarded, sends no refusal.
+	live := s.srv.GetDoc(room)
+	if guarded := live.PendingStats().Guarded; guarded != 0 {
+		t.Fatalf("the load's landing kept %d structs guarded", guarded)
+	}
+	requireGuardedClient(t, crdt.EncodeStateAsUpdateV1(live, nil), f.client, f.clock, false)
 	if e := testwait.Receive(t, "initial durable refusal", done); e != nil {
 		t.Fatal(e)
 	}
@@ -332,7 +358,7 @@ func TestAResentRefusedPartIsRefusedAtOnce(t *testing.T) {
 	page := dialWritableStatusFramePage(t, server.URL, room)
 	page.handshake()
 	page.sendSync(encodeSyncStep2Update(f.update))
-	page.readToTheEnd("reconnected page's refused SyncStep2")
+	page.readTheAnswers("reconnected page's refused SyncStep2")
 	var close *gws.CloseError
 	if !errors.As(page.ended, &close) || close.Code != contracts.DocumentTooLargeCloseCode || close.Text != contracts.DocumentUpdateRefusedCloseReason {
 		t.Fatalf("resent close = %v", page.ended)

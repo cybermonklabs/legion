@@ -73,6 +73,30 @@ func TestAGoneOrUnreadableCensusIsReported(t *testing.T) {
 	}
 }
 
+// A raise of a document's read floor (RaiseReadFloorTx) is refused unless its entry is of
+// HoldBeforeFloor and names a declaration of its file whose creationhold.Read comes first: a
+// raise in a declaration that names itself as the hold read and reads no hold (SeedText), one
+// that reads the hold only after its raise (RebuildDocument), and one no entry names
+// (plantedRaise) are each reported at the raise; a raise whose entry names the declaration that
+// reads the hold and then calls it (recordLiveOperation, read by applyLiveOperation) is not.
+func TestAFloorWriterWithoutTheHoldReadIsRefused(t *testing.T) {
+	t.Parallel()
+	got, _ := linttest.Diagnostics(t, filepath.Join(analysistest.TestData(), "holdread"), floorwriters.Analyzer, docsPackage)
+	got = slices.DeleteFunc(got, func(line string) bool {
+		return strings.Contains(line, ": floorwriters: floorwriters.Callers names docs/")
+	})
+	const noHoldRead = " raises a document's read floor (RaiseReadFloorTx) with no creation hold read before it"
+	want := []string{
+		docsPackage + " internal/dispatch/docs/mutation.go:24: floorwriters: docs/mutation.go#Service.SeedText" + noHoldRead,
+		docsPackage + " internal/dispatch/docs/rebuild.go:7: floorwriters: docs/rebuild.go#Service.RebuildDocument" + noHoldRead,
+		docsPackage + " internal/dispatch/docs/rebuild.go:18: floorwriters: docs/rebuild.go#Service.plantedRaise calls RaiseReadFloorTx, which raises a document's read floor, and floorwriters.Callers does not name it",
+	}
+	slices.Sort(want)
+	if len(got) != len(want) || !slices.EqualFunc(got, want, strings.HasPrefix) {
+		t.Errorf("the diagnostics are\n\t%s\nwant lines starting\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
+	}
+}
+
 // Each entry of floorwriters.Callers names a file of the module, so an entry whose file or package
 // was moved or deleted fails here as well as in the pass of its package, which a package that is
 // gone no longer has, and has one of the classes and a reason, so no caller is waved through

@@ -207,6 +207,11 @@ type bootConfig struct {
 	// keeps its ratio of three beats to it, since no process-level test can wait a live window
 	// and a heartbeat for a refusal to stand.
 	ProcessHeartbeat time.Duration
+	// DeclarationPeriod is the period the creation hold's lease of a Legion daemon's declaration
+	// reads (creationhold.SetLeasePeriodForTest), zero for creationhold.DeclarationPeriod; only
+	// DISPATCH_TEST_DECLARATION_PERIOD, under the test hooks, sets it, since no process-level test
+	// can wait two declaration periods for a record to lapse.
+	DeclarationPeriod time.Duration
 	// SearchFillReadTimeout is the client's own deadline on each read of the keyword fill's
 	// deferral line (searchFillTableHoldsRow), zero for the one searchFillBounds gives, four seconds
 	// past the statement timeout; only DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT, under the test hooks,

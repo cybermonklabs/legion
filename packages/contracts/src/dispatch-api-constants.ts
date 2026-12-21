@@ -812,12 +812,14 @@ export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
  * holds is outside the Proof schema: it completes the upgrade and closes with this code, and
  * `DOCUMENT_SCHEMA_CLOSE_REASON`, before any sync, so a browser editor never receives a tree it
  * would normalize and write back. It is in the private 4000-4999 range beside Hocuspocus's own 4401
- * and 4403, and the dashboard reads it as the document's repair state, never as a dropped
- * connection to retry: it drops its copy of the document and reads the document again before it
- * connects again. The websocket also closes with this code, with the reason "the document was
- * rebuilt after this page loaded it", a read-write browser whose update hands back the history a
- * rebuild of the document replaced, which needs that same fresh copy; a change to how the
- * dashboard reads this code keeps that. Generated into Go as `contracts.DocumentSchemaCloseCode`.
+ * and 4403. The dashboard keeps its editor and its unsent edits, offline, and reads the document
+ * again until a read admits it, then reconnects the same connection: a server of another build
+ * may read the tree as outside its schema where this build reads it. It offers the repair only
+ * where that read's `409 DOC_SCHEMA` carries its own build's `schema_version`. The websocket also
+ * closes with this code, with the reason "the document was rebuilt after this page loaded it", a
+ * read-write browser whose update hands back the history a rebuild of the document replaced; on
+ * that close the dashboard drops its copy of the document and reads the document again before it
+ * connects again. Generated into Go as `contracts.DocumentSchemaCloseCode`.
  */
 export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
 
@@ -840,17 +842,19 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close code the document websocket (`/ws/doc/{room}`) ends an open writable socket with once
- * the live server processes no longer admit the page that opened it: a build whose numbers the
- * admission held against has joined or rolled away, so that page may no longer write
- * (`RunSchemaAdmission`). The close carries this code and
+ * The close code the document websocket (`/ws/doc/{room}`) ends an open socket with at a
+ * re-check of the live server processes and the creation hold (`RunSchemaAdmission`): a writable
+ * socket once the live processes no longer admit the page that opened it, since a build whose
+ * numbers the admission held against has joined or rolled away, and any socket whose admission's
+ * word on creation (`DOCUMENT_CREATION_MESSAGE_PREFIX`) is no longer the word the creation hold
+ * gives its person. The close carries this code and
  * `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON`; what that close waits for, and what a peer too slow
  * to take it reads instead, are in `docs/site/src/content/docs/dispatch/server/processes.md`,
  * "Stored documents: the document socket, and ygo's encoding" under "Two builds at once".
  * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
  * (`HocuspocusProviderWebsocket.ts` `onClose`), so the page reconnects on this code, presents
- * its numbers again and is admitted again: read-only, unless a live process admits it.
- * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
+ * its numbers again and is admitted again, with the word the hold gives then: read-only, unless a
+ * live process admits it. 412 is HTTP's "Precondition Failed", which the admission withdrawn is.
  * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
  * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.

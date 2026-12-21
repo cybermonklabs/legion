@@ -84,6 +84,24 @@ var (
 	documentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
 )
 
+// docSchemaError is the 409 DOC_SCHEMA body of a tree outside the schema that a document holds:
+// errorBody's members and the schema version of the build that answered. A page of this build
+// offers its repair only for an answer marked with its own version: another build's answer,
+// unmarked or marked with that build's version, may be content this build reads and that build
+// cannot, which a replacement would delete.
+type docSchemaError struct {
+	Code          string `json:"code"`
+	Error         string `json:"error"`
+	SchemaVersion int    `json:"schema_version"`
+}
+
+// refusalAnswers are the bodies richer than errorBody of the refusals a row declares by its code
+// (apiRoute.Refusals), which the OpenAPI emitter declares on every row that names the code, so no
+// row that answers one can leave its body out of the document.
+var refusalAnswers = map[apicode.Code]routeAnswer{
+	apicode.DocSchema: {Status: http.StatusConflict, Body: docSchemaError{}},
+}
+
 // documentRefusals are the refusals of a route that opens or reads a document through the
 // document service and passes its error on to writeHandlerError, after more, the route's own.
 // The rebuild (POST /api/v2/artifacts/{id}/rebuilds)
@@ -125,9 +143,10 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // documentContentRefusals are the refusals of markdown a write puts into a document through the
 // document service (an upload, an accepted suggestion), after more, the route's own: those of the
-// markdown (markdownWriteRefusals).
+// markdown (markdownWriteRefusals), and the creation hold's of the document's first widened
+// content (creationHeldRefusal).
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentRefusals(markdownWriteRefusals(more...)...)
+	return documentRefusals(markdownWriteRefusals(append(more, creationHeldRefusal)...)...)
 }
 
 // anchorRefusals are the refusals of the anchor a comment or an ask writes on a document
@@ -148,7 +167,8 @@ func anchorRefusalAnswers() []routeAnswer {
 
 // uploadPreconditionRefusalAnswers are the refusal bodies richer than {code, error} of an upload:
 // 409 PRECONDITION_FAILED for a stale document or file token, naming the current version
-// (uploadPreconditionBody, fileUploadPreconditionBody).
+// (uploadPreconditionBody, fileUploadPreconditionBody), and 409 CREATION_HELD naming the creation
+// hold its first widened content met (writeCreationHeld).
 func uploadPreconditionRefusalAnswers() []routeAnswer {
-	return []routeAnswer{{Status: http.StatusConflict, Body: editPreconditionError{}}}
+	return []routeAnswer{{Status: http.StatusConflict, Body: editPreconditionError{}}, creationHeldRefusalAnswer}
 }

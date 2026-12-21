@@ -79,6 +79,9 @@ type roomRendering struct {
 	// sizeHolds is the counts the room's page update check admits as held (heldSizes), set by the
 	// load before it arms the note, which keeps them current; nil for a rendering state no load made.
 	sizeHolds *heldSizes
+	// parts is the room's record of its stored guarded parts' markers and their reads of the
+	// creation hold (partReads), which the page apply check reads under the document's lock.
+	parts partReads
 
 	// rendering is the room's markdown, layout and block offsets as its last commit left them
 	// (layoutRendering), nil while its state does not render, after a panic of the note, and

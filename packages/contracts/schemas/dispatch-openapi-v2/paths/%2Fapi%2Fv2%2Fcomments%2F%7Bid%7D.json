@@ -182,6 +182,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/DocSchemaError"
                 }
               ]
             }
@@ -301,6 +304,23 @@
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DocSchemaError"
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"

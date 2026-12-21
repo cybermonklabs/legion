@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -588,6 +589,61 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 			carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 read_shape=`+strconv.Quote(last)+` credential=shared-token`)
 			if strings.Count(got, "read_shape=") != 1 {
 				t.Errorf("access-log line %q names read_shape other than once", got)
+			}
+		})
+	}
+}
+
+// productionTail is the run of fields priorities-production.sh reads off a line
+// (packages/dispatch/e2e/acceptance/priorities-production.sh, tail_fields): user_agent, status,
+// elapsed_ms and bytes next to each other.
+var productionTail = regexp.MustCompile(`^.* user_agent=("([^"\\]|\\.)*"|[^ "=]*) status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) `)
+
+// A Legion daemon's note (NoteDaemon) is daemon_session and daemon_contract, the contract as its
+// number or none, after github_calls and after read_shape where the request noted one, so
+// read_shape stays the first field after github_calls; the run a production look reads stays
+// whole. A request that names a daemon's session as its caller and noted no daemon carries no
+// note, and nor does one whose note was made on a detached context.
+func TestTheDaemonNoteFollowsGitHubCalls(t *testing.T) {
+	const session = "legion-daemon:D1"
+	for _, row := range []struct {
+		name     string
+		shape    string
+		contract *int
+		noted    bool
+		want     string
+	}{
+		{name: "a declared contract", contract: new(379), noted: true,
+			want: ` github_calls=0 daemon_session=legion-daemon:D1 daemon_contract=379 credential=broker-token:alice`},
+		{name: "no header, after a read shape", shape: "children", noted: true,
+			want: ` github_calls=0 read_shape=children daemon_session=legion-daemon:D1 daemon_contract=none credential=broker-token:alice`},
+		{name: "a daemon's session named as the caller, with no note",
+			want: ` github_calls=0 credential=broker-token:alice`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler("/api/v1/whoami", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindBrokerToken, "alice")
+				Note(r.Context(), KindSession, session)
+				if row.shape != "" {
+					NoteReadShape(r.Context(), row.shape)
+				}
+				if row.noted {
+					NoteDaemon(r.Context(), session, row.contract)
+				}
+				NoteDaemon(Detached(r.Context()), "legion-daemon:DETACHED", nil)
+				_, _ = w.Write([]byte("hello"))
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil))
+			got := line(t, logged)
+			carries(t, got, row.want)
+			if read := accesslogtest.Timings(t, got); read != [4]int64{} {
+				t.Errorf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
+			}
+			if !productionTail.MatchString(got) {
+				t.Errorf("access-log line %q does not hold user_agent, status, elapsed_ms and bytes next to each other", got)
+			}
+			if strings.Contains(got, "DETACHED") || strings.Count(got, "daemon_session=") > 1 || !row.noted && strings.Contains(got, "daemon_") {
+				t.Errorf("access-log line %q carries a daemon note it was not given", got)
 			}
 		})
 	}

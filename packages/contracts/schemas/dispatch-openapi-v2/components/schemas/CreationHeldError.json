@@ -1,0 +1,105 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "held": {
+      "description": "whether a document's first widened content may be created now, and why not: allowed; unread, a hold that could not be read, which holds creation as held does; or held, where roll says a live server process reads below this release's block schema, daemons names each holding Legion daemon of a project the caller sees, and hidden says a daemon of a project the caller does not see holds creation too. @legion/contracts names it CreationHoldShown",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "enum": [
+                "allowed"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "enum": [
+                "unread"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "daemons": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "cause": {
+                    "enum": [
+                      "none",
+                      "below",
+                      "lapsed"
+                    ],
+                    "type": "string"
+                  },
+                  "declared": {
+                    "description": "the contract the daemon declared, present only for below",
+                    "type": "integer"
+                  },
+                  "project": {
+                    "description": "the project whose Legion daemon holds creation",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "project",
+                  "cause"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "hidden": {
+              "type": "boolean"
+            },
+            "roll": {
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "held"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "roll",
+            "daemons",
+            "hidden"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "required": [
+    "code",
+    "error",
+    "held"
+  ],
+  "type": "object"
+}

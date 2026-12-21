@@ -248,6 +248,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"
+                },
+                {
+                  "$ref": "#/components/schemas/CreationHeldError"
                 }
               ]
             }
@@ -269,6 +272,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "CREATION_HELD": 409,
       "DELEGATION_ONLY_TOKEN": 403,
       "FILE_STORE_UNAVAILABLE": 502,
       "GOING_REQUEST_NOT_FOUND": 404,

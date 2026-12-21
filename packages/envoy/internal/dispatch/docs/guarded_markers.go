@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -46,9 +47,12 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 // guardedCuts resolves a marker to the smallest retained row at or above its recorded version,
 // inside the snapshot that reads that row. Compaction deliberately does not use the cuts: its
 // raw fold keeps the marked bytes, and the marker then resolves to the retained fold-point row.
+// markers is every marker read, with the read of the creation hold it carries, which a room's
+// load records (partReads).
 type guardedCuts struct {
-	rows  map[int64]map[crdt.ClientID][]crdt.ClockRange
-	parts map[int64][]byte
+	rows    map[int64]map[crdt.ClientID][]crdt.ClockRange
+	parts   map[int64][]byte
+	markers []partMarker
 }
 
 func (c *guardedCuts) add(version int64, client int64, clock, length int64) {
@@ -87,7 +91,7 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 
 func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
 	rows, err := q.Query(ctx, `
-		select retained.version, g.client, g.clock, g.length
+		select retained.version, g.client, g.clock, g.length, g.read_rows, g.read_declared, g.read_at
 		from doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
@@ -103,10 +107,17 @@ func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through 
 	var cuts guardedCuts
 	for rows.Next() {
 		var version, client, clock, length int64
-		if err := rows.Scan(&version, &client, &clock, &length); err != nil {
+		var readRows, readDeclared []byte
+		var readAt *time.Time
+		if err := rows.Scan(&version, &client, &clock, &length, &readRows, &readDeclared, &readAt); err != nil {
 			return nil, fmt.Errorf("read the document's guarded ranges: %w", err)
 		}
 		cuts.add(version, client, clock, length)
+		read, err := partReadOf(readRows, readDeclared, readAt)
+		if err != nil {
+			return nil, err
+		}
+		cuts.markers = append(cuts.markers, partMarker{client: crdt.ClientID(uint64(client)), clock: uint64(clock), length: uint64(length), read: read})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the document's guarded ranges: %w", err)
@@ -166,24 +177,33 @@ func (c *guardedCuts) guarded() ([]byte, error) {
 
 // guardedLoadResult keeps raw guarded bytes beside, not inside, a room's kept state. A cold
 // admission judges them on a scratch document but passes the raw pair to the live room, whose
-// OnRoomReady landing must be persisted after its observers exist.
+// OnRoomReady landing must be persisted after its observers exist. markers is the load's
+// markers, with their reads, which the room records before that landing (partReads).
 type guardedLoadResult struct {
 	persistence.LoadResult
 	guarded []byte
+	markers []partMarker
 }
 
 type guardedLoadKey struct{}
+
+// guardedLoadSink is what a load hands back beside its result, on its context (guardedLoadKey):
+// its guarded bytes and the markers it read.
+type guardedLoadSink struct {
+	guarded []byte
+	markers []partMarker
+}
 
 // loadRoomHistory loads room with its guarded bytes beside the kept state. The context carries a
 // sink of its own for those bytes, never a field of the result: whatever keeps that context after
 // the load would otherwise keep the loaded history reachable with it, as a losing socket preload's
 // must not be (TestALosingPreloadIsReleasedAtOnce). The sink is emptied once read.
 func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (guardedLoadResult, error) {
-	sink := new([]byte)
+	sink := &guardedLoadSink{}
 	result, err := store.Load(context.WithValue(ctx, guardedLoadKey{}, sink), room)
-	guarded := *sink
-	*sink = nil
-	return guardedLoadResult{LoadResult: result, guarded: guarded}, err
+	loaded := guardedLoadResult{LoadResult: result, guarded: sink.guarded, markers: sink.markers}
+	*sink = guardedLoadSink{}
+	return loaded, err
 }
 
 // stateWithGuarded is a read-only materialization, not a durable landing. Legacy, unmarked bytes
@@ -203,14 +223,16 @@ func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }
 
-// AppendGuardedUpdate stores newly guarded page structs and their markers in one transaction.
-// The append reads refusals only after acquiring the same durable room lock as RefuseGuarded.
+// AppendGuardedUpdate stores newly guarded page structs and their markers in one transaction,
+// each marker with the read of the creation hold ctx carries (withPartRead), none where it
+// carries none. The append reads refusals only after acquiring the same durable room lock as
+// RefuseGuarded.
 func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
 	ranges, err := insertedRanges(update)
 	if err != nil {
 		return 0, err
 	}
-	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, guarded: ranges}}, false)
+	return p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, guarded: ranges, guardedRead: partReadFrom(ctx)}}, false)
 }
 
 // cutRefusedGuards runs under the append's durable room lock, in a statement after that lock's
@@ -262,15 +284,18 @@ func cutRefusedGuards(ctx context.Context, q store.Queryer, room string, updates
 // yjsClockEnd is the exclusive end of the clock space ygo's decoder accepts (2^53).
 const yjsClockEnd uint64 = 1 << 53
 
+// insertGuardedRangesStatement stores a guarded part's markers, $6 to $8 the read of the creation
+// hold that judged it (partReadColumns), null where none did.
 const insertGuardedRangesStatement = `
-	insert into doc_guarded_ranges (artifact_id, version, client, clock, length)
-	select $1::uuid, $2::bigint, client, clock, length
+	insert into doc_guarded_ranges (artifact_id, version, client, clock, length, read_rows, read_declared, read_at)
+	select $1::uuid, $2::bigint, client, clock, length, $6::jsonb, $7::jsonb, $8::timestamptz
 	from unnest($3::bigint[], $4::bigint[], $5::bigint[]) as ranges(client, clock, length)
 	on conflict do nothing`
 
 // deleteLandedRangesStatement subtracts the landed ranges, retaining any not-yet-landed part of
-// a marker. Range subtraction also handles disjoint landings within one marker. Both append
-// paths queue it with the landing's own row and the rewrites landedGuardRewrites makes.
+// a marker, with the read the marker carries. Range subtraction also handles disjoint landings
+// within one marker. Both append paths queue it with the landing's own row and the rewrites
+// landedGuardRewrites makes.
 const deleteLandedRangesStatement = `
 	with landed as (
 		select client, range_agg(int8range(clock, clock + length, '[)')) as spans
@@ -282,8 +307,8 @@ const deleteLandedRangesStatement = `
 		  and int8range(g.clock, g.clock + g.length, '[)') && l.spans
 		returning g.*
 	)
-	insert into doc_guarded_ranges (artifact_id, version, client, clock, length)
-	select r.artifact_id, r.version, r.client, lower(piece), upper(piece) - lower(piece)
+	insert into doc_guarded_ranges (artifact_id, version, client, clock, length, read_rows, read_declared, read_at)
+	select r.artifact_id, r.version, r.client, lower(piece), upper(piece) - lower(piece), r.read_rows, r.read_declared, r.read_at
 	from removed r join landed l on l.client = r.client
 	cross join lateral unnest(int8multirange(int8range(r.clock, r.clock + r.length, '[)')) - l.spans) piece`
 

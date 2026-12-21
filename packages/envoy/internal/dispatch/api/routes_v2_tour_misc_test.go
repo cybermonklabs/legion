@@ -98,6 +98,10 @@ func miscTourSteps() []tourStep {
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
 		},
 		{
+			Method: http.MethodGet, Pattern: "/block-schema/creation", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
 			Method: http.MethodGet, Pattern: "/openapi", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
 		},

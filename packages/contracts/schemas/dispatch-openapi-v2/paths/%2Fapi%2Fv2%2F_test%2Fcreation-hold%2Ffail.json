@@ -1,0 +1,44 @@
+{
+  "post": {
+    "description": "Test hook: make this process's next read of the creation hold fail, once, whichever writer makes it. A read of the hold is three reads, in this order: the live server processes, the Legion daemons' recorded declarations, then the daemons legion_settings names; the body's read picks which one fails: fleet, declarations or legion_settings. The write that read judges is refused 409 CREATION_HELD with the hold unread ({\"state\":\"unread\"}). 404 TEST_HOOKS_OFF where the document service carries no test hooks.",
+    "operationId": "postApiV2TestCreationHoldFail",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/CreationHoldFailInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "204": {
+        "description": "No Content"
+      }
+    },
+    "x-auth": "any",
+    "x-test-hook": true,
+    "x-write-scope": "deployment"
+  }
+}

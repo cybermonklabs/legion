@@ -162,7 +162,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	if err == nil && result.outcome == compactCompacted {
 		p.forgetUnfoldable(room)
 	}
-	return result, err
+	return result, storageGuardError(err)
 }
 
 // passRoomLock waits for room's lock and lets it go, for a compaction that waits (wait) and writes

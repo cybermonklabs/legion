@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -80,7 +81,10 @@ type BrowserUpdate struct {
 	Credit         *UpdateCredit
 	Observed       time.Time
 	guarded        []guardedRange
-	landed         []guardedRange
+	// guardedRead is the read of the creation hold that judged a guarded part, which its markers
+	// carry; nil where none did.
+	guardedRead *creationhold.Hold
+	landed      []guardedRange
 }
 
 // AppendRoomFlush runs appendRoomTx for flush: one transaction, under the document's advisory
@@ -174,6 +178,7 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for
 // names no instance.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
+	defer func() { err = storageGuardError(err) }()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {

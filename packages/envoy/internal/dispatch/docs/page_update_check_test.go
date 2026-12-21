@@ -1021,7 +1021,7 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 			s, room, page, _, _ := pageCheckRoomJudged(t, "", func(crdt.InsertedItem) { judged.Add(1) })
 			live := s.srv.GetDoc(room)
 			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 813)
-			u := pageChild("requirement", "bullet_list")(t, writer)
+			u := pageChild("requirement", "unknown_element_for_page_check")(t, writer)
 			want := path == "page Update" || path == "page SyncStep2" || path == "guarded landing"
 			switch path {
 			case "page Update", "page SyncStep2":
@@ -1030,7 +1030,10 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 					message = encodeSyncStep2Update(u)
 				}
 				page.sendSync(message)
-				page.readToTheEnd("judged page refusal")
+				page.readTheAnswers("judged page refusal")
+				if page.ended == nil {
+					t.Fatalf("%s: the room took the page's frame, which the check refuses", path)
+				}
 			case "guarded landing":
 				if e := live.ApplyGuardedUpdateV1(u); e != nil {
 					t.Fatal(e)
@@ -1456,11 +1459,11 @@ func TestTheCheckRefusesAnUncreatableShape(t *testing.T) {
 			update := row.change(t, copyPageDocument(t, base, 826))
 			live := copyPageDocument(t, base, 827)
 			var raised []int
-			raiseFloor := func(version int) error {
-				raised = append(raised, version)
+			store := func(in introduction) error {
+				raised = append(raised, in.since)
 				return row.floorErr
 			}
-			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: row.room, raiseFloor: raiseFloor}.check)
+			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: row.room, store: store}.check)
 			var err error
 			if row.landing {
 				live.SetJudgedOrigins(isGuardedLanding)

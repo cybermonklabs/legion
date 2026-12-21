@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -250,6 +251,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
 			return RebuildReport{}, VersionResult{}, err
+		}
+		// Supplied markdown holding widened content where the latest version holds none gives the
+		// document its first, which the creation hold judges before the history is replaced.
+		if pmdoc.ContentSince(prior) == 0 && pmdoc.ContentSince(tree) > 0 {
+			hold, readErr := creationhold.ReadFailing(ctx, tx, pmdoc.SchemaVersion(), s.clock.Now(), s.creationHoldFailAt())
+			if err := s.judgeFirstWidenedContent(ctx, tx, artifactID, "rebuild", hold, readErr); err != nil {
+				return RebuildReport{}, VersionResult{}, err
+			}
 		}
 	}
 	seed, err := encodeDocumentTreeHolding(tree, stored, nil)

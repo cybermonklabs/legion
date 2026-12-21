@@ -178,6 +178,10 @@ type Deps struct {
 	// Persistence the caller hands, which keeps its builder's), the ygo server's lines
 	// (Server.Logger) and the lease lines of the service's duty loops.
 	Logger *slog.Logger
+	// LandingLog is where the service writes the landing line of a document's first widened
+	// content (creationhold.WriteLanding), which a reader parses as a JSON object by its schema
+	// field; nil writes it with the service's other lines (Logger).
+	LandingLog *slog.Logger
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
 	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
@@ -612,9 +616,14 @@ type Service struct {
 	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
 	// joins them before the store goes.
 	refusals duty.Work
-	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
-	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
+	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate,
+	// each with what the apply's check reads of it (pageApply). The room's judged-origin predicate
+	// reads it under the document lock, so it calls nothing.
 	pageApplies sync.Map
+	// partLandings holds, by its origin, each guarded landing whose check found it gives its
+	// document first widened content, with the read that judged it, until the landing's drain takes
+	// it onto its update's class (classifyDrained), whose store writes its landing line.
+	partLandings sync.Map
 	// pageCheckJudged sees each item the page membership check visits; nil outside tests.
 	pageCheckJudged func(crdt.InsertedItem)
 	// afterGuardedRefusal runs after a guarded refusal's transaction; nil outside tests.
@@ -653,7 +662,8 @@ type Service struct {
 	preloads sync.Map
 	// schemaAdmissions holds each document socket's schema admission, from authorize until the
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
-	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
+	// that closes a socket the live fleet no longer admits or whose word on creation changed
+	// (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
 	// schemaRechecks counts the re-check's passes and the sockets they closed
 	// (recheckSchemaAdmissions); the test hooks serve it (SchemaRechecks).
@@ -736,6 +746,9 @@ type Service struct {
 	warmingAppends atomic.Bool
 	// hooks is the test hooks' state (testhooks_rooms.go), nil unless Deps.TestHooks is set.
 	hooks *testHooks
+	// creationHoldFault is the read of the creation hold at which this service's next read of
+	// it fails (FailCreationHoldRead, a CreationHoldRead), and 0 where no test armed one.
+	creationHoldFault atomic.Int32
 	// compactions is the queue of the documents this service compacts, whose worker New starts,
 	// Shutdown stops and Quiesce pauses (compactionQueue), and which New shuts at once where
 	// Deps.NoCompactionQueue says so. Every committed append and every load notes its room there;
@@ -766,6 +779,8 @@ type Service struct {
 	// through log, which reads the default at the line when it is nil, and whatever writes later
 	// on the service's behalf keeps this and never log's answer.
 	logger *slog.Logger
+	// landingLog is Deps.LandingLog as New was handed it, nil included (Service.landingLines).
+	landingLog *slog.Logger
 }
 
 // log is the logger a line of the service is written to (logTo of Deps.Logger). A nil service is
@@ -1251,6 +1266,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		landingLog:        deps.LandingLog,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -2096,7 +2112,7 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 	}
 	state.settleFailures++
 	if fails {
-		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err))
+		s.failRoomLocked(room, state, fmt.Errorf("document settlement failed %d times: %w", state.settleFailures, err), nil)
 		return
 	}
 	s.scheduleSettleLocked(room, state)
@@ -3962,9 +3978,15 @@ func (s *Service) forgetEvicted(room string, state *roomState, err error) error 
 }
 
 func (s *Service) failRoom(room string, cause error) {
+	s.failRoomAfter(room, cause, nil)
+}
+
+// failRoomAfter is failRoom whose eviction first waits for closed (nil for none), as
+// failRoomLocked does.
+func (s *Service) failRoomAfter(room string, cause error, closed <-chan struct{}) {
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	s.failRoomLocked(room, state, cause)
+	s.failRoomLocked(room, state, cause, closed)
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
@@ -3974,8 +3996,10 @@ func (s *Service) failRoom(room string, cause error) {
 // credential. The room keeps the cause itself (state.failed), which every refusal of the failed
 // room wraps (failureLocked). Some callers log an error of their own, with its message, before
 // they fail the room with it, as the publish of a committed live write (publishLiveWrite) and the
-// settlement retry above do.
-func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
+// settlement retry above do. Where closed is not nil, the eviction waits for it, within
+// senderCloseWait: the eviction's force close drops a close frame not yet written, so a failure
+// that closes one socket with a code of its own (refuseParkedPart) lets that close out first.
+func (s *Service) failRoomLocked(room string, state *roomState, cause error, closed <-chan struct{}) {
 	if state.failed != nil {
 		return
 	}
@@ -4003,6 +4027,9 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	go func() {
 		if tracked {
 			defer s.evictions.Done()
+		}
+		if closed != nil {
+			awaitSenderClose(closed)
 		}
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)

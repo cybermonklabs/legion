@@ -626,25 +626,40 @@ func (s *statusFramePage) requireArranged(expect []string) {
 	}
 	if s.refused != nil {
 		s.requireRefusal()
-	} else if len(s.stateless) > 0 {
-		s.t.Fatalf("the page read the stateless messages %q, and the row arranges none", s.stateless)
+	} else if arranged := s.arrangedStateless(); len(arranged) > 0 {
+		s.t.Fatalf("the page read the stateless messages %q, and the row arranges none", arranged)
 	}
 }
 
+// arrangedStateless is each stateless message the page read but the room's word on creation,
+// which a room that admits the page sends right after Authenticated (creationWord), whatever the
+// row arranges.
+func (s *statusFramePage) arrangedStateless() []string {
+	var arranged []string
+	for _, payload := range s.stateless {
+		if !strings.HasPrefix(payload, contracts.DocumentCreationMessagePrefix) {
+			arranged = append(arranged, payload)
+		}
+	}
+	return arranged
+}
+
 // requireRefusal fails the test unless the page read the room's refusal of the frame the row
-// named (refusing): one stateless message, the refusal message, whose pairs are the client and
-// clock the row named and no other; that message and then a SyncStatus as the last two messages
-// the page read; and the socket's end with the close 4413 DOC_UPDATE_REFUSED.
+// named (refusing): one stateless message besides the word on creation, the refusal message,
+// whose pairs are the client and clock the row named and no other; that message and then a
+// SyncStatus as the last two messages the page read; and the socket's end with the close 4413
+// DOC_UPDATE_REFUSED.
 func (s *statusFramePage) requireRefusal() {
 	s.t.Helper()
-	if len(s.stateless) != 1 {
+	arranged := s.arrangedStateless()
+	if len(arranged) != 1 {
 		s.t.Fatalf("the page read the stateless messages %q, and the row expects the refusal message alone", s.stateless)
 	}
-	payload, prefixed := strings.CutPrefix(s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix)
+	payload, prefixed := strings.CutPrefix(arranged[0], contracts.DocumentUpdateRefusedMessagePrefix)
 	var pairs [][]uint64
 	if !prefixed || json.Unmarshal([]byte(payload), &pairs) != nil || len(pairs) != 1 || !slices.Equal(pairs[0], s.refused[:]) {
 		s.t.Fatalf("the room's stateless message is %q, and the row expects %s[[%d,%d]], naming the refused edit's client and first clock alone",
-			s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
+			arranged[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
 	}
 	if last := len(s.reads) - 1; last < 1 || s.reads[last-1] != hocuspocusStatelessType || s.reads[last] != hocuspocusSyncStatusType {
 		s.t.Fatalf("the page read messages of the types %v, and the row expects the refusal message and then a SyncStatus last", s.reads)

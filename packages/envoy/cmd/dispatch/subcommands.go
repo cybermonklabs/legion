@@ -409,7 +409,7 @@ func gatedDocumentService(database *store.Store, specRoots string, origins text.
 	// kept for one release: decisions-step
 	dryRun bool,
 	label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins,
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins, LandingLog: daemonsFirstLines,
 		// kept for one release: decisions-step
 		NoCompactionQueue: dryRun})
 	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {

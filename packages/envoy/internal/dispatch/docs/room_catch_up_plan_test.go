@@ -71,7 +71,7 @@ func TestACustomPlanOfTheCatchUpReadCostsWhatItsGenericPlanCosts(t *testing.T) {
 	}
 	through := storedHead(t, database, room) - 1
 	var holds bool
-	_, _, rows, err := queryCatchUp(ctx, database.Pool, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+	_, _, rows, err := queryCatchUp(ctx, database.Pool, guardedCatchUpStatement, room, through, guardedRowColumns(&holds))
 	if err != nil {
 		t.Fatal(err)
 	}

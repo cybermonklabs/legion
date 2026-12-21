@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -308,5 +310,41 @@ func TestAHoldIsErrHeldAndAFailedReadIsUnread(t *testing.T) {
 	}
 	if shown := shownJSON(t, Unread()); shown != `{"state":"unread"}` {
 		t.Fatalf("an unread hold is shown %s", shown)
+	}
+}
+
+// countingQueryer counts the queries made through it.
+type countingQueryer struct {
+	store.Queryer
+	made int
+}
+
+func (q *countingQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	q.made++
+	return q.Queryer.Query(ctx, sql, args...)
+}
+
+// ReadFailing fails the one read it is given, numbered as the hold makes them, as a failed read
+// fails (ErrUnread), with no query for it: the reads before it run through the caller's own
+// queryer, and none after it runs. 0 fails none and reads Read's hold.
+func TestReadFailingFailsOnlyTheReadItNames(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	project(t, database, "D1")
+	name(t, database, "D1")
+	for failAt := 1; failAt <= 3; failAt++ {
+		q := &countingQueryer{Queryer: database.Pool}
+		if _, err := ReadFailing(context.Background(), q, thisRelease, start, failAt); !errors.Is(err, ErrUnread) {
+			t.Fatalf("read %d failed: answered %v, want ErrUnread", failAt, err)
+		}
+		if q.made != failAt-1 {
+			t.Fatalf("read %d failed after %d queries through the caller's queryer, want %d", failAt, q.made, failAt-1)
+		}
+	}
+	q := &countingQueryer{Queryer: database.Pool}
+	hold, err := ReadFailing(context.Background(), q, thisRelease, start, 0)
+	everything := model.Viewer{All: true}
+	if err != nil || q.made != 3 || shownJSON(t, hold.For(everything)) != shownJSON(t, read(t, database.Pool, start).For(everything)) {
+		t.Fatalf("no read failed: answered %+v and %v after %d queries, want Read's hold after 3", hold, err, q.made)
 	}
 }

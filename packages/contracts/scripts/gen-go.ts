@@ -59,6 +59,7 @@ import {
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
+  GATE_BLOCKS_FROM_DISPATCH_CONTRACT,
   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
@@ -970,8 +971,10 @@ const CommitIDRule = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
 const ProjectNameMax = ${PROJECT_NAME_MAX}
 
 // DocumentSchemaCloseCode and DocumentSchemaCloseReason close a document websocket whose room is
-// outside the Proof schema, before any sync. The code also closes a browser that hands back the
-// history a rebuild of its document replaced, with DocumentRebuiltCloseReason. Generated from
+// outside the Proof schema, before any sync; the page keeps its editor and unsent edits offline
+// and reads the document again until a read admits it. The code also closes a browser that hands
+// back the history a rebuild of its document replaced, with DocumentRebuiltCloseReason, on which
+// the page drops its copy and reads the document again. Generated from
 // DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON and DOCUMENT_REBUILT_CLOSE_REASON in
 // packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
@@ -995,13 +998,17 @@ const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASO
 // close a browser whose update the document refuses. The server sends only the update-refused
 // reason, for a page update whose own apply inserts a node, mark or attribute the Proof schema
 // never admits at its place, including the node-depth and decoded attribute-value nesting bounds,
-// or introduces a content shape this build reads but does not create into a document that holds
-// none. It does not send that refusal for a deletion, a child count or order rule, an update that
-// only waits for a predecessor, or a value the decoder could not decode. A later refusal of a
-// parked part closes no page. No server sends the other reasons yet.
+// introduces a content shape this build reads but does not create into a document that holds
+// none, or gives a document its first widened content while the creation hold holds it. It does
+// not send that refusal for a deletion, a child count or order rule, an update that only waits for
+// a predecessor, or a value the decoder could not decode. A later refusal of a parked part closes
+// no page. No server sends the other reasons yet.
 // DocumentBusyCloseCode, 4503, is transient: with DocumentBusyCloseReason it closes a browser
-// Dispatch cannot serve for now. The server sends it only for a page update that introduces a
-// content shape whose document's read floor could not be stored first; the page sends it again.
+// Dispatch cannot serve for now, and the page sends its update again. The server sends it for a
+// page update that introduces a content shape whose document's read floor could not be stored
+// first, or whose read of the creation hold failed, and for one whose part would wait for an
+// earlier edit and may hold a block other than a paragraph while creation is held or that read or
+// floor fails.
 // Generated from DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_TOO_LARGE_CLOSE_REASON,
 // DOCUMENT_TOO_TANGLED_CLOSE_REASON, DOCUMENT_NEEDS_REBUILD_CLOSE_REASON,
 // DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
@@ -1038,9 +1045,22 @@ const DocumentUpdateRefusedMessagePrefix = ${JSON.stringify(DOCUMENT_UPDATE_REFU
 // DocumentCreationMessagePrefix starts the Hocuspocus stateless message the server sends right
 // after Authenticated, in one write series with it: its payload is the JSON of creationhold.Shown
 // for the admitted page. A page that reads any other frame there was admitted by a process of the
-// release before, which holds creation by the roll. Generated from
+// release before, which holds creation by the roll. A re-check closes a socket whose word the hold
+// no longer gives with DocumentAdmissionRevokedCloseCode. Generated from
 // DOCUMENT_CREATION_MESSAGE_PREFIX in packages/contracts.
 const DocumentCreationMessagePrefix = ${JSON.stringify(DOCUMENT_CREATION_MESSAGE_PREFIX)}
+
+// GateBlocksFromDispatchContract is N, the number of the daemon contract entry
+// gate-blocks-from-dispatch (packages/daemon/internal/api/
+// contract_20261221072851_gate-blocks-from-dispatch.go): the first contract whose daemon reads
+// requirements and checks only from Dispatch's own block reads, and so reads a typed block that
+// holds a list. The daemon numbers an entry by its place in main's first-parent order of entries,
+// after LastNumberedContract (packages/daemon/internal/api/contracts.go,
+// scripts/daemon-contract-order.sh), and no file of the daemon holds the number; Dispatch cannot
+// import that registry, so this is the number main's order gives the entry. Generated from
+// GATE_BLOCKS_FROM_DISPATCH_CONTRACT in packages/contracts so the creation hold and the page that
+// names it hold the same number.
+const GateBlocksFromDispatchContract = ${GATE_BLOCKS_FROM_DISPATCH_CONTRACT}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
@@ -1050,9 +1070,10 @@ const DocumentCreationMessagePrefix = ${JSON.stringify(DOCUMENT_CREATION_MESSAGE
 const DocumentNewerContentCloseCode = ${DOCUMENT_NEWER_CONTENT_CLOSE_CODE}
 const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_CLOSE_REASON)}
 
-// DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
-// document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
+// DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close, once the message
+// in flight on it is out, an open writable document socket whose page the live server processes no
+// longer admit, any open document socket whose admission's word on creation the creation hold no
+// longer gives, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
 // expired. The Hocuspocus provider reconnects on the code, and the reconnect is admitted again.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift

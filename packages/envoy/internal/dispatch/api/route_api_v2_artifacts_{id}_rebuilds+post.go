@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.rebuildArtifactV2,
 		Resource: "rebuilds", Kind: kindCollection,
 		Body:        requestBody{Kind: bodyJSON, Type: rebuildArtifactInput{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: docs.RebuildReport{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: docs.RebuildReport{}, Refusals: []routeAnswer{creationHeldRefusalAnswer}},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
@@ -30,6 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			documentServiceDownRefusal, documentNewerContentRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
+			creationHeldRefusal,
 		),
 	}
 })

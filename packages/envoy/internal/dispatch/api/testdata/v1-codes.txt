@@ -311,6 +311,7 @@ CHECK_RUN_UNREADABLE 503 # #4184, a CI run's token writes its project's results 
 CHECK_STATES_UNSETTLED 503 # a test handoff of a release that waits until the check states its issue's results changed are published
 COMMIT_NOT_THE_RUNS 403 # #4184, a CI run's token writes its project's results and nothing else
 CONSTRAINT_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/constraints
+CREATION_HELD 409 # a document's first widened content waits while the creation hold holds it or cannot be read
 DECISIONS_ARE_NODES 409 # #4173, decisions and the readings under them are nodes of the spec, and no decisions document is written
 DEFINE_NO_MODEL 503 # a person's Define needs the model group of Rewrite and Define
 DEFINITION_ANSWER_LATE 409 # a definition takes the asking session's answer within the side question's wait

@@ -38,8 +38,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{
 			Status: http.StatusOK, Response: shapedComment{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
-			// An accept whose replacement a concurrent change removed first (docs.ErrEditLost).
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
+			// An accept whose replacement a concurrent change removed first (docs.ErrEditLost), and
+			// one whose replacement gives the document its first widened content while the creation
+			// hold holds it (writeCreationHeld).
+			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}, creationHeldRefusalAnswer},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),

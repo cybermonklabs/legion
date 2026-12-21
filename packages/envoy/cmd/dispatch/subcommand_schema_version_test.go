@@ -28,7 +28,8 @@ import (
 // convert-decisions at version 19, which then writes no line.
 func TestEachWritingSubcommandDeclaresTheSchemaVersion(t *testing.T) {
 	// Not parallel: each command installs pmdoc's process-wide block schema (openMigrated), the row
-	// installs one at version 19 itself, and it reads the lines of the default logger.
+	// installs one at version 19 itself, and it swaps the logger of the lines c-daemons-first reads
+	// (daemonsFirstLines) for one it reads.
 	ctx := context.Background()
 	version := pmdoc.SchemaVersion()
 	floored := func(t *testing.T, database *store.Store, documents ...string) {
@@ -94,8 +95,12 @@ func TestEachWritingSubcommandDeclaresTheSchemaVersion(t *testing.T) {
 		t.Fatalf("install the block schema as of version 19: %v", err)
 	}
 	t.Cleanup(restore)
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
+	// openStore writes the guard's line to daemonsFirstLines, one JSON object a line as the
+	// deployment's log takes it, so the row reads it there.
+	written := &logtest.Buffer{}
+	previous := daemonsFirstLines
+	daemonsFirstLines = slog.New(slog.NewJSONHandler(written, nil))
+	t.Cleanup(func() { daemonsFirstLines = previous })
 	code, stdout, stderr := decisionsStepCommand(t, database)("convert-decisions", "--project", "DRY")
 	if code == 0 {
 		t.Errorf("convert-decisions --project DRY declaring 19 over documents whose read floor is %d exited 0 and printed %q (stderr %q); want a failure",
@@ -104,21 +109,16 @@ func TestEachWritingSubcommandDeclaresTheSchemaVersion(t *testing.T) {
 	if after := updates(t, database, documents); after != before {
 		t.Errorf("convert-decisions declaring 19 left DRY-1's documents at %d stored updates, from %d; want none written", after, before)
 	}
-	var lines []slog.Record
-	for _, record := range records.Records() {
-		if record.Message == store.GuardRefusedMessage {
-			lines = append(lines, record)
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, written.String()) {
+		if line["schema"] == store.GuardRefusedSchema {
+			lines = append(lines, line)
 		}
 	}
 	if len(lines) != 1 {
 		t.Fatalf("convert-decisions declaring 19 wrote %d %s lines, want one: %v", len(lines), store.GuardRefusedSchema, lines)
 	}
-	fields := map[string]string{}
-	lines[0].Attrs(func(attr slog.Attr) bool {
-		fields[attr.Key] = attr.Value.String()
-		return true
-	})
-	if fields["schema"] != store.GuardRefusedSchema || fields["table"] == "" || fields["revision"] != storeRevision() || fields["at"] == "" {
-		t.Errorf("convert-decisions declaring 19 wrote %v, want schema %s, a guarded table, revision %q and at", fields, store.GuardRefusedSchema, storeRevision())
+	if table, _ := lines[0]["table"].(string); table == "" || lines[0]["revision"] != storeRevision() || lines[0]["at"] == nil {
+		t.Errorf("convert-decisions declaring 19 wrote %v, want schema %s, a guarded table, revision %q and at", lines[0], store.GuardRefusedSchema, storeRevision())
 	}
 }

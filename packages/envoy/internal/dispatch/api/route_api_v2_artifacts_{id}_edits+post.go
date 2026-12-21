@@ -21,7 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a " +
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
-			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
+			"that the block holding its anchor cannot hold there, 409 CREATION_HELD for a batch that would give a document " +
+			"holding no widened content its first while the creation hold holds it or cannot be read, naming the hold " +
+			"in held (GET /api/v2/block-schema/creation), 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
 			editDecodeCapDescription + ": 413 REQUEST_TOO_LARGE, and it writes nothing.",
 		Handler:  s.editArtifactV2,
 		Resource: "edits", Kind: kindCollection,
@@ -35,6 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: editPreconditionError{}},
 				{Status: http.StatusConflict, Body: editLostError{}},
 				{Status: http.StatusConflict, Body: ambiguousTargetError{}},
+				creationHeldRefusalAnswer,
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
@@ -51,6 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
+			creationHeldRefusal,
 		),
 	}
 })

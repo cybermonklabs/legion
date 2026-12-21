@@ -98,28 +98,36 @@ const catchUpStatement = catchUpBounds + `
 // guardedCatchUpStatement is catchUpStatement for a room that holds a guarded range: the same
 // bounds and rows, read in one snapshot of its own, whose fifth column is, from that snapshot, the
 // JSON array of the [client, clock, length] triples of the guarded ranges that name the row, null
-// for none (splitGuardedBlob), and whose sixth, the same on every row, is whether room $1 holds
-// any guarded range in that snapshot, as catchUpStatement's fifth is. A range names the smallest
-// stored row at or above its version, as readGuardedCuts resolves it, so a row's ranges are those
-// whose version is above the stored row before it and at or below the row itself: two index reads
-// for each row the catch-up returns, and none for a range that names a row at or below $2. That
-// form plans in less time than one that resolves every range of the room and joins them to the
-// rows, and Postgres plans a prepared statement again on each of a connection's first five runs.
-// It reads its parameters as catchUpStatement does, each through a subquery of its own, so a
-// session keeps one plan of it too.
+// for none (splitGuardedBlob), whose sixth is the same ranges' reads of the creation hold, each
+// range with the read its marker carries (partMarkersOf), and whose seventh, the same on every
+// row, is whether room $1 holds any guarded range in that snapshot, as catchUpStatement's fifth
+// is. A range names the smallest stored row at or above its version, as readGuardedCuts resolves
+// it, so a row's ranges are those whose version is above the stored row before it and at or below
+// the row itself: two index reads for each row the catch-up returns, and none for a range that
+// names a row at or below $2. That form plans in less time than one that resolves every range of
+// the room and joins them to the rows, and Postgres plans a prepared statement again on each of a
+// connection's first five runs. It reads its parameters as catchUpStatement does, each through a
+// subquery of its own, so a session keeps one plan of it too.
 const guardedCatchUpStatement = catchUpBounds + `
-	select bounds.low, bounds.high, stored.version, stored.update,
-	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
-	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
-	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
+	select bounds.low, bounds.high, stored.version, stored.update, marked.ranges, marked.reads,
 	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
+	left join lateral (
+		select jsonb_agg(array[g.client, g.clock, g.length]) as ranges,
+		       jsonb_agg(jsonb_build_object('client', g.client, 'clock', g.clock, 'length', g.length,
+		                 'rows', g.read_rows, 'declared', g.read_declared, 'at', g.read_at)) as reads
+		from doc_guarded_ranges g
+		where g.artifact_id = (select $1::uuid) and g.version <= stored.version
+		  and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)
+	) marked on true
 	order by stored.version`
 
-// storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names.
+// storedRow is one stored update a catch-up read, with the guarded ranges its snapshot names and
+// their reads.
 type storedRow struct {
 	version int64
 	update  []byte
 	markers []byte
+	reads   []byte
 }
 
 // guardedRooms holds each document whose last catch-up read on this process found it holding a
@@ -145,13 +153,13 @@ var guardedRooms sync.Map
 func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
 	if _, known := guardedRooms.Load(room); !known {
 		var guarded bool
-		low, high, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+		low, high, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) []any { return []any{&guarded} })
 		if err != nil || !guarded {
 			return low, high, rows, err
 		}
 	}
 	var holds bool
-	low, high, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+	low, high, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, guardedRowColumns(&holds))
 	if err != nil {
 		return 0, 0, nil, err
 	}
@@ -163,12 +171,17 @@ func readCatchUp(ctx context.Context, q store.Queryer, room string, through int6
 	return low, high, rows, nil
 }
 
+// guardedRowColumns is where queryCatchUp scans guardedCatchUpStatement's columns after a row's
+// update: its markers, their reads, and into holds whether the room holds any guarded range.
+func guardedRowColumns(holds *bool) func(*storedRow) []any {
+	return func(row *storedRow) []any { return []any{&row.markers, &row.reads, holds} }
+}
+
 // queryCatchUp runs statement, catchUpStatement or guardedCatchUpStatement, through q and reads
 // its rows, closing the result before it returns: the bounds every row carries, and each row that
-// carries a stored version. fifth gives where a row's fifth column is scanned, which the two
-// statements fill differently, and more where each column after it is: guardedCatchUpStatement's
-// sixth, the same on every row.
-func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, more ...any) (low, high int64, rows []storedRow, err error) {
+// carries a stored version. columns gives where each column after a row's update is scanned,
+// which the two statements fill differently.
+func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, columns func(*storedRow) []any) (low, high int64, rows []storedRow, err error) {
 	result, err := q.Query(ctx, statement, room, through)
 	if err != nil {
 		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
@@ -177,7 +190,7 @@ func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, 
 	for result.Next() {
 		var version *int64
 		var row storedRow
-		if err := result.Scan(append([]any{&low, &high, &version, &row.update, fifth(&row)}, more...)...); err != nil {
+		if err := result.Scan(append([]any{&low, &high, &version, &row.update}, columns(&row)...)...); err != nil {
 			return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
 		if version != nil {
@@ -243,12 +256,18 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	updates := make([][]byte, 0, len(rows))
 	var guardedParts [][]byte
 	var guarded []byte
+	var markers []partMarker
 	for _, row := range rows {
 		if _, held := slices.BinarySearch(above, row.version); held {
 			continue
 		}
 		versions = append(versions, row.version)
 		kept, cut, err := splitGuardedBlob(row.update, row.markers)
+		if err == nil {
+			var read []partMarker
+			read, err = partMarkersOf(row.reads)
+			markers = append(markers, read...)
+		}
 		if err != nil {
 			err = fmt.Errorf("cut the guarded part of a stored update a catch-up applies: %w", err)
 			s.failRoom(room, err)
@@ -270,6 +289,11 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 		err = fmt.Errorf("merge the stored updates a catch-up applies: %w", err)
 		s.failRoom(room, err)
 		return 0, err
+	}
+	// The room learns the caught-up parts' reads before their landing, which the restore of their
+	// bytes can run at once (applyRemoteBatch).
+	if rendering := s.renderingOf(live); rendering != nil {
+		rendering.parts.add(markers, guarded)
 	}
 	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
 	if !open {

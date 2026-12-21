@@ -76,7 +76,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 		precondition := liveDocumentToken(t, service, artifactID)
 		var written WrittenText
 		err := joinedWrite(service, func(ctx context.Context) (err error) {
-			written, err = WriteDocumentText(ctx, service, artifactID, upload, alice, nil, false, precondition)
+			written, err = WriteDocumentText(ctx, service, artifactID, upload, alice, nil, false, precondition, false)
 			return err
 		})
 		return written, err

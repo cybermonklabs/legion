@@ -199,8 +199,8 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 }
 
 // stagedContentShape is the content_versions entry each widened type carries, compacted: block+,
-// read from version 20 and created by no version.
-const stagedContentShape = `{"block+":{"since":20,"creatable_since":null}}`
+// read and created from version 20.
+const stagedContentShape = `{"block+":{"since":20,"creatable_since":20}}`
 
 // requireStagedContentShapes holds body, the bytes route answered, to giving requirement, plan_task,
 // check and reading their own content rule, paragraph+, and the content_versions entry

@@ -2,19 +2,23 @@ package newerversion
 
 import (
 	"context"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // StoreNewerVersion stages a later build's version and live tree without using this build's
 // document write routes. The fixture's callers use fresh documents with uncompacted histories.
 // The version records the schema version that reads its tree (pmdoc.DocumentSince), as that
-// build's own version write records it.
+// build's own version write records it. Its transaction declares this build's schema version
+// (store.SchemaVersionSetting), as a process does, so the storage guard takes its writes to a
+// floored document whatever the connection it was handed declares.
 func StoreNewerVersion(t *testing.T, database interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }, id, markdown string) int {
@@ -33,6 +37,9 @@ func StoreNewerVersion(t *testing.T, database interface {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `select set_config($1, $2, true)`, store.SchemaVersionSetting, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("declare the schema version: %v", err)
+	}
 	var compacted bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from doc_checkpoints where artifact_id = $1)`, id).Scan(&compacted); err != nil || compacted {
 		t.Fatalf("read uncompacted fixture history: checkpoint %t, error %v", compacted, err)

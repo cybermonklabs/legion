@@ -1,0 +1,167 @@
+{
+  "get": {
+    "description": "Whether a document's first widened content (a list or another block a requirement, check, plan task or reading holds past its paragraphs) may be created now, and why not, from one read of the creation hold: {\"state\":\"allowed\"}; {\"state\":\"unread\"} where the hold could not be read, which holds creation as a hold does; or {\"state\":\"held\",\"roll\":…,\"daemons\":[…],\"hidden\":…}, where roll says a live server process reads below this release's block schema, daemons names each Legion daemon that legion_settings names and that holds creation, with its cause (none: it has not told Dispatch that it reads lists; below: it declared a lower contract, its number in declared; lapsed: no request of it renewed its declaration for two declaration periods), for a project the caller sees, and hidden says a daemon of a project the caller does not see holds creation too. A write the hold refuses answers 409 CREATION_HELD with the same form in its held.",
+    "operationId": "getApiV2BlockSchemaCreation",
+    "parameters": [
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "description": "whether a document's first widened content may be created now, and why not: allowed; unread, a hold that could not be read, which holds creation as held does; or held, where roll says a live server process reads below this release's block schema, daemons names each holding Legion daemon of a project the caller sees, and hidden says a daemon of a project the caller does not see holds creation too. @legion/contracts names it CreationHoldShown",
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "allowed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "unread"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "daemons": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "cause": {
+                            "enum": [
+                              "none",
+                              "below",
+                              "lapsed"
+                            ],
+                            "type": "string"
+                          },
+                          "declared": {
+                            "description": "the contract the daemon declared, present only for below",
+                            "type": "integer"
+                          },
+                          "project": {
+                            "description": "the project whose Legion daemon holds creation",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "project",
+                          "cause"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "hidden": {
+                      "type": "boolean"
+                    },
+                    "roll": {
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "enum": [
+                        "held"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state",
+                    "roll",
+                    "daemons",
+                    "hidden"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

@@ -775,6 +775,9 @@ var (
 	// DocumentNewerContent is a document holding an element that a newer build wrote and this
 	// build does not know.
 	DocumentNewerContent = Condition{"document holds newer content"}
+	// FirstWidenedContentHeld is a write that would give a document holding no widened content
+	// its first while the creation hold holds it or cannot be read.
+	FirstWidenedContentHeld = Condition{"creation of a document's first widened content held"}
 	// DocumentOutsideSchema is a document whose tree is outside the Proof schema.
 	DocumentOutsideSchema = Condition{"document outside the schema"}
 	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none

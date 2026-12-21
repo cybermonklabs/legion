@@ -29,7 +29,8 @@ import (
 )
 
 // guardedHistory has two writers: P creates a requirement, and U edits its content. A room
-// holding base but not P cannot place U. The invalid U inserts a list in that requirement.
+// holding base but not P cannot place U. The invalid U inserts in that requirement an element the
+// schema does not name, which no version of it admits.
 type guardedHistory struct {
 	base, predecessor, update, later []byte
 	client                           crdt.ClientID
@@ -57,7 +58,7 @@ func makeGuardedHistory(t *testing.T, invalid bool) guardedHistory {
 	req := elementOfType(t, u.GetXmlFragment(fragmentName), "requirement")
 	update := docspeer.Transact(u, func(tx *crdt.Transaction) {
 		if invalid {
-			req.InsertElement(tx, req.Len(), crdt.NewYXmlElement("bullet_list"))
+			req.InsertElement(tx, req.Len(), crdt.NewYXmlElement("unknown_element_for_page_check"))
 		} else {
 			text := firstPageText(t, req)
 			text.Insert(tx, text.Len(), " landed", nil)
@@ -170,7 +171,7 @@ func requireGuardedClient(t *testing.T, update []byte, client crdt.ClientID, fro
 }
 
 // requireGuardedRead reads U's client, not only its text: the invalid U holds no text, and a
-// refusal must leave neither its list nor any other struct of that client in the read.
+// refusal must leave neither its element nor any other struct of that client in the read.
 func requireGuardedRead(t *testing.T, state []byte, landed bool) {
 	t.Helper()
 	requireGuardedClient(t, state, 72, 0, landed)
@@ -430,7 +431,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 // cursor 0, from each stored version, from each guarded range's version and from one past the
 // head: readCatchUp returns what guardedCatchUpStatement alone returns, first through the probe
 // and then through the record of rooms found holding a range; catchUpStatement reads the same
-// bounds and rows; the fifth column of catchUpStatement and the sixth of guardedCatchUpStatement
+// bounds and rows; the fifth column of catchUpStatement and the seventh of guardedCatchUpStatement
 // each say whether this room holds a guarded range; and the rows' markers name each of the room's
 // own ranges that names a stored row past the cursor, once, and no other range (no history here
 // holds a range under a prune's checkpoint). Each history's database also holds a neighbour
@@ -443,7 +444,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	guardedRead := func(t *testing.T, p *PgVersioned, room string, through int64) (int64, int64, []storedRow, bool) {
 		t.Helper()
 		var holds bool
-		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
+		low, high, rows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, through, guardedRowColumns(&holds))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -619,7 +620,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 						through, low, high, describe(rows), wantLow, wantHigh, describe(want))
 				}
 				var guarded bool
-				low, high, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) any { return &guarded })
+				low, high, rows, err = queryCatchUp(ctx, p.pool(), catchUpStatement, room, through, func(*storedRow) []any { return []any{&guarded} })
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -680,7 +681,7 @@ func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T
 			t.Errorf("%s: readCatchUp sent %v, want %v", step, recorder.sent, want)
 		}
 		var holds bool
-		wantLow, wantHigh, wantRows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, 0, func(row *storedRow) any { return &row.markers }, &holds)
+		wantLow, wantHigh, wantRows, err := queryCatchUp(ctx, p.pool(), guardedCatchUpStatement, room, 0, guardedRowColumns(&holds))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -249,14 +249,24 @@ var (
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
 	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
-	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI     = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended      = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput      = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound     = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput     = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	BrokerUnavailable = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous    = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended    = both("CHECK_CONTENDED", http.StatusConflict)
+	CheckProvedByCI   = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended    = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput    = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound   = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput   = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	// CreationHeld refuses a write that would give a document holding no widened content its
+	// first while the creation hold holds it - a live server process reads below this release's
+	// block schema, or a Legion daemon legion_settings names has not declared the contract that
+	// reads it, declared one below it, or let its record lapse - or while the hold cannot be read.
+	// Nothing is stored and no read floor is left. It is retryable: the hold lifts once the roll
+	// ends and every named daemon has declared that contract. The body's held is the hold's
+	// tagged form for the caller (creationhold.Shown): unread for a failed read, and otherwise
+	// the roll and each holding daemon of a project the caller sees, with hidden for one it does
+	// not. It is not DocNewerContent, which says the document is newer than this build.
+	CreationHeld        = both("CREATION_HELD", http.StatusConflict)
 	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
 	DecisionBlockInBody = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
 	DecisionChanged     = both("DECISION_CHANGED", http.StatusConflict)

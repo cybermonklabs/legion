@@ -1020,9 +1020,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // whose last byte reached ygo before the end can still reach this hook after it; the refusal
 // covers that window.
 // The page apply check refuses a frame introducing a content shape whose read floor the store did
-// not take, which closes the page with the transient DOC_BUSY (closeFloorWriteFailure). That close
-// must be a *websocket.PeerClose: any other error only answers SyncStatus(0) and leaves the socket
-// open.
+// not take, or whose creation hold it could not read, which closes the page with the transient
+// DOC_BUSY (closeFloorWriteFailure). That close must be a *websocket.PeerClose: any other error
+// only answers SyncStatus(0) and leaves the socket open. A part this frame parked that storeParked
+// refuses while creation is held closes the page with that same close.
+//
+// Before the apply the hook finds the frame's items that a part the room stores carries with that
+// part's own content (storedPartItems), which the check reads for this apply (pageApply).
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
@@ -1030,18 +1034,25 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
+	connection := peerConnection(info)
+	pageApply := &pageApply{connection: connection}
+	if rendering := s.renderingOf(info.Doc); rendering != nil {
+		pageApply.parts = s.storedPartItems(info.Doc, rendering, info.Update)
+	}
 	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
 	// applies the update once, and reads the peer's next frame only after the hook returns. The
 	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
 	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
 	// the process.
-	s.pageApplies.Store(info.Origin, struct{}{})
+	s.pageApplies.Store(info.Origin, pageApply)
 	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
-	s.storeParked(info.Room)
+	if refused := s.storeParked(info.Room, connection); refused != nil {
+		return refused
+	}
 	var floor floorWriteFailure
 	if errors.As(err, &floor) {
-		return s.closeFloorWriteFailure(info, peerConnection(info), floor)
+		return s.closeFloorWriteFailure(info, connection, floor)
 	}
 	return s.refusePageUpdate(info, err)
 }
@@ -1175,14 +1186,24 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 // them. Bytes wait for an edit the room lacks and can build on the update the store never takes
 // as well; the browser that reconnects to the room loaded after the close sends them again with
 // the edit they wait for.
-func (s *Service) storeParked(room string) {
+//
+// A guarded part that may hold a block other than a paragraph (partMayHoldBlock) is judged first
+// (judgeParkedPart): it is stored only once a read of the creation hold allows it and the
+// document's read floor is stored, with that read on its markers, which the room records
+// (partReads). Held, or where the read or the floor fails, nothing of it is stored, whether or not
+// the document holds widened content, and it leaves the room: the socket of the page whose frame
+// parked it is closed with the transient DOC_BUSY, before the room fails (refuseParkedPart), so
+// the room loads again from the store, which lacks the part, and the page sends the frame again.
+// storeParked answers that close where it is from's own socket's, nil otherwise.
+func (s *Service) storeParked(room string, from *connectionState) error {
+	var refused error
 	for {
 		state := s.lockExistingState(room)
 		if state == nil || len(state.parked) == 0 {
 			if state != nil {
 				s.unlockState(room, state)
 			}
-			return
+			return refused
 		}
 		next := state.parked[0]
 		state.parked = slices.Delete(state.parked, 0, 1)
@@ -1198,7 +1219,17 @@ func (s *Service) storeParked(room string) {
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		var err error
 		if next.guarded {
-			_, err = s.persistence.AppendGuardedUpdate(ctx, room, next.update)
+			read, judged := s.judgeParkedPart(room, next.update)
+			if judged != nil {
+				if close := s.refuseParkedPart(room, next, judged); next.connection == from && from != nil {
+					refused = close
+				}
+				continue
+			}
+			_, err = s.persistence.AppendGuardedUpdate(withPartRead(ctx, read), room, next.update)
+			if err == nil {
+				s.recordStoredPart(room, next, read)
+			}
 		} else {
 			_, err = s.persistence.AppendParkedUpdate(ctx, room, next.update)
 		}
@@ -1273,7 +1304,11 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			state.parked = append(state.parked, parkedBytes{update: logged.Parked, instance: instance})
 		}
 		if len(logged.Guarded) > 0 {
-			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true})
+			var connection *connectionState
+			if apply := s.pageApplyOf(logged.Origin); apply != nil {
+				connection = apply.connection
+			}
+			state.parked = append(state.parked, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, connection: connection})
 		}
 		s.unlockState(room, state)
 	}
@@ -1286,6 +1321,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		cursor:         &instance.cursor,
 		resident:       instance.resident,
 		observed:       time.Now(),
+		landing:        s.takePartLanding(logged.Origin),
 	}
 	if _, landing := logged.Origin.(*crdt.GuardedLanding); landing {
 		// The landing is an ordinary durable commit, which also holds what its drain of the

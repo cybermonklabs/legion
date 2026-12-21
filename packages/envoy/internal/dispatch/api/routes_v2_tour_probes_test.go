@@ -89,14 +89,18 @@ func dpopProofRows(t *testing.T, database *store.Store) map[dpopProof]bool {
 }
 
 // refusedWriteProblems is what is wrong with what a refused request left in the database, none for
-// nothing. No table but dpop_proofs may change. The authentication layer spends a broker caller's
-// proof before any route runs, and must (else the refused request's proof could be sent again), so
-// dpop_proofs gains exactly that request's proof where it carried one, and nothing where it did not;
-// it loses nothing.
+// nothing. No table but dpop_proofs and legion_daemon_declarations may change. The authentication
+// layer spends a broker caller's proof before any route runs, and must (else the refused request's
+// proof could be sent again), so dpop_proofs gains exactly that request's proof where it carried
+// one, and nothing where it did not; it loses nothing. A request that a project's Legion daemon
+// makes with its own broker token records the contract it declares once that token is decided
+// (recordDaemonDeclaration), whatever its route then answers, since the creation hold takes a
+// daemon's declaration from every such request; TestOnlyTheProjectDaemonsOwnRequestDeclares holds
+// which requests write it.
 func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, proof dpopProof, carried bool) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {
-		if table != "dpop_proofs" && before[table] != after[table] {
+		if table != "dpop_proofs" && table != "legion_daemon_declarations" && before[table] != after[table] {
 			problems = append(problems, "changed table "+table)
 		}
 	}

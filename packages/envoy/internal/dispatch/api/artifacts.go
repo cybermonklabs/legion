@@ -870,6 +870,20 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
+// fromPage reports whether r is a page's request, as refuseChangedLogin reads one: it names who
+// pressed it in Dispatch-Login and its caller is a signed-in person, whom that check has already
+// held to the login named. A replacement a page sends naming no token is refused for a document
+// with a read floor (docs.Service.ReplaceTextFrom), since only a page that cannot read the
+// document sends one. It is read before the write's transaction opens, as personScoped is; the
+// check resolved the caller of a request that names a presser already.
+func (s *server) fromPage(r *http.Request) bool {
+	if len(r.Header.Values(contracts.DispatchLoginHeader)) == 0 {
+		return false
+	}
+	_, human, err := s.optionalActor(r)
+	return err == nil && human
+}
+
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -887,6 +901,7 @@ func (s *server) storeArtifact(
 		return
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
+	fromPage := kind == "doc" && s.fromPage(r)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1102,13 +1117,13 @@ func (s *server) storeArtifact(
 	if kind == "doc" {
 		// An upload over a document that already exists replaces every word of it, so it names
 		// the token of the version it is replacing, which the write checks on the tree it reads
-		// under its own lock (docs.Service.ReplaceText). One that names none is taken unchecked, as
-		// it was before #3000, and counted once it commits (noteUnguardedReplacement): the refusal
-		// of a missing token comes back once every deployed client sends one (INFRA-4980). A
-		// repair - a live tree outside the Proof schema, which has no token for anyone to name -
-		// names none by design, and is counted apart (noteDocumentRepair). A role file converted
-		// above has no live document tree to replace, so its text is seeded, as a new document's is.
-		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition)
+		// under its own lock (docs.Service.ReplaceTextFrom). One that names none is taken
+		// unchecked, unless a page sent it over a document with a read floor, and counted once it
+		// commits (noteUnguardedReplacement). A repair - a live tree outside the Proof schema,
+		// which has no token for anyone to name - names none by design, and is counted apart
+		// (noteDocumentRepair). A role file converted above has no live document tree to replace, so
+		// its text is seeded, as a new document's is.
+		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, input.precondition, fromPage)
 		if err != nil {
 			// The document service knows the tree a token missed and nothing of this route's
 			// own; the refusal the client reads is worded where the two meet. Nothing is

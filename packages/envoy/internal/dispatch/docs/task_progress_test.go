@@ -464,7 +464,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	var written WrittenText
 	precondition := liveDocumentToken(t, service, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) (err error) {
-		written, err = WriteDocumentText(ctx, service, artifactID, twoOfThree, alice, nil, false, precondition)
+		written, err = WriteDocumentText(ctx, service, artifactID, twoOfThree, alice, nil, false, precondition, false)
 		return err
 	}); err != nil {
 		t.Fatalf("write the spec's text: %v", err)
@@ -478,7 +478,7 @@ func TestTaskProgressCountsAndRuleCommitTogether(t *testing.T) {
 	errAbandoned := errors.New("the test abandons the write")
 	precondition = liveDocumentToken(t, service, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if _, err := WriteDocumentText(ctx, service, artifactID, noneOfOne, alice, nil, false, precondition); err != nil {
+		if _, err := WriteDocumentText(ctx, service, artifactID, noneOfOne, alice, nil, false, precondition, false); err != nil {
 			return err
 		}
 		return errAbandoned

@@ -34,6 +34,9 @@ type documentTestHooks interface {
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	SchemaRechecks() (docs.SchemaRecheckCounts, error)
+	HoldSchemaRecheck() (docs.SchemaRecheckCounts, error)
+	ReleaseSchemaRecheck() (docs.SchemaRecheckCounts, error)
+	FailCreationHoldRead(read docs.CreationHoldRead) error
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -132,15 +135,33 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, counters)
 }
 
-// getSchemaRechecks answers {"passes": n, "closed": n, "live_window_ms": n}: the passes this
-// process's schema-admission re-check made since it started, the writable document sockets they
-// closed, and the live window that paces them (docs.Service.SchemaRechecks).
+// getSchemaRechecks answers {"passes": n, "closed": n, "skipped": n, "live_window_ms": n}: the
+// passes this process's schema-admission re-check made since it started, the document sockets
+// they closed, the ticks it let go by while held, and the live window that paces them
+// (docs.Service.SchemaRechecks).
 func (s *server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
+	s.answerSchemaRechecks(w, r, documentTestHooks.SchemaRechecks)
+}
+
+// holdSchemaRecheck holds this process's re-check, which then runs no pass until it is released,
+// and answers its counts (docs.Service.HoldSchemaRecheck).
+func (s *server) holdSchemaRecheck(w http.ResponseWriter, r *http.Request) {
+	s.answerSchemaRechecks(w, r, documentTestHooks.HoldSchemaRecheck)
+}
+
+// releaseSchemaRecheck lets this process's re-check run its passes again, and answers its counts
+// (docs.Service.ReleaseSchemaRecheck).
+func (s *server) releaseSchemaRecheck(w http.ResponseWriter, r *http.Request) {
+	s.answerSchemaRechecks(w, r, documentTestHooks.ReleaseSchemaRecheck)
+}
+
+// answerSchemaRechecks answers the re-check's counts that hook leaves.
+func (s *server) answerSchemaRechecks(w http.ResponseWriter, r *http.Request, hook func(documentTestHooks) (docs.SchemaRecheckCounts, error)) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
 		return
 	}
-	counts, err := hooks.SchemaRechecks()
+	counts, err := hook(hooks)
 	if err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -197,6 +198,13 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
 		WriteJSON(w, status, open.body(code))
+		return
+	}
+	// A document write the creation hold refused, or whose read of the hold failed, names the
+	// hold as its caller is shown it (writeCreationHeld): a retryable conflict, not
+	// DOC_NEWER_CONTENT, whose words say the document is newer than this build.
+	if errors.Is(err, creationhold.ErrHeld) || errors.Is(err, creationhold.ErrUnread) {
+		s.writeCreationHeld(w, r, err)
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)
@@ -389,12 +397,14 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	// A tree outside the schema that the document holds answers 409 with its one message, the same
-	// on every route whatever the route wrapped it in (docs.OutsideSchemaError). Any other schema
-	// refusal is a tree an operation produced, which is the server's fault.
+	// on every route whatever the route wrapped it in (docs.OutsideSchemaError), marked with this
+	// build's schema version (docSchemaError). Any other schema refusal is a tree an operation
+	// produced, which is the server's fault.
 	if documentError && documentCode == apicode.DocSchema {
 		var outside *docs.OutsideSchemaError
 		if errors.As(err, &outside) {
-			writeError(w, r, apicode.DocSchema, outside.Error())
+			code, status := refusalPair(r, apicode.DocSchema)
+			WriteJSON(w, status, docSchemaError{Code: code, Error: outside.Error(), SchemaVersion: pmdoc.SchemaVersion()})
 			s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
 			return
 		}

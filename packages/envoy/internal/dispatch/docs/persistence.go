@@ -163,8 +163,11 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 		if err != nil {
 			return err
 		}
-		if sink, deferred := ctx.Value(guardedLoadKey{}).(*[]byte); deferred {
-			*sink = guarded
+		if sink, deferred := ctx.Value(guardedLoadKey{}).(*guardedLoadSink); deferred {
+			sink.guarded = guarded
+			if cuts != nil {
+				sink.markers = cuts.markers
+			}
 			return nil
 		}
 		update, err = stateWithGuarded(update, guarded, p.maxPendingItems)
@@ -303,8 +306,14 @@ const raiseReadFloorStatement = `
 // ReadFloor is room's read floor, 0 where no write raised one, read in one statement on the
 // shared pool.
 func (p *PgVersioned) ReadFloor(ctx context.Context, room string) (int, error) {
+	return readFloorIn(ctx, p.store.Pool, room)
+}
+
+// readFloorIn is room's read floor as q reads it, 0 where no write raised one: a joined write
+// reads it in its own transaction, which holds the request's one connection of the pool.
+func readFloorIn(ctx context.Context, q store.Queryer, room string) (int, error) {
 	var floor int
-	switch err := p.store.Pool.QueryRow(ctx, `select read_version from document_read_floors where artifact_id = $1`, room).Scan(&floor); {
+	switch err := q.QueryRow(ctx, `select read_version from document_read_floors where artifact_id = $1`, room).Scan(&floor); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return 0, nil
 	case err != nil:

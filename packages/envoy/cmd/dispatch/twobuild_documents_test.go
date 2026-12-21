@@ -748,7 +748,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	// A close the server makes as it loads a socket's room, or as it takes the socket's first
 	// frames, comes before the room's answer to the socket's sync step 1, so once every room has
 	// answered, a socket still open was not closed on its admission. A close on a server timer after
-	// that (the re-check of the writable sockets against the live fleet, every
+	// that (the re-check of the sockets against the live fleet and the creation hold, every
 	// processes.LiveWindow) is twobuild_transition_test.go's row, which waits a whole re-check out.
 	for _, socket := range sockets {
 		socket.awaitRoomAnswer(t)

@@ -390,14 +390,18 @@ func (f *RoomFlush) appendedRun(taking []*queuedClass, updates []BrowserUpdate, 
 }
 
 // markStored marks what f stored once its transaction has committed: each class stored, the
-// credit its append took held at the class's version (UpdateCredit.held), and its in-flight
-// credit landed (landed), whether its append took that credit or the room's shadow measured its
-// update as no change. A credit whose state locked reports its caller holds lands through
-// landedLocked; the others are returned, for the caller to land once it holds no state lock. A nil
-// locked holds none.
+// credit its append took held at the class's version (UpdateCredit.held), its in-flight credit
+// landed (landed), whether its append took that credit or the room's shadow measured its update
+// as no change, and the landing line of the first widened content a class gives its document
+// (writePartLanding), timed now. A credit whose state locked reports its caller holds lands
+// through landedLocked; the others are returned, for the caller to land once it holds no state
+// lock. A nil locked holds none.
 func (f *RoomFlush) markStored(locked func(*roomState) bool) (unlanded []*UpdateCredit) {
 	for index, class := range f.classes {
 		class.stored.Store(true)
+		if class.landing != nil && f.service != nil {
+			f.service.writePartLanding(class.landing)
+		}
 		f.credits[index].held(f.versions[index])
 		credit := class.credit
 		if credit == nil {

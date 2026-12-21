@@ -23,6 +23,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -509,8 +510,16 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	// A write that raises the document's content since introduces a content shape, whose read
 	// floor its record raises (recordLiveOperation); one over a tree outside the schema introduces
-	// every shape it leaves.
-	if introduced := pmdoc.ContentSince(tree.Node()); introduced > 0 && introduced > pmdoc.ContentSince(before.Node()) {
+	// every shape it leaves. One that gives a document holding none its first widened content
+	// reads the creation hold in its transaction first, so a write the hold refuses leaves no floor.
+	introduced, held := pmdoc.ContentSince(tree.Node()), pmdoc.ContentSince(before.Node())
+	if introduced > 0 && held == 0 {
+		hold, readErr := creationhold.ReadFailing(ctx, op.tx, pmdoc.SchemaVersion(), s.clock.Now(), s.creationHoldFailAt())
+		if err := s.judgeFirstWidenedContent(ctx, op.tx, artifactID, "server write", hold, readErr); err != nil {
+			return err
+		}
+	}
+	if introduced > held {
 		op.floor = introduced
 	}
 	// The tree before the write has served every use it has, so it is let go before the record's
@@ -1065,6 +1074,14 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
 		return "", err
 	}
+	// A new document holds nothing before its seed, so a seed holding widened content gives it its
+	// first, which the creation hold judges in the creation transaction before anything is stored.
+	if pmdoc.ContentSince(seeded.tree) > 0 {
+		hold, readErr := creationhold.ReadFailing(ctx, tx, pmdoc.SchemaVersion(), s.clock.Now(), s.creationHoldFailAt())
+		if err := s.judgeFirstWidenedContent(ctx, tx, artifactID, "new document seed", hold, readErr); err != nil {
+			return "", err
+		}
+	}
 	update, err := encodeDocumentTree(seeded.tree)
 	if err != nil {
 		return "", fmt.Errorf("seed live document tree: %w", err)
@@ -1118,13 +1135,21 @@ type textRefusalError struct{ error }
 
 func (e *textRefusalError) Unwrap() error { return e.error }
 
-// ReplaceText replaces the entire live document tree so connected clients
+// ReplaceText is ReplaceTextFrom for a replacement no page sent.
+func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+	return s.ReplaceTextFrom(ctx, artifactID, markdown, actor, precondition, false)
+}
+
+// ReplaceTextFrom replaces the entire live document tree so connected clients
 // receive document uploads as a regular server-side transaction. The precondition names the
 // token of the version the caller believes it is replacing and is checked under the write's own
-// locks; a replacement that names none is taken unchecked (see below). A replacement whose live
-// state would pass the decode cap, because of the items earlier versions deleted, is stored as a
-// fresh history of the document while no room of it is open (rebuildUpload).
-func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+// locks; a replacement that names none is taken unchecked (see below). fromPage says a page sent
+// it, which only the upload route can tell from its request. A replacement of a document that has
+// a read floor or holds widened content is refused with the roll's conflict where a page sent it
+// with no precondition, and while the roll holds (refuseFlooredReplacement). A replacement whose
+// live state would pass the decode cap, because of the items earlier versions deleted, is stored
+// as a fresh history of the document while no room of it is open (rebuildUpload).
+func (s *Service) ReplaceTextFrom(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition, fromPage bool) (string, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return "", errUnjoined
@@ -1176,20 +1201,21 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		if repairing {
 			current = nil
 		}
+		if err := s.refuseFlooredReplacement(ctx, tx, artifactID, current, precondition != nil, fromPage); err != nil {
+			return err
+		}
 		// The token the upload names is checked here, inside the write's own locks and before
 		// the replacement is parsed, so no other writer can land between the check and the
 		// write, as a conditional edit checks it (ApplyOps). A replacement that names no token
-		// is taken unchecked, as every replacement was before #3000: no deployed `dispatch`
-		// client can name one on `dispatch artifact`, so refusing it refused every agent's
-		// replacement (INFRA-4980). The upload route counts and logs each one it stores (api's
-		// noteUnguardedReplacement), and the refusal comes back in a later change, once every
-		// deployed client sends the token. A repair turns the check around: the live tree is
-		// outside the Proof schema, so it renders no markdown and has no token at all, and this
-		// upload is the only way to repair the document, so a repair names no token, and one
-		// that names a token names a token this document has never had. That token is refused
-		// rather than dropped, since a dropped guard tells the caller its write was conditional
-		// when nothing had checked it. The upload route counts a repair it stores apart from the
-		// replacements that name no token (api's noteDocumentRepair, WrittenText.Repaired).
+		// is taken unchecked, since not every `dispatch` client that uploads can name one; the
+		// upload route counts and logs each one it stores (api's noteUnguardedReplacement). A
+		// repair turns the check around: the live tree is outside the Proof schema, so it renders
+		// no markdown and has no token at all, and this upload is the only way to repair the
+		// document, so a repair names no token, and one that names a token names a token this
+		// document has never had. That token is refused rather than dropped, since a dropped
+		// guard tells the caller its write was conditional when nothing had checked it. The upload
+		// route counts a repair it stores apart from the replacements that name no token (api's
+		// noteDocumentRepair, WrittenText.Repaired).
 		if repairing {
 			if precondition != nil {
 				return ErrPreconditionUnavailable

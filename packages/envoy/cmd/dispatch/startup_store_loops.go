@@ -165,11 +165,11 @@ func (startup *startupState) startStoreLoops() {
 	go runRoomSync(ctx)
 	// Per-process worker for woken loops.
 	go listenerHub.Run(ctx)
-	// Every live window each document socket this process serves that is writable is
-	// checked again against the live server processes' schema numbers (registered in serve), and one
-	// the fleet no longer admits closes with contracts.DocumentAdmissionRevokedCloseCode, once the
-	// message in flight on it is out, on which the provider reconnects and is admitted again
-	// (docs.Service.authorize).
+	// Every live window each document socket this process serves is checked again: a writable one
+	// against the live server processes' schema numbers (registered in serve), and every one's word
+	// on creation against the creation hold. One the fleet no longer admits, or whose word changed,
+	// closes with contracts.DocumentAdmissionRevokedCloseCode, once the message in flight on it is
+	// out, on which the provider reconnects and is admitted again (docs.Service.authorize).
 	// Timer that stays.
 	go documentService.RunSchemaAdmission(ctx)
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at

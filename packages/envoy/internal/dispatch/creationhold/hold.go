@@ -214,19 +214,42 @@ func (h Hold) For(viewer model.Viewer) Shown {
 // at now: the live fleet against version, this release's schema version, then every recorded
 // declaration, then each daemon legion_settings names.
 func Read(ctx context.Context, q store.Queryer, version int, now time.Time) (Hold, error) {
-	live, err := processes.Live(ctx, q)
-	if err != nil {
+	return ReadFailing(ctx, q, version, now, 0)
+}
+
+// errReadFailedForTest is the failure of the read ReadFailing fails.
+var errReadFailedForTest = errors.New("a test failed this read of the creation hold")
+
+// ReadFailing is Read whose failAt-th read - 1 the live fleet, 2 the recorded declarations, 3 the
+// daemons legion_settings names - fails as a read that fails does, ErrUnread, wrapping a test's
+// failure, and makes no query; 0 fails none, which is Read. It is the seam a test fails one read
+// by (docs' FailCreationHoldRead), so every query that is made still runs through q.
+func ReadFailing(ctx context.Context, q store.Queryer, version int, now time.Time, failAt int) (Hold, error) {
+	unread := func(err error) (Hold, error) {
 		return Hold{}, fmt.Errorf("%w: %w", ErrUnread, err)
 	}
+	if failAt == 1 {
+		return unread(errReadFailedForTest)
+	}
+	live, err := processes.Live(ctx, q)
+	if err != nil {
+		return unread(err)
+	}
 	hold := Hold{At: now, Roll: slices.ContainsFunc(live, func(p processes.Process) bool { return p.SchemaVersion < version })}
+	if failAt == 2 {
+		return unread(errReadFailedForTest)
+	}
 	records := map[string]record{}
 	hold.Declared, err = readDeclarations(ctx, q, records)
 	if err != nil {
-		return Hold{}, fmt.Errorf("%w: %w", ErrUnread, err)
+		return unread(err)
+	}
+	if failAt == 3 {
+		return unread(errReadFailedForTest)
 	}
 	named, err := readNamed(ctx, q)
 	if err != nil {
-		return Hold{}, fmt.Errorf("%w: %w", ErrUnread, err)
+		return unread(err)
 	}
 	lapsedBefore := now.Add(-2 * leasePeriod())
 	for _, project := range named {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/creationhold"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -186,11 +187,13 @@ func (s *Service) refuseSwitchedAdmission(w http.ResponseWriter, r *http.Request
 // browser reads as "the schema moved" (documentSchemaCloseCode), and answers how many it closed.
 // The server runs it after an install that moved the schema it serves: a socket was admitted on
 // the schema version its browser presented, against the schema this process served as it
-// connected, and the fleet's re-check (RunSchemaAdmission) closes only a writable socket the live
-// processes no longer admit, a live window later, so a socket kept open across a switch would be
-// writing against types this process no longer holds. The browser reads the close, reads the
-// document's text again and connects again presenting the schema it was built with, and that
-// connection's admission (schemaFleet.admits) decides against the schema this process now serves.
+// connected, while the re-check (RunSchemaAdmission) closes, a live window later, a writable
+// socket the live processes no longer admit and any socket whose word on creation the creation
+// hold no longer gives, and judges neither by the schema this process serves, so a socket kept
+// open across a switch would be writing against types this process no longer holds. The browser
+// reads the close, reads the document's text again and connects again presenting the schema it
+// was built with, and that connection's admission (schemaFleet.admits) decides against the
+// schema this process now serves.
 //
 // It counts the switch (schemaSwitches) before it closes anything, so a socket whose admission
 // ran before the switch and which is held only after this has passed it sees the count move and
@@ -250,6 +253,16 @@ func WithSocketCaller(ctx context.Context, caller SocketCaller) context.Context 
 	return context.WithValue(ctx, socketCallerContextKey{}, caller)
 }
 
+type socketViewerContextKey struct{}
+
+// WithSocketViewer is ctx carrying viewer, the projects the caller of the document socket a
+// request opens sees, as the api package read them when it judged the socket's room
+// (api.seenDocumentSocket), nil where they could not be read. The socket is shown what holds
+// creation by those projects (creationhold.Hold.For); with no viewer handed it is shown none.
+func WithSocketViewer(ctx context.Context, viewer *model.Viewer) context.Context {
+	return context.WithValue(ctx, socketViewerContextKey{}, viewer)
+}
+
 // PersonCaller is the caller a person's sign-in is: the person (kind "user"), Proven, since the
 // credential proved the login, who may write wherever the document service's own conditions let
 // the socket write (authorize). It is the caller the api package hands for a socket a sign-in
@@ -259,8 +272,9 @@ func PersonCaller(login string) SocketCaller {
 }
 
 // ServeHTTP serves the Hocuspocus-framed document websocket endpoint. Its caller is the one the
-// api package decided and handed on the request (SocketCaller), and with none handed the person
-// the identity service resolves (requestCaller). A request the identity service resolves to nobody
+// api package decided and handed on the request (SocketCaller), with the projects that caller sees
+// (WithSocketViewer), and with none handed the person the identity service resolves
+// (requestCaller), who is shown no project. A request the identity service resolves to nobody
 // is refused 401, except a person whose lapsed confirmation the sign-in issuer could not renew
 // (identity.ErrSignInUnavailable), who is still signed in and is refused 503 SIGNIN_UNAVAILABLE as
 // every other route refuses them (identity.WriteError). A socket's admission takes the caller and
@@ -311,6 +325,7 @@ func PersonCaller(login string) SocketCaller {
 // opens a room under whatever name it passes, and no code here can stop that.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, signIn := s.requestCaller(r)
+	viewer, _ := r.Context().Value(socketViewerContextKey{}).(*model.Viewer)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = &processHeaderWriter{ResponseWriter: w, line: []byte(ProcessHeader + ": " + s.hostname + "\r\n")}
@@ -379,7 +394,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	connection := &connectionState{caller: caller, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
+	connection := &connectionState{caller: caller, issue: issue, admission: &schemaAdmission{viewer: viewerOf(viewer), cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -664,7 +679,10 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 // It decides the admission ServeHTTP put on the socket's context and records it with the service,
 // so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
 // is that same admission (authorizeSchemaVersion), so a token message never makes writable the
-// socket of a caller that is no person.
+// socket of a caller that is no person. Beside the live fleet it reads the creation hold and
+// keeps, as the admission's word, the hold as the socket's viewer is shown it, or the hold unread
+// where the read fails: the word holds creation either way, and the socket is admitted as the
+// fleet admits it.
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
@@ -675,6 +693,12 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	if err != nil {
 		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
 		return websocket.ConnectionConfig{}, false
+	}
+	shown := creationhold.Unread()
+	if hold, err := s.readCreationHold(r.Context(), s.queryFrom(r.Context())); err == nil {
+		shown = hold.For(connection.admission.viewer)
+	} else {
+		s.log().Warn("dispatch: admit a document socket with the creation hold unread", "room", room, "error", LoggedError(err))
 	}
 	query := r.URL.Query()
 	key := schemaAdmissionKey{room: room, token: query.Get("schema_version")}
@@ -690,6 +714,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission.key = key
 	admission.page = page
 	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
+	admission.word = creationWord(shown)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
@@ -739,16 +764,24 @@ func sharesPresenceReadOnly(connection *connectionState) bool {
 // of the socket all the same: the gate refuses every run of that instance (gateAppend,
 // errRoomDroppedRefusal), and the next admission refuses it (admitDeleteFence). A document removed
 // since is a room over nothing, whose append fails and which the removal closes (documentRemoved).
+//
+// The answer carries the admission's word on creation (creationWord), read-only or not, which ygo
+// writes right after Authenticated in one write series with it; a socket no admission decided gets
+// none.
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
 	var admission *schemaAdmission
 	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
 	if connection != nil {
 		admission = connection.admission
 	}
-	return websocket.ConnectionConfig{
+	answer := websocket.ConnectionConfig{
 		ReadOnly:               !s.schemaAdmissions.writable(admission, room, token),
 		AwarenessWhileReadOnly: sharesPresenceReadOnly(connection),
-	}, nil
+	}
+	if admission != nil {
+		answer.AuthenticatedStateless = admission.word
+	}
+	return answer, nil
 }
 
 // requestCaller is who a document connection is (SocketCaller). The api package decides

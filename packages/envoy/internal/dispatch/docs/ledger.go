@@ -118,6 +118,10 @@ type Ledger struct {
 	//
 	// kept for one release: decisions-step
 	stepRebuilt []RebuiltDocument
+	// landings are the documents this transaction gives their first widened content, each with
+	// the creation hold's read that allowed it (landFirstWidenedContent), whose lines its commit
+	// writes (writeLandings).
+	landings []firstWidenedLanding
 	// queue is the transaction's write phase (WriteStep): every write its operations and its
 	// caller made, in the order they made them, which Commit sends as one batch before it commits.
 	// sealed is set once the write phase has begun or the ledger was discarded, after which
@@ -345,7 +349,7 @@ func write(ctx context.Context, tx pgx.Tx, step WriteStep) error {
 	if batch := batchFor(ctx, tx); batch != nil {
 		return step(batch)
 	}
-	return store.RunWrite(ctx, tx, step)
+	return storageGuardError(store.RunWrite(ctx, tx, step))
 }
 
 // execStep is a write step of one statement whose result nothing reads, its failure wrapped as
@@ -377,9 +381,10 @@ func queueWrites(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 // batch then goes to the server in one round trip (store.WriteBatch.Send), so the statements run
 // back to back, and its results are read in order. The first statement or callback that fails -
 // or a step that fails before it has queued its statements, once those queued before it have run
-// - stops it, and runQueue returns that error as it came, so a caller still tells a typed error -
-// a unique violation, ErrDocumentTooLarge, a guarded update's refusal - apart with errors.Is and
-// errors.As. It seals the queue first.
+// - stops it, and runQueue returns that error as it came, marked ErrStorageGuard where the storage
+// guard refused it (storageGuardError), so a caller still tells a typed error - a unique
+// violation, ErrDocumentTooLarge, a guarded update's refusal - apart with errors.Is and errors.As.
+// It seals the queue first.
 func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error) error {
 	l.sealed = true
 	l.lockedRooms = nil
@@ -394,7 +399,7 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 	batch := store.NewWriteBatch(ctx)
 	for _, step := range queue {
 		if err := step(&batch); err != nil {
-			return batch.SendFailed(ctx, l.writer, err)
+			return storageGuardError(batch.SendFailed(ctx, l.writer, err))
 		}
 	}
 	if after != nil {
@@ -402,10 +407,10 @@ func (l *Ledger) runQueue(ctx context.Context, after func(context.Context) error
 		err := after(withLedger(ctx, l))
 		l.batch = nil
 		if err != nil {
-			return batch.SendFailed(ctx, l.writer, err)
+			return storageGuardError(batch.SendFailed(ctx, l.writer, err))
 		}
 	}
-	return batch.Send(ctx, l.writer)
+	return storageGuardError(batch.Send(ctx, l.writer))
 }
 
 // eventSink is where an event a document operation appends goes once appended: ctx's ledger, which
@@ -1368,6 +1373,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
+	l.writeLandings()
 	return nil
 }
 
@@ -1380,7 +1386,7 @@ func (l *Ledger) runAfterWrites(ctx context.Context) error {
 	l.afterWrites = nil
 	for _, step := range steps {
 		if err := store.RunWrite(ctx, l.writer, step); err != nil {
-			return err
+			return storageGuardError(err)
 		}
 	}
 	return nil
@@ -1552,6 +1558,7 @@ func (l *Ledger) Discard() {
 	}
 	l.versions = nil
 	l.flushes = nil
+	l.landings = nil
 	// The read-backs serve the request that made them and nothing after it (ReadBackOf), while
 	// the ledger outlives the request by a long way: a pooled pgx connection keeps the context of
 	// the queries it last served (liveWrite.releaseFork says why that matters), and this ledger

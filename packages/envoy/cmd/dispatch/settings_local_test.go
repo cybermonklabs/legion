@@ -624,6 +624,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": "500ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_DECLARATION_PERIOD": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.DeclarationPeriod != 0 {
+			t.Errorf("DISPATCH_TEST_DECLARATION_PERIOD unset: DeclarationPeriod = %v, want 0 (creationhold.DeclarationPeriod's five minutes)", boot.DeclarationPeriod)
+		}
+		const quick = 20 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":              "1",
+			"DISPATCH_TEST_DECLARATION_PERIOD": quick.String(),
+		})
+		if boot.DeclarationPeriod != quick {
+			t.Errorf("DISPATCH_TEST_DECLARATION_PERIOD: DeclarationPeriod = %v, want %v", boot.DeclarationPeriod, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DECLARATION_PERIOD": invalid},
+				fmt.Sprintf("DISPATCH_TEST_DECLARATION_PERIOD=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DECLARATION_PERIOD": "20s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.SearchFillReadTimeout != 0 {
 			t.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT unset: SearchFillReadTimeout = %v, want 0 (searchFillBounds' client deadline, four seconds past the statement timeout)", boot.SearchFillReadTimeout)

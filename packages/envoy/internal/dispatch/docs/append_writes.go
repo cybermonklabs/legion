@@ -337,8 +337,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	for index, update := range updates {
 		if len(update.guarded) > 0 {
 			clients, clocks, lengths := rangeColumns(update.guarded)
+			readRows, readDeclared, readAt := partReadColumns(update.guardedRead)
 			plan.queue("store the document update's guarded markers", insertGuardedRangesStatement,
-				room, versions[index], clients, clocks, lengths)
+				room, versions[index], clients, clocks, lengths, readRows, readDeclared, readAt)
 		}
 		landed = append(landed, update.landed...)
 	}

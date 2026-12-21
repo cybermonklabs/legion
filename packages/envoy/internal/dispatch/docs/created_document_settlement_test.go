@@ -300,7 +300,7 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 				var written WrittenText
 				if err := joinedWrite(service, func(ctx context.Context) error {
 					var err error
-					written, err = WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, nil)
+					written, err = WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, nil, false)
 					return err
 				}); err != nil {
 					t.Fatalf("upload the check carrying ci_check: %v", err)
