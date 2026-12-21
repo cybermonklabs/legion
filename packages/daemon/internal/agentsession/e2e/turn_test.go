@@ -1,9 +1,14 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,8 +161,10 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 		uri := "https://example.invalid/image.png"
 		// A 1×1 PNG.
 		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
-		// Leave a full PNG-looking header before the truncated final base64 group.
-		long := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 1024)...))
+		broken := base64.StdEncoding.EncodeToString(append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 1024)...))
+		large := pngFixture(t, 64, 64)
+		long := base64.StdEncoding.EncodeToString(large)
+		still := gifFixture(t, 1)
 		attach := func(block acp.ContentBlock) []acp.ContentBlock {
 			return []acp.ContentBlock{acp.TextBlock("Consider this attachment."), block}
 		}
@@ -177,6 +184,10 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 			{"invalid base64", attach(acp.ImageBlock("not base64!", "image/png"))},
 			{"incomplete base64 after image prefix", attach(acp.ImageBlock(png+"A", "image/png"))},
 			{"incomplete base64 beyond sniffed header", attach(acp.ImageBlock(long+"A", "image/png"))},
+			{"PNG signature without image data", attach(acp.ImageBlock(broken, "image/png"))},
+			{"PNG cut short", attach(acp.ImageBlock(base64.StdEncoding.EncodeToString(large[:len(large)-20]), "image/png"))},
+			{"image wider than the provider limit", attach(acp.ImageBlock(base64.StdEncoding.EncodeToString(pngFixture(t, 8001, 1)), "image/png"))},
+			{"animated GIF", attach(acp.ImageBlock(gifFixture(t, 2), "image/gif"))},
 			{"blank prompt", []acp.ContentBlock{acp.TextBlock(""), acp.TextBlock(" \n\t")}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -208,7 +219,7 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 			})
 			req := acp.PromptRequest{
 				SessionId: acp.SessionId(sid.String()),
-				Prompt:    []acp.ContentBlock{acp.TextBlock(prompt), acp.TextBlock(" "), note, acp.ImageBlock(png, "image/png")},
+				Prompt:    []acp.ContentBlock{acp.TextBlock(prompt), acp.TextBlock(" "), note, acp.ImageBlock(png, "image/png"), acp.ImageBlock(still, "image/gif")},
 			}
 			resp, err := c.conn.Prompt(r.ctx, req)
 			if err != nil {
@@ -252,7 +263,7 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 			if err := json.Unmarshal(record.Request, &wire); err != nil {
 				t.Fatal(err)
 			}
-			image, noted := false, false
+			pngSeen, gifSeen, noted := false, false, false
 			for _, msg := range wire.Messages {
 				for _, part := range msg.Content {
 					switch {
@@ -261,18 +272,46 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 					case msg.Role == "user" && part.Type == "text" && part.Text == "file:///notes.txt:\nThe note says plum.":
 						noted = true
 					case msg.Role == "user" && part.Type == "image" && part.Source.MediaType == "image/png" && part.Source.Data == png:
-						image = true
+						pngSeen = true
+					case msg.Role == "user" && part.Type == "image" && part.Source.MediaType == "image/gif" && part.Source.Data == still:
+						gifSeen = true
 					}
 				}
 			}
-			if !image {
+			if !pngSeen {
 				t.Error("the model request did not carry the prompt's PNG as a user image")
+			}
+			if !gifSeen {
+				t.Error("the model request did not carry the prompt's GIF as a user image")
 			}
 			if !noted {
 				t.Error("the model request did not carry the note with its URI")
 			}
 		})
 	})
+}
+
+func pngFixture(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&buf, image.NewGray(image.Rect(0, 0, width, height))); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func gifFixture(t *testing.T, frames int) string {
+	t.Helper()
+	g := gif.GIF{Image: make([]*image.Paletted, frames), Delay: make([]int, frames)}
+	for i := range g.Image {
+		g.Image[i] = image.NewPaletted(image.Rect(0, 0, 1, 1), color.Palette{color.Black})
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, &g); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
 }
 
 // child is the one child session of parent.

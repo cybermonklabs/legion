@@ -135,7 +135,7 @@ func Messages(items []event.Item) ([]agentloop.Message, error) {
 			}
 			msg := agentloop.Message{Role: agentloop.User}
 			for _, part := range item.Content {
-				// Keep blank client separators in the log, not on the wire: Anthropic rejects them.
+				// Keep blank text in the log, not on the wire: Anthropic rejects blank text blocks.
 				// https://github.com/anthropics/claude-code/issues/23440
 				if part.Type == "input_text" && strings.TrimSpace(part.Text) == "" {
 					continue

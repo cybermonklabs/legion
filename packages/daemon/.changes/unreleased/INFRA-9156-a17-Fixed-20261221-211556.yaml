@@ -1,9 +1,10 @@
 kind: Fixed
 body: >-
-  The harness rejects blank-only prompts before logging them. It also rejects any prompt with an
-  embedded binary file, a URI-only image, or an image with an unsupported media type, a mismatched
-  header, or malformed base64. Later prompts in the same session can still run. Embedded text
-  resources reach the model together with their URI.
+  The harness rejects blank-only prompts and prompts with embedded binary files, URI-only
+  images, corrupt images, or unsupported image formats before logging them. Animated GIFs are
+  not supported. Inline images must fit within 8000 pixels per side and 10 MB of base64; JPEG
+  and WebP must also fit within 16 megapixels. Later prompts in the same session can still run.
+  Embedded text resources reach the model together with their URI.
 time: 2026-12-21T21:15:56Z
 custom:
     Issue: INFRA-9156

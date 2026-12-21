@@ -8,6 +8,9 @@ go_library(
         "convert.go",
         "errors.go",
         "gateway.go",
+        "image.go",
+        "image_gif.go",
+        "image_png.go",
         "legion.go",
         "stream.go",
     ],
@@ -20,6 +23,7 @@ go_library(
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@org_golang_x_image//webp",
     ],
 )
 
@@ -28,6 +32,7 @@ go_test(
     srcs = [
         "actors_test.go",
         "gateway_test.go",
+        "image_test.go",
         "rig_test.go",
     ],
     embed = [":gateway"],

@@ -2,11 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -77,29 +74,6 @@ func promptPart(b acp.ContentBlock) (event.Part, error) {
 		return event.Part{}, fmt.Errorf("this agent takes no audio")
 	}
 	return event.Part{}, fmt.Errorf("unknown content block")
-}
-
-// A session can fall back to either provider, so an image must use a format both can carry.
-// https://platform.claude.com/docs/en/build-with-claude/vision#supported-formats
-// https://developers.openai.com/api/docs/guides/images-vision#image-input-requirements
-func checkImage(mediaType, data string) error {
-	switch mediaType {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
-	default:
-		return fmt.Errorf("image type %q is not supported; send PNG, JPEG, GIF or WebP", mediaType)
-	}
-	dec := base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))
-	head, err := io.ReadAll(io.LimitReader(dec, 512))
-	if err != nil {
-		return fmt.Errorf("image data is not base64: %w", err)
-	}
-	if got := http.DetectContentType(head); got != mediaType {
-		return fmt.Errorf("image data is %s, not the declared %s", got, mediaType)
-	}
-	if _, err := io.Copy(io.Discard, dec); err != nil {
-		return fmt.Errorf("image data is not base64: %w", err)
-	}
-	return nil
 }
 
 // inputUpdates shows an input's items as the user's message.
