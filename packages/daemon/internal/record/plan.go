@@ -1540,6 +1540,9 @@ func newestOwnerPlanVersion(ctx context.Context, store Store, tx pgx.Tx, issue I
 	return PlanVersion{}, nil
 }
 
+// EarlierPlanForFirstStep is the owner's plan a first step falls back to when the current
+// generation holds none. A next change takes none: an earlier generation's plan describes the work
+// that merged.
 func EarlierPlanForFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (PlanVersion, error) {
 	if OnNextChange(issue) {
 		return PlanVersion{}, nil

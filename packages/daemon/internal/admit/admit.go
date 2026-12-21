@@ -4437,15 +4437,9 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 
 // returnsMembersThisPass says whether the pass's member return reads root's mark as a return it
 // owes and may run: the mark is on a root whose tree runs, its design gate has opened and nothing
-// holds it (heldKeys). Whether the return starts the members is startsMembersThisPass's.
+// holds it (heldKeys).
 func returnsMembersThisPass(root record.Issue, facts record.LineFacts, held func(string) bool) bool {
 	return record.MembersReturnOwed(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) && !held(root.Key)
-}
-
-// startsMembersThisPass leaves a promotion already made by an earlier release alone.
-func startsMembersThisPass(root record.Issue, facts record.LineFacts, held func(string) bool, slotted map[string]struct{}) bool {
-	_, holds := slotted[root.Key]
-	return returnsMembersThisPass(root, facts, held) && !promotedByEarlierRelease(root, holds)
 }
 
 // slottedIssues is the keys of the issues that hold one of slots, the read of the slots that
@@ -4488,7 +4482,7 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 			continue
 		}
 		wrote = true
-		if !startsMembersThisPass(root, facts, heldKeys, slotted) {
+		if _, holds := slotted[root.Key]; promotedByEarlierRelease(root, holds) {
 			if err := a.store.ClearMembersOwed(ctx, tx, root.Key); err != nil {
 				return wrote, err
 			}
@@ -4526,9 +4520,8 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 // marked root whose retried architect failed is held while its members are still owed, and it
 // stands at admitted. A root that arrived from another tree carrying its phase there
 // (Issue.HandedOverFrom) stays a queued root until its promotion, which clears that mark, so it is
-// never one either. Once no daemon of an earlier release shares a database, this goes with its
-// term in startsMembersThisPass, the slotted map that function reads (slottedIssues) and the
-// slots parameters of childrenWaits and returnMembersOfRunningTrees.
+// never one either. Once no daemon of an earlier release shares a database, this goes with the
+// slotted map returnMembersOfRunningTrees reads (slottedIssues) and that function's slots parameter.
 func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 	return holds || root.ReleasedForWaitAt != nil || (root.HandedOverFrom == "" && record.StandsAt(root) != phase.Admitted)
 }
