@@ -254,9 +254,9 @@ func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UU
 	return failure, err
 }
 
-// FailLanding records why a landing in flight stops, once, and revokes its staging, so its
-// journal takes no new merge.
-func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
+// FailLanding records why a landing in flight stops, once, and revokes its staging. The
+// departures that caused the stop commit with it, or none of these changes commit.
+func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string, departures []mergebot.StagingLeft) error {
 	if reason == "" {
 		return errors.New("landing failure needs a reason")
 	}
@@ -282,13 +282,31 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 	if err := revokeStagingTx(ctx, tx, repo, staging, reason); err != nil {
 		return err
 	}
+	if previous == "" {
+		for _, left := range departures {
+			if left.Repo != repo || left.Staging != staging {
+				return errors.New("landing departure must name the failed staging")
+			}
+			if err := insertLandingDeparture(ctx, tx, left); err != nil {
+				return err
+			}
+		}
+	}
 	return tx.Commit(ctx)
 }
 
 // RecordLandingDeparture records the departure of the member whose own change ends a landing still
 // in flight, once: the staging passed, so it holds no departure of that member already.
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
-	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,recorded_at)
+	return insertLandingDeparture(ctx, s.pool, left)
+}
+
+type departureWriter interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func insertLandingDeparture(ctx context.Context, q departureWriter, left mergebot.StagingLeft) error {
+	_, err := q.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,recorded_at)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp() where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
 		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test, left.Log)
 	return err

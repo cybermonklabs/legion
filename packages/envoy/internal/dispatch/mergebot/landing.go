@@ -321,12 +321,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		}
 	}
 	if len(unproved) > 0 {
-		for _, left := range unproved {
-			if err := l.recordDeparture(ctx, left); err != nil {
-				return false, "", err
-			}
-		}
-		return false, "", l.fail(ctx, "the staging run did not prove every reached issue check")
+		return false, "", l.fail(ctx, "the staging run did not prove every reached issue check", unproved...)
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
@@ -457,17 +452,9 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	return false, "", l.fail(ctx, fmt.Sprintf("GitHub refused the merge of #%d: %s", unit[len(unit)-1].Number, refusal.Reason))
 }
 
-type reviewDecisionReader interface {
-	ReviewDecision(ctx context.Context, repo string, number int, head string) (string, error)
-}
-
 func (b *Bot) recordReviewRefusals(ctx context.Context, store LandStore, reads LandReads, repo string, action MergeAction, unmerged []MergeLayer, run int64) error {
-	reader, ok := reads.(reviewDecisionReader)
-	if !ok {
-		return nil
-	}
 	for _, layer := range unmerged {
-		decision, err := reader.ReviewDecision(githubrate.WithCaller(ctx, GitHubCaller), repo, layer.Number, layer.Head)
+		decision, err := reads.ReviewDecision(githubrate.WithCaller(ctx, GitHubCaller), repo, layer.Number, layer.Head)
 		if err != nil {
 			b.log().WarnContext(ctx, "dispatch: merge bot: review decision after a refusal is unread", "repo", repo, "number", layer.Number, "err", err)
 			continue
@@ -723,8 +710,13 @@ func (l *landing) end(ctx context.Context, reason string) error {
 	return err
 }
 
-func (l *landing) fail(ctx context.Context, reason string) error {
-	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
+func (l *landing) fail(ctx context.Context, reason string, departures ...StagingLeft) error {
+	for i := range departures {
+		if departures[i].IssueKey == "" {
+			departures[i].IssueKey = l.b.issueKeyOf(l.s.Repo, departures[i].Number)
+		}
+	}
+	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, departures); err != nil {
 		return err
 	}
 	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
@@ -737,17 +729,7 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 
 func (l *landing) failFor(ctx context.Context, member Member, reason string) error {
 	_, run := stagingPushPosition(l.s.Pushes)
-	if err := l.recordDeparture(ctx, stagingLeft(l.s, member, LeftNotReady, run, reason)); err != nil {
-		return err
-	}
-	return l.fail(ctx, reason)
-}
-
-func (l *landing) recordDeparture(ctx context.Context, left StagingLeft) error {
-	if left.IssueKey == "" {
-		left.IssueKey = l.b.issueKeyOf(l.s.Repo, left.Number)
-	}
-	return l.store.RecordLandingDeparture(ctx, left)
+	return l.fail(ctx, reason, stagingLeft(l.s, member, LeftNotReady, run, reason))
 }
 
 // issueKeyOf is the issue the latest window read names for pull request number of repo, or none.
@@ -783,7 +765,7 @@ func (l *landing) rollback(ctx context.Context, waiting bool, reason string) err
 // stop ends a landing in stage mode, where the bot posts no check of any conclusion: the staging
 // is discarded, and the journal's successes wait for the next sweep in land or drain mode.
 func (l *landing) stop(ctx context.Context, reason string) error {
-	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
+	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason, nil); err != nil {
 		return err
 	}
 	_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)

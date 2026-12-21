@@ -6,4 +6,4 @@ body: |-
   that head until a new review event or a new head.
 time: 2026-12-21T10:47:40Z
 custom:
-  Issue: INFRA-7964
+  Issue: pr11643

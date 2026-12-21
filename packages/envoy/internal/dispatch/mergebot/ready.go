@@ -116,11 +116,10 @@ type Readiness struct {
 //     contain only merges of the base, whatever tree each records
 //     (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
-//     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed), but for those
-//     NoBranchNoResult names: while the repository's switch is off, which it is for every
-//     repository until the bot reads the Dispatch check's verdict, a check that names no branch
-//     and has no result at the head keeps no pull request out, until any check of its issue names
-//     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
+//     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed), except that
+//     NoBranchNoResult entries do not block under the owner's interim: a check that names
+//     no branch and has no result at the head keeps no pull request out until any check of
+//     its issue names branches (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)

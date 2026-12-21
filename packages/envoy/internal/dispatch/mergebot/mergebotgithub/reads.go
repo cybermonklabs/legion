@@ -188,8 +188,8 @@ func (r Reads) ReviewDecision(ctx context.Context, repo string, number int, head
 		Data struct {
 			Repository struct {
 				PullRequest struct {
-					Head     string `json:"headRefOid"`
-					Decision string `json:"reviewDecision"`
+					Head     string          `json:"headRefOid"`
+					Decision json.RawMessage `json:"reviewDecision"`
 				} `json:"pullRequest"`
 			} `json:"repository"`
 		} `json:"data"`
@@ -205,7 +205,14 @@ func (r Reads) ReviewDecision(ctx context.Context, repo string, number int, head
 	if pr.Head != head || pr.Head == "" {
 		return "", fmt.Errorf("the review decision's head %q does not match the refused head %q", pr.Head, head)
 	}
-	return pr.Decision, nil
+	if len(pr.Decision) == 0 {
+		return "", errors.New("GitHub omitted the review decision")
+	}
+	var decision string
+	if err := json.Unmarshal(pr.Decision, &decision); err != nil {
+		return "", fmt.Errorf("read GitHub review decision: %w", err)
+	}
+	return decision, nil
 }
 
 // FailedTargets is what the jobs of run's attempt say of its failure (mergebot.RunFailures): the

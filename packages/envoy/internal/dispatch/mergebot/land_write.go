@@ -59,6 +59,8 @@ const (
 // points at, a commit's tree and parents, and the merge-bot check of the bot's own App at a head.
 type LandReads interface {
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
+	// ReviewDecision reads GitHub's review decision only for the exact head.
+	ReviewDecision(ctx context.Context, repo string, number int, head string) (string, error)
 	// OpenPullRequests is every open pull request of repo at its head now, with the merge-bot
 	// check of the bot's App there as the same read found it. A list it cannot read whole is an
 	// error.
@@ -177,7 +179,8 @@ type LandStore interface {
 	// JournalDrained writes repo's drained row, unless the journal's latest row is one.
 	JournalDrained(ctx context.Context, repo string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
-	FailLanding(context.Context, string, uuid.UUID, string) error
+	// FailLanding stops and revokes a staging in the same transaction as its departures.
+	FailLanding(context.Context, string, uuid.UUID, string, []StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	// GroupTargetFailures returns the reached check block IDs not proved by this member's

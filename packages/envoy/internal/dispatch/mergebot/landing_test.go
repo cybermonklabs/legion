@@ -47,9 +47,10 @@ type landingGitHub struct {
 	pending int
 	// refuse answers a merge of the pull request with GitHub's refusal; fail and lose answer it
 	// with an error of unknown outcome, fail before GitHub applies it and lose after.
-	refuse      map[int]string
-	fail, lose  map[int]bool
-	failPostFor map[string]bool
+	refuse          map[int]string
+	reviewDecisions map[int]string
+	fail, lose      map[int]bool
+	failPostFor     map[string]bool
 	// failPostAt answers a success post on the head with an error of unknown outcome.
 	failPostAt map[string]bool
 	// onMerge runs, holding the stand-in's lock, right after GitHub applies a merge.
@@ -526,7 +527,7 @@ func TestMergeBotLandsDirectOnAMainThatMovedToTheBaseTree(t *testing.T) {
 // A staging whose landing stopped supplies no tested tree: the bot merges nothing more of it.
 func TestMergeBotLandsDirectNothingFromADiscardedStaging(t *testing.T) {
 	r, g := newLandingRig(t)
-	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped"); err != nil {
+	if err := r.s.FailLanding(t.Context(), stagingRepo, r.first(t).ID, "stopped", nil); err != nil {
 		t.Fatal(err)
 	}
 	holdNewStagings(r)
@@ -586,20 +587,11 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	}
 }
 
-type reviewRefusalGitHub struct {
-	*landingGitHub
-	decision string
-	byNumber map[int]string
-}
-
-func (g reviewRefusalGitHub) ReviewDecision(_ context.Context, _ string, number int, head string) (string, error) {
+func (g *landingGitHub) ReviewDecision(_ context.Context, _ string, number int, head string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("review decision #%d %s", number, head)
-	if g.byNumber != nil {
-		return g.byNumber[number], nil
-	}
-	return g.decision, nil
+	return g.reviewDecisions[number], nil
 }
 
 func TestMergeBotLandsDirectExcludesOnlyAReviewRefusal(t *testing.T) {
@@ -614,7 +606,7 @@ func TestMergeBotLandsDirectExcludesOnlyAReviewRefusal(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
-			r.b.StagingGitHub = reviewRefusalGitHub{landingGitHub: g, decision: row.decision}
+			g.reviewDecisions = map[int]string{1: row.decision}
 			g.refuse[1] = "The pull request is blocked by the repository rules."
 			r.step(t)
 			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
@@ -647,7 +639,7 @@ func TestMergeBotLandsDirectExcludesOnlyAReviewRefusal(t *testing.T) {
 
 func TestMergeBotLandsDirectExcludesAReviewRefusedStackLayer(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
-	r.b.StagingGitHub = reviewRefusalGitHub{landingGitHub: g, byNumber: map[int]string{2: "REVIEW_REQUIRED", 3: "APPROVED"}}
+	g.reviewDecisions = map[int]string{2: "REVIEW_REQUIRED", 3: "APPROVED"}
 	g.pending = 1
 	r.step(t)
 	if len(g.requests) != 1 {
@@ -696,12 +688,10 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			st := r.first(t)
 			push := st.Pushes[len(st.Pushes)-1]
 			requireLegionVerification(r)
-			const noticeIssue = "TEST-1"
 			issueKey := "ACME-2"
 			if row.name == "failure_comment" {
 				attachIssueTeller(t, r)
-				r.b.Teller = nil // Planted fault: the departure persists but no notice is sent.
-				issueKey = noticeIssue
+				issueKey = "TEST-1"
 			}
 			for i := range r.readiness.Snapshot.PullRequests {
 				pr := &r.readiness.Snapshot.PullRequests[i]
@@ -767,8 +757,15 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				}
 				r.step(t)
 				after := r.first(t)
+				var revoked bool
+				if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, st.ID).Scan(&revoked); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(r.logs.String(), "planted_departure_failure") {
+					t.Fatalf("the second insert did not hit the planted failure: %s", r.logs.String())
+				}
 				if departures := recoveryLeft(t, r); len(departures) != 0 || landingFailure(t, r) != "" || !after.EndedAt.IsZero() ||
-					after.Verdict != st.Verdict || len(g.posts()) != 0 || len(g.merges()) != 0 {
+					after.Verdict != st.Verdict || revoked || len(g.posts()) != 0 || len(g.merges()) != 0 {
 					t.Fatalf("partially committed failed landing: departures=%+v, staging=%+v, failure=%q, calls=%v",
 						departures, after, landingFailure(t, r), g.calls)
 				}
