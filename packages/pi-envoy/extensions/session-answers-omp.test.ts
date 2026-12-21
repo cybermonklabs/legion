@@ -1192,7 +1192,7 @@ test.skipIf(skipped)(
       sentList(renderSessionAnswers([first], { now }).text),
       `${renderSessionAnswers([second], { now }).text}\n${UPDATE}`,
       `${renderSessionAnswers([edited], { now }).text}\n${UPDATE}`,
-      `${SESSION_ANSWERS_MARKER}\n\nNo new or changed items were shown.\n${UPDATE}\nItems no longer in the latest read: ["answer","ask_p1"].`,
+      `${SESSION_ANSWERS_MARKER}\n\nNo new or changed items were shown.\n${UPDATE}\nItems no longer in the latest read: dispatch://LEGION-1/ask/ask_p1.`,
       `${NO_ITEM}\n${REPLACES}`,
     ]);
   }
@@ -2000,7 +2000,7 @@ test.skipIf(skipped || mainEntry === undefined)(
     const staleList = sentList(
       renderSessionAnswers([answered, staleComment], { now, cached }).text
     );
-    const untaken = `${renderSessionAnswers([current], { now }).text}\n${UPDATE}\nItems no longer in the latest read: ${JSON.stringify(["comment", staleComment.id])}.`;
+    const untaken = `${renderSessionAnswers([current], { now }).text}\n${UPDATE}\nItems no longer in the latest read: ${staleComment.ref}.`;
     const taken = `${renderSessionAnswers([send], { now }).text}\n${UPDATE}`;
     expectTwoBuildRequests(session.turns, marker, [
       [staleList],

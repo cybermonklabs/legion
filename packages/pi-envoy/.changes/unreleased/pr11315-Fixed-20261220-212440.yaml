@@ -1,5 +1,7 @@
 kind: Fixed
-body: Send only new or changed session answers and keep parent answers out of task subagents.
+body: >-
+  Send only new or changed session answers and keep answers out of task subagents.
+  Identify edits whose new text does not fit without reporting older items cut from the read as removed.
 time: 2026-12-20T21:24:40.838780732Z
 custom:
     Issue: pr11315

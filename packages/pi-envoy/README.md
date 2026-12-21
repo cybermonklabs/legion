@@ -422,10 +422,10 @@ A session with Dispatch configured — a top-level session, a Legion pane or a `
 sends the `dispatch-first` skill after any compaction summary. A top-level session also receives
 what people wrote to it in the last 72 hours: answers to its asks, replies on them and in its
 comment threads, comments on its documents and routed issues, mentions, and messages, newest
-first and word for word. A task subagent does not receive its parent's answers. Each answers
-message stays under 8,000 characters (at most 7,999): the oldest
-items that do not fit are left out, and its last line says how many and that `dispatch answers`
-prints them all. It is read on every request and waits at most 800 ms for Dispatch. Past that,
+first and word for word. A task subagent does not read or receive session answers. The list
+block stays under 8,000 characters: it leaves out the items that do not fit, and its last line
+says how many and that `dispatch answers` prints them all. Each read waits at most 800 ms for
+Dispatch. Past that,
 or when the read fails, the read gives the last list read, with the time it was read and why
 this read failed, or, when no list read has an item from the last 72 hours, one line saying the
 list could not be read and why. A Dispatch build older than the answers route answers it with its
@@ -438,10 +438,11 @@ a 200 that is no answers list included, is a failed read.
 What people wrote goes to the model in answers messages: user messages of their own, never at
 the head and never merged into a message of the conversation. When the conversation has no
 answers message, the request carries the full list. Later messages carry only new or changed
-items and identify items that left the read while still in the 72-hour window. Their second
-block says that earlier items remain current unless updated or withdrawn. The line saying the
-list could not be read is a message of one block. The session file records each answers message
-with its exact text, its structured items, the identities printed and the message it followed.
+items. The second block identifies previously shown items whose new words do not fit, and items
+removed from the read's covered range. Items beyond a read's character cutoff are not reported
+as removed. The line saying the list could not be read is a message of one block. The session file
+records each answers message with its exact text, structured items, printed identities and where
+the message went.
 Later requests rebuild each message at that place with the same bytes unless Stop withdrew an
 item it contains or the targeted-message take rule removes one. Both rules match Dispatch ids,
 not words in the rendered prompt. A legacy list with no item identities is replaced once when

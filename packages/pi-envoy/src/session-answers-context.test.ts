@@ -1332,8 +1332,7 @@ test("an older handler's recovered structured list appends only its new item", a
   expect(JSON.stringify(next?.at(-1))).not.toContain("Ship it.");
 });
 
-// The recovered cache also says which items the older list printed. A shortened read reports its
-// omitted tail and the identity no longer returned without repeating the unchanged item.
+// A shortened read counts the omitted tail without claiming that an older item was removed.
 const bothCache: OlderCache = { items: [olderMessage, olderAnswer], readAt: OLDER_READ_AT };
 const cappedCache: OlderCache = { items: [olderMessage], readAt: OLDER_READ_AT, total: 2 };
 const OLDER_CAPPED = olderText(cappedCache, "Dispatch did not answer within 800 ms");
@@ -1362,7 +1361,7 @@ test("an older copy's list the cap shortened is appended after the last message,
     readResult,
     sent(
       `${SESSION_ANSWERS_MARKER}\nAs read at ${OLDER_READ_AT}; this read failed: Dispatch did not answer within 800 ms.\n\n1 older item left out to stay under 8,000 characters: run \`dispatch answers\` to read every one in full.`,
-      `${UPDATE}\nThis read failed; the cached-read line above replaces earlier read-failure lines.\nItems no longer in the latest read: ["message","older-answer"].`
+      `${UPDATE}\nThis read failed; the cached-read line above replaces earlier read-failure lines.`
     ),
   ]);
   expect(calls()).toBe(0);

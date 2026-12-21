@@ -30,7 +30,7 @@ import {
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
-import { answersDelta } from "./session-answers-delta";
+import { answersDelta, wasReadCut } from "./session-answers-delta";
 import { withdrawnMessages } from "./stop-withdrawn";
 import { newInputMessages, type SessionTakes } from "./untaken-messages";
 
@@ -193,6 +193,8 @@ export interface AnswersSent {
   readonly words?: readonly string[];
   /** Structured source of the items in these blocks, used for Stop and take filtering. */
   readonly snapshot?: SessionAnswersSnapshot;
+  /** Versions the notice invalidates. Absence from a cut read alone does not invalidate an item. */
+  readonly invalidated?: readonly string[];
   /** Set on every record a copy that applies the take rule writes, and absent on an older copy's,
    *  which reads the record as any other and rebuilds its bytes. A request in which an older copy
    *  placed answers messages rebuilds only these (`ownRecords`). */
@@ -305,6 +307,15 @@ function showsNew(sent: AnswersSent, next: ShownAnswers): boolean {
   if (sent.words === undefined || next.words === undefined) {
     return withoutReadLine(shown) !== withoutReadLine(next.text);
   }
+  if (
+    sent.snapshot !== undefined &&
+    next.snapshot !== undefined &&
+    wasReadCut(sent.snapshot) &&
+    !wasReadCut(next.snapshot)
+  ) {
+    // A complete read can establish a removal even if it returns the same items as a cut read.
+    return true;
+  }
   return sessionAnswersChanged(sent.words, next.words, next.since);
 }
 
@@ -323,6 +334,9 @@ export function isAnswersSent(data: unknown): data is AnswersSent {
   const first = data.blocks[0];
   if (first === undefined || !isSessionAnswersText(first)) return false;
   if ("words" in data && data.words !== undefined && !isTexts(data.words)) return false;
+  if ("invalidated" in data && data.invalidated !== undefined && !isTexts(data.invalidated)) {
+    return false;
+  }
   if (!("snapshot" in data) || data.snapshot === undefined) return true;
   return isSessionAnswersSnapshot(data.snapshot) && Number.isFinite(data.snapshot.options.now);
 }
@@ -858,7 +872,7 @@ function withAnswersSent(
     blocks: added,
     ...(words === undefined ? {} : { words }),
     ...(delta !== undefined && delta !== null
-      ? { snapshot: delta.snapshot }
+      ? { snapshot: delta.snapshot, invalidated: delta.invalidated }
       : current?.snapshot === undefined
         ? {}
         : { snapshot: current.snapshot }),
@@ -909,7 +923,7 @@ function decide(
   const stripped = withoutPlacedLists(messages, all);
   const conversation = stripped ?? messages;
   const branch = older.alongOlder || stripped !== undefined ? ownRecords(all) : all;
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? all);
+  const withdrawn = withdrawnMessages(all);
   let current = carried;
   if (
     withdrawn.size > 0 &&
@@ -947,8 +961,6 @@ export interface SessionAnswersRequest {
    *  (`ANSWERS_SENT_ENTRY`); when the second read gives undefined, the request decides from the
    *  first. */
   readonly branch: () => readonly unknown[] | undefined;
-  /** A separate source of Stop records, when supplied by the caller. */
-  readonly withdrawals?: () => readonly unknown[] | undefined;
   /** The session the request is for (its `sessionManager`): the key of its last conversion, and
    *  with `id` the key of its failure episode. */
   readonly session: object;
@@ -1217,7 +1229,7 @@ async function placedLegacy(
   if (text === undefined || !added) return undefined;
   const clean = messages.slice(0, -1);
   const reason = sessionAnswersReadLineFailure(text);
-  const withdrawn = withdrawnMessages(request.withdrawals?.() ?? request.branch() ?? []);
+  const withdrawn = withdrawnMessages(request.branch() ?? []);
   let snapshot: SessionAnswersSnapshot | undefined;
   if (isList(text)) {
     try {
