@@ -29,6 +29,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/proxy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
@@ -75,6 +76,7 @@ go_test(
         "enrollment_test.go",
         "field_cut_test.go",
         "github_conditional_test.go",
+        "github_quota_test.go",
         "grant_read_bound_test.go",
         "h2_test.go",
         "held_test.go",
@@ -106,6 +108,7 @@ go_test(
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/ciphertest",
