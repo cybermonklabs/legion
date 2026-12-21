@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -18,7 +17,8 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
-// attributedHeads shares one read per issue and head generation.
+// attributedHeads shares one read per issue and head generation. A read that failed is met as a
+// cause each time it fails; none is kept.
 func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
 	if c.headGeneration != c.fills.generation {
 		c.clearHeadComparisons()
@@ -26,11 +26,13 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
-	if err == nil {
-		c.issueHeads[issueKey] = heads
+	heads, err := c.server.deps.Attributor.HeadsAttributedTo(c.server.resultsReadOn(ctx, dependencyIssueHeads), c.server.deps.Store.Pool, issueKey, c.answers)
+	if err != nil {
+		c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
+		return heads, err
 	}
-	return heads, err
+	c.issueHeads[issueKey] = heads
+	return heads, nil
 }
 
 // headBases compares a before_merge check with open and merged pull request heads
@@ -69,7 +71,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
+		c.log.Warn("dispatch: read the pull request heads of a check's issue", "issue", issueKey, "error", err)
 		compared := noBases(model.ReasonReadFailed)
 		compared.headReadErr = err
 		return compared
@@ -179,13 +181,16 @@ func comparisonKeyFor(check displaymodel.CheckBlock, scope string) comparisonKey
 }
 
 // mergedInOrder reports whether the merged pull request heads in scope can be ordered by when
-// they merged. It asks the read's fill for any missing merge times.
+// they merged. It asks the read's fill for any missing merge times, and meets the cause of a set
+// it cannot order.
 func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.AttributedHead) bool {
 	rows := make([]delivery.MergeTime, len(heads))
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	return c.server.fillMergeTimes(ctx, c.fills, rows)
+	ordered, causes := c.server.fillMergeTimes(ctx, c.fills, rows)
+	c.met(causes...)
+	return ordered
 }
 
 // repositoryHeads is the rows of heads, the pull request heads of one issue as

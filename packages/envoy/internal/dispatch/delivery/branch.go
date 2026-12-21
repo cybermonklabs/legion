@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -227,9 +228,11 @@ type cachedBranch struct {
 // (api's comparisonReader.defaultBranchIn), so where the newest read failed it asks GitHub again
 // however fresh that failure is: a failure is believed by the branch steps of a read while it is
 // fresh, the read that met it among them (branchOf), and the next read asks the repository again.
+// The error is what GitHub answered a read this call made that did not name the branch, a refusal
+// or a failure, and nil where the call made no read or the read named it (branchOf).
 func (c *Branches) DefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, repoFull string, now time.Time,
-) (string, RepositoryRead) {
+) (string, RepositoryRead, error) {
 	return c.branchOf(ctx, client, nil, repoFull, now, true)
 }
 
@@ -240,7 +243,7 @@ func (c *Branches) DefaultBranchOf(
 // for the rest of that request alone, which its later reads read before the cache (branchOf).
 func (c *Branches) ReadDefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time,
-) (string, RepositoryRead) {
+) (string, RepositoryRead, error) {
 	return c.branchOf(ctx, client, carry, repoFull, now, true)
 }
 
@@ -359,18 +362,33 @@ func (c *Branches) ReadDefaultBranchOf(
 // since neither changes an answer or a call: the GitHub client's token cache fills as its reads
 // mint installation tokens (githubapp.Client.RepositoryToken), and the lapsed holds it reads are
 // deleted (unseenHeld, isDefaultBranch).
+//
+// The error is why the answer is BranchUnknown or BranchUnseen, nil beside the other two: what
+// GitHub answered the compare read or the read of the repository this call made, the stored row's
+// read that failed, or, where no read of this call failed, the hold or the failed read of the
+// repository it believed (errRepositoryNotRead, errBranchHeldUnseen). The results read names it
+// as the cause of a result it leaves not known.
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
-) BranchAnswer {
+) (BranchAnswer, error) {
 	read := c.readCommitOnBranch(ctx, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
 	if carry == nil && read.asked {
 		if err := writeBranchCommit(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
 			slog.Warn("dispatch: record a commit's branch answer", "repo", repoFull, "branch", read.branch, "commit", sha, "error", err)
 		}
 	}
-	return read.answer
+	return read.answer, read.err
 }
+
+// errRepositoryNotRead is the cause of a branch answer that the newest read of the repository,
+// made before this one, could not name a default branch for (readCommitOnBranch): the read that
+// failed or was refused is the one this answer believes.
+var errRepositoryNotRead = errors.New("the newest read of the repository named no default branch, and no stored answer stands")
+
+// errBranchHeldUnseen is the cause of a branch answer a hold answered (unseenHeld): a compare read
+// of the branch made within BranchCommitStaleAfter was refused.
+var errBranchHeldUnseen = errors.New("a compare read of the branch was refused within the span its refusal is held")
 
 // BranchComparison is an immutable GitHub comparison, not a branch answer or cached fact.
 // It changes nothing until ApplyCommitOnBranch reaches the serial read's GitHub step.
@@ -411,6 +429,8 @@ type branchRead struct {
 	asked    bool
 	branch   string
 	onBranch bool
+	// err is why answer is BranchUnknown or BranchUnseen (ApplyCommitOnBranch).
+	err error
 }
 
 // readCommitOnBranch is the whole of ApplyCommitOnBranch but its write, as that doc comment
@@ -435,18 +455,20 @@ func (c *Branches) readCommitOnBranch(
 	// read asks this after its own read of the repository (DefaultBranchOf), so a failure that
 	// read met is believed here and the repository is not asked twice (branchOf).
 	read := RepositoryReadable
+	var readErr error
 	switch {
 	case branch == DefaultBranch:
-		if branch, read = c.branchOf(ctx, client, carry, repoFull, now, false); branch == "" {
-			return branchRead{answer: BranchUnknown}
+		if branch, read, readErr = c.branchOf(ctx, client, carry, repoFull, now, false); branch == "" {
+			return branchRead{answer: BranchUnknown, err: cmp.Or(readErr, errRepositoryNotRead)}
 		}
 	case c.isDefaultBranch(carry, repoBranch{repo: repoFull, branch: branch}):
 		// The caller's own name stands: branchOf is read here for whether the repository can
 		// be read at all, and a default branch renamed away from this one since leaves it an
 		// ordinary named branch rather than quietly measuring against another branch.
-		_, read = c.branchOf(ctx, client, carry, repoFull, now, false)
+		_, read, readErr = c.branchOf(ctx, client, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	storedErr := err
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
@@ -464,7 +486,7 @@ func (c *Branches) readCommitOnBranch(
 		// repository or a read that failed: BranchUnseen is a compare read's refusal of one
 		// branch, which lets the walk go on to the next branch, and none was made. The caller
 		// tells the two apart by its own read of the repository (DefaultBranchOf).
-		return branchRead{answer: BranchUnknown}
+		return branchRead{answer: BranchUnknown, err: errors.Join(cmp.Or(readErr, errRepositoryNotRead), storedErr)}
 	}
 	pair := repoBranch{repo: repoFull, branch: branch}
 	// holdable is whether a refusal of this pair may be held at all, which the repository's own
@@ -473,7 +495,7 @@ func (c *Branches) readCommitOnBranch(
 	// held on the same terms the hold above was read on.
 	holdable := !c.isDefaultBranch(carry, pair)
 	if holdable && c.unseenHeld(carry, pair, now) {
-		return branchRead{answer: BranchUnseen}
+		return branchRead{answer: BranchUnseen, err: errBranchHeldUnseen}
 	}
 	var answer bool
 	if fetched != nil && ctx.Err() == nil {
@@ -484,12 +506,12 @@ func (c *Branches) readCommitOnBranch(
 	if err != nil {
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
-			return branchRead{answer: BranchUnknown}
+			return branchRead{answer: BranchUnknown, err: errors.Join(err, storedErr)}
 		}
 		if holdable {
 			c.markUnseen(carry, pair, now)
 		}
-		return branchRead{answer: BranchUnseen}
+		return branchRead{answer: BranchUnseen, err: err}
 	}
 	if holdable {
 		c.markSeen(carry, pair, now)
@@ -530,13 +552,18 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 // writer's: what it carries for the repository is read before what this process holds, and what
 // GitHub answers is carried in it in place of the cache, so the read-only read's later steps read
 // its own read where a writer's later steps read the entry the writer's read put.
+//
+// The error is what GitHub answered the read this call made where that read named no branch, the
+// App's refusal or a failure, and nil where the call answered from what it holds or the read
+// named the branch.
 func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
-) (string, RepositoryRead) {
+) (string, RepositoryRead, error) {
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
-		return held.branch, held.read
+		return held.branch, held.read, nil
 	}
 	branch, read := "", RepositoryUnseen
+	var readErr error
 	if client != nil {
 		named, err := repositoryDefaultBranch(ctx, client, repoFull)
 		switch {
@@ -544,10 +571,12 @@ func (c *Branches) branchOf(
 			branch, read = named, RepositoryReadable
 		case !cannotSeeRepository(err):
 			slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
-			read = RepositoryReadFailed
+			read, readErr = RepositoryReadFailed, err
+		default:
+			readErr = err
 		}
 	}
-	return c.put(carry, repoFull, branch, read, now), read
+	return c.put(carry, repoFull, branch, read, now), read, readErr
 }
 
 // get is what this process holds about repo's default branch, exactly as put left it, and

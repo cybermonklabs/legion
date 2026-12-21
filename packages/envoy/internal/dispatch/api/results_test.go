@@ -2127,7 +2127,7 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	resolved := stamps.Now()
 	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
 	delete(repos, "acme/widgets")
-	branch, access := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
+	branch, access, _ := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
 		resolved.Add(delivery.BranchCommitStaleAfter))
 	if branch != "main" || access != delivery.RepositoryUnseen {
 		t.Fatalf("the default branch after the App lost the repository = %q, read=%v; want main and %v",

@@ -180,13 +180,15 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	// A non-nil set marks an issue whose checks name branches, even if no stored entry is valid.
 	if reader.at != noCommitNamed || reader.partBranches[issueKey] == nil {
-		sets, err := s.ciHeadSetsOf(ctx, issueKey, reader, proved)
+		var sets map[string]ciHeadSet
+		var err error
+		causes := reader.capture(func() { sets, err = s.ciHeadSetsOf(ctx, issueKey, reader, proved) })
 		if err != nil {
 			return nil, 0, err
 		}
 		for i := range proved {
 			set := sets[proved[i].scope]
-			proved[i].heads, proved[i].unordered = set.heads, !set.ordered
+			proved[i].heads, proved[i].unordered, proved[i].causes = set.heads, !set.ordered, causes
 		}
 	} else {
 		// A later check can refresh a merge and invalidate earlier comparisons.
@@ -198,7 +200,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				if compared.headReadErr != nil {
 					return nil, 0, compared.headReadErr
 				}
-				p.reason, p.unordered = compared.reason, compared.unordered
+				p.reason, p.unordered, p.causes = compared.reason, compared.unordered, compared.causes
 				p.heads = ciHeadsOf(compared.subjects)
 			}
 			if generation == reader.fills.generation {
@@ -245,6 +247,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				detail = fmt.Sprintf("Dispatch holds no time of merge for a merged pull request on the check's branches%s, so it cannot tell which merged last, and read no head.", ciInRepo(p.repo))
 			}
 			p.check.CI = ciUnconcluded(*p.check, p.name, nil, model.CIStateUnread, ciCaseReadFailed, detail, words)
+			reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], p.causes...)
 			continue
 		}
 		if len(p.heads) == 0 {
@@ -267,10 +270,13 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			case unproven[key]:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					fmt.Sprintf("Dispatch could not read the whole history of %s#%d, so it cannot tell whether it is %s's.", head.Repo, head.Number, issueKey), words)
+				reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(head.Repo, head.Number))
 				continue
 			case read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,
 					ciUnreadDetail(head, read.err), words)
+				reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID],
+					readCause{key: causeKey{dependency: dependencyCheckRuns, repo: head.Repo, commit: head.HeadSHA}, err: read.err})
 				continue
 			case unread:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseSnapshotUndecided, detail, words)
@@ -602,8 +608,9 @@ func newerResultFirst(a, b displaymodel.CheckResult) int {
 // (docs.CheckAttributesOfBlock): the block as served keeps `ci_check` and `ci_repo` as written.
 // scope is repo's scope (ciRepoScopeOf), the key of the heads it is read at; repo, as the check
 // writes it, is what its `ci` names. heads are the heads the read selected for it, reason the
-// reason its comparison gave where its comparison selected them, and unordered whether Dispatch
-// could not order the merges of its scope and so selected none.
+// reason its comparison gave where its comparison selected them, unordered whether Dispatch
+// could not order the merges of its scope and so selected none, and causes what selecting them
+// met, which an unordered check's not-known answer names.
 type provedCI struct {
 	check     *displaymodel.CheckBlock
 	name      string
@@ -612,6 +619,7 @@ type provedCI struct {
 	heads     []delivery.NewestHead
 	reason    string
 	unordered bool
+	causes    []readCause
 }
 
 // ciRepoScope is a check's repository applicability, independent of CI derivation.

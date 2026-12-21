@@ -517,6 +517,10 @@ type CommitMessageReads struct {
 	// the process's memo of whole histories (CommitHistories), as a read-only caller's read stores
 	// nothing and keeps nothing after its request (branch.go, D32). The zero value fills nothing.
 	Writer bool
+	// Logger is where the attributions that read through the memo write their lines: the results
+	// read's own (api's comparisonReader.log), which names its request's log_id. Nil, as in a memo
+	// a test builds as a literal, writes them to slog.Default(), as a nil memo does (logger).
+	Logger *slog.Logger
 	mu     sync.Mutex
 	reads  map[historyKey]*commitMessageRead
 	pulls  map[pullRequestKey]*pullRequestRead
@@ -539,6 +543,15 @@ type pullRequestRead struct {
 	payload   pullRequestPayload
 	err       error
 	abandoned bool
+}
+
+// logger is where an attribution that reads through m writes its lines (Logger): slog.Default()
+// for a nil m and for one that carries none, read at each call, as slog.Info is.
+func (m *CommitMessageReads) logger() *slog.Logger {
+	if m == nil || m.Logger == nil {
+		return slog.Default()
+	}
+	return m.Logger
 }
 
 // read is pull request number's history at options.head and the error of its read
@@ -590,6 +603,33 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 		}
 		return slices.Clip(held.messages), held.err
 	}
+}
+
+// ReadError is the error of a read m holds of pull request number of repoFull's history, at any
+// head, that ended and failed, and nil where none did: a read whose caller went away is no answer,
+// and one still under way has none yet. The results read names it as the cause of a pull request
+// whose attribution that read left incomplete (api's comparisonReader), since the attribution
+// keeps no error of its own.
+func (m *CommitMessageReads) ReadError(repoFull string, number int) error {
+	if m == nil {
+		return nil
+	}
+	repo := strings.ToLower(repoFull)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, held := range m.reads {
+		if key.repo != repo || key.number != number {
+			continue
+		}
+		select {
+		case <-held.done:
+			if held.err != nil && !held.abandoned {
+				return held.err
+			}
+		default:
+		}
+	}
+	return nil
 }
 
 // forget runs drop under m's lock where still says the read it drops is still the one m holds.

@@ -104,7 +104,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	now := served.resultsNow()
-	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read, _ := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	var carry delivery.BranchCarry
@@ -113,7 +113,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	if fetched == nil {
 		t.Fatal("the cold default-branch comparison was not fetched")
 	}
-	answer := served.branches.ApplyCommitOnBranch(t.Context(), database.Pool, served.deps.GitHub,
+	answer, _ := served.branches.ApplyCommitOnBranch(t.Context(), database.Pool, served.deps.GitHub,
 		delivery.HeadAnswers{}, &carry, parityRepo, "main", headCommit, now, fetched)
 	if answer != delivery.BranchDoesNotCarry {
 		t.Fatalf("read-only branch answer = %v, want no", answer)
@@ -128,7 +128,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	_, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
 	now := served.resultsNow()
-	if branch, read := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read, _ := served.branches.DefaultBranchOf(t.Context(), served.deps.GitHub, parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	fetched := served.branches.PrefetchDefaultBranchCommit(t.Context(), database.Pool, served.deps.GitHub,
@@ -141,7 +141,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	answer := served.branches.ApplyCommitOnBranch(ctx, database.Pool, served.deps.GitHub,
+	answer, _ := served.branches.ApplyCommitOnBranch(ctx, database.Pool, served.deps.GitHub,
 		delivery.HeadAnswers{}, nil, parityRepo, "main", headCommit, now, fetched)
 	if answer != delivery.BranchUnknown {
 		t.Errorf("cancelled branch application = %v, want unknown", answer)

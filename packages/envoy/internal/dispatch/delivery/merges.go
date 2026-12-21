@@ -216,18 +216,11 @@ func (a HoldAnswer) String() string {
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
 // its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
-// the lowercased one an issue's repository is stored under.
+// the lowercased one an issue's repository is stored under. The error is GitHub's failure beside
+// HoldUnknown, and nil beside every other answer: the results read names it as the cause of a
+// result it leaves not known, and the attribution step reads from it whether the failure is the
+// pair's (pairFailure), asking GitHub nothing more.
 func (c *Branches) CommitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) HoldAnswer {
-	answer, _ := c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
-	return answer
-}
-
-// commitHolds is CommitHolds with GitHub's failure beside HoldUnknown, and nil beside every other
-// answer, so the attribution step reads from the failure itself whether it is the pair's
-// (pairFailure) and asks GitHub nothing more to learn it.
-func (c *Branches) commitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
 	var holds bool
@@ -257,13 +250,13 @@ func (c *Branches) commitHolds(
 	return holdAnswerOf(holds), nil
 }
 
-// pairFailure reports whether err, the failure commitHolds answers beside HoldUnknown, is the
+// pairFailure reports whether err, the failure CommitHolds answers beside HoldUnknown, is the
 // pair's, so that only the read of the deploy's commit can say whose failure it is
 // (firstHoldingDeploy). It reads the tag githubapp.Client.CommitOnBranch puts on the pair's
 // failures, githubapp.ErrCompareNotFound, and classes nothing itself: CommitOnBranch decides how
 // GitHub's answer to the compare is classed. Every failure without that tag is the repository's,
 // the compare's and those of the reads before it (repositoryRead's) alike. GitHub's 422
-// `not_available` is no failure but an answer, "does not hold", which commitHolds stores in
+// `not_available` is no failure but an answer, "does not hold", which CommitHolds stores in
 // commit_holds as it stores any answer, so it never reaches here.
 func pairFailure(err error) bool {
 	return errors.Is(err, githubapp.ErrCompareNotFound)

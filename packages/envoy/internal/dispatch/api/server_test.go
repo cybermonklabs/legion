@@ -182,6 +182,9 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubRequestTimeout bounds each call of the server's GitHub client
+	// (DepsInput.GitHubRequestTimeout); zero keeps githubapp.RequestTimeout.
+	githubRequestTimeout time.Duration
 	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
 	// is the deployment with none, which refreshes no linked account's token and revokes none.
 	githubOAuth *githuboauth.Client
@@ -651,28 +654,29 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
-		Identity:         people,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		CIStamps:         options.ciStamps,
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		MergeWindowRepos: options.mergeWindowRepos,
-		ConflictWorker:   options.conflictWorker,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		GitHubTokenKeys:  testSigningKey,
-		GitHubOAuth:      options.githubOAuth,
-		TestHooksEnabled: options.testHooks,
-		StreamHeartbeat:  options.streamHeartbeat,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+		Store:                database,
+		Identity:             people,
+		AgentTokens:          sharedAgentTokens(t, "agent-token"),
+		CIStamps:             options.ciStamps,
+		NewIssueLabel:        options.newIssueLabel,
+		NewIssueSession:      options.newIssueSession,
+		SpecForm:             specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:            testServerURL,
+		ServedOrigins:        options.servedOrigins,
+		FormerOrigins:        options.formerOrigins,
+		Docs:                 documentService,
+		Events:               broker,
+		MergeWindowRepos:     options.mergeWindowRepos,
+		ConflictWorker:       options.conflictWorker,
+		App:                  options.app,
+		GitHubAPIBase:        options.githubAPIBase,
+		GitHubRequestTimeout: options.githubRequestTimeout,
+		GitHubTokenKeys:      testSigningKey,
+		GitHubOAuth:          options.githubOAuth,
+		TestHooksEnabled:     options.testHooks,
+		StreamHeartbeat:      options.streamHeartbeat,
+		EnvoyURL:             options.envoyURL,
+		EnvoyTimeout:         options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.

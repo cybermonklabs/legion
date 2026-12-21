@@ -540,6 +540,11 @@ type DepsInput struct {
 	// counts on (githubapp.WithRateCounter), the rate reading reports and the GitHub series on
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate *githubrate.Counter
+	// GitHubRequestTimeout bounds each call of the GitHub client (githubapp.WithRequestTimeout);
+	// zero, which every deployment leaves it, keeps githubapp.RequestTimeout. Only a test sets it
+	// (testServerOptions' githubRequestTimeout), so a call its stand-in holds times out as a call
+	// GitHub never answers does, without waiting the production bound.
+	GitHubRequestTimeout time.Duration
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
 	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
 	BrokerTokens *ciphertoken.Verifier
@@ -670,6 +675,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 	githubOptions := []githubapp.Option{githubapp.WithRateCounter(input.GitHubRate)}
 	if input.Store != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
+	}
+	if input.GitHubRequestTimeout > 0 {
+		githubOptions = append(githubOptions, githubapp.WithRequestTimeout(input.GitHubRequestTimeout))
 	}
 	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
 	if err != nil {

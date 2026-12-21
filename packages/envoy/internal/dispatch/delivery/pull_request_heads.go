@@ -2888,13 +2888,15 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // pass. A rate limit is returned rather than swallowed:
 // the reconcile's refresh stops its batch on it, and the intake writes the envelope's row
 // incomplete (recordPullRequestHead), so no caller persists a weaker attribution and then stamps
-// the row read. The read given up is written at Info and noted on the attempt ctx
-// carries (githubreads), which only the reconcile's leased pass carries: the intakes and the
-// results routes call this too, and their contexts carry none, so the note changes nothing there.
+// the row read. The read given up is written at Info, and so is a rate limit it returns, and noted
+// on the attempt ctx carries (githubreads), which only the reconcile's leased pass carries: the
+// intakes and the results routes call this too, and their contexts carry none, so the note changes
+// nothing there; a results read finds the error in its request's memo (CommitMessageReads.ReadError).
 //
 // Its lines go to logger, the caller's: the intake passes its own (intakeTuning.log), so they
 // reach whoever reads that intake's lines; the reconcile passes its own (Reconcile.log), and the
-// results routes slog.Default(), where they write. The history's pages wait between their tries on
+// results routes their request memo's (CommitMessageReads.Logger), which names the request's
+// log_id. The history's pages wait between their tries on
 // waits, the caller's clock (readGitHubPage). messages is the results read's memo of its history
 // reads, so one read reads one pull request's history at one head once however many of its commits
 // name that pull request (CommitMessageReads), the intake's last read of a pull request's history
@@ -2931,6 +2933,8 @@ func (a *Attributor) readHistory(ctx context.Context, waits pageClock, client *g
 func (a *Attributor) attributeWithHistory(ctx context.Context, logger *slog.Logger, pool *store.Pool, facts attributionFacts, headRepo string, number int, attributed headAttributionResult, read []string, readErr error) (headAttributionResult, error) {
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
+			logger.Info("dispatch delivery: a pull request's history read met a rate limit",
+				"repo", facts.Repo, "number", number, "error", readErr)
 			return headAttributionResult{source: string(sourceNone)}, limited
 		}
 		logger.Info("dispatch delivery: a pull request head is attributed without its commit messages",
@@ -3120,7 +3124,7 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, err := a.freshPullRequestHead(ctx, a.waits, slog.Default(), pool, client, broker, messages, repoFull, number, now, false)
+	_, err := a.freshPullRequestHead(ctx, a.waits, messages.logger(), pool, client, broker, messages, repoFull, number, now, false)
 	return err
 }
 
@@ -3307,7 +3311,7 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	read, stamp, err := a.readPullRequestHead(ctx, a.waits, slog.Default(), pool, client, messages, repoFull, number, now)
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, messages.logger(), pool, client, messages, repoFull, number, now)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err
@@ -3467,11 +3471,11 @@ func (a *Attributor) readCommitPulls(
 	}
 	reads := make([]payloadAttribution, len(payloads))
 	for index, payload := range payloads {
-		reads[index] = payloadRead(repoFull, payload, stored[payload.Number].keysFor(payload), messages == nil, writer, slog.Default())
+		reads[index] = payloadRead(repoFull, payload, stored[payload.Number].keysFor(payload), messages == nil, writer, messages.logger())
 	}
 	attribute := func(index int) (headAttributionResult, error) {
 		read := reads[index]
-		attributed, err := a.attributeHead(ctx, a.waits, slog.Default(), pool, client, tokenFor(ctx, client, repoFull), messages,
+		attributed, err := a.attributeHead(ctx, a.waits, messages.logger(), pool, client, tokenFor(ctx, client, repoFull), messages,
 			read.facts, read.headRepo, payloads[index].Number, read.history)
 		return read.finished(attributed, err)
 	}
@@ -3503,10 +3507,12 @@ func (a *Attributor) readCommitPulls(
 
 // sideBySideHistories is the histories one commit-pulls read started side by side
 // (Attributor.startHistories): for each pull request it reached, its attribution from what GitHub
-// answered for it and that attribution's error, and its history, nil where it needs none; and the
-// count of the goroutines still reading.
+// answered for it and that attribution's error, and its history, nil where it needs none; the
+// count of the goroutines still reading; and where its attributions write their lines, the request
+// memo's logger (CommitMessageReads.logger).
 type sideBySideHistories struct {
 	ctx        context.Context
+	logger     *slog.Logger
 	attributor *Attributor
 	pool       *store.Pool
 	payloads   []pullRequestPayload
@@ -3533,11 +3539,11 @@ func (a *Attributor) startHistories(ctx context.Context, pool *store.Pool, clien
 	owner, repo string, payloads []pullRequestPayload, reads []payloadAttribution,
 ) *sideBySideHistories {
 	s := &sideBySideHistories{
-		ctx: ctx, attributor: a, pool: pool, payloads: payloads, reads: reads,
+		ctx: ctx, logger: messages.logger(), attributor: a, pool: pool, payloads: payloads, reads: reads,
 		first: make([]headAttributionResult, len(payloads)), errs: make([]error, len(payloads)), histories: make([]*startedHistory, len(payloads)),
 	}
 	for index, read := range reads {
-		s.first[index], s.errs[index] = a.headAttribution(ctx, slog.Default(), pool, read.facts, read.headRepo)
+		s.first[index], s.errs[index] = a.headAttribution(ctx, s.logger, pool, read.facts, read.headRepo)
 		if s.errs[index] != nil {
 			break
 		}
@@ -3571,7 +3577,7 @@ func (s *sideBySideHistories) attribute(index int) (headAttributionResult, error
 	if err == nil {
 		if history := s.histories[index]; history != nil {
 			<-history.done
-			attributed, err = s.attributor.attributeWithHistory(s.ctx, slog.Default(), s.pool, read.facts, read.headRepo, s.payloads[index].Number,
+			attributed, err = s.attributor.attributeWithHistory(s.ctx, s.logger, s.pool, read.facts, read.headRepo, s.payloads[index].Number,
 				attributed, history.messages, history.err)
 		}
 	}

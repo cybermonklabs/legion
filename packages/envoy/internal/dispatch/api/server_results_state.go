@@ -4,9 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -72,6 +76,12 @@ type serverResultsState struct {
 	// Only a test sets it, to make the read of one commit fail as a database read that does not
 	// answer fails, while every other read of the results goes on.
 	storedHeadsReadContext func(ctx context.Context, repo, sha string) context.Context
+	// resultsReadContext is the context a results read reads one of its own database reads on
+	// (resultsReadOn), given the read's own and the dependency the read is of (the dependency*
+	// names of results_causes.go); nil, which every server the deployment builds leaves it, reads
+	// each on the read's own. Only a test sets it, to make one dependency's read fail as a
+	// database read that does not answer fails, while every other read goes on.
+	resultsReadContext func(ctx context.Context, dependency string) context.Context
 	// branches is what the results reads last learned about each repository's default branch
 	// (delivery.Branches), held across requests so the Verification tab's refetch on every
 	// result.recorded does not spend one GET /repos/{owner}/{repo} apiece. It answers about
@@ -144,17 +154,28 @@ func (s *server) historyDeadline() time.Duration {
 	return cmp.Or(s.resultsHistoryDeadline, resultsHistoryTimeout)
 }
 
+// resultsLog is the logger a results read of ctx writes its lines through (comparisonReader.log):
+// the server's, naming the read's log_id, its request's (accesslog.LogID), or, where ctx carries no
+// request, as the merge bot gate's reads do not, an id of the read's own.
+func (s *server) resultsLog(ctx context.Context) *slog.Logger {
+	id := accesslog.LogID(ctx)
+	if id == "" {
+		id = uuid.NewString()
+	}
+	return s.log().With("log_id", id)
+}
+
 // startResultsComputation takes a results slot for one GitHub-capable results computation of
 // issueKey (takeResultsRead) and answers ctx made the computation's, with the release of both: its
 // callSlots call slots (delivery.WithCallSlots), and a deadline for its history reads
 // (delivery.WithHistoryDeadline), armed on the server's clock before the wait for the slot, so the
 // time the read waits for one comes out of it. The deadline is a delivery value that only the
 // history reads apply, so the comparison's other reads and deriveCIResults keep their own bounds.
-// A history read it stops writes historyStopMessage through the server's logger: the pull request
-// and head it read, the calls it made, its comparison's pages left (-1 where page 1 had not
-// answered), the time its calls waited on GitHub, and the time the read waited for its results
-// slot, so a stop a slot wait caused is told from one GitHub's pace caused.
-func (s *server) startResultsComputation(ctx context.Context, issueKey string) (context.Context, func(), error) {
+// A history read it stops writes historyStopMessage through log, the read's own (resultsLog): the
+// dependency, the pull request and head it read, the calls it made, its comparison's pages left
+// (-1 where page 1 had not answered), the time its calls waited on GitHub, and the time the read
+// waited for its results slot, so a stop a slot wait caused is told from one GitHub's pace caused.
+func (s *server) startResultsComputation(ctx context.Context, issueKey string, log *slog.Logger) (context.Context, func(), error) {
 	waitedFrom := s.clock().Now()
 	stop, release := s.clock().WithTimeoutCause(ctx, s.historyDeadline(), errResultsHistoryDeadline)
 	if err := s.takeResultsRead(ctx); err != nil {
@@ -163,8 +184,8 @@ func (s *server) startResultsComputation(ctx context.Context, issueKey string) (
 	}
 	slotWait := s.clock().Now().Sub(waitedFrom)
 	stopped := func(read delivery.HistoryStop) {
-		s.log().Info(historyStopMessage,
-			"issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
+		log.Info(historyStopMessage,
+			"dependency", dependencyHistory, "issue", issueKey, "repo", read.Repo, "number", read.Number, "head", read.Head,
 			"calls", read.Calls, "pages_left", read.PagesLeft,
 			"github_wait_ms", read.GitHubWait.Milliseconds(), "results_slot_wait_ms", slotWait.Milliseconds(),
 			"error", errResultsHistoryDeadline)
@@ -209,4 +230,13 @@ func (s *server) storedHeadsReadOn(ctx context.Context, repo, sha string) contex
 		return ctx
 	}
 	return s.storedHeadsReadContext(ctx, repo, sha)
+}
+
+// resultsReadOn is the context a results read whose context is ctx reads dependency on: ctx
+// itself, or what resultsReadContext gives where a test set one.
+func (s *server) resultsReadOn(ctx context.Context, dependency string) context.Context {
+	if s.resultsReadContext == nil {
+		return ctx
+	}
+	return s.resultsReadContext(ctx, dependency)
 }

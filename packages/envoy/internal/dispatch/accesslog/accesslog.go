@@ -29,6 +29,8 @@
 // and before the optional fields, and read zero when nothing was counted; a member's line (Member)
 // carries none. github_history_calls, the calls of them a pull request's history read sent,
 // follows github_calls on the line of a request that sent one, and is left out of every other.
+// A request whose work asked for its log id (LogID) carries it as log_id among the optional fields,
+// and so does each line that work wrote of a read that failed.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
 //
@@ -152,7 +154,9 @@ type recorder struct {
 	// credential is the owner or subject a bearer's credential proved, kept when the bearer then
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
-	credential            string
+	credential string
+	// logID is the request's id for the lines of its own work (LogID), "" until first asked for.
+	logID                 string
 	messageID             string
 	envoyEnvelopeID       string
 	envoyStoredAt         time.Time
@@ -656,6 +660,25 @@ func MarkedClosedByClient(ctx context.Context) bool {
 // credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
+}
+
+// LogID is the id of ctx's request, minted (uuid.NewString) at the first call of any goroutine of
+// the request and the same at every later call, which its line writes as log_id once minted. A
+// line of the request's own work, such as a results read's line of a read that failed, carries it,
+// so a reader finds the request each such line was written for, and never another's: the id is
+// unique across processes, since two processes write into one log. A context no request made, and
+// one Detached masks, answers "" and mints nothing. request_id stays the browser's timing id.
+func LogID(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.logID == "" {
+		rec.logID = uuid.NewString()
+	}
+	return rec.logID
 }
 
 // NoteSearch records a search on its request's line: key, the keyed hash of the normalized
@@ -1226,6 +1249,11 @@ const (
 	// person's response (startResponse). Aborted, closed or cancelled requests omit it.
 	fieldRequestID = "request_id"
 
+	// fieldLogID is the request's id for the lines of its own work, minted by LogID, on the line of
+	// a request that minted one and on no other: each line a results read writes of a read that
+	// failed names it too, so those lines are found by the request they were written for.
+	fieldLogID = "log_id"
+
 	// fieldUploadSource marks the file-picker upload NoteFilePickerUpload recorded, only on a
 	// signed-in person's 201. NoteFilePickerUpload also defines when a keyed replay notes it.
 	fieldUploadSource = "upload_source"
@@ -1281,7 +1309,7 @@ const (
 // observed as a 5xx whatever status it wrote, since its client is left a cut connection.
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
-	kind, id, credential := rec.kind, rec.id, rec.credential
+	kind, id, credential, logID := rec.kind, rec.id, rec.credential, rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
@@ -1370,6 +1398,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
+	}
+	if logID != "" {
+		attrs = append(attrs, fieldLogID, logID)
 	}
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {

@@ -805,7 +805,9 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 //
 // A read that may ask GitHub runs as one results computation (startResultsComputation): on its call
 // slots, its history reads stopped at the results history deadline, where a history read leaves its
-// pull request incomplete.
+// pull request incomplete. Every line the read writes names its log_id (resultsLog), and each read
+// of its own that failed and left a check not known is named once, by a line of its own, once every
+// check is answered (comparisonReader.writeCauses).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
@@ -851,15 +853,16 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	var reader *comparisonReader
 	ciHeads := 0
 	if !atCut {
+		log := s.resultsLog(ctx)
 		if s.deps.GitHub != nil {
-			computation, done, err := s.startResultsComputation(ctx, issueKey)
+			computation, done, err := s.startResultsComputation(ctx, issueKey, log)
 			if err != nil {
 				return issueCheckResults{}, nil, 0, err
 			}
 			defer done()
 			ctx = computation
 		}
-		reader = newComparisonReader(ctx, s, at)
+		reader = newComparisonReader(ctx, s, at, log)
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
@@ -880,6 +883,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		for index := range checks {
 			reader.answer(ctx, &checks[index])
 		}
+		reader.writeCauses()
 	}
 	body.Checks = checks
 	return body, reader, ciHeads, nil

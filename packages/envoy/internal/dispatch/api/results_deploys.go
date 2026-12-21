@@ -290,10 +290,11 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	}
 	answer, held := c.deploys[*repo]
 	if !held {
-		answer.deploys, answer.err = delivery.CurrentDeploys(ctx, c.server.deps.Store.Pool, *repo)
+		answer.deploys, answer.err = delivery.CurrentDeploys(c.server.resultsReadOn(ctx, dependencyDeploys), c.server.deps.Store.Pool, *repo)
 		c.deploys[*repo] = answer
 	}
 	if answer.err != nil {
+		c.met(readCause{key: causeKey{dependency: dependencyDeploys, repo: *repo}, err: answer.err})
 		compared.deployReason = "read_failed"
 		return compared
 	}

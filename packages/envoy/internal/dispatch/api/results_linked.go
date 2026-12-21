@@ -526,8 +526,18 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
+		c.met(compared.causes...)
 		return compared
 	}
+	var compared comparison
+	causes := c.capture(func() { compared = c.readLinkedBranchBases(ctx, check, repo) })
+	compared.causes = causes
+	c.linkedBases[key] = compared
+	return compared
+}
+
+// readLinkedBranchBases is linkedBranchBases' read, which the memo holds with the causes it met.
+func (c *comparisonReader) readLinkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	ownRepo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || ownRepo == nil {
 		return noBases(model.ReasonReadFailed)
@@ -561,33 +571,40 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if missed {
 		compared.mergeUnread = model.ReasonReadFailed
 	}
-	c.linkedBases[key] = compared
 	return compared
 }
 
+// linkedMergesAnswer is the repositories where an issue links a merged pull request, whether every
+// read of them answered, and the causes those reads met, which a later answer of the memo meets.
 type linkedMergesAnswer struct {
-	repos []string
-	read  bool
+	repos  []string
+	read   bool
+	causes []readCause
 }
 
 // linkedMerged lists the repositories where this issue links a merged pull request, whether or
 // not a result has named a commit there. A failed read is not the absence of a merge.
 func (c *comparisonReader) linkedMerged(ctx context.Context, issueKey string) linkedMergesAnswer {
 	if answer, held := c.linkedMerges[issueKey]; held {
+		c.met(answer.causes...)
 		return answer
 	}
-	links, err := c.server.linkedRepositories(ctx, c.server.deps.Store.Pool, issueKey)
-	answer := linkedMergesAnswer{read: err == nil}
-	if err != nil {
-		slog.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
-	}
-	for _, link := range links {
-		set := c.mergesIn(ctx, issueKey, link.repo, true)
-		answer.read = answer.read && set.read
-		if len(set.pulls) > 0 {
-			answer.repos = append(answer.repos, link.repo)
+	var answer linkedMergesAnswer
+	answer.causes = c.capture(func() {
+		links, err := c.server.linkedRepositories(c.server.resultsReadOn(ctx, dependencyLinkedRepositories), c.server.deps.Store.Pool, issueKey)
+		answer.read = err == nil
+		if err != nil {
+			c.log.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
+			c.met(readCause{key: causeKey{dependency: dependencyLinkedRepositories, issue: issueKey}, err: err})
 		}
-	}
+		for _, link := range links {
+			set := c.mergesIn(ctx, issueKey, link.repo, true)
+			answer.read = answer.read && set.read
+			if len(set.pulls) > 0 {
+				answer.repos = append(answer.repos, link.repo)
+			}
+		}
+	})
 	c.linkedMerges[issueKey] = answer
 	return answer
 }

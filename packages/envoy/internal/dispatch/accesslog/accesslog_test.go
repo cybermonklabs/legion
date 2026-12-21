@@ -1036,3 +1036,75 @@ func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 		})
 	}
 }
+
+// TestALogIDIsMintedOnceAndWrittenOnTheRequestLine: LogID mints a request's id at its first call,
+// a fresh UUID, and answers that id at every later call, from any goroutine of the request, and the
+// request's line writes it as log_id. A request that never asks for one writes none, two requests
+// get two ids, and a context no request made, or one Detached masks, answers "" and mints nothing.
+func TestALogIDIsMintedOnceAndWrittenOnTheRequestLine(t *testing.T) {
+	t.Parallel()
+	if got := LogID(context.Background()); got != "" {
+		t.Errorf("a context no request made answers the log id %q, want none", got)
+	}
+	// serve serves one request whose handler runs handle, and answers what handle answered and
+	// the request's line, decoded.
+	serve := func(t *testing.T, handle func(ctx context.Context) []string) ([]string, map[string]any) {
+		t.Helper()
+		logged := &lockedBuffer{}
+		var asked []string
+		HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			asked = handle(r.Context())
+		}), nil, slog.New(slog.NewJSONHandler(logged, nil))).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+		requestLine, found := logtest.LineWhere(logtest.JSONLines(t, logged.String()), func(line map[string]any) bool {
+			return line["msg"] == Message
+		})
+		if !found {
+			t.Fatalf("the request wrote no line %q:\n%s", Message, logged.String())
+		}
+		return asked, requestLine
+	}
+	t.Run("asked twice and from another goroutine", func(t *testing.T) {
+		t.Parallel()
+		asked, requestLine := serve(t, func(ctx context.Context) []string {
+			first := LogID(ctx)
+			fromAnother := make(chan string, 1)
+			go func() { fromAnother <- LogID(ctx) }()
+			return []string{first, LogID(ctx), <-fromAnother, LogID(Detached(ctx))}
+		})
+		id := asked[0]
+		if _, err := uuid.Parse(id); err != nil {
+			t.Fatalf("the first call answered %q, want a UUID: %v", id, err)
+		}
+		if asked[1] != id || asked[2] != id {
+			t.Errorf("the later calls answered %q and %q, want the first's %q", asked[1], asked[2], id)
+		}
+		if asked[3] != "" {
+			t.Errorf("a context Detached masks answered %q, want none", asked[3])
+		}
+		if requestLine["log_id"] != id {
+			t.Errorf("the request line names log_id %v, want %q: %v", requestLine["log_id"], id, requestLine)
+		}
+	})
+	t.Run("never asked", func(t *testing.T) {
+		t.Parallel()
+		_, requestLine := serve(t, func(ctx context.Context) []string {
+			return []string{LogID(Detached(ctx))}
+		})
+		if id, named := requestLine["log_id"]; named {
+			t.Errorf("a request that never asked for a log id names log_id %v: %v", id, requestLine)
+		}
+	})
+	t.Run("two requests", func(t *testing.T) {
+		t.Parallel()
+		mint := func(ctx context.Context) []string { return []string{LogID(ctx)} }
+		first, firstLine := serve(t, mint)
+		second, secondLine := serve(t, mint)
+		if first[0] == "" || first[0] == second[0] {
+			t.Errorf("two requests minted %q and %q, want two ids", first[0], second[0])
+		}
+		if firstLine["log_id"] != first[0] || secondLine["log_id"] != second[0] {
+			t.Errorf("the request lines name log_id %v and %v, want %q and %q", firstLine["log_id"], secondLine["log_id"], first[0], second[0])
+		}
+	})
+}

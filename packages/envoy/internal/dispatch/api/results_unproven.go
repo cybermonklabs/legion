@@ -1,8 +1,8 @@
 package api
 
 import (
+	"cmp"
 	"context"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -43,7 +43,9 @@ type unprovenRow struct {
 // in the order of the rows, and records each merged row as the read's merge-time refresh of it
 // (mergeTimeFills), so no read of this request reads it again. A row whose read GitHub refused
 // for good (refusedRecently) is not read again within delivery.CommitPullSettledFor of the stamp
-// that read left, and reads not known. A Dispatch with no GitHub App reads nothing.
+// that read left, and reads not known. A Dispatch with no GitHub App reads nothing. Each row it
+// passes over or reads keeps the cause it would stay unproven for (unprovenCauses): GitHub's
+// refusal, the read's error, or its history read's.
 func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []displaymodel.CheckBlock) {
 	if c.server.deps.GitHub == nil {
 		return
@@ -65,10 +67,14 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 		}
 		for _, head := range heads {
 			key := mergeRowOf(head.Repo, head.Number)
-			if head.Proven || seen[key] || refusedRecently(head, now) {
+			if head.Proven || seen[key] {
 				continue
 			}
 			seen[key] = true
+			if refusedRecently(head, now) {
+				c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyHistory, repo: head.Repo, number: head.Number}, err: errRefusedForGood}
+				continue
+			}
 			rows = append(rows, unprovenRow{repo: head.Repo, number: head.Number, merged: !head.Open})
 		}
 	}
@@ -92,9 +98,14 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 		if c.readOnly {
 			c.answers.Add(read[index])
 		}
+		key := mergeRowOf(row.repo, row.number)
 		if failed[index] != nil {
-			slog.Warn("dispatch: read again a pull request whose credit no whole read proved",
+			c.log.Warn("dispatch: read again a pull request whose credit no whole read proved",
 				"repo", row.repo, "number", row.number, "error", failed[index])
+			c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyPull, repo: row.repo, number: row.number}, err: failed[index]}
+		} else {
+			c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyHistory, repo: row.repo, number: row.number},
+				err: cmp.Or(c.messages.ReadError(row.repo, row.number), errStillUnproven)}
 		}
 		if !row.merged {
 			continue
@@ -102,7 +113,8 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 		var learned refreshedMerge
 		pull, found, err := delivery.MergedPullRequestOf(ctx, deps.Store.Pool, row.repo, row.number, c.answers)
 		if err != nil {
-			slog.Warn("dispatch: read a merged pull request read again", "repo", row.repo, "number", row.number, "error", err)
+			c.log.Warn("dispatch: read a merged pull request read again", "repo", row.repo, "number", row.number, "error", err)
+			learned.cause = &readCause{key: causeKey{dependency: dependencyMergedPull, repo: row.repo, number: row.number}, err: err}
 		} else {
 			learned = refreshedMerge{pull: pull, found: found}
 		}
@@ -145,7 +157,8 @@ func (c comparison) unprovenAt(basis model.CheckBasis) bool {
 }
 
 // unprovenBases is the key of each of heads that is unproven, in a read that names no commit, and
-// none in a read that names one.
+// none in a read that names one. Each such head's cause is met (unprovenCause), since its results
+// and its subject read not known.
 func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[basisKey]bool {
 	if c.at != noCommitNamed {
 		return nil
@@ -159,8 +172,20 @@ func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[ba
 			unproven = map[basisKey]bool{}
 		}
 		unproven[basisKey{commit: head.HeadSHA, number: head.Number}] = true
+		c.met(c.unprovenCause(head.Repo, head.Number))
 	}
 	return unproven
+}
+
+// unprovenCause is why pull request number of repo, whose credit no whole read proved, is not
+// proven after this read (unprovenCauses): its read again failed, its history read left it
+// incomplete, or GitHub refused its history for good a moment ago; errStillUnproven where the
+// read did not read it again, as a Dispatch with no GitHub App does not.
+func (c *comparisonReader) unprovenCause(repo string, number int) readCause {
+	if cause, held := c.unprovenCauses[mergeRowOf(repo, number)]; held {
+		return cause
+	}
+	return readCause{key: causeKey{dependency: dependencyHistory, repo: repo, number: number}, err: errStillUnproven}
 }
 
 // unprovenCIHeads is each head of issueKey that is unproven, by its repository as its row spells

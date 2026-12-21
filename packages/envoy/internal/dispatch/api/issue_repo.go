@@ -69,9 +69,9 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 
 // checkIssueRepository is the repository a check's issue resolves to: its own, the nearest one
 // above it, or its project's default (refs.IssueRepository). It answers three
-// states, and every caller says which it has: a repository; nil answered, the issue that
-// resolves to none; and nil unanswered, the read having failed, where Dispatch cannot say which
-// of the two the issue is. q is the pool or transaction the read is made on.
+// states, and every caller says which it has: a repository; nil with no error, the issue that
+// resolves to none; and nil with the read's error, where Dispatch cannot say which of the two the
+// issue is. q is the pool or transaction the read is made on.
 //
 // The two nothings part here, where the read is made and the error is in hand, rather than as
 // one nil standing for both that every caller has to guess the meaning of, because the guess has
@@ -99,12 +99,14 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 // record route makes the no-App-key check at its own call site, where every use of the answer
 // is a GitHub round trip, and takes the repository alone: a resolve that did not answer stores
 // the result there exactly as an issue with no repository does, since neither is GitHub's
-// proof that the repository holds no such commit (results_linked.go, refuseUnknownCommit).
-func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) (*string, bool) {
+// proof that the repository holds no such commit (results_linked.go, refuseUnknownCommit). The
+// error is the resolve's that did not answer, which the results read names as the cause of a
+// check it leaves not known (comparisonReader.repositoryOf).
+func checkIssueRepository(ctx context.Context, q store.Queryer, issueKey string) (*string, error) {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
 	if err != nil {
 		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
-		return nil, false
+		return nil, err
 	}
-	return repo, true
+	return repo, nil
 }
