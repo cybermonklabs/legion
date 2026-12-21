@@ -1335,7 +1335,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin"})
 	if err != nil {
 		return false, false, err
 	}
