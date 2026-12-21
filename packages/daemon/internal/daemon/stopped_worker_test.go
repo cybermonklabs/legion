@@ -370,11 +370,9 @@ func seedWaitingTester(t *testing.T, cfg config.Config, project, root, key, rank
 // cap is what holds: a slot stands free pass after pass and the stopped worker is still not
 // started, and the issue takes none of it — an issue that owes nothing is offered nothing.
 //
-// The second half of the test is the way back the repair leaves, which is the start the rule's own
-// comment names: the held phase's retry. The worker being gone holds the issue out of its phase,
-// and the architect's retry restores the phase and writes the start again. The issue is then in the
-// line, takes the free slot, and its tester is launched — so what the stop ended is one start, not
-// the issue's ability to run again.
+// The operator can retry the phase's worker after the stop. The retry owes the same step entry
+// again and queues its start. The issue then waits for and takes the free slot, and the daemon
+// launches the tester. The stop ends one start, not the issue's ability to run again.
 func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	t.Parallel()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
@@ -418,17 +416,17 @@ func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	nothingStartedTheWorker(t, pool, rt, member, tester, launches, "three passes after the slot came free")
 	outOfTheLine(t, d, member, "once a slot stood free")
 
-	// The way back, which the stop leaves open: the issue is held and its architect retries the
-	// held phase, which writes the start again. A slot stands free here, so the next admission
-	// pass grants the issue that slot and the start launches its tester, and the daemon's own
-	// ticks make a pass every stopTickInterval: a read after the retry's commit read the issue in
-	// the line only if no tick had run since. So the retry is made, and its start row and the
-	// line are read, while the test holds the lock every pass applies under (holdFacts), and the
-	// passes have it back only after the reads.
+	// The way back, which the stop leaves open: the operator retries the phase's worker, which
+	// writes the start again. A slot stands free here, so the next admission pass grants the issue
+	// that slot and the start launches its tester, and the daemon's own ticks make a pass every
+	// stopTickInterval: a read after the retry's commit read the issue in the line only if no tick
+	// had run since. So the retry is made, and its start row and the line are read, while the test
+	// holds the lock every pass applies under (holdFacts), and the passes have it back only after
+	// the reads.
 	hold := holdFacts(t, pool)
-	heldAndRetried(t, hold.pool, d, startedAgainEngine(cfg), member, claim.RoleTester)
+	retriedByTheOperator(t, hold.pool, d, startedAgainEngine(cfg), member, claim.RoleTester)
 	if owed := startRowsOf(t, pool, member); len(owed) == 0 {
-		t.Fatalf("after the retry of the held phase %s owes the start rows %v, want the one row the retry writes: the retry is the way back the repair leaves",
+		t.Fatalf("after the operator's retry %s owes the start rows %v, want the one row the retry writes: the retry is the way back the repair leaves",
 			member, owed)
 	}
 	if line := d.state().Admission.Waiting; !slices.Contains(line, member) {
@@ -640,23 +638,16 @@ func completionRunner(pool *store.Pool, engine *workflow.Engine) workflowcore.Co
 	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
 }
 
-// heldAndRetried is the held phase's retry, one of the workflow's ways back from a stop: the stop
-// fails no claim, so the hold is applied here as the daemon applies it when the worker of a live
-// phase is gone (workflow's claimFailed), the issue is read standing at held, and the architect's
-// retry of that held phase is applied. The failure carries what the daemon's own carries beside
-// its sentence (applyTerminal): the cause of a process that died until its deaths ran out, those
-// counters, and the limits they ran out against. What the retry then writes is each caller's own
-// read: the phase it put the issue back in, the start rows it wrote, or the launch they reach.
-func heldAndRetried(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
+// retriedByTheOperator applies `legion claims retry` after a stop. The stop neither fails the
+// claim nor holds the issue. The retry owes the step's entry again without changing the phase.
+// Callers check the resulting start rows or the launch they produce.
+func retriedByTheOperator(t *testing.T, pool store.TxPool, d *daemon, engine *workflow.Engine, issue string, role claim.Role) {
 	t.Helper()
-	applyFact(t, pool, "api", "worker-died:"+issue, intake.ClaimFailed{Issue: issue, Role: role,
-		Reason: "the operator stopped it", Cause: supervise.CauseDied, Budgets: supervise.Budgets{LaunchFailures: 2, Deaths: 3},
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}}, engine)
-	if held := d.state().Issues[issue].Phase; held != phase.Held {
-		t.Fatalf("%s stands at %s, want %s: the worker of its phase is gone, so the phase is held for its architect to decide",
-			issue, held, phase.Held)
+	stood := d.state().Issues[issue].Phase
+	applyFact(t, pool, "api", "retry:"+issue, intake.RestartPhase{Issue: issue, Role: role}, engine)
+	if stands := d.state().Issues[issue].Phase; stands != stood {
+		t.Fatalf("%s stands at %s after the operator's retry, want %s: the retry starts the worker of the phase it stands in", issue, stands, stood)
 	}
-	applyFact(t, pool, "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
 }
 
 // factHold is the lock every fact applies under (intake.SerializeFacts), which every admission
