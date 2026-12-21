@@ -33,6 +33,8 @@ _CI_IMAGES_REACH = [
     "//packages/envoy/internal/testnats:nats.go",
     "//packages/envoy/internal/testpg:testpg.go",
     "//packages/envoy/internal/tests3:seaweedfs.go",
+    "//packages/envoy/scripts:dev-postgres.runtime.test.sh",
+    "//packages/envoy/scripts:dev-postgres.sh",
     "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
     "//scripts:e2e/automatic-upgrade-kind.sh",
     "//scripts:e2e/broker-boot-recovery.sh",
