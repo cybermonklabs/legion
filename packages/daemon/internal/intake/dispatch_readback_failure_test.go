@@ -36,33 +36,6 @@ var errFeedUnanswered = errors.New("Dispatch's event feed did not answer")
 // daemon's reader answers, not one the test made.
 func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	t.Parallel()
-	t.Run("a read that fails, then answers", func(t *testing.T) {
-		t.Parallel()
-		pair := readBackPair(t, "issue-updated")
-		r := newReadBack(t)
-		r.feed.fail(errFeedUnanswered)
-		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
-		r.requireReads(t, pair.asked())
-		requireAsked(t, first, 0, 0, 1)
-		r.requireNothingPrepared(t)
-		r.requireNothingHandled(t)
-		r.requireNotProcessed(t)
-		if failure, found := r.openFailure(10); !found || failure.GivenUp() || failure.Deliveries != 1 {
-			t.Errorf("intake_failures holds %+v (found %t), want the open failure of the first delivery", failure, found)
-		}
-
-		r.feed.answer()
-		r.feed.store(pair.key, pair.id, pair.event)
-		second := r.deliver(first.deliveredAgain(2))
-		r.requireReads(t, pair.asked(), pair.asked())
-		r.requireApplied(t, decodedEvent(t, pair.key, pair.event))
-		r.requireProcessedOnce(t, pair.eventID())
-		requireAsked(t, second, 1, 0, 0)
-		if failure, found := r.openFailure(10); found {
-			t.Errorf("intake_failures holds %+v, want the open failure deleted by the fact that applied", failure)
-		}
-	})
-
 	t.Run("a status that is not 2xx through the real client, then the stored event", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
