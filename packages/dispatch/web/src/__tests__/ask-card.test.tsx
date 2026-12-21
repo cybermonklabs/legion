@@ -29,6 +29,7 @@ import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
+import { InboxOpenPaintScope } from "../lib/inbox-open-paint";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
@@ -1474,7 +1475,11 @@ test.each(COLUMN_PLACES)(
       kind: "approval",
       options: [{ label: "Approve" }, { label: "Request changes" }],
     });
-    const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+    const { view } = renderCard(
+      <InboxOpenPaintScope threadId={input.id}>
+        <AskCard ask={input} getAskThread={emptyThread(input)} />
+      </InboxOpenPaintScope>
+    );
     const moves = watchMoves();
     try {
       const requestChanges = await view.findByRole("radio", { name: "Request changes" });

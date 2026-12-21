@@ -125,6 +125,14 @@ const OTHER_OPTION: AskOptionWithTrees = {
   },
 };
 
+/** Lands one of the body's own focus moves on `element`. Inside an Inbox scope it goes through
+ *  the page's own record of its scrolls (`landWhole`), which the reading column's scroll is read
+ *  against; elsewhere no column reads that record, and it is the engine's own focus. */
+function moveFocus(element: HTMLElement, inInboxScope: boolean): void {
+  if (inInboxScope) landWhole(element);
+  else element.focus();
+}
+
 /** Whether the form's answer box takes a Quote reply: an open question's, and
  *  an answered one's while the reader changes the answer, while neither its answer nor its
  *  question back is out (`answerOut`, `questionBackOut`). A decision block's, like every other
@@ -307,6 +315,10 @@ export function AskBody({
   thread,
 }: AskBodyProps): ReactNode {
   const identifier = useInboxOpenElementTiming();
+  // Read by the body's focus moves through a ref, so a scope that arrives once Ask back instead is
+  // drawn attaches no new handle to it, which would land its focus again (`focusAskBackInstead`).
+  const inInboxScope = useRef(false);
+  inInboxScope.current = identifier !== undefined;
   // Every state the body draws is the form's, which lives as long as the form does: the card
   // draws one body for the form and another for its record, and each draws what the one before it
   // left. The body holds nothing of its own but its handles on the elements it draws.
@@ -386,9 +398,9 @@ export function AskBody({
   useEffect(() => {
     if (reasonRequired === reasonFieldShownBefore.current) return;
     reasonFieldShownBefore.current = reasonRequired;
-    const reason = answerFieldRef.current?.textarea();
-    if (reasonRequired && focusReasonOnShow.current && reason) {
-      landWhole(reason);
+    if (reasonRequired && focusReasonOnShow.current) {
+      const reason = answerFieldRef.current?.textarea();
+      if (reason) moveFocus(reason, inInboxScope.current);
     }
     focusReasonOnShow.current = false;
   }, [reasonRequired, reasonFieldShownBefore]);
@@ -408,7 +420,7 @@ export function AskBody({
     const node = formRef.current;
     if (changing && node !== null && takeChangeFocus()) {
       const first = firstFocusableIn(node, () => true);
-      if (first !== undefined) landWhole(first);
+      if (first !== undefined) moveFocus(first, inInboxScope.current);
     }
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
@@ -430,7 +442,7 @@ export function AskBody({
       if (button === null) return undefined;
       if (focusedChoice.current === button || takeChoiceFocus()) {
         focusedChoice.current = button;
-        landWhole(button);
+        moveFocus(button, inInboxScope.current);
       }
       return () => {
         const form = formRef.current;
