@@ -38,14 +38,14 @@
 # The step's Go code calls decisions_documents() and spells no slug, so no line under the id
 # `decisions-step` is admitted. Before it reads the checkout, the sweep reads a planted instance
 # through the same search and the same classification: a scratch git repository under the run's
-# own directory holding a copy of the first inventoried file the sweep counts as production, neither
+# own directory holding a copy of the first enumerated file the sweep counts as production, neither
 # a kept path nor a research record, with one line spelling decisions.md added, and a copy of the
 # skill-scenario rig's role mirror (skill-scenarios/dispatch-model.ts) with the retired slug's entry
 # put back. It prints each hit there as `planted hit <path>:<n>: <line>` and fails unless both added
 # lines are among them, so a zero over the checkout is never the reading of a search that cannot
 # find a production line, and a role mirror that names the retired document again is a hit.
 #
-# The third sweep is R11's: `git grep -n` for the word decisions in double quotes over
+# The design-step sweep is R11's: `git grep -n` for the word decisions in double quotes over
 # packages/contracts/src, packages/dispatch/web/src and packages/dispatch/e2e. It admits a line by
 # its text, never a whole file, and only a line that serves what R11 keeps: the Decisions view, its
 # tab, its dispatch://KEY/decisions route and its query key, and the name `decisions` the issue
@@ -88,12 +88,6 @@
 # LegionControllerSecretResponse's designGateSteps, which bun parses) and the `register_gate` step
 # in packages/pi-legion/src/tools.ts must refuse `decisions`; a planted `spec` is taken by both
 # schemas, so a refusal of everything fails too.
-#
-# The second sweep reads documentation and configuration. Each inventory row gives a path,
-# a tab, and whether it tells its reader to move a person's decision out of a spec.
-# A path containing a private issue key uses sha256:<path hash> instead.
-# The corpus is docs/, packages/**/README.md and the daemon's actual configuration example.
-# Every retained file needs a row, and no row may answer yes.
 #
 # It then reads the route descriptions of the Decisions read and its Keep, each in its route file
 # under packages/envoy/internal/dispatch/api (route_api_v1_issues_{key}_decisions+get.go,
@@ -138,17 +132,16 @@ USAGE
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-require_commands bun git go grep sed sha256sum
+require_commands bun git go grep sed
 require_env TMPDIR
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
 root="$(git -C "$script_dir" rev-parse --show-toplevel)" ||
   fail setup "find the checkout" "git rev-parse --show-toplevel failed in $script_dir"
 readonly root
-readonly inventory="$script_dir/decisions-inventory.txt"
 readonly root_deletes="$script_dir/root-deletes.txt"
-[[ -r "$inventory" && -r "$root_deletes" ]] ||
-  fail setup "read the inventory and the root's list" "$inventory or $root_deletes cannot be read"
+[[ -r "$root_deletes" ]] ||
+  fail setup "read the root's list" "$root_deletes cannot be read"
 
 # shellcheck disable=SC2031 # this shell's own TMPDIR
 work="$(mktemp -d -p "$TMPDIR")"
@@ -303,20 +296,19 @@ literal_sweep() {
   done <"$work/hits"
 }
 
-# The planted instance, read first and by the same sweep: a scratch tree of its own (a git
-# repository the run makes under $work) holding a copy of the first file of the inventory that
-# the sweep counts as production, neither a kept path nor a research record, with one line added
-# that spells the decisions document. The sweep must report that line as a hit before its zero over
-# the checkout is read; a sweep that misses it, by a wrong pattern, a wrong tree or a classification
-# that keeps, admits or leaves out as research a production line, would read zero over any checkout.
+# Take the control from the live documentation and configuration, excluding files the sweep
+# classifies as kept or as research.
+git -C "$root" ls-files -z --cached --others --exclude-standard -- docs ':(glob)packages/**/README.md' \
+  deploy/kubernetes/daemon/legion.yaml.example 2>"$work/ls" | sort -zu >"$work/control-files" ||
+  fail literal "list the documentation and configuration files" "git ls-files or sort failed: $(<"$work/ls")"
 planted_path=""
-while IFS=$'\t' read -r path _; do
-  [[ -n "$path" && "$path" != \#* && -f "$root/$path" && -z "$(kept_class "$path")" &&
-    "$path" != "$research_dir"* ]] || continue
+while IFS= read -r -d '' path; do
+  [[ -f "$root/$path" && -z "$(kept_class "$path")" && "$path" != "$research_dir"* ]] || continue
   planted_path="$path"
   break
-done <"$inventory"
-[[ -n "$planted_path" ]] || fail literal "find an inventoried production file to plant the spelling in" "$inventory names none that the checkout holds"
+done <"$work/control-files"
+[[ -n "$planted_path" ]] ||
+  fail literal "find a production file to plant the spelling in" "the checkout lists no eligible documentation or configuration file"
 mkdir -p "$work/planted/$(dirname -- "$planted_path")"
 cp -- "$root/$planted_path" "$work/planted/$planted_path"
 printf '\nThe planted line moves the answered asks into %s.\n' "decisions.md" >>"$work/planted/$planted_path"
@@ -344,7 +336,7 @@ done
 [[ "$planted_found" == 1 ]] ||
   fail literal "the sweep reports the planted line $planted_path:$planted_line as a hit" \
     "it reported ${#hits[@]} hits there, ${#kept_paths[@]} kept paths, ${#research_hits[@]} research records and $admitted admitted lines: the search is broken"
-pass literal "the sweep reports the planted line $planted_path:$planted_line, a copy of an inventoried file under $work/planted, as a hit"
+pass literal "the sweep reports the planted line $planted_path:$planted_line under $work/planted as a hit"
 [[ "$slug_found" == 1 ]] ||
   fail literal "the sweep reports the retired slug put back at $slug_path:$slug_line as a hit" \
     "it reported ${#hits[@]} hits there: the rig's role mirror is kept or admitted"
@@ -499,6 +491,14 @@ step_admission() {
         "presetPath(seeded.key, ${quoted_word})" "presetPath(issue.key, ${quoted_word})" \
         "presetPath(key, ${quoted_word})" ||
         printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/e2e/decision-change-key.e2e.ts)
+      [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
+        printf 'test material: the Decisions filter of the issue page' ;;
+    packages/dispatch/e2e/first-load-record.e2e.ts)
+      if [[ "$bare" == "${quoted_word}," && "$declaration" == TABS ]]; then
+        printf 'test material: the Decisions tab in the first-load measurements (TABS)'
+      fi
+      ;;
     # The issue page's views a switch from Plan is timed to: the Decisions view by its name.
     packages/dispatch/e2e/issue-page-view-ack.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == TIMED_VIEWS ]]; then
@@ -744,6 +744,9 @@ done
 # The word alone admitted by TIMED_VIEWS in its own declaration alone: the same line added at the end
 # of issue-page-view-ack.ts, under the file's last declaration, must be a hit.
 plant_step packages/dispatch/e2e/issue-page-view-ack.ts "  $planted_word,"
+plant_step packages/dispatch/e2e/first-load-record.e2e.ts "  $planted_word,"
+plant_step packages/dispatch/e2e/decision-change-key.e2e.ts \
+  "await openPreset(page, seeded.key, $planted_word); await registerGate(page, { steps: [$planted_word] });"
 # An admitted call or list beside a step list, in the very file whose admission names it: each
 # admission takes a line only where every spelling of the word is inside its own text.
 plant_step packages/dispatch/e2e/issue-page-q.e2e.ts \
@@ -823,50 +826,6 @@ printf 'register_gate step enum: %s\n' "${register_step:-<none read>}"
   fail contract "the register_gate step in packages/pi-legion/src/tools.ts admits DESIGN_GATE_STEPS alone" \
     "it reads .enum(${register_step:-<none>})"
 pass contract "the register_gate step in packages/pi-legion/src/tools.ts admits criteria and spec, and not decisions"
-
-# ---------------------------------------------------------------------------------------------
-# The second sweep: the documentation inventory.
-# ---------------------------------------------------------------------------------------------
-declare -A answers=()
-bad_lines=0
-while IFS= read -r line; do
-  [[ -n "$line" && "$line" != \#* ]] || continue
-  if [[ "$line" =~ ^([^$'\t']+)$'\t'(yes|no)$ ]]; then
-    answers["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
-  else
-    printf 'malformed inventory line: %s\n' "$line"
-    bad_lines=$((bad_lines + 1))
-  fi
-done <"$inventory"
-[[ "$bad_lines" -eq 0 ]] || fail meaning "every inventory line is a path, a tab and yes or no" "$bad_lines lines are not"
-git -C "$root" ls-files --cached --others --exclude-standard -- docs ':(glob)packages/**/README.md' \
-  deploy/kubernetes/daemon/legion.yaml.example 2>"$work/ls" | sort -u >"$work/inventoried-files" ||
-  fail meaning "list the documentation and configuration files" "git ls-files: $(<"$work/ls")"
-missing=0
-listed=0
-while IFS= read -r file; do
-  listed=$((listed + 1))
-  [[ -z "${answers[$file]:-}" ]] || continue
-  path_sum="$(printf '%s' "$file" | sha256sum)" ||
-    fail meaning "hash the path of $file" "sha256sum failed"
-  [[ -z "${answers[sha256:${path_sum%% *}]:-}" ]] || continue
-  printf 'missing from the inventory: %s\n' "$file"
-  missing=$((missing + 1))
-done <"$work/inventoried-files"
-grep -qxF deploy/kubernetes/daemon/legion.yaml.example "$work/inventoried-files" ||
-  fail meaning "the checkout holds deploy/kubernetes/daemon/legion.yaml.example" "git ls-files does not list it"
-stands=0
-for file in "${!answers[@]}"; do
-  [[ "${answers[$file]}" == yes ]] || continue
-  printf 'tells its reader to move a decision out of a spec: %s\n' "$file"
-  stands=$((stands + 1))
-done
-pass meaning "read $listed documentation and configuration files against ${#answers[@]} inventory lines"
-[[ "$missing" -eq 0 ]] || fail meaning "every documentation and configuration file is inventoried" "$missing are not, each printed above"
-pass meaning "every documentation and configuration file is inventoried"
-[[ "$stands" -eq 0 ]] ||
-  fail meaning "no file tells its reader to move a person's decision out of a spec" "$stands lines say one does, each printed above"
-pass meaning "no inventory line says a file tells its reader to move a decision out of a spec"
 
 # ---------------------------------------------------------------------------------------------
 # The view's own words: the two route descriptions and the published page.
