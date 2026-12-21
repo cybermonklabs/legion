@@ -276,7 +276,7 @@ const tables = [
   "event_horizon",
   "graph_backfill_horizon",
   // The receipt marks of the expiry notices the outbox read (migration
-  // 20261218233536_outbox_role_expiry_deliveries): each names a notice of a scenario the reset ends,
+  // 20261221015353_outbox_role_expiry_deliveries): each names a notice of a scenario the reset ends,
   // and the kept outbox_kept_expiry_cursor reads no notice again.
   "outbox_role_expiry_deliveries",
 ];
