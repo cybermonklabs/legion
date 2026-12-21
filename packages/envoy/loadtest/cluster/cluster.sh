@@ -539,10 +539,12 @@
 #       and seed-finish in the runner, the template database dispatch_seed), then database dispatch
 #       made again from it with the head's build serving it, then copy at --seed-multiple (default
 #       1) with -private-projects none, recording the seed's created_at (seed.meta.json) as its
-#       snapshot, so the run gives no time of its own. --seed-image names an older build by digest
-#       that up starts in place of the head's: it makes the seed, and the head's build (--dispatch-
-#       image, or --dispatch-commit's image) is then applied in its place and started on the seed,
-#       its migrate step first, so that step runs on a database the older build's migrations made.
+#       snapshot, so the run gives no time of its own; its write targets are the seed's own events
+#       before that time, since the seed wrote none on the mix's day. --seed-image names an older
+#       build by digest that up starts in place of the head's: it makes the seed, and the head's
+#       build (--dispatch-image, or --dispatch-commit's image) is then applied in its place and
+#       started on the seed, its migrate step first, so that step runs on a database the older
+#       build's migrations made.
 #       --seed refuses the dump's flags, --database cloudsql, --reuse-copy, and copy's --multiple,
 #       --baseline-*, --private-projects, --recovery-point and --run-start, by name, and a
 #       --background-multiple above --seed-multiple (the phase writes each item to that many
@@ -9605,7 +9607,7 @@ cmd_tenfold() {
   local seed_multiple=${OPT[seed-multiple]:-} seed_image=${OPT[seed-image]:-}
   local mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
-  local write_from="" write_to=""
+  local write_from="" write_to="" seed_at
   valid step "$name" || die "tenfold: --name '$name' may hold only letters, digits, '.', '_' and '-'"
   # replay-mix's flags, validated as cmd_replay_mix validates them.
   replay_mix_check_opts tenfold
@@ -9694,6 +9696,11 @@ cmd_tenfold() {
     if [ -n "$seed" ]; then
       tenfold_seed "$seed_image"
       snapshot=$(jq -er .created_at "$RUN_DIR/seed.meta.json") || die "tenfold: seed.meta.json holds no created_at, the seed's snapshot time the copy records"
+      # The seed writes its own events, none of them on the mix's named day, so the replay's write
+      # targets (each project's share of each event type) are the seed's events up to its snapshot.
+      seed_at=$(date -u -d "$snapshot" +%s) || die "tenfold: seed.meta.json's created_at '$snapshot' is not a time date reads"
+      write_from=1970-01-01T00:00:00Z write_to=$(hold_at $((seed_at + 1)))
+      note "tenfold: the copy's write targets are the seed's own events before $write_to, since the seed wrote none on the mix's day ($(jq -r .source.from "$mix"))"
     else
       [ "$database" != incluster ] || restore_run "$bucket" "$prefix" "$sa" "$COPY_RUN_START" "$jobs"
       snapshot=$(copy_snapshot tenfold)

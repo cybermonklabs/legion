@@ -10482,8 +10482,11 @@ grep -q '^ *storage: 100Gi$' "$fake/applied.yaml" || fail "tenfold --seed's clai
 created=$(jq -r .created_at "$run_dir/seed.meta.json")
 jq -e --arg c "$commit_ok" --arg i "$envimg" '.build_commit == $c and .build_image == $i' "$run_dir/seed.meta.json" >/dev/null ||
   fail "seed.meta.json does not name the head's build as the seed's: $(cat "$run_dir/seed.meta.json")"
-grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -run-start [^ ]+ -recovery-point $created -write-targets-from " "$fake/runner-starts" ||
-  fail "tenfold --seed's multiply is not at multiple 1, with no private project, from the seed's created_at $created: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
+# The seed wrote no event on the mix's named day, so the write targets are its own events, every one
+# before its snapshot: from the epoch to one second past created_at.
+seed_to=$(date -u -d "@$(($(date -u -d "$created" +%s) + 1))" +%Y-%m-%dT%H:%M:%SZ)
+grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -run-start [^ ]+ -recovery-point $created -write-targets-from 1970-01-01T00:00:00Z -write-targets-to $seed_to( |$)" "$fake/runner-starts" ||
+  fail "tenfold --seed's multiply is not at multiple 1, with no private project, from the seed's created_at $created, with the seed's own events before $seed_to as its write targets: $(grep -- '/work/loadgen copy -target' "$fake/runner-starts")"
 seedfin_at=$(grep -n -m1 ' sh seed-finish ' "$fake/kubectl.log" | cut -d: -f1)
 mult_at=$(grep -n -m1 'copy-multiply' "$fake/kubectl.log" | cut -d: -f1)
 run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
