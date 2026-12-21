@@ -202,6 +202,9 @@ func composedDefaultChildWait(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("cannot replace the held default task with a later owner plan while %s is open: stop_task returned %d %s", child, status, body)
 	}
+	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 1 {
+		t.Fatalf("discarding the saved start launched another worker: %v", launches)
+	}
 	artifact := r.document("plan.md", r.planText(tasksPlan{
 		order: []string{"independent", "integrate"}, needs: map[string][]string{"integrate": {"independent"}},
 		steps: map[string]string{"independent": "implementer:extra", "integrate": "implementer:join"},
@@ -210,7 +213,13 @@ func composedDefaultChildWait(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("registering the explicit replacement for default returned %d %s", status, answer)
 	}
+	// The keyed agent for the new task may take the old claim after the deliberate replacement.
+	r.ended[worker.token] = true
 	started, next := r.independentStart(child)
+	delete(r.ended, worker.token)
+	if got := r.issueRecord().Generation; got != after.Generation {
+		t.Fatalf("the replacement started another issue run: before %d, after %d", after.Generation, got)
+	}
 	composedCapture(t, "child-wait-default-later-plan.json", map[string]any{
 		"parent": r.key, "child": child, "plan_version": 1, "task": next.task, "claim": started.token,
 	})
