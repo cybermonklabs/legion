@@ -1172,7 +1172,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		})
 		seedTasks(t, rig.pool, waitRoot, waitGeneration,
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
-			planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"impl-a", "impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
+			planTask{id: "a", steps: []string{"implementer:a", "tester:at"}, agents: []claim.Agent{"impl-a", "test-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})
 		// b took a branch of its own, so the root's pull request #42, on the issue's branch, is the
 		// merging task's (record.StoredPlan.TaskOfBranch).
 		seedRecord(t, rig.pool, func(tx pgx.Tx) error {

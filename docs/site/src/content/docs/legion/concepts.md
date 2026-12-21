@@ -259,9 +259,9 @@ A plan can name several tasks and their `needs`. A task starts after the tasks i
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
 
-A later plan version cannot make a step attest a task that is already done unless that step already attested it.
-Legion applies these two refusals only to tasks whose steps the version may change.
-An owner can correct a waiting task's shared key in the same version. Steps that the version cannot change are carried as registered.
+Registration refuses a step that shares an implementation key with a task it attests, unless the version can change neither task and the step already attested that task.
+It also refuses a step that gains a done input. An existing attester may keep its existing done inputs.
+Steps the version cannot change stay as registered. An owner can correct a waiting task's shared key in the same version.
 A refusal keeps the plan in force and starts no steps.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
@@ -299,11 +299,12 @@ and a task id outside the form Dispatch records a step's task under (lowercase l
 hyphens, starting with a letter or a digit, at most 64 bytes) is refused, so the answer has a bound in bytes
 whatever the plan holds.
 Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
-Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes the steps or the text of one, or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
+Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
 Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
+Legion judges a missing final `acceptance:owner` at the same time, so a plan whose only other fault is that one gets both reasons in one refusal.
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
 A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
-A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (same id, same steps, same text, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
+A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (a task the version does not change, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
 A project's `default_steps` that leave the task `default` with neither load, and boot and `legion config check` warn of them; Legion's own default steps pass the rule.
 An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,

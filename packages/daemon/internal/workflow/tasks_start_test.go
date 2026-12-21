@@ -151,13 +151,13 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, agents: []claim.Agent{"impl-b", "test-b"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"implementer:d", "tester:d"}, agents: []claim.Agent{"impl-d", "impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer:d", "tester:dt"}, agents: []claim.Agent{"impl-d", "test-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
-	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), keyed(t, "b", " Again.", []string{"implementer:b", "tester:b"}), block("c", "", "a", "b", "d"),
-		keyed(t, "d", " Again.", []string{"implementer:d", "tester:d"}, "a"))
+	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), keyed(t, "b", " Again.", []string{"implementer:b", "tester:bt"}), block("c", "", "a", "b", "d"),
+		keyed(t, "d", " Again.", []string{"implementer:d", "tester:dt"}, "a"))
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -192,11 +192,11 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, agents: []claim.Agent{"impl-b", "test-b"}, needs: []string{"a"}, state: record.TaskWaiting})
 	stopTasks(t, pool, root.Key, root.Generation, "b")
 
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", ""),
-		keyed(t, "b", " Again.", []string{"implementer:b", "tester:b"}, "a"))))
+		keyed(t, "b", " Again.", []string{"implementer:b", "tester:bt"}, "a"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))

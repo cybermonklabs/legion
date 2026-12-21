@@ -189,7 +189,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // own instead (`<role>-2`, the first free number), which runs on a claim and in a session of its
 // own. The effective slots are then checked for pod-volume and tmux GitHub-directory collisions.
 // A task the version keeps keeps its stored steps with the names they hold, so a version that
-// changes only the text of a running task is taken; and the
+// changes only the text of a running task is taken, unless no step attests that task; and the
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
@@ -628,7 +628,13 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each unchanged task and each running task whose text alone changes
 // keeps its steps and standing. Each other changed task takes its new steps. Removed tasks lose
-// their rows and working copies, and their open pull requests close.
+// their rows and working copies, and their open pull requests close. A version that moves the
+// merge away from the task that merges, by removing it or by making another task need it, takes
+// that task out of its merge, so the open retro beside the merge ends first, stopped by the move of
+// the merge (endRetroBesideMerge, record.RetroEndMergeMoved): its run ends at the fact's settle, and
+// no retro stays open under a task that no longer merges. Where that issue is out of the workflow,
+// the version takes it back into its work in the same fact (afterVersion's startReady), so that end
+// stops nothing of the issue (finishRetroAfterClose).
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
@@ -651,6 +657,15 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if binding := given.issue.LiveSlotBinding(); binding != nil &&
 			(slices.Contains(given.changed, binding.Task) || slices.Contains(removed, binding.Task)) {
 			if err := e.endSlotBinding(ctx, tx, given.issue); err != nil {
+				return writtenVersion{}, err
+			}
+		}
+	}
+	// Before DeleteTasks and PutPlan: a retro with no open run names its end on the walk of the
+	// task that merges in the plan in force (nameRetroEnd).
+	if given.recorded && given.stored != nil {
+		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
 				return writtenVersion{}, err
 			}
 		}
@@ -1038,7 +1053,7 @@ func versionAttestationRefusals(tasks []plan.Task, effectiveStepRows []record.Pl
 	}) {
 		return nil
 	}
-	if len(held.Done) != 0 {
+	if len(held.Unchangeable) != 0 {
 		held.Tasks = make([]plan.Task, len(stored.Tasks))
 		held.Steps = make(map[string][]plan.AttestationStep, len(stored.Steps))
 		for i, task := range stored.Tasks {

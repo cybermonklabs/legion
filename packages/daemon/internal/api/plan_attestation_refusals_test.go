@@ -65,6 +65,7 @@ func TestRegisterPlanRefusesANewAttesterOfDoneWork(t *testing.T) {
 		{"existing attester moves after a planner", "", check{steps: "tester"}, check{steps: "planner tester"}, record.TaskDone},
 		{"new attester of work that passed but is not done", "", check{}, check{steps: "tester"}, record.TaskPassed},
 		{"existing tester gains a done input", "tester", check{steps: "tester", needs: "b"}, check{steps: "tester", needs: "a b"}, record.TaskDone},
+		{"a changed need gives two steps a done input", "tester reviewer", check{steps: "tester", needs: "b"}, check{steps: "tester reviewer", needs: "a b"}, record.TaskDone},
 		{"existing role changes to testing", "prober", check{steps: "prober", roleType: plan.TypeDesign}, check{steps: "prober", roleType: plan.TypeTesting}, record.TaskDone},
 		{"existing tester loses its implementation step", "tester", check{steps: "implementer tester"}, check{steps: "tester"}, record.TaskDone},
 	} {
@@ -137,7 +138,11 @@ func TestRegisterPlanRefusesANewAttesterOfDoneWork(t *testing.T) {
 				return
 			}
 			before := w.tasksOf(t, 1)
-			assertAttestationRefusal(t, w, 2, "check", tc.refusedStep, "task a", "done")
+			var expected [][]string
+			for _, step := range strings.Fields(tc.refusedStep) {
+				expected = append(expected, []string{step, "task a", "done"})
+			}
+			assertAttestationReasons(t, w, 2, "check", expected...)
 			if got := w.versionsOf(t, 1); len(got) != 1 || got[0].Version != 1 {
 				t.Errorf("recorded versions = %+v, want only version 1", got)
 			}
@@ -223,6 +228,106 @@ func TestRegisterPlanJudgesSharedKeysAgainstTaskState(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanChecksCarriedAttestersOfChangedWork(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	type line struct{ steps, needs string }
+	reworked := line{steps: "implementer reviewer"}
+	routed := line{steps: "planner", needs: "a"}
+	for _, tc := range []struct {
+		name, tester, aSteps string
+		aState               record.TaskState
+		m                    [2]line // task m in versions 1 and 2
+		// stored: version 1 predates the key refusal, so the test stores it without registering it.
+		stored bool
+		want   []string // nil when version 2 is taken
+	}{
+		{"implementation takes the carried tester's key", "tester:k", "implementer reviewer", record.TaskDone,
+			[2]line{reworked, {steps: "implementer:k reviewer"}}, false,
+			[]string{"tester:k", "task m", "Use a different key on the implementation step"}},
+		{"changed needs route the carried tester to done work", "tester", "implementer reviewer", record.TaskDone,
+			[2]line{reworked, routed}, false, []string{"tester", "task a", "done"}},
+		{"changed needs route the carried tester to a carried implementation of its key", "tester:k", "implementer:k reviewer", record.TaskPassed,
+			[2]line{reworked, routed}, false, []string{"tester:k", "task a", "cannot change either step"}},
+		{"a carried tester keeps the key it shared in the plan in force", "tester:k", "implementer:k reviewer", record.TaskPassed,
+			[2]line{routed, routed}, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			blocks := func(m line) []dispatch.DocumentBlock {
+				work := taskBlock("m", m.steps)
+				if m.needs != "" {
+					work = needing(work, childRef(m.needs))
+				}
+				return []dispatch.DocumentBlock{
+					taskBlock("a", tc.aSteps), work,
+					needing(taskBlock("check", tc.tester), childRef("m")),
+					needing(taskBlock("finish", "implementer reviewer acceptance:owner"), childRef("check")+" "+childRef("a")),
+				}
+			}
+			w.h.handoffs.givePlan(childDoc, 1, blocks(tc.m[0])...)
+			records := record.NewStore()
+			if tc.stored {
+				if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutPlan(ctx, tx, record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: childDoc,
+						Source: record.PlanSourceOwner, GivenBy: w.root.token, GivenAt: time.Now()},
+						[]record.PlanTask{
+							{Issue: issue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting},
+							{Issue: issue, Generation: 1, Task: "m", PlanVersion: 1, BlockText: "Do the change.", Needs: []string{"a"}, State: record.TaskWaiting},
+							{Issue: issue, Generation: 1, Task: "check", PlanVersion: 1, BlockText: "Do the change.", Needs: []string{"m"}, State: record.TaskWaiting},
+							{Issue: issue, Generation: 1, Task: "finish", PlanVersion: 1, BlockText: "Do the change.", Needs: []string{"check", "a"}, State: record.TaskWaiting},
+						},
+						[]record.PlanStep{
+							{Issue: issue, Generation: 1, Task: "a", Position: 1, Role: "implementer", AgentKey: "k", Type: plan.TypeImplementation, Agent: "implementer"},
+							{Issue: issue, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+							{Issue: issue, Generation: 1, Task: "m", Position: 1, Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
+							{Issue: issue, Generation: 1, Task: "check", Position: 1, Role: "tester", AgentKey: "k", Type: plan.TypeTesting, Agent: "implementer"},
+							{Issue: issue, Generation: 1, Task: "finish", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+							{Issue: issue, Generation: 1, Task: "finish", Position: 2, Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer"},
+							{Issue: issue, Generation: 1, Task: "finish", Position: 3, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview},
+						})
+				}); err != nil {
+					t.Fatalf("store version 1: %v", err)
+				}
+			} else {
+				w.registeredAdded(t, w.root, 1)
+			}
+			w.h.handoffs.givePlan(childDoc, 2, blocks(tc.m[1])...)
+			if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				held, err := records.Plan(ctx, tx, issue, 1)
+				if err != nil {
+					return err
+				}
+				a, _ := held.TaskOf("a")
+				m, _ := held.TaskOf("m")
+				check, _ := held.TaskOf("check")
+				if err := records.MoveTask(ctx, tx, a.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, tc.aState); err != nil {
+					return err
+				}
+				mLast := record.TaskPlace{Kind: record.PlaceStep, Position: len(strings.Fields(tc.m[0].steps))}
+				if err := records.MoveTask(ctx, tx, m.ID, mLast, record.TaskPassed); err != nil {
+					return err
+				}
+				if err := records.MoveTask(ctx, tx, check.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+				return records.StopTask(ctx, tx, m.ID, "the owner stopped m to rework it")
+			}); err != nil {
+				t.Fatalf("seed the task states: %v", err)
+			}
+			if tc.want == nil {
+				w.registeredAdded(t, w.root, 2)
+				return
+			}
+			assertAttestationRefusal(t, w, 2, "check", tc.want...)
+			if got := w.versionsOf(t, 1); len(got) != 1 || got[0].Version != 1 {
+				t.Errorf("recorded versions = %+v, want only version 1", got)
+			}
+		})
+	}
+}
+
 func TestRegisterPlanExemptsOnlyGeneratedOwnerAloneSteps(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{record.PlanSourceOwner, record.PlanSourceDefault} {
@@ -283,18 +388,28 @@ func TestRegisterPlanExemptsOnlyGeneratedOwnerAloneSteps(t *testing.T) {
 
 func assertAttestationRefusal(t *testing.T, w planWorld, version int, task string, words ...string) {
 	t.Helper()
+	assertAttestationReasons(t, w, version, task, words)
+}
+
+func assertAttestationReasons(t *testing.T, w planWorld, version int, task string, expected ...[]string) {
+	t.Helper()
 	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, version)
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("register version %d = %d %s, want 409 PLAN_REFUSED", version, answer.Code, answer.Body)
 	}
 	var refusal PlanRefusal
 	decodeInto(t, answer, &refusal)
-	if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != task {
-		t.Fatalf("refusal = %+v, want PLAN_REFUSED naming only task %s", refusal, task)
+	if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != len(expected) {
+		t.Fatalf("refusal = %+v, want %d reasons for task %s", refusal, len(expected), task)
 	}
-	for _, word := range words {
-		if !strings.Contains(refusal.Reasons[0].Reason, word) {
-			t.Errorf("refusal = %q, want it to name %q", refusal.Reasons[0].Reason, word)
+	for i, reason := range refusal.Reasons {
+		if reason.Task != task {
+			t.Errorf("refusal names task %q, want %q", reason.Task, task)
+		}
+		for _, word := range expected[i] {
+			if !strings.Contains(reason.Reason, word) {
+				t.Errorf("refusal = %q, want it to name %q", reason.Reason, word)
+			}
 		}
 	}
 }

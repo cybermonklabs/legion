@@ -98,7 +98,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Owner acceptance does not attest implementation work.
   The workflow refuses new or newly unattested tasks when it records a version under the fact lock.
   It warns about one the plan in force holds unchanged (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`).
-  The workflow refuses an attester that shares a key with an implementation step it attests, or one that now attests a done task it did not attest before.
+  Under the fact lock, the workflow refuses an attester that shares an implementation key with work it attests, unless the version can change neither task and the attester already attested that work.
+  A version also cannot give an existing attester a done input it did not attest before.
   These attestation refusals leave the plan in force and start no steps.
   They do not apply to Legion's generated plan in the owner-alone experiment group.
   Configuration loading checks the final acceptance and attester keys of `default_steps`.

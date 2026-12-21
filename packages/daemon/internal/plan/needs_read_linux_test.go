@@ -286,6 +286,9 @@ func TestTheCheckOfAttestationTakesTimeLinearInThePlan(t *testing.T) {
 	}
 }
 
+// A per-key walk reads the shared chain once for each key. Pruning fixes the disjoint case but not
+// the case where every tester needs the chain. Check the witnesses and omitted count as well, so
+// skipping the key check entirely cannot satisfy the CPU bound.
 func TestTheKeyCheckDoesNotRevisitSharedReviewChains(t *testing.T) {
 	t.Run("disjoint attesters", func(t *testing.T) { checkSharedReviewChain(t, false) })
 	t.Run("attesters need the chain", func(t *testing.T) { checkSharedReviewChain(t, true) })
