@@ -1,11 +1,14 @@
 """go vet as rules_go's nogo, and the vets of the platforms and tags a module's tests never build.
 
-MODULE.bazel's go_sdk.nogo makes //bazel/go:vet, the analyzers of the SDK's cmd/vet (VET_ANALYZERS),
-run beside each compile of a package of VET_MODULES, as a validation action of the target that
-compiles it: a finding fails that target's build, and Bazel keeps each package's result until its
-sources or the facts and export data of its imports change, so a change re-vets the packages it
-changes and those whose imports' export data changed, nothing else. Every other Go package is
-analyzed only for the facts those packages import, as go vet does a package's dependencies.
+MODULE.bazel's go_sdk.nogo makes //bazel/go:vet, the analyzers of the SDK's cmd/vet (VET_ANALYZERS)
+and packages/envoy's code rules (//packages/envoy/internal/lint:analyzers.bzl), run beside each
+compile of a package of VET_MODULES, as a validation action of the target that compiles it: a
+finding fails that target's build, and Bazel keeps each package's result until its sources, the
+files its build constraints leave out among them, or the facts and export data of its imports
+change, so a change re-vets the packages it changes and those whose imports' export data changed,
+nothing else. Every other Go package is analyzed only for the facts those packages import, as go
+vet does a package's dependencies. A code rule reports only in packages/envoy's own files
+(nogo_config).
 
 A test leg builds a package only for the platform and tags its tests run under, so go_vet builds a
 module's packages for the rest: under each of its variants, a platform and a build-tag set, its
@@ -24,11 +27,13 @@ without cgo, and a test's data would be built for the variant's platform too; th
 Its one datum is the Bazel pin, which graph_inputs.py's pin-inputs asks of every test target.
 go_vet_test puts no twin in its runfiles, so a twin's test binary is never linked.
 
-A darwin_arm64 variant's tag sets are those .github/scripts/go_build_tags.py derives from the
-module's own build constraints, so that between them they compile every file darwin builds under
-some tag; `<name>_tag_sets` fails, naming the sets to write, once the module's files change them.
+A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, are
+those .github/scripts/go_build_tags.py derives from the module's own build constraints, so that
+between them they compile every file that platform builds under some tag; `<name>_tag_sets`
+fails, naming the sets to write, once the module's files change them.
 """
 
+load("@rules_go//go:def.bzl", "go_context", "go_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -163,10 +168,11 @@ go_vet_test = rule(
 
 _TWINS = ["every", "race_or_tagged"]
 
-def go_vet(name, scope, variants, libraries, data = [], twins = "every"):
+def go_vet(name, scope, variants, libraries, data = [], twins = "every", derived_host = False):
     """The vet `name` of this module's packages in scope (go_vet_test), and, for a darwin_arm64
-    variant, `<name>_tag_sets`: .github/scripts/go_build_tags.py over the module's declared files
-    (:tree, in a tree of real files), which fails unless it prints that variant's sets.
+    variant or a host variant whose sets are derived, `<name>_tag_sets`:
+    .github/scripts/go_build_tags.py over the module's declared files (:tree, in a tree of real
+    files), which fails unless it prints that variant's sets.
 
     Args:
       name: the vet's name.
@@ -177,6 +183,9 @@ def go_vet(name, scope, variants, libraries, data = [], twins = "every"):
       libraries: the go_library targets of the packages of scope; bazel/tree-aggregates.sh writes it.
       data: the vet twins of their tests that `twins` names; bazel/tree-aggregates.sh writes it.
       twins: "every", or "race_or_tagged" (the module docstring says which).
+      derived_host: whether the host variant's sets are those go_build_tags.py derives for linux on
+        the leg's architecture, which `<name>_tag_sets` then checks; a vet takes one variant whose
+        sets are derived.
     """
     if twins not in _TWINS:
         fail("//%s:%s: twins is %s, not one of %s" % (native.package_name(), name, twins, ", ".join(_TWINS)))
@@ -184,9 +193,17 @@ def go_vet(name, scope, variants, libraries, data = [], twins = "every"):
         if platform != "host" and platform not in _PLATFORM_LABELS:
             fail("//%s:%s: variant platform %s is neither host nor one of %s" % (native.package_name(), name, platform, ", ".join(_PLATFORM_LABELS)))
     go_vet_test(name = name, variants = variants, libraries = libraries, data = data + ["//:bazel_pins"])
-    sets = variants.get("darwin_arm64")
-    if not sets:
+    derived = []
+    if variants.get("darwin_arm64"):
+        derived.append(("darwin", "arm64", variants["darwin_arm64"]))
+    if derived_host:
+        # vet-tag-sets.sh reads "host" as the architecture of the go it runs, the leg's own.
+        derived.append(("linux", "host", variants["host"]))
+    if not derived:
         return
+    if len(derived) > 1:
+        fail("//%s:%s: a vet takes one variant whose sets are derived, darwin_arm64 or the host" % (native.package_name(), name))
+    goos, goarch, sets = derived[0]
     package = native.package_name()
     sh_binary(
         name = name + "_tag_sets_command",
@@ -200,7 +217,7 @@ def go_vet(name, scope, variants, libraries, data = [], twins = "every"):
     )
     with_tools_test(
         name = name + "_tag_sets",
-        args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), "darwin", "arm64"] + sets,
+        args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), goos, goarch] + sets,
         test = ":%s_tag_sets_command" % name,
         tools = [
             "go",
@@ -236,4 +253,52 @@ go_vet_suite_test = rule(
     test = True,
     toolchains = ["@rules_go//go:toolchain"],
     doc = "Fails when VET_ANALYZERS is not the suite the Go SDK's cmd/vet runs.",
+)
+
+# Where the code rules of packages/envoy (//packages/envoy/internal/lint:analyzers.bzl) report: in
+# that module's own files, so a rule judges no other module. They run beside each compile nogo
+# vets, as go vet's analyzers do, and on the packages of other modules a rule finds nothing it
+# reads; packages/envoy/infra, a Go module of its own whose import paths start with
+# packages/envoy's, is the one other module whose packages they read as their own.
+_ENVOY_FILES = {"^packages/envoy/": "packages/envoy, the module whose code rules these are"}
+_ENVOY_OTHER_MODULES = {"^packages/envoy/infra/": "packages/envoy/infra, a Go module of its own"}
+
+def _nogo_config_impl(ctx):
+    config = ctx.actions.declare_file(ctx.label.name + ".json")
+    ctx.actions.write(config, json.encode_indent({
+        name: {
+            "exclude_files": _ENVOY_OTHER_MODULES,
+            "only_files": _ENVOY_FILES,
+        }
+        for name in ctx.attr.envoy
+    }))
+    return [DefaultInfo(files = depset([config]))]
+
+nogo_config = rule(
+    implementation = _nogo_config_impl,
+    attrs = {
+        "envoy": attr.string_list(mandatory = True, doc = "The names of packages/envoy's code-rule analyzers."),
+    },
+    doc = "The config of //bazel/go:vet: each code rule of packages/envoy reports in that module's files alone.",
+)
+
+def _nogo_findings_impl(ctx):
+    go = go_context(ctx, importpath = ctx.attr.importpath)
+    findings = go.archive(go, new_go_info(go, ctx.attr)).data._nogo_diagnostics
+    if not findings:
+        fail("%s: no nogo ran on the package" % ctx.label)
+    return [DefaultInfo(files = depset([findings]))]
+
+# The nogo findings of a package compiled from srcs, as a directory: nogo.log holds them where there
+# are any. It is the directory a go_library's nogo validation reads, without the validation, so a
+# finding fails no build and a test can read it.
+nogo_findings = go_rule(
+    _nogo_findings_impl,
+    attrs = {
+        "srcs": attr.label_list(allow_files = [".go"], doc = "The package's Go files, whatever their build constraints."),
+        "importpath": attr.string(mandatory = True),
+        "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
+        "_nogo": attr.label(default = "//bazel/go:vet", cfg = "exec"),
+    },
+    doc = "What //bazel/go:vet reports on a package, for a test of nogo itself.",
 )

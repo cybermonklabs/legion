@@ -4,11 +4,15 @@
 # for a platform, which must be the vet's sets for that platform, in its order. Both sides keep the
 # helper's -tags= spelling, so an empty set is a line of its own and cannot drop off the end.
 #
-# Usage: vet-tag-sets.sh <vet label> <goos> <goarch> <set>...   (each set comma-joined)
+# Usage: vet-tag-sets.sh <vet label> <goos> <goarch> <set>...   (each set comma-joined; a goarch
+# of host is the architecture of the go on PATH, the leg's own)
 set -euo pipefail
 vet=${1:?usage: vet-tag-sets.sh <vet label> <goos> <goarch> <set>...}
 goos=${2:?goos} goarch=${3:?goarch}
 shift 3
+if [ "$goarch" = host ]; then
+  goarch=$(go env GOARCH)
+fi
 actual=$(python3 "$(dirname "$0")/../../.github/scripts/go_build_tags.py" . "$goos" "$goarch")
 expected=$(printf -- '-tags=%s\n' "$@")
 if [ "$actual" != "$expected" ]; then
