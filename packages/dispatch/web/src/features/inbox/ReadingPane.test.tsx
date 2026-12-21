@@ -22,7 +22,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
-import { spyOnRum } from "../../__tests__/first-screen-timing";
+import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
@@ -64,8 +64,15 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
-import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
+import type { ElementPaint } from "../../lib/browser-timing-draws";
+import {
+  beginNamedPress,
+  identifyBrowserUser,
+  observeBrowserTimings,
+  startBrowserVisit,
+} from "../../lib/browser-timings";
 import { INBOX_OPEN_PAINTED_HOLDERS, inboxOpenPrefix } from "../../lib/inbox-open-end";
+import type { rumMark } from "../../lib/rum";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -446,7 +453,7 @@ function renderPane({
         menu: globalThis.document.createElement("div"),
       }
     : undefined;
-  const tree = (row: InboxRow) => {
+  const tree = (row: InboxRow, open: InboxOpenTiming | undefined) => {
     const pane = (
       <Profiler
         id="reading-pane"
@@ -457,7 +464,7 @@ function renderPane({
       >
         <ReadingPane
           onAnswered={(id) => answered.push(id)}
-          openTiming={openTiming}
+          openTiming={open}
           row={{ ask: row, kind: "ask" }}
           viewer="alice"
         />
@@ -488,14 +495,15 @@ function renderPane({
       </MemoryRouter>
     );
   };
-  const view = render(tree(ask));
+  const view = render(tree(ask, openTiming));
   return {
     answered,
     client,
     commits,
     handOnsOut,
     opened,
-    rerender: (row: InboxRow) => view.rerender(tree(row)),
+    /** Draws the column on `row`, under `open` where a press timed one. */
+    rerender: (row: InboxRow, open = openTiming) => view.rerender(tree(row, open)),
     runtime: fake,
     snoozesOut,
     targets,
@@ -1177,6 +1185,198 @@ test("on a phone the item keeps its waiting state while an edited approval is re
     verification.resolve(verificationDocument());
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
+  }
+});
+
+/** A press's open of the column's question, timed and watched as the Inbox page's. */
+interface WatchedOpen {
+  /** Catches the open's mark. */
+  readonly mark: Mock<typeof rumMark>;
+  readonly open: InboxOpenTiming;
+  /** Hands the open's watch the paints it reads. */
+  readonly paint: (entries: readonly Partial<ElementPaint>[]) => void;
+  readonly restore: () => void;
+}
+
+/** A `WatchedOpen` whose page's Element Timing observer stands in (`elementTimingObserver`). */
+function watchedOpen(): WatchedOpen {
+  const url = location.href;
+  const visibility = elementTimingObserver();
+  visibility.observe("/", observeBrowserTimings);
+  const rum = spyOnRum("changed");
+  startBrowserVisit("/", "/", "inbox", undefined);
+  const press = beginNamedPress("dispatch.inbox.open", {
+    isTrusted: true,
+    target: globalThis.document.body,
+    timeStamp: performance.now(),
+    type: "click",
+  });
+  if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+  return {
+    mark: rum.mark,
+    open: { canTimeRead: () => false, isCurrent: () => true, press, ready: 0 },
+    paint: visibility.emit,
+    restore() {
+      identifyBrowserUser(undefined);
+      history.replaceState(null, "", url);
+      visibility.restore();
+      rum.mockRestore();
+    },
+  };
+}
+
+/** The elements in the pane that `ask`'s open tagged, each laid out in view in the column with
+ *  the body around it, once a real millisecond has passed since they were put in, so a paint
+ *  dated now comes after their insertion. */
+async function taggedInView(ask: InboxRow): Promise<HTMLElement[]> {
+  const passed = Promise.withResolvers<void>();
+  setTimeout(passed.resolve, 2);
+  await passed.promise;
+  screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+    new DOMRect(0, 0, 400, 600);
+  const tagged = [
+    ...screen
+      .getByTestId("inbox-pane")
+      .querySelectorAll<HTMLElement>(`[elementtiming^="${inboxOpenPrefix("0", ask.id)}"]`),
+  ];
+  for (const element of tagged) {
+    element.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+    const body = element.closest<HTMLElement>("[data-inbox-open-body]");
+    if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+  }
+  return tagged;
+}
+
+/** The request's question drawn and tagged in the column. */
+async function questionDrawn(ask: InboxRow): Promise<void> {
+  await waitFor(() =>
+    expect(
+      screen
+        .getByTestId("pane-approval-question")
+        .querySelector(`[elementtiming^="${inboxOpenPrefix("0", ask.id)}"]`)
+    ).not.toBeNull()
+  );
+}
+
+/** That `watched`'s open was marked once, at `paintedAt`, by a paint of its result. The spy
+ *  catches every mark of the page, so a press an earlier row left out can add one of its own. */
+function expectMarkedAt(watched: WatchedOpen, paintedAt: number): void {
+  const duration = paintedAt - watched.open.press.started;
+  expect(
+    watched.mark.mock.calls.filter(([name, context]) => {
+      const fields: Readonly<Record<string, unknown>> = { ...context };
+      return (
+        name === "dispatch.inbox.open" &&
+        fields.duration_ms === duration &&
+        fields.render_source === "element"
+      );
+    })
+  ).toHaveLength(1);
+}
+
+/** The spec's version texts the request's column reads. */
+function seedSpecVersions(client: QueryClient): void {
+  client.setQueryData(["artifact", "artifact-1", "version", 3], versionText(3, "# Earlier"));
+  client.setQueryData(["artifact", "artifact-1", "version", 4], versionText(4, "# Spec"));
+}
+
+// A request whose documents all stand approved draws no Approve: its state is its documents'
+// states, the document's chip and the approval it follows, all drawn from the reads the open
+// waits for, after the question has painted.
+test("an approval request whose documents all stand approved ends its open at the paint of its state, read after its question painted", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(read.promise);
+  const ask = approvalAsk(EARLIER_APPROVAL);
+  const watched = watchedOpen();
+  const { view } = renderPane({ ask, openTiming: watched.open, seed: seedSpecVersions });
+  // The open's watch reads the page's main region, which the pane's container stands for.
+  view.container.id = "main-content";
+  try {
+    await questionDrawn(ask);
+    const question = await taggedInView(ask);
+    const questionPaints = question.map((element) => elementPaint(element, performance.now()));
+    await act(async () => read.resolve(phoneSpec("approved")));
+    await screen.findByRole("button", { name: "Approved v4" });
+    await screen.findByText(/^Approved at version 3 on/);
+    const state = (await taggedInView(ask)).filter((element) => !question.includes(element));
+    act(() => watched.paint(questionPaints));
+    expect(watched.mark).not.toHaveBeenCalled();
+    const statePaintedAt = performance.now();
+    act(() => watched.paint(state.map((element) => elementPaint(element, statePaintedAt))));
+    expectMarkedAt(watched, statePaintedAt);
+  } finally {
+    view.unmount();
+    watched.restore();
+  }
+});
+
+test("an approval request whose second document's state is read after Approve painted ends its open at that state's paint", async () => {
+  const spec = Promise.withResolvers<Artifact>();
+  const verification = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation((id) =>
+    id === "artifact-1" ? spec.promise : verification.promise
+  );
+  const ask = twoDocumentApproval();
+  const watched = watchedOpen();
+  const { view } = renderPane({ ask, openTiming: watched.open });
+  view.container.id = "main-content";
+  try {
+    await questionDrawn(ask);
+    await act(async () => spec.resolve(phoneSpec("awaiting")));
+    await screen.findByRole("button", { name: "Approve" });
+    const first = await taggedInView(ask);
+    const firstPaints = first.map((element) => elementPaint(element, performance.now()));
+    await act(async () =>
+      verification.resolve(
+        verificationDocument({
+          approval: { carries_version: null, latest_version: 2, state: "approved", version: 2 },
+          versions: [version(1), version(2)],
+        })
+      )
+    );
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("list", { name: "Documents of this request" }))
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual(["spec.md v4 · Awaiting approval", "verification.md v2 · Approved"])
+    );
+    const late = (await taggedInView(ask)).filter((element) => !first.includes(element));
+    act(() => watched.paint(firstPaints));
+    expect(watched.mark).not.toHaveBeenCalled();
+    const latePaintedAt = performance.now();
+    act(() => watched.paint(late.map((element) => elementPaint(element, latePaintedAt))));
+    expectMarkedAt(watched, latePaintedAt);
+  } finally {
+    view.unmount();
+    watched.restore();
+  }
+});
+
+// A phone's head stands in More, outside the column: the request's state is drawn under the
+// replies, as part of the request's result.
+test("on a phone an approval request's open ends at the paint of its state under the replies, read after its question painted", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(read.promise);
+  const ask = approvalAsk(EARLIER_APPROVAL);
+  const watched = watchedOpen();
+  const { view } = renderPhonePane({ ask, openTiming: watched.open, seed: seedSpecVersions });
+  view.container.id = "main-content";
+  try {
+    await questionDrawn(ask);
+    const question = await taggedInView(ask);
+    const questionPaints = question.map((element) => elementPaint(element, performance.now()));
+    await act(async () => read.resolve(phoneSpec("approved")));
+    await within(approvalItem()).findByRole("button", { name: "Approved v4" });
+    const state = (await taggedInView(ask)).filter((element) => !question.includes(element));
+    act(() => watched.paint(questionPaints));
+    expect(watched.mark).not.toHaveBeenCalled();
+    const statePaintedAt = performance.now();
+    act(() => watched.paint(state.map((element) => elementPaint(element, statePaintedAt))));
+    expectMarkedAt(watched, statePaintedAt);
+  } finally {
+    view.unmount();
+    watched.restore();
   }
 });
 
@@ -4030,8 +4230,11 @@ test("a malformed decision's early form builds each text holder of its block's c
     for (const holder of holders) {
       expect(holder.getAttribute("elementtiming") ?? "").toStartWith(prefix);
     }
+    // A body holds a tagged element as the watch reads it (`Node.contains`): one inside it, or
+    // the body itself where it is a text box of its own, as the block's malformed reason is.
+    const tagged = `[elementtiming^="${prefix}"]`;
     for (const body of early.querySelectorAll("[data-inbox-open-body]")) {
-      expect(body.querySelector(`[elementtiming^="${prefix}"]`)).not.toBeNull();
+      expect(body.matches(tagged) || body.querySelector(tagged) !== null).toBe(true);
     }
   } finally {
     view.unmount();
@@ -5229,9 +5432,10 @@ function renderDecisions(
       readiness.mockRestore();
       asks.mockRestore();
     },
-    /** Selects `ask`, and waits for its block to carry the selection. */
-    select: async (ask: InboxRow) => {
-      pane.rerender(ask);
+    /** Selects `ask`, under `open` where a press timed one, and waits for its block to carry the
+     *  selection. */
+    select: async (ask: InboxRow, open?: InboxOpenTiming) => {
+      pane.rerender(ask, open);
       await waitFor(() =>
         expect(blockOf(ask.block_id ?? "").getAttribute("data-inbox-decision")).toBe(ask.id)
       );
@@ -5384,6 +5588,56 @@ test("the kept decision footers are released once the column leaves their docume
     pane.restore();
   }
 });
+
+/** A decision of the document with no options, whose card draws no option row. */
+const BARE_IT_DECISION = {
+  ask: decisionAsk({ block_id: "bare_it", id: "ask-bare", options: [], question: "Ship it bare?" }),
+  markdown: ":::ask{#bare_it}\nShip it bare?\n:::\n",
+};
+/** A decision of the document whose block holds no question, so it cannot be answered. */
+const BLANK_IT_DECISION = {
+  ask: decisionAsk({ block_id: "blank_it", id: "ask-blank", options: [{ label: "Ship" }] }),
+  markdown: ":::ask{#blank_it}\n- Ship\n:::\n",
+};
+
+// Once the editor has drawn the document, a decision selected there gets no early form: its
+// result is its block, whose question is the editor's untagged content, and whose card draws no
+// option row where it has no options, and no card at all where its block is malformed.
+for (const { decision, kind, drawn } of [
+  {
+    decision: BARE_IT_DECISION,
+    drawn: (block: HTMLElement) =>
+      block.querySelector("[data-dispatch-ask-footer] article") !== null,
+    kind: "with no options and no replies",
+  },
+  {
+    decision: BLANK_IT_DECISION,
+    drawn: (block: HTMLElement) => block.textContent?.includes("The question is empty") === true,
+    kind: "whose block is malformed",
+  },
+]) {
+  test(`a decision ${kind}, selected in a document the editor has already drawn, ends its open at a native paint of its block`, async () => {
+    const pane = renderDecisions([SHIP_IT_DECISION, decision]);
+    pane.view.container.id = "main-content";
+    pane.client.setQueryData(agentStatesQuery(["session:session-1"]).queryKey, []);
+    let watched: WatchedOpen | undefined;
+    try {
+      await earlyDecision(pane.view.container);
+      await waitFor(() => expect(pane.runtime.connections).toHaveLength(1));
+      act(() => pane.runtime.sync());
+      await waitFor(() => expect(drawn(pane.blockOf(decision.ask.block_id ?? ""))).toBe(true));
+      watched = watchedOpen();
+      await pane.select(decision.ask, watched.open);
+      const tagged = await taggedInView(decision.ask);
+      const paintedAt = performance.now();
+      act(() => watched?.paint(tagged.map((element) => elementPaint(element, paintedAt))));
+      expectMarkedAt(watched, paintedAt);
+    } finally {
+      pane.restore();
+      watched?.restore();
+    }
+  });
+}
 
 // An answer still out on a kept footer is the block's, as on the base's own card: the reader
 // selecting another decision leaves it out there, and its refusal shows on that block's card.

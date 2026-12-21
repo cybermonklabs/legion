@@ -78,6 +78,21 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "record",
   },
   {
+    // A card's and a decision block's state label is an inline-block box of its own on both
+    // builds, which the candidate tags.
+    base: ":is([data-ask-card-row], header[data-ask-header]) [data-ask-state-label]",
+    candidate:
+      ":is([data-ask-card-row], header[data-ask-header]) [data-ask-state-label][data-inbox-open-text]",
+    part: "label",
+  },
+  {
+    // A malformed decision block's reason is a block of its own in the block's header slot on
+    // both builds, which the candidate tags.
+    base: "[data-dispatch-ask-header] > p",
+    candidate: "[data-ask-malformed-reason][data-inbox-open-text]",
+    part: "malformed",
+  },
+  {
     // The base draws a resolved ask's reason inline in its record line's flex item, beside the
     // line's other words, where the candidate draws it in a box of its own.
     base: "[data-ask-record-row] > span:has(> .dispatch-markdown)",
@@ -117,9 +132,45 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "composer",
   },
   {
+    // An Agent thread's line saying its session is not in the live list is a block of its own on
+    // both builds: the base draws it after the thread, the candidate in the composer's place.
+    base: '[data-testid="agent-session-ended"]',
+    candidate: '[data-testid="agent-session-ended"][data-inbox-open-text]',
+    part: "ended",
+  },
+  {
     base: "[data-approval-request-approve]",
     candidate: "[data-approval-request-approve] > [data-inbox-open-text]",
     part: "approval",
+  },
+  {
+    // The base draws a requested document's state, once read, in the document's line, a flex
+    // item of the request's list, after its name and version; the candidate draws it in a box of
+    // its own there.
+    base: "[data-request-document]:has(> span:nth-of-type(3))",
+    candidate: "[data-request-document] > [data-inbox-open-text]",
+    part: "request",
+  },
+  {
+    // A phone's pill naming what the request waits on is a flex item of its line on both
+    // builds, which the candidate tags.
+    base: "[data-request-awaits]",
+    candidate: "[data-request-awaits][data-inbox-open-text]",
+    part: "awaits",
+  },
+  {
+    // The base draws an approval chip's label in its button; the candidate draws it in a box
+    // inside the button.
+    base: 'button.rounded-full[aria-haspopup="dialog"]',
+    candidate: "[data-approval-chip-label][data-inbox-open-text]",
+    part: "chip",
+  },
+  {
+    // The base draws an earlier approval's line in a paragraph of its own above its Show diff;
+    // the candidate draws the line's words up to the approver in a box inside it.
+    base: "div:has(> button[aria-expanded]) > p:has(time)",
+    candidate: "[data-earlier-approval][data-inbox-open-text]",
+    part: "earlier",
   },
 ];
 

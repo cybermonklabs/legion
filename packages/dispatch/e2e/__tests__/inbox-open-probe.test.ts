@@ -476,22 +476,45 @@ test("on the base, whose mark is sent at its decision moment, the probe asks for
   }
 });
 
+/** `main`'s parts of an approval request's state, each with `id` on the element that holds its
+ *  words: a requested document's line once read (`ApprovalRequestReview.tsx`), the document's
+ *  chip (`ApprovalChip.tsx`), the earlier approval's line (`EarlierApproval.tsx`), and a phone's
+ *  pill naming what waits (`RequestAwaits`), a flex item of its line, which Chromium makes a
+ *  block and `display: block` stands for. */
+const MAIN_REQUEST_DOCUMENT = (id: string) =>
+  `<li data-request-document="doc-1" id="${id}"><span class="font-medium">spec.md</span> <span>v4</span><span> · Approved</span></li>`;
+const MAIN_CHIP = (id: string) =>
+  `<div class="inline-flex flex-wrap items-center gap-2"><button aria-haspopup="dialog" class="inline-flex min-w-0 items-center rounded-full border px-2" id="${id}" type="button">Approved v4</button></div>`;
+const MAIN_EARLIER = (id: string) =>
+  `<div class="mt-1 text-xs"><p id="${id}">Approved at version 3 on <time datetime="2026-10-01T00:00:00Z">2026-10-01</time> by alice</p><button aria-expanded="false" class="flex min-h-11 items-center gap-1" type="button">Show diff<span></span></button></div>`;
+const MAIN_AWAITS = (id: string) =>
+  `<span class="inline-flex min-w-0 items-center rounded-full border px-2" data-request-awaits="" id="${id}" style="display: block" title="Spec v4 awaits you">Spec v4<span class="sr-only"> awaits you</span></span>`;
+
 /**
  * Each part of a result, drawn as the frozen base, `main`, draws it, and the words it shows. A
  * React owner's part is drawn on `main` with no box of its own: an option's text in its row's
  * flex item, a resolved ask's reason in its record line's flex item, a failed picture's words in
  * the Markdown block that holds its link, the deletion line in its turn's body box, a byline's
- * name in its host's box, Send and Approve in their buttons. `#holder` is the element that holds
- * the words.
+ * name in its host's box, Send, Approve and a chip's label in their buttons, a requested
+ * document's state in its line and an earlier approval's words in its paragraph. `#holder` is the
+ * element that holds the words.
  */
 const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly words: string }>> = {
   approval: {
     html: `<button class="min-h-11 rounded-lg" data-approval-request-approve="" id="holder" type="button">Approve</button>`,
     words: "Approve",
   },
+  awaits: {
+    html: `<div class="mb-3 flex flex-wrap">${MAIN_AWAITS("holder")}</div>`,
+    words: "Spec v4",
+  },
   byline: {
     html: `<div data-inbox-thread-turn="reply-1"><p class="mb-1 flex flex-wrap"><span id="holder"><span class="min-w-0" data-agent-name="planner" data-agent-state="running"><span class="mr-1 inline-block h-2 w-2" role="img"></span><a href="/agents/planner">Planner</a></span> · <time>2 minutes ago</time></span></p></div>`,
     words: "Planner",
+  },
+  chip: {
+    html: MAIN_CHIP("holder"),
+    words: "Approved v4",
   },
   composer: {
     html: `<form><fieldset class="flex flex-col"><textarea aria-label="Reply"></textarea><p class="text-xs">Paste or drop a picture to show it inline.</p><button class="rounded" id="holder" type="submit">Send</button></fieldset></form>`,
@@ -500,6 +523,22 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
   deletion: {
     html: `<div data-inbox-thread-turn="reply-2"><div class="text-primary" id="holder"><span class="italic" data-post-deleted="">Deleted · <time>yesterday</time></span></div></div>`,
     words: "Deleted",
+  },
+  earlier: {
+    html: MAIN_EARLIER("holder"),
+    words: "Approved at version 3",
+  },
+  ended: {
+    html: `<div class="contents"><div data-inbox-thread="thread-2"><p>The message</p></div></div><p class="mt-2 text-xs" data-testid="agent-session-ended" id="holder">Not in the live session list — it may have ended.</p>`,
+    words: "Not in the live session list",
+  },
+  label: {
+    html: `<article data-ask-card="ask-1"><div class="flex flex-wrap" data-ask-card-row="" data-ask-header="" data-ask-state="open"><div data-ask-card-end=""><span class="flex shrink-0 items-center gap-x-1"><span class="inline-block shrink-0 rounded-full px-1 text-xs leading-5 font-medium" data-ask-state-label="" id="holder">Open</span></span></div></div></article>`,
+    words: "Open",
+  },
+  malformed: {
+    html: `<section data-dispatch-ask-block="b1" data-proof-block-type="ask"><div class="not-prose" contenteditable="false" data-dispatch-ask-header=""><header class="@container mb-3 flex flex-wrap" data-ask-header="" data-ask-urgency="med"><span class="rounded-full">Malformed</span><strong>Decision</strong></header><p class="mb-2 text-sm font-medium" id="holder">The question is empty</p></div></section>`,
+    words: "The question is empty",
   },
   markdown: {
     html: `<div class="dispatch-markdown"><p id="holder">The body's words</p></div>`,
@@ -517,6 +556,10 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
     html: `<article data-ask-record="ask-1"><div data-ask-body=""><div class="mt-2 flex items-start gap-x-1.5 text-xs" data-ask-record-row=""><span class="min-w-0"><span class="inline-block rounded-full px-2.5 py-1 text-xs font-medium" data-ask-state-label="" id="holder">Answered</span>alice · Asked <time>2 hours ago</time> · Answered by <span class="font-semibold" data-ask-answer-result="ask-1" elementtiming="issue-answer-result">alice chose Ship</span> <time>1 hour ago</time></span><span class="contents" data-copy-ref=""><button aria-label="Copy reference" type="button">⧉</button></span></div></div></article>`,
     words: "Answered",
   },
+  request: {
+    html: `<ul class="flex flex-wrap">${MAIN_REQUEST_DOCUMENT("holder")}</ul>`,
+    words: "Approved",
+  },
   reason: {
     html: `<article data-ask-record="ask-1"><div data-ask-body=""><div class="mt-2 flex items-start gap-x-1.5 text-xs" data-ask-record-row=""><span class="min-w-0" id="holder"><span class="inline-block rounded-full" data-ask-state-label="">Resolved</span>Asked <time>2 hours ago</time> · Resolved by alice - <span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span></span><button aria-label="Copy reference" type="button">⧉</button></div></div></article>`,
     words: "No longer needed.",
@@ -527,12 +570,19 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
  *  removed, as the eligibility control does: the owner's inner text box, untagged. */
 const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   approval: `<button data-approval-request-approve="" type="button"><span class="block" data-inbox-open-text="">Approve</span></button>`,
+  awaits: `<div class="mb-3 flex flex-wrap" data-inbox-request-state="ask-1"><span class="inline-flex rounded-full" data-inbox-open-text="" data-request-awaits="" title="Spec v4 awaits you">Spec v4</span></div>`,
   byline: `<span data-agent-name="planner"><a href="/agents/planner"><span class="inline-block" data-inbox-open-text="">Planner</span></a></span>`,
+  chip: `<div class="inline-flex flex-wrap"><button aria-haspopup="dialog" class="inline-flex rounded-full" type="button"><span class="block" data-approval-chip-label="" data-inbox-open-text="">Approved v4</span></button></div>`,
   composer: `<fieldset><button type="submit"><span class="block" data-inbox-open-text="">Send</span></button></fieldset>`,
   deletion: `<div data-inbox-open-body=""><div class="italic" data-post-deleted="" data-inbox-open-text="">Deleted · <time>yesterday</time></div></div>`,
+  earlier: `<div class="mt-1 text-xs"><p><span class="relative" data-earlier-approval="" data-inbox-open-text="">Approved at version 3 on <time>2026-10-01</time> by </span>alice</p><button aria-expanded="false" type="button">Show diff</button></div>`,
+  ended: `<div class="mt-2 text-xs" data-inbox-open-text="" data-testid="agent-session-ended">Not in the live session list — it may have ended.</div>`,
+  label: `<div class="flex flex-wrap" data-ask-card-row="" data-ask-header=""><span class="inline-block shrink-0 rounded-full" data-ask-state-label="" data-inbox-open-body="" data-inbox-open-text="">Open</span></div>`,
+  malformed: `<div data-dispatch-ask-header=""><div class="mb-2 text-sm font-medium" data-ask-malformed-reason="" data-inbox-open-body="" data-inbox-open-text="">The question is empty</div></div>`,
   option: `<label class="flex"><input name="ask-1" type="radio"><span class="min-w-0" data-inbox-open-text=""><span class="font-medium">Ship it</span></span></label>`,
   picture: `<p><a data-dispatch-picture="dispatch://CORE-1/artifact/shot-png"><span class="inline-block" data-inbox-open-text=""><span>shot.png</span></span></a></p>`,
   record: `<div data-ask-record-row=""><span class="min-w-0"><span class="inline-block rounded-full" data-ask-state-label="" data-inbox-open-text="">Answered</span>alice · Asked <time>2 hours ago</time></span></div>`,
+  request: `<ul class="flex flex-wrap"><li data-request-document="doc-1"><span class="font-medium">spec.md</span> <span>v4</span><span class="relative" data-inbox-open-text=""> · Approved</span></li></ul>`,
   reason: `<div data-ask-record-row=""><span class="min-w-0">Resolved by alice - <span class="relative" data-ask-resolution-reason="" data-inbox-open-text=""><span class="dispatch-markdown prose prose-sm break-words">No longer needed.</span></span></span></div>`,
 };
 
@@ -907,6 +957,84 @@ test("in the pane's head the probe tags Approve alone, on the base's markup and 
       ),
       build
     ).toEqual([]);
+  }
+});
+
+/** The request's state in the pane's head as each build draws it: a document's line once read,
+ *  the lead document's chip and the earlier approval's line. `main` holds their words in those
+ *  elements; the candidate in a text box of each, which the application tagged. */
+const HEAD_STATE: Readonly<Record<BuildSide, string>> = {
+  base: `<ul class="flex flex-wrap">${MAIN_REQUEST_DOCUMENT("document")}</ul>${MAIN_CHIP("chip")}${MAIN_EARLIER("earlier")}`,
+  candidate: `<ul class="flex flex-wrap"><li data-request-document="doc-1" id="document"><span class="font-medium">spec.md</span> <span>v4</span><span class="relative" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:state" id="document-words"> · Approved</span></li></ul><div class="inline-flex flex-wrap"><button aria-haspopup="dialog" class="inline-flex rounded-full" id="chip" type="button"><span class="block" data-approval-chip-label="" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:chip" id="chip-words">Approved v4</span></button></div><div class="mt-1 text-xs"><p id="earlier"><span class="relative" data-earlier-approval="" data-inbox-open-text="" elementtiming="inbox-open:4:ask-1:earlier" id="earlier-words">Approved at version 3 on <time>2026-10-01</time> by </span>alice</p><button aria-expanded="false" type="button">Show diff</button></div>`,
+};
+
+test("in the pane's head the probe tags a read document's line, the lead document's chip and the earlier approval's line beside Approve on the base's markup, and keeps the candidate's own tags", async () => {
+  for (const build of BUILDS) {
+    const seen = await decisionInView(build, async (get, settle) => {
+      get("#inbox-pane").insertAdjacentHTML(
+        "afterbegin",
+        `<header><ul data-inbox-approval-lines=""><li data-inbox-approval-line="" id="line"><span class="text-xs">Review</span><span data-inbox-approval-state="approved">Approved</span></li></ul>${HEAD_STATE[build]}${APPROVE[build]}</header>`
+      );
+      await settle();
+      get("[data-inbox-pane-scroller]").insertAdjacentHTML("beforeend", approvalQuestion(build));
+    });
+
+    expect(seen.tagOf("#line"), build).toBeNull();
+    const question = seen.tagOf("#question") ?? "";
+    expect(question, build).toStartWith(PREFIX);
+    if (build === "base") {
+      const tags = ["#document", "#chip", "#earlier", "#approve"].map((id) => seen.tagOf(id) ?? "");
+      for (const tag of tags) expect(tag, build).toStartWith(PREFIX);
+      expect([...seen.identifiers].sort(), build).toEqual([...tags, question].sort());
+    } else {
+      for (const id of ["#document", "#chip", "#earlier", "#approve"]) {
+        expect(seen.tagOf(id), `${build} ${id}`).toBeNull();
+      }
+      const own = ["state", "chip", "earlier", "approve"].map(
+        (part) => `inbox-open:4:ask-1:${part}`
+      );
+      expect(
+        ["#document-words", "#chip-words", "#earlier-words", "#approve-words"].map(seen.tagOf)
+      ).toEqual(own);
+      expect([...seen.identifiers].sort(), build).toEqual([...own, question].sort());
+    }
+  }
+});
+
+test("on a phone the probe tags the request's state line under the replies, by main's chip or pill, and keeps the candidate's own tag", async () => {
+  const lines: readonly { side: BuildSide; line: string; holder: string; tag?: string }[] = [
+    { holder: "#chip", line: MAIN_CHIP("chip"), side: "base" },
+    { holder: "#awaits", line: MAIN_AWAITS("awaits"), side: "base" },
+    {
+      holder: "#awaits",
+      line: `<span class="inline-flex rounded-full" data-inbox-open-text="" data-request-awaits="" elementtiming="inbox-open:4:ask-1:awaits" id="awaits" title="Spec v4 awaits you">Spec v4</span>`,
+      side: "candidate",
+      tag: "inbox-open:4:ask-1:awaits",
+    },
+  ];
+  for (const { holder, line, side, tag } of lines) {
+    const state = side === "candidate" ? ' data-inbox-request-state="ask-1"' : "";
+    // A phone's pane has no head: the question, then under the replies the box whose first block
+    // is the request's state line, above the document.
+    const seen = await decisionInView(
+      side,
+      (get) => {
+        get("[data-inbox-pane-content]").insertAdjacentHTML("afterbegin", approvalQuestion(side));
+        get("[data-approval-held] > div").insertAdjacentHTML(
+          "afterbegin",
+          `<div class="mb-3 flex flex-wrap empty:hidden"${state}>${line}</div>`
+        );
+      },
+      `<section id="inbox-pane"><div data-inbox-pane-scroller=""><div data-inbox-pane-content=""><div class="min-w-0" data-approval-held=""><div><div><p id="document-text">The spec.</p></div></div></div></div></div></section>`
+    );
+
+    const question = seen.tagOf("#question") ?? "";
+    expect(question, holder).toStartWith(PREFIX);
+    expect(seen.tagOf("#document-text"), holder).toBeNull();
+    const own = seen.tagOf(holder) ?? "";
+    if (tag === undefined) expect(own, holder).toStartWith(PREFIX);
+    else expect(own, holder).toBe(tag);
+    expect([...seen.identifiers].sort(), holder).toEqual([own, question].sort());
   }
 });
 

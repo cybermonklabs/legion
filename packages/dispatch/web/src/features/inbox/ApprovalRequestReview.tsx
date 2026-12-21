@@ -29,6 +29,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
+import { WRAPPING_NAME_CLASS } from "../refs/byline-classes";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
@@ -146,8 +147,11 @@ function documentWord(name: string): string {
 
 /** The phone item shows the full name and version of one document known to wait, or a count
  *  if several wait. The label wraps, and pending and failed reads contribute nothing.
- *  For one document, the title and screen reader text add "awaits you" after the version. */
+ *  For one document, the title and screen reader text add "awaits you" after the version.
+ *  Inside an Inbox result the pill is the request's timed state, built again for each
+ *  generation and each label. */
 export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
+  const identifier = useInboxOpenElementTiming();
   let firstWaiting: AskApprovalDocument | undefined;
   let waitingCount = 0;
   for (const { document, state } of documents) {
@@ -160,15 +164,58 @@ export function RequestAwaits({ documents }: { documents: readonly RequestDocume
   const label = only
     ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
     : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
-  return (
-    <span
-      className={approvalPillClassName("awaiting", "compact")}
-      data-request-awaits=""
-      title={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}
-    >
+  const attributes = {
+    "data-request-awaits": "",
+    title: only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label,
+  };
+  const className = approvalPillClassName("awaiting", "compact");
+  const words = (
+    <>
       {label}
       {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
+    </>
+  );
+  return identifier === undefined ? (
+    <span className={className} {...attributes}>
+      {words}
     </span>
+  ) : (
+    <InboxOpenTextBox
+      attributes={attributes}
+      className={className}
+      identifier={identifier}
+      shows={[attributes.title]}
+    >
+      {words}
+    </InboxOpenTextBox>
+  );
+}
+
+/** One document of the request, with its version and, once read, its state. Inside an Inbox
+ *  result the state's words are a box of their own that wraps with the line
+ *  (`WRAPPING_NAME_CLASS`), built again for each generation and each state, so a state read
+ *  after the rest of the result painted times its own paint. */
+function RequestDocumentItem({ document, state }: RequestDocument): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  const words =
+    state === "pending" || state === "failed" ? null : ` · ${APPROVAL_REQUEST_WORDS[state]}`;
+  const tone = state === "approved" ? successText : textMutedOnCanvas;
+  return (
+    <li data-request-document={document.artifact_id}>
+      <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
+      <span className={textMutedOnCanvas}>v{document.version}</span>
+      {words === null ? null : identifier === undefined ? (
+        <span className={tone}>{words}</span>
+      ) : (
+        <InboxOpenTextBox
+          className={`${WRAPPING_NAME_CLASS} ${tone}`}
+          identifier={identifier}
+          shows={[words]}
+        >
+          {words}
+        </InboxOpenTextBox>
+      )}
+    </li>
   );
 }
 
@@ -363,16 +410,8 @@ export function ApprovalRequestReview({
         aria-label={APPROVAL_REQUEST_WORDS.documents}
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
       >
-        {documents.map(({ state, document }) => (
-          <li data-request-document={document.artifact_id} key={document.artifact_id}>
-            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
-            <span className={textMutedOnCanvas}>v{document.version}</span>
-            {state === "pending" || state === "failed" ? null : (
-              <span className={state === "approved" ? successText : textMutedOnCanvas}>
-                {` · ${APPROVAL_REQUEST_WORDS[state]}`}
-              </span>
-            )}
-          </li>
+        {documents.map((each) => (
+          <RequestDocumentItem {...each} key={each.document.artifact_id} />
         ))}
       </ul>
       {awaitsReview(documents) ? (

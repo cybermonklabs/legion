@@ -1758,6 +1758,70 @@ test("an Agent thread marks the composer's wait on the thread itself until the r
   }
 });
 
+/** The Agent thread with its root alone, so no session's byline is drawn to settle. */
+const rootOnlyAgentThread: ThreadCase = {
+  ...agentThread,
+  seed: (client) =>
+    client.setQueryData(agentMessagesQuery("planner").queryKey, [
+      {
+        message: message("message-1", "Have a look at the build"),
+        replies: [],
+      } satisfies MessageRead,
+    ]),
+  turn: '[data-inbox-thread-turn="message-1"]',
+};
+
+// Where the registry answers without the thread's session, its answer draws the line saying the
+// session is not listed, and nothing else: the open waited for that answer, so it ends at the
+// line's paint.
+test("an Agent thread whose registry answers without its session ends its open at the paint of the line saying so", async () => {
+  const answer = Promise.withResolvers<void>();
+  const real = Element.prototype.getBoundingClientRect;
+  restores.push(
+    spyOn(api, "listAgents").mockImplementation(async () => {
+      await answer.promise;
+      return [];
+    }),
+    spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+      await answer.promise;
+      return statesOf([])(sessions, roles);
+    }),
+    // The thread and the line stand in view from their draw, as the turns do once laid out below.
+    spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.matches('[data-inbox-thread], [data-testid="agent-session-ended"]')
+        ? new DOMRect(0, 0, 200, 80)
+        : real.call(this);
+    })
+  );
+  const opened = openThread(rootOnlyAgentThread, new QueryClient(NO_RETRY));
+  const ended = () => document.querySelector<HTMLElement>('[data-testid="agent-session-ended"]');
+  try {
+    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+      each: opened.advance,
+    });
+    const turns = opened.targets();
+    opened.paintTargets(160);
+    expect(opened.paint.mark).not.toHaveBeenCalled();
+    await act(async () => answer.resolve());
+    await onRealTurns(() => opened.naming() === null && ended() !== null, "the line drawn", {
+      each: opened.advance,
+    });
+    expect(opened.paint.mark).not.toHaveBeenCalled();
+    const line = opened.targets().filter((target) => !turns.includes(target));
+    opened.paint.now.mockReturnValue(270);
+    opened.paint.emit([
+      ...turns.map((target) => elementPaint(target, 160)),
+      ...line.map((target) => elementPaint(target, 260)),
+    ]);
+    expect(opened.paint.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ duration_ms: 160, render_source: "element" })
+    );
+  } finally {
+    opened.restore();
+  }
+});
+
 /** A read comment thread whose oldest reply, by the session, folds behind **Show 1 earlier
  *  reply**, under two newer replies by people. */
 const foldedThread: ThreadCase = {

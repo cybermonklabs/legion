@@ -60,14 +60,18 @@ export type Sequence = (typeof SEQUENCES)[number];
  * Where the result of a press of `id` stands in the reading column, for the seed's rows, the
  * probes' reads and the snapshots. It is the selector the application's watcher reads the result
  * by (`inboxOpenResultSelector`, whose module pulls the product, so its text stands here and a
- * unit test holds the two equal), with, for an ask, its decision block (`pressBlockClause`), by
- * the block's id `block` where the seed knows it. An ID is a UUID or a seed's block id, with a
+ * unit test holds the two equal), with the parts of the same words `main` draws outside it: for
+ * a thread, an Agent thread's line of an ended session (`pressEndedLineClause`); for an ask, its
+ * decision block (`pressBlockClause`), by the block's id `block` where the seed knows it, and a
+ * phone's request state (`pressRequestStateClause`). An ID is a UUID or a seed's block id, with a
  * prefix or none, so it needs no escape inside quotes.
  */
 export function pressResultSelector(id: string, target: "thread" | "ask", block?: string): string {
-  if (target === "thread") return `#inbox-pane [data-inbox-thread="${id}"]`;
+  if (target === "thread") {
+    return `#inbox-pane [data-inbox-thread="${id}"], ${pressEndedLineClause(id)}`;
+  }
   const approval = `[data-inbox-approval-question="${id}"]`;
-  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id, block)}`;
+  return `#inbox-pane :is([data-ask-card="${id}"], [data-ask-record="${id}"], ${approval}, [data-inbox-request-state="${id}"], [data-inbox-decision="${id}"]), #inbox-pane:has(${approval}) > header, ${pressBlockClause(id, block)}, ${pressRequestStateClause(id)}`;
 }
 
 /**
@@ -85,10 +89,43 @@ export function pressBlockClause(id: string, block?: string): string {
     : `#inbox-pane:not(:has([data-inbox-decision="${id}"])) [data-dispatch-ask-block="${block}"]`;
 }
 
-/** The pane's head, which an approval's result takes in, and the one part of it the application
- *  times there: Approve, whose words its text box holds (the base's button holds them itself). */
+/**
+ * The line under the replies of the approval request `id` where `main` draws the request's state
+ * on a phone, which it marks with nothing of the Inbox's: the first block of the box under the
+ * replies (`data-approval-held`), holding the document's chip or the pill naming what waits. Only
+ * while the pane holds that request's question and no candidate line of its state
+ * (`data-inbox-request-state`), so the candidate's result is the application's.
+ */
+export function pressRequestStateClause(id: string): string {
+  const line = `#inbox-pane:has([data-inbox-approval-question="${id}"]):not(:has([data-inbox-request-state="${id}"])) [data-approval-held] > div > div:first-child`;
+  return `${line}:has(> [data-request-awaits]), ${line}:has(> div > button[aria-haspopup="dialog"])`;
+}
+
+/**
+ * The line where `main` says the Agent thread `id`'s session is not in the live list, which it
+ * draws outside the thread, after the box around it (`QuotableText`'s): the pane shows one
+ * result, so the line is the one in the pane that holds the thread. Only while the pane holds no
+ * candidate line, a text box the candidate draws inside the thread, so the candidate's result is
+ * the application's. Named through the pane rather than as the box's next sibling: happy-dom,
+ * which the lab's unit rows run the probe in, misreads a `:has()` followed by a combinator in a
+ * later part of a selector list.
+ */
+export function pressEndedLineClause(id: string): string {
+  return `#inbox-pane:has([data-inbox-thread="${id}"]):not(:has([data-testid="agent-session-ended"][data-inbox-open-text])) [data-testid="agent-session-ended"]`;
+}
+
+/** The holder kinds the application times in the pane's head (`INBOX_OPEN_HOLDER_KINDS`). */
+const PANE_HEAD_PARTS: readonly string[] = ["approval", "chip", "earlier", "request"];
+
+/** The pane's head, which an approval's result takes in, and the parts of it the application
+ *  times there: Approve, each requested document's line, the lead document's chip and the
+ *  earlier approval's line, by the base's elements, each of which holds the candidate's box. */
 export const PANE_HEAD = "#inbox-pane > header";
-export const PANE_HEAD_TIMED = "[data-approval-request-approve]";
+export const PANE_HEAD_TIMED = INBOX_OPEN_HOLDER_KINDS.filter(({ part }) =>
+  PANE_HEAD_PARTS.includes(part)
+)
+  .map(({ base }) => base)
+  .join(", ");
 
 /**
  * Whether the result whose pieces are `results` shows, by `visible`, the page's own visibility

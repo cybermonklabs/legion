@@ -56,6 +56,7 @@ import type {
   OpenAskOwner,
   UserAgentStateInput,
 } from "../../api/types";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
@@ -865,10 +866,13 @@ const AgentThreadView = memo(function AgentThreadView({
   const agent = registeredAgent(live.agents, sessionId);
   // The composer is drawn once the registry knows the session. Inside an Inbox result the thread
   // says the composer is still to come while the registry has not settled for it.
-  const scoped = useInboxOpenElementTiming() !== undefined;
+  const endedBox = useInboxOpenElementTiming();
+  const scoped = endedBox !== undefined;
   const names = useMemo(() => ({ sessions: [sessionId] }), [sessionId]);
   const { settled } = useRegistrySettled(names, scoped);
   const composerWaits = scoped && !settled && agent === undefined;
+  const ended = agent === undefined && !live.isPending;
+  const endedClass = `mt-2 text-xs ${textMutedOnCanvas}`;
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
@@ -904,7 +908,20 @@ const AgentThreadView = memo(function AgentThreadView({
       >
         <ThreadTurns
           composer={
-            agent === undefined || read === undefined || newest === undefined ? null : (
+            ended && endedBox !== undefined ? (
+              // Inside an Inbox result the line stands in the composer's place, inside the
+              // thread, as a box of its own built again for each generation: the open waits for
+              // the registry to settle the session, and the line is what that settle draws.
+              <InboxOpenTextBox
+                attributes={{ "data-testid": "agent-session-ended" }}
+                className={endedClass}
+                element="div"
+                identifier={endedBox}
+                shows={[ENDED_SESSION_LINE]}
+              >
+                {ENDED_SESSION_LINE}
+              </InboxOpenTextBox>
+            ) : agent === undefined || read === undefined || newest === undefined ? null : (
               <div data-inbox-agent-composer="">
                 {noDelivery !== undefined ? (
                   <>
@@ -950,8 +967,8 @@ const AgentThreadView = memo(function AgentThreadView({
       {/* A session the live list no longer holds takes no message at all, so the thread shows
           what the live view shows and offers no composer, as the Agents page's "Replied, no
           longer connected" rows do. */}
-      {agent === undefined && !live.isPending ? (
-        <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
+      {ended && endedBox === undefined ? (
+        <p className={endedClass} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>
       ) : null}

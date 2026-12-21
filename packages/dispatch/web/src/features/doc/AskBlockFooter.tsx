@@ -8,6 +8,9 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Ask } from "../../api/types";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
@@ -35,7 +38,10 @@ export function AskBlockHeaderContent({
   facts: AskBlockFacts;
   owner: DocumentOwner | undefined;
 }): ReactNode {
-  const malformed = choice.malformedReason !== undefined;
+  const reason = choice.malformedReason;
+  const malformed = reason !== undefined;
+  const reasonBox = useInboxOpenElementTiming();
+  const reasonClass = `mb-2 text-sm font-medium ${dangerText}`;
   return (
     <>
       <AskHeader
@@ -76,9 +82,21 @@ export function AskBlockHeaderContent({
           </>
         }
       />
-      {malformed ? (
-        <p className={`mb-2 text-sm font-medium ${dangerText}`}>{choice.malformedReason}</p>
-      ) : null}
+      {reason === undefined ? null : reasonBox === undefined ? (
+        <p className={reasonClass}>{reason}</p>
+      ) : (
+        // Inside an Inbox result the reason is the block's timed body, built again for each
+        // generation and each reason: a malformed block draws no state label and no card.
+        <InboxOpenTextBox
+          attributes={{ "data-ask-malformed-reason": "", [INBOX_OPEN_BODY_ATTRIBUTE]: "" }}
+          className={reasonClass}
+          element="div"
+          identifier={reasonBox}
+          shows={[reason]}
+        >
+          {reason}
+        </InboxOpenTextBox>
+      )}
     </>
   );
 }
