@@ -66,66 +66,11 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-// EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
-// and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
-// backlog, icebox or triage on a child as it takes a person's move (workflow's
-// sessionStatusWrite). So the move is the architect's own status write in Dispatch, and no
-// operation of the legion tool makes it. Each thing the rule says stops a loss
-// that the move alone does not stop. A fold names its carrier, and the issues that wait on the
-// folded child wait on the carrier first, because done starts them. A running child's worker
-// pushes first, because done stops each worker that the close does not keep. The close keeps
-// the agent of a retro it starts or finds open (workflow's retro.go) and a merged child's
-// checking worker. The running turn and session of a kept agent continue, and a kept phase
-// turn gets the notice that its phase work stops (workflow's tellKeptTurns). An open pull request
-// leaves the merge queue and closes unless its work should land, because the daemon changes no
-// pull request.
-// Backlog and icebox are for a person's request or a restart, and finished work is done. A child
-// already done takes no status, because a move out of done ends its production check. And a read
-// back after each move finds a move that the daemon set back.
-//
-// It lives here because two packages send it, and api does not import workflow: workflow's
-// refusals and notices over children still in the workflow, and api's refusals of close_root on a
-// child and of the removed child route. The legion tool's description carries these words
-// (packages/pi-legion/src/tools.ts), and these tests hold the copies together:
-// TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
-// packages/contracts/fixtures/daemon-api/end-child-rule.json, and
-// packages/pi-legion/src/tools.test.ts holds the description to that file.
-const EndChildRule = "End a child with your own status write in Dispatch. " +
-	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
-	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
-	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done stops workers the close does not keep. " +
-	"It keeps the agent and session of a retro it starts or finds open. " +
-	"A merged child's production-check worker is also kept. " +
-	"The pod stays while an agent it keeps still needs it. " +
-	"A move out of the workflow keeps the running turn of any agent it keeps. " +
-	"The daemon tells a kept phase turn that its phase work stops. " +
-	"For a retro's agent, the notice also says the retro follows. " +
-	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
-	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
-	"Say why in a dispatch comment. " +
-	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-	"After each move, read the child back (dispatch read --issue <KEY>). " +
-	"When the daemon set the move back, write it again."
+// EndChildRule is shared by the daemon's refusals and the Legion tool's help.
+const EndChildRule = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
+	"Only a person or the project's controller can park, resume a paused child, or close it by hand."
 
-// StatusNotTakenYet is the sentence that the architect's refusals over children still in the
-// workflow and the retro-held notice carry; workflow's endChildWords holds it with EndChildRule
-// and names each text that carries them. The daemon reads the architect's status write on a child
-// from that write's Dispatch event, and the event consumer can deliver the event after the
-// architect calls again. Until then the record holds the child in the workflow and the refusal
-// names it, so the architect waits for read_record to show its move (dispatch://INFRA-3178 R1).
-//
-// It lives here, beside EndChildRule, because the legion tool's description carries both texts
-// (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
-// hold this sentence to it too: TestTheEndChildRuleGolden writes both to end-child-rule.json.
-const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
+const StatusNotTakenYet = "Read the child in Dispatch for its status and any start wait."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
 // runs in (OutOfWorkflow) and its phase is short of done. One still admitted counts, since it
