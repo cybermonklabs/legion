@@ -73,7 +73,7 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc
 // of the nats-server fork's v2.15 release. CI's test-arm64 and test-x86_64 jobs read this
 // declaration and pull the image before each leg's bazel test; keep it a single-line string
 // constant.
-const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b334974e9b9c894092ab0449fcbd1aa0911c84575374d91b7843b45f46045e5a"
+const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:f8b781d5a751ac3b1e357576508aee4aa4f245b6a036439c2ad4f7a78bf5c138"
 
 // LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
 // refuses to run its session consumers on (natsversion.Refusal), and the one server older than the

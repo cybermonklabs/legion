@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   The single-node Compose file (`deploy/compose/single-node.compose.yml`) runs the nats-hub image,
-  `ghcr.io/cybermonklabs/legion/ci@sha256:b334974e…`, in place of stock nats-server 2.15.4. The
+  `ghcr.io/cybermonklabs/legion/ci@sha256:f8b781d5…`, in place of stock nats-server 2.15.4. The
   image is nats-server 2.15.4 built from release `release/v2.15/2026-12-21.1` of the fork
   sjawhar/nats-server (9e6ca93e), laid out as the official `nats:2.15.4-alpine` image. The
   hub-image cases of Envoy's real-server tests and its in-process servers run the same commit: the

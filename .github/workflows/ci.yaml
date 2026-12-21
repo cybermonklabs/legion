@@ -732,7 +732,7 @@ jobs:
         # a test that inherits one inherits the other, and the daemon's Go NATS fixtures, which
         # refuse a half-named server, meet a complete one or none (testnats.external). ghcr.io:443,
         # so the runner pulls it with no login (check-ci-images.sh rule 4).
-        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:b334974e9b9c894092ab0449fcbd1aa0911c84575374d91b7843b45f46045e5a
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:f8b781d5a751ac3b1e357576508aee4aa4f245b6a036439c2ad4f7a78bf5c138
         ports: ["4222:4222", "8222:8222"]
     env:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
