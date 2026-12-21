@@ -516,8 +516,9 @@ means no measurement for that installation and resource, not zero use or zero re
 Scraping sends no GitHub requests and does not change the periodic reading above. It does not
 measure the short-lived `legion gh` child or a separate proxy's upstream calls.
 
-`legion gh` logs usable direct GitHub budgets as `legion_gh_quota_response` and
-confirmed refusals as `github_quota_refusal`. A `legion_gh_quota_gap` with
+When `legion gh` can open the worker's log pipe, it logs usable direct GitHub
+budgets as `legion_gh_quota_response` and confirmed refusals as `github_quota_refusal`.
+No log pipe means no receipt, not no traffic. A `legion_gh_quota_gap` with
 `uninspected` retains the response time, status, resource and known installation
 without claiming a refusal. An `unwritten` gap counts receipts lost before logging;
 it does not identify which replies were lost. The relay does not count cache replays.
