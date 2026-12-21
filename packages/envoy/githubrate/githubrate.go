@@ -330,20 +330,27 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		took = span.answered.Sub(span.sent)
 	}
 	free := rateLimitPaths[request.URL.Path]
+	counted := Counted(request.Context())
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
-		if !free && !errors.Is(err, errReceiptStreamClosed) {
-			t.counter.count(request, nil, took, span, true, NoLimit)
+		if counted && !free && !errors.Is(err, errReceiptStreamClosed) {
+			t.counter.count(request, nil, took, span, true, NoLimit, digestBearer(request.Header))
 		}
 		return response, err
 	}
 	paid := response.StatusCode != http.StatusNotModified && !free
-	var kind LimitKind
-	if isRefusalStatus(response.StatusCode) {
-		kind = t.counter.noteSecondary(request, response, span.quota != nil && Counted(request.Context()))
+	refusal := isRefusalStatus(response.StatusCode)
+	if !refusal && (!paid || !counted) {
+		return response, nil
 	}
-	if paid || (span.quota != nil && kind != NoLimit) {
-		t.counter.count(request, response, took, span, paid, kind)
+	digest := digestBearer(request.Header)
+	var kind LimitKind
+	if refusal && digest.present {
+		// The hold uses the registration before the body peek; count resolves it again.
+		kind = t.counter.noteSecondary(digest.sum, response, span.quota != nil && counted)
+	}
+	if counted && (paid || (span.quota != nil && kind != NoLimit)) {
+		t.counter.count(request, response, took, span, paid, kind, digest)
 	}
 	return response, nil
 }
@@ -391,12 +398,7 @@ const limitPeek = 64 << 10
 
 // noteSecondary preserves the legacy hold while returning its upstream classification for quota
 // telemetry. Telemetry can record a refusal with no known installation without creating a hold.
-func (c *Counter) noteSecondary(request *http.Request, response *http.Response, observe bool) LimitKind {
-	token, ok := bearer(request.Header.Get("Authorization"))
-	if !ok {
-		return NoLimit
-	}
-	hash := sha256.Sum256([]byte(token))
+func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response, observe bool) LimitKind {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
 	at := c.now()
@@ -458,13 +460,8 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-// count records a charged-path call as before, and observes all eligible replies before the
-// legacy window can reject a different reset. Free paths can still have an upstream refusal.
-func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind) {
+func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind, digest bearerDigest) {
 	ctx := request.Context()
-	if !Counted(ctx) {
-		return
-	}
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
 	var headers http.Header
 	if response != nil {
@@ -479,23 +476,17 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		answer = answerBucket(headers)
 	}
 	app, _ := ctx.Value(appKey{}).(string)
-	// Hashed before the lock, so a count holds it for the map reads alone.
-	token, bearing := bearer(request.Header.Get("Authorization"))
-	var hash [sha256.Size]byte
-	if bearing {
-		hash = sha256.Sum256([]byte(token))
-	}
 	c.mu.Lock()
 	now := c.now()
-	held, registered := c.tokens[hash]
+	held, registered := c.tokens[digest.sum]
 	quotaAt := span.quotaAt
 	if quotaAt.IsZero() {
 		quotaAt = now
 	}
 	var source QuotaSource
-	observe := span.quota != nil && bearing && response != nil
+	observe := span.quota != nil && digest.present && response != nil
 	switch {
-	case bearing && registered && held.credential == "" && now.Sub(held.at) <= tokenLife:
+	case digest.present && registered && held.credential == "" && now.Sub(held.at) <= tokenLife:
 		call.Installation = held.installation
 		if observe {
 			source = quotaSource(held.installation, call.Resource)
@@ -664,6 +655,18 @@ func bearer(authorization string) (string, bool) {
 		return "", false
 	}
 	return token, true
+}
+
+type bearerDigest struct {
+	sum     [sha256.Size]byte
+	present bool
+}
+
+func digestBearer(header http.Header) bearerDigest {
+	if token, ok := bearer(header.Get("Authorization")); ok {
+		return bearerDigest{sum: sha256.Sum256([]byte(token)), present: true}
+	}
+	return bearerDigest{}
 }
 
 // epoch is an X-RateLimit-Reset value, an epoch second, as a time.

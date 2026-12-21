@@ -251,9 +251,12 @@ func quotaRequestID(header http.Header) string {
 	return ""
 }
 
+func isGraphQLRequest(request *http.Request) bool {
+	return request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/graphql")
+}
+
 func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *http.Response, source QuotaSource, kind LimitKind, at time.Time) {
-	if (response.StatusCode == http.StatusOK || isRefusalStatus(response.StatusCode)) &&
-		request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/graphql") {
+	if (response.StatusCode == http.StatusOK || isRefusalStatus(response.StatusCode)) && isGraphQLRequest(request) {
 		if capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt); capture != nil {
 			if source.Resource == "unknown" {
 				source.Resource = GraphQL
@@ -337,31 +340,36 @@ func (r graphQLQuotaRefusal) finish(body []byte) {
 	if r.observer == nil {
 		return
 	}
-	// An exhausted header on a 200 can be the delivered last point. Only the actual GitHub
-	// error envelope can make this a refusal; query data can contain either phrase.
-	if bytes.Contains(body, []byte("RATE_LIMITED")) || NamesSecondaryLimit(body) {
-		var envelope struct {
-			Message string
-			Errors  []struct{ Type, Message string }
+	kind := graphQLEnvelopeLimit(body)
+	if kind == NoLimit {
+		kind = r.kind
+	}
+	r.observer.recordRefusal(r.source, kind, r.at, r.requestID)
+}
+
+func graphQLEnvelopeLimit(body []byte) LimitKind {
+	// The last point can deliver data. Only the error envelope can make a 200 a refusal.
+	if !bytes.Contains(body, []byte("RATE_LIMITED")) && !NamesSecondaryLimit(body) {
+		return NoLimit
+	}
+	var envelope struct {
+		Message string
+		Errors  []struct{ Type, Message string }
+	}
+	if json.Unmarshal(body, &envelope) != nil {
+		return NoLimit
+	}
+	if NamesSecondaryLimit([]byte(envelope.Message)) {
+		return SecondaryLimit
+	}
+	kind := NoLimit
+	for _, entry := range envelope.Errors {
+		if NamesSecondaryLimit([]byte(entry.Message)) {
+			return SecondaryLimit
 		}
-		if json.Unmarshal(body, &envelope) == nil {
-			if NamesSecondaryLimit([]byte(envelope.Message)) {
-				r.kind = SecondaryLimit
-			} else {
-				spent := false
-				for _, entry := range envelope.Errors {
-					if NamesSecondaryLimit([]byte(entry.Message)) {
-						r.kind = SecondaryLimit
-						spent = false
-						break
-					}
-					spent = spent || entry.Type == "RATE_LIMITED"
-				}
-				if spent {
-					r.kind = PrimaryLimit
-				}
-			}
+		if entry.Type == "RATE_LIMITED" {
+			kind = PrimaryLimit
 		}
 	}
-	r.observer.recordRefusal(r.source, r.kind, r.at, r.requestID)
+	return kind
 }
