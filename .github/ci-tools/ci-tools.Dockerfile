@@ -116,7 +116,11 @@ RUN set -eu; \
     t=$(mktemp -d); \
     fetch() { curl -fsSL --retry 5 --retry-all-errors --max-time 300 -o "$1" "$2"; }; \
     fetch "$t/gh.tar.gz" "$gh_url"; \
-    echo "${gh_sha256}  $t/gh.tar.gz" | sha256sum --check --strict; \
+    check_gh() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --strict; }; \
+    if check_gh "$(printf '%064d' 0)" "$t/gh.tar.gz" >/dev/null 2>&1; then \
+        echo "GitHub CLI checksum accepted the wrong digest" >&2; exit 1; \
+    fi; \
+    check_gh "$gh_sha256" "$t/gh.tar.gz"; \
     tar -xzf "$t/gh.tar.gz" -C "$t" "gh_${GH_VERSION}_linux_${gh_arch}/bin/gh"; \
     install -D -m 0755 "$t/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/libexec/gh-real; \
     fetch "$t/yq" "$yq_url"; \

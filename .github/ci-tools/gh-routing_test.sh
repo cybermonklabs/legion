@@ -26,7 +26,7 @@ expect_unknown_remote() {
 
 expect_browse() {
   local url
-  url=$(BROWSER=echo "$@" browse)
+  url=$(BROWSER='echo' "$@" browse)
   [[ ${url%/} == https://github.com/cli/cli ]] || fail "unexpected browse URL: $url"
 }
 
@@ -59,8 +59,8 @@ if (($# == 0)); then
   export GIT_CONFIG_KEY_3=include.path GIT_CONFIG_VALUE_3="$route"
 
   GIT_CONFIG_COUNT=3 expect_routed cli/cli
-  GIT_CONFIG_COUNT=3 BROWSER=echo expect_unknown_remote "$stock" browse
-  GIT_CONFIG_COUNT=4 GIT_CONFIG_VALUE_1=/dev/null BROWSER=echo expect_unknown_remote "$stock" browse
+  GIT_CONFIG_COUNT=3 BROWSER='echo' expect_unknown_remote "$stock" browse
+  GIT_CONFIG_COUNT=4 GIT_CONFIG_VALUE_1=/dev/null BROWSER='echo' expect_unknown_remote "$stock" browse
   GIT_CONFIG_COUNT=0 expect_browse "$stock"
   if GIT_CONFIG_COUNT=0 "$stock" route-config; then
     fail 'clearing the count did not remove the unrelated settings'
