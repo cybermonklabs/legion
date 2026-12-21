@@ -245,12 +245,7 @@ test("no consumer file or package stylesheet names packages/dispatch, or anythin
     ...files(ROOT),
     ...files(join(PACKAGE, "src")).filter((path) => path.endsWith(".css")),
   ];
-  expect(read).toEqual(
-    expect.arrayContaining([
-      join(PACKAGE, "src/theme.css"),
-      join(PACKAGE, "src/proposed-theme.css"),
-    ])
-  );
+  expect(read).toContain(join(PACKAGE, "src/theme.css"));
   const refused = read.flatMap((path) =>
     refusedIn(path).map((name) => `${relative(ROOT, path)}: ${name}`)
   );

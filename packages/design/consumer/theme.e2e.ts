@@ -9,7 +9,6 @@ import { EXPECTED_COLOURS } from "./expected-colours";
 const SCHEMES = ["light", "dark"] as const;
 type Scheme = (typeof SCHEMES)[number];
 
-
 /** Each swatch's role and the background colour it draws. */
 function drawnRoles(page: Page): Promise<Record<string, string>> {
   return page
@@ -23,6 +22,7 @@ function drawnRoles(page: Page): Promise<Record<string, string>> {
       )
     );
 }
+
 /** Normalize the fixture colours with the same browser that draws the swatches. */
 async function expectedRoles(page: Page, scheme: Scheme): Promise<Record<string, string>> {
   const index = scheme === "light" ? 0 : 1;
@@ -42,7 +42,6 @@ async function expectedRoles(page: Page, scheme: Scheme): Promise<Record<string,
     return result;
   }, values);
 }
-
 
 async function openTheme(page: Page, scheme: Scheme): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme });
@@ -70,7 +69,9 @@ for (const scheme of SCHEMES) {
     expect(await drawnRoles(page)).toEqual(await expectedRoles(page, scheme));
   });
 
-  test(`a focused link draws a 2 px focus outline 2 px outside it in ${scheme}`, async ({ page }) => {
+  test(`a focused link draws a 2 px focus outline 2 px outside it in ${scheme}`, async ({
+    page,
+  }) => {
     await openTheme(page, scheme);
     const link = page.getByRole("link", { name: "Colour roles" });
     while (!(await link.evaluate((node) => node === document.activeElement))) {

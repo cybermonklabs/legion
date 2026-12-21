@@ -97,6 +97,7 @@ function App() {
                 <a
                   aria-current={each.id === id ? "page" : undefined}
                   className="rounded-md px-2 text-accent underline"
+                  data-design-focus=""
                   href={`#${each.id}`}
                 >
                   {each.title}

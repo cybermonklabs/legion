@@ -82,8 +82,7 @@ with_tools_test(
 )
 
 # The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json. The proposed theme is the consumer page's
-# alone until Ask A, so a change to it reaches no importer's targets.
+# whose exports map names them, and its tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -94,7 +93,6 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "checks/fixtures/**",
-            "src/proposed-theme.css",
         ],
     ) + [
         "package.json",
