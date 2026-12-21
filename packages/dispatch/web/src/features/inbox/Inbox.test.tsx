@@ -10438,8 +10438,8 @@ test("a burst selects its landing before the pane and address change", async () 
   try {
     const pane = within(await screen.findByTestId("inbox-pane"));
     await pane.findByTestId("ask-ask-a");
-    // The keys go out inside one flushSync so the posted pane task is caught still held; user-event
-    // awaits between keys, which would let the task run.
+    // The keys go out as one synchronous burst inside flushSync; user-event awaits between keys,
+    // which gives React a commit after each key rather than one burst.
     act(() => {
       flushSync(() => {
         for (const key of ["j", "j", "j", "k"]) fireEvent.keyDown(document.body, { key });
@@ -10646,8 +10646,8 @@ test.each([
     mockIssueReads(),
   ];
   const { unmount } = renderInbox("/?item=ask-a");
-  // The digit is pressed synchronously inside the same act as the step, before the held pane
-  // task runs; user-event's awaited keyboard would let the pane switch first.
+  // The key is pressed synchronously inside the same act as the step, before the held pane task
+  // runs; user-event's awaited keyboard would let the pane switch first.
   const press = () => fireEvent.keyDown(document.body, { key });
   try {
     await screen.findByRole("radio", { name: "a choice 1" });
