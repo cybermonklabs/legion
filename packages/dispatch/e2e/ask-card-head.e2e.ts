@@ -92,25 +92,31 @@ for (const surface of [
     const traffic = watchApiRequests(page);
     await page.setViewportSize({ width: surface.width, height: 900 });
     const margin = page.getByTestId("margin-sheet");
-    let marginMembers: readonly string[] = [];
-    if (surface.width === 1440) {
-      // Activity has the same desktop margin but no ask cards of its own. Measure what that
-      // margin can read independently so the real Dashboard load need not hide it.
-      await page.goto(`/issues/${seed.issueKey}/activity`);
-      for (const id of ids) {
-        const card = margin.locator(`[data-ask-card="${id}"]`);
-        await expect(card).toBeVisible();
-        await card.scrollIntoViewIfNeeded();
-      }
+    // Activity has the same review margin but no ask cards of its own.
+    await page.goto(`/issues/${seed.issueKey}/activity`);
+    if (surface.width === 1024) {
+      const openMargin = margin.getByRole("button", { name: /^Open review panel/ });
+      await expect(openMargin).toBeVisible();
       await expectLoadSettled(traffic);
-      const control = askHostReads(traffic, ids, listPath);
-      expect(control.individual, "the companion margin batches its ask reads").toEqual([]);
-      expect(control.batched.toSorted(), "the margin-only control must exercise both asks").toEqual(
-        [...ids].sort()
-      );
-      expect(control.lists).not.toContain("1");
-      marginMembers = control.batched;
+      const closed = askHostReads(traffic, ids, listPath);
+      expect(closed.individual, "the closed review sheet sends no individual ask read").toEqual([]);
+      expect(closed.batched, "the closed review sheet sends no batched ask read").toEqual([]);
+      await openMargin.press("Enter");
+      await expect(margin).toHaveAttribute("data-expanded", "true");
     }
+    for (const id of ids) {
+      const card = margin.locator(`[data-ask-card="${id}"]`);
+      await expect(card).toBeVisible();
+      await card.scrollIntoViewIfNeeded();
+    }
+    await expectLoadSettled(traffic);
+    const control = askHostReads(traffic, ids, listPath);
+    expect(control.individual, "the companion margin batches its ask reads").toEqual([]);
+    expect(control.batched.toSorted(), "the open margin must exercise both asks").toEqual(
+      [...ids].sort()
+    );
+    expect(control.lists).not.toContain("1");
+    const marginMembers = control.batched;
 
     for (const route of ["dashboard", "dashboard?issue_page=new", "decisions?issue_page=new"]) {
       const dashboard = route.startsWith("dashboard");

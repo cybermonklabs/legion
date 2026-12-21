@@ -20,6 +20,7 @@ import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import {
   COMPACT_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
@@ -509,42 +510,45 @@ export function MarginSheet({
           !covered &&
           owner !== undefined &&
           visibleArtifact !== undefined ? (
-            <CommentsTab
-              actionFailure={actionFailure}
-              answeredAsksPending={answeredAsksPending}
-              arriving={arriving}
-              artifactSlug={visibleArtifact.slug}
-              commentsError={commentsError}
-              commentsPending={commentsPending}
-              decisions={decisions}
-              expandedThreadKey={selection.expandedThreadKey}
-              editingCommentId={selection.editingCommentId}
-              savingCommentEditId={selection.savingCommentEditId}
-              onEditingChange={actions.onEditingChange}
-              historicalAsks={historicalAsks}
-              hoveredItemId={selection.hoveredItemId}
-              hoveredMarkId={selection.hoveredMarkId}
-              isClosed={isClosed}
-              owner={owner}
-              markPlacements={placement.markPlacements}
-              blockPlacements={placement.blockPlacements}
-              needsYou={needsYou}
-              onAction={actions.onAction}
-              onEdit={actions.onEdit}
-              onRetryAction={actions.onRetryAction}
-              onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
-              onRetryComments={actions.onRetryComments}
-              onSelectCard={onSelectCard}
-              onToggleResolved={actions.onToggleResolved}
-              onToggleThread={actions.onToggleThread}
-              pendingActionIds={pendingActionIds}
-              resolvedThreads={resolvedThreads}
-              foldedAskCount={foldedAskCount}
-              selectedItemId={selection.selectedItemId}
-              showResolved={selection.showResolved}
-              threads={threads}
-              viewerLogin={viewerLogin}
-            />
+            // Keep inline drafts mounted, but do not start reads for a closed review sheet.
+            <ReferenceReadsHeld.Provider value={compactSheet && !sheet.expanded}>
+              <CommentsTab
+                actionFailure={actionFailure}
+                answeredAsksPending={answeredAsksPending}
+                arriving={arriving}
+                artifactSlug={visibleArtifact.slug}
+                commentsError={commentsError}
+                commentsPending={commentsPending}
+                decisions={decisions}
+                expandedThreadKey={selection.expandedThreadKey}
+                editingCommentId={selection.editingCommentId}
+                savingCommentEditId={selection.savingCommentEditId}
+                onEditingChange={actions.onEditingChange}
+                historicalAsks={historicalAsks}
+                hoveredItemId={selection.hoveredItemId}
+                hoveredMarkId={selection.hoveredMarkId}
+                isClosed={isClosed}
+                owner={owner}
+                markPlacements={placement.markPlacements}
+                blockPlacements={placement.blockPlacements}
+                needsYou={needsYou}
+                onAction={actions.onAction}
+                onEdit={actions.onEdit}
+                onRetryAction={actions.onRetryAction}
+                onRetryAnsweredAsk={actions.onRetryAnsweredAsk}
+                onRetryComments={actions.onRetryComments}
+                onSelectCard={onSelectCard}
+                onToggleResolved={actions.onToggleResolved}
+                onToggleThread={actions.onToggleThread}
+                pendingActionIds={pendingActionIds}
+                resolvedThreads={resolvedThreads}
+                foldedAskCount={foldedAskCount}
+                selectedItemId={selection.selectedItemId}
+                showResolved={selection.showResolved}
+                threads={threads}
+                viewerLogin={viewerLogin}
+              />
+            </ReferenceReadsHeld.Provider>
           ) : null}
         </SheetBody>
         {isPhoneViewport &&
