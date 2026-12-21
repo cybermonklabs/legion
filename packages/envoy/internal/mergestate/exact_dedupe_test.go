@@ -17,16 +17,21 @@ import (
 // errCrash is the write a process died at: it and every write after it fail (crashBucket).
 var errCrash = errors.New("the process died at this write")
 
+// errRefused is a write the bucket refused while the process lives on (crashBucket.failAt).
+var errRefused = errors.New("the bucket refused this write")
+
 // crashBucket is a bucket whose process dies at one write: the write numbered crashAt, counting
 // record writes and receipt writes alike from 1, or the first receipt write when crashAtReceipt is
 // set. The write it dies at lands nowhere, and so does every write after it, as a killed process
-// writes nothing more. restart is the next process on the same bucket. afterWrite runs after each
-// record write that landed, for a test that interleaves another delivery there. ttls keeps the
-// lifetime each receipt write asked for.
+// writes nothing more. restart is the next process on the same bucket. failAt is a write the
+// bucket refuses alone, after which the process writes on. afterWrite runs after each record write
+// that landed, for a test that interleaves another delivery there. ttls keeps the lifetime each
+// receipt write asked for.
 type crashBucket struct {
 	Bucket
 	crashAt        int
 	crashAtReceipt bool
+	failAt         int
 	writes         int
 	dead           bool
 	died           bool
@@ -42,6 +47,9 @@ func (c *crashBucket) write() error {
 	if c.writes == c.crashAt {
 		c.dead, c.died = true, true
 		return errCrash
+	}
+	if c.writes == c.failAt {
+		return errRefused
 	}
 	return nil
 }
@@ -326,6 +334,79 @@ func TestACrashAtAnyWriteOfABasePushLeavesTheRestToItsReplay(t *testing.T) {
 				t.Error("the redelivery left the push with no receipt")
 			}
 		})
+	}
+}
+
+// A record write the bucket refuses, while the process lives on, fails the delivery and leaves it
+// with no receipt, so GitHub's redelivery applies it to that record. Here a push to main reaches
+// three pull requests, the bucket refuses the second one's write, and GitHub redelivers the push.
+func TestARefusedRecordWriteLeavesTheDeliveryWithNoReceipt(t *testing.T) {
+	prs := []PullRequest{onMain(1), onMain(2), onMain(3)}
+	l, mem, _ := newTestListener(staticSubscribers{})
+	c := &crashBucket{Bucket: mem, failAt: 2}
+	l.Bucket = c
+	seedOnMain(t, mem, prs...)
+	if err := l.Observe(context.Background(), "guid-push", "push", basePushBody()); !errors.Is(err, errRefused) {
+		t.Fatalf("the push whose second record write was refused answered %v, want that refusal: a delivery that missed a record must fail, so GitHub redelivers it", err)
+	}
+	if got := owedSeq(t, mem, prs[1]); got != 0 {
+		t.Fatalf("UNKNOWN: the refused write landed: %s owes %d reads", Key(prs[1]), got)
+	}
+	if _, written := receiptAt(t, mem, "guid-push"); written {
+		t.Fatal("a push whose record write was refused has a receipt")
+	}
+	if err := l.Observe(context.Background(), "guid-push", "push", basePushBody()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range prs {
+		if got := owedSeq(t, mem, p); got != 1 {
+			t.Errorf("%s owes %d reads after the push and its redelivery, want 1", Key(p), got)
+		}
+	}
+}
+
+// The scan retires a merged pull request's record, and the listener drops a delivery of it while it
+// remembers the retirement, which a restart forgets. A record that holds the token of a delivery
+// with no receipt stays until the receipt exists, so GitHub's redelivery after a restart finds the
+// token, and the scan after that retires the record. Here the merging close of a pull request with
+// a record that owed five reads, and no session subscribed now, is written and the process dies at
+// its receipt, the scan runs, the next process takes GitHub's redelivery, and the scan runs again.
+func TestAMergedRecordStaysWhileADeliveryIsInFlight(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	subs := staticSubscribers{}
+	l, mem, _ := newTestListener(subs)
+	c := &crashBucket{Bucket: mem, crashAtReceipt: true}
+	l.Bucket, l.Now = c, func() time.Time { return now }
+	if _, _, err := update(mem, testPR, true, func(r *Record) error {
+		r.Base, r.OwedSeq = "main", 5
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	merged := pullRequestBody("closed", "closed", "main")
+	merged["pull_request"].(map[string]any)["merged"] = true
+	if err := l.Observe(context.Background(), "guid-merge", "pull_request", merged); !errors.Is(err, errCrash) {
+		t.Fatalf("UNKNOWN: the merging close answered %v, want the crash at its receipt: the listener wrote no receipt to die at", err)
+	}
+	c.restart()
+	if err := l.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if r, kept := readRecord(t, mem, testPR); !kept || r.OwedSeq != 6 {
+		t.Fatalf("the scan left the merged record kept %t owing %d reads, want it kept, owing 6: the merging close has no receipt", kept, r.OwedSeq)
+	}
+	next := &Listener{Bucket: c, Subscribers: subs, Publisher: l.Publisher, Log: l.Log, Now: l.Now}
+	if err := next.Observe(context.Background(), "guid-merge", "pull_request", merged); err != nil {
+		t.Fatal(err)
+	}
+	if r, kept := readRecord(t, mem, testPR); !kept || r.OwedSeq != 6 {
+		t.Fatalf("the next process's redelivery of the merging close left the record kept %t owing %d reads, want kept, owing 6", kept, r.OwedSeq)
+	}
+	if err := next.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, kept := readRecord(t, mem, testPR); kept {
+		t.Fatal("the scan after the receipt kept the merged record")
 	}
 }
 
