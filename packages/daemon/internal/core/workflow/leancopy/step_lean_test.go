@@ -5212,7 +5212,7 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 func TestReviewCompletionAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
-	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
+	pr := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7, MergeState: workflow.MergeStateClean}
 	start := caseReviewing(workflow.ReviewDecision{}, pr, false)
 	approve := caseReviewer()
 	approve.Verdict = workflow.VerdictPass
@@ -5325,6 +5325,32 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 				if !reflect.DeepEqual(states[0], start) || len(effects[0]) != 0 ||
 					!states[1].PullRequest.Approval.Yes || !reflect.DeepEqual(states[2], states[1]) || len(effects[2]) != 0 {
 					t.Fatalf("GitHub %s changed state or effects: %+v", rv, effects)
+				}
+			}})
+	}
+	for _, comments := range []bool{false, true} {
+		p := pr
+		p.CommentReviews = comments
+		s := caseReviewing(workflow.ReviewDecision{}, p, false)
+		app := workflow.Review{Repo: p.Repo, Number: p.Number, Head: p.Head, ID: 21, State: workflow.DecisionApproved,
+			ByApp: true, Claim: approve.Claim, Entry: approve.Entry, Submitted: 150}
+		person := workflow.Review{Repo: p.Repo, Number: p.Number, Head: p.Head, ID: 23, State: workflow.DecisionApproved,
+			CanWrite: true, Submitted: 175}
+		event := func(r workflow.Review) workflow.Event {
+			return workflow.NewPullRequest(r.Submitted, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseReview, PullRequest: p, Review: r})
+		}
+		cases = append(cases, stepCase{name: fmt.Sprintf("completion decides in comment review mode %t", comments), start: s,
+			events: []workflow.Event{event(app), event(person), workflow.NewReport(200, approve)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				t.Helper()
+				for i := range 2 {
+					if !reflect.DeepEqual(states[i], s) || len(effects[i]) != 0 {
+						t.Fatalf("review %d changed state or effects: %+v", i, effects[i])
+					}
+				}
+				decision(approve, 4, 5, workflow.DecisionApproved)(t, states[2:], effects[2:])
+				if want := (workflow.Approval{Yes: true, Head: p.Head}); states[2].PullRequest.Approval != want {
+					t.Fatalf("completion approval = %+v; want %+v", states[2].PullRequest.Approval, want)
 				}
 			}})
 	}
