@@ -365,7 +365,7 @@ func CloseWaitOf(f CloseFacts) CloseWait {
 		case !defect.Open():
 		case defect.Kind == DefectKindRequest:
 			wait.Requests = append(wait.Requests, strconv.FormatInt(defect.ID, 10))
-		case defect.Kind == DefectKindCheck && counts && f.passesAll(answer, defect.Check),
+		case defect.Kind == DefectKindCheck && counts && (f.passesAll(answer, defect.Check) || approvedCheckRemoved(answer.Approval, defect.Check)),
 			defect.Kind == DefectKindProduction && f.ProductionOn && production == "":
 		default:
 			wait.Defects = append(wait.Defects, strconv.FormatInt(defect.ID, 10))
@@ -417,6 +417,12 @@ func (f CloseFacts) passesAll(answer CheckReadAnswer, id string) bool {
 		listed = true
 	}
 	return listed
+}
+
+func approvedCheckRemoved(approval *CheckApproval, id string) bool {
+	return approval != nil && approval.Version > 0 && !slices.ContainsFunc(approval.Approved, func(block DocumentBlock) bool {
+		return block.Type == CheckBlockType && block.ID == id
+	})
 }
 
 // unlistedChecks is the id of each check block of answer's approved version, where one is
