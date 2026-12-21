@@ -14,14 +14,14 @@ The loader also refuses a `state_dir` whose workspaces it would lay out under `/
 A virtual-mode pod is the microVM issue pod of [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod), its template labelled `legion.dev/workspace: virtual`, with the differences below.
 A launch that keeps a live pod reads that label for the workspace the pod was made with, never the configuration.
 
-- The first init container is `vws`, a native sidecar (`restartPolicy: Always`) running `/opt/lattice/bin/vwsd pod --device /dev/vws-disk --run /vws/run --owner 1000:1000` with the cache's address and CA and the token that cache takes ([The cache](#the-cache)), privileged as root.
+- The first init container is `vws`, a native sidecar (`restartPolicy: Always`) running `/opt/lattice/bin/vwsd pod --device /dev/vws-disk --run /vws/run --owner 1000:1000` with the repository's address on the git cache, the git cache's CA and the pod's GitHub lease ([The cache](#the-cache)), privileged as root.
   Its startup probe is `vwsd status --run /vws/run`, so the next container starts once vwsd answers, ready or not.
 
 - `workspace-init` runs `provision --virtual`, with `--listing lazy` where the block's `listing` is `lazy`.
 
 - The `roles` container works in `/legion`, its launcher is told `--workspace /vws/workspaces/<owner>/<repo>/<issue>`, and every role's `LEGION_WORKSPACE` is that path.
 
-- Two volumes more: `vws`, a 16Mi memory `emptyDir` at `/vws` in all three containers, which holds vwsd's sockets and the workspaces' mount points; and `vws-disk`, the raw block device vwsd works on, which the pod claims on the microVM storage class, of the block's `disk_size` (64Gi by default).
+- Three volumes more: `vws`, a 16Mi memory `emptyDir` at `/vws` in all three containers, which holds vwsd's sockets and the workspaces' mount points; `vws-disk`, the raw block device vwsd works on, which the pod claims on the microVM storage class, of the block's `disk_size` (64Gi by default); and `git-cache-ca`, the git cache's CA from the provisioning Secret, at `/etc/git-cache/ca.crt` in the sidecar alone.
 
 The image of a virtual-mode pod must hold vwsd at `/opt/lattice/bin/vwsd` and lattice's `jj`, whose `jj workspace add` takes `--working-copy`, first on `PATH`.
 Legion's own worker image holds neither; a deployment's worker image copies both in.
@@ -38,21 +38,24 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 ## The cache
 
-`LEGION_REPOSITORY_CACHE_URL` names the cache the pod reads, and the vws sidecar, `workspace-init` and the pod's manifest read it by one rule, `stockgit.IsGitServer` (`packages/stockgit`). `runtime.kubernetes.sandbox.virtual.store` chooses it: `repository-cache`, the default, or `git-cache`. The cluster's admission of a virtual pod takes two forms alone, so the daemon refuses a launch whose address is neither, before it writes anything:
+A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS (INFRA-4651), and from no repository cache: none is made or waited for, and the pod is told none.
+`runtime.kubernetes.sandbox.virtual.git_cache` is the git cache's base URL, `https://git-cache-serving.git-cache.svc.cluster.local` by default: an `https://` URL with a host and no user information, query, fragment or trailing `/`.
+The pod reads the repository at `<git_cache>/<owner>/<repo>`, exactly as `--repo` names it:
 
-- `https://HOST:PORT`, with no path, is the repository cache ([The repository cache](the-repository-cache.md#the-repository-cache)).
-  The sidecar and `workspace-init` take its bearer, `LEGION_REPOSITORY_CACHE_TOKEN`; `workspace-init` asks its `POST /v1/independent` for the fork point and streams its `/tar` into a checkout instead.
+- The vws sidecar runs `vwsd pod` with `--git-cache <git_cache>`, `--git-cache-ca-file /etc/git-cache/ca.crt`, `--git-token-file /var/run/legion/provision/LEGION_PROVISION_TOKEN` and `--repo <owner>/<repo>`, and no other flag of the cache; vwsd builds the address from the first and the last, `<git_cache>/<owner>/<repo>`.
+  The token file is the pod's provisioning token, the GitHub token provisioning reads the repository with.
+  vwsd reads the objects of the lower layer from the git cache with stock git.
 
-- `git+https://git-cache.git-cache.svc.cluster.local/<owner>/<repo>`, the repository exactly as `--repo` names it, with no port, `.git` or trailing `/`, is the git cache, stock git served over HTTPS (INFRA-4651). The daemon writes this address in one place (`GitCacheStore` in `internal/runtime/sandbox`).
-  It checks the pod's GitHub lease, `LEGION_PROVISION_TOKEN`, sent as HTTP Basic auth of `x-access-token`, so neither the sidecar nor `workspace-init` is told the repository cache's bearer. `workspace-init` sends the lease to the cache's address alone and follows no redirect from it (`stockgit.Remote.Env`), so a redirect cannot carry the lease to another host.
-  `workspace-init` fetches the default branch's commits from it with no tree and no blob, once a provision, where it must tell which commits are on the default branch, and runs `git merge-base --independent` over them; a checkout instead fetches the default branch from it (`git-cache-fetch`) before the delta from GitHub.
-  `workspace-init --virtual` holds the address to `git+https://HOST/<owner>/<repo>` with the path exactly `--repo`'s and no user information; it leaves the host free, so a test's cache on a loopback address passes the same check.
-  The pod makes and waits for no repository cache. Its provisioning Secret holds the lease and, under `LEGION_REPOSITORY_CACHE_CA`, the CA the git cache's certificate chains to: `ca.crt` of the `git-cache-client` ConfigMap in the runtime's namespace, which the git cache's deploy writes (lattice's `gitcache/deploy`). Where the ConfigMap is missing or its `ca.crt` is not one PEM CA certificate, the launch fails, naming the ConfigMap, before it writes the pod's provisioning Secret or starts its pod, so no such pod starts trusting no CA or the system's. It may already have made the issue's Sandbox, suspended. The minute refresh copies it again, so a change of the ConfigMap reaches each live pod; a ConfigMap the refresh cannot read leaves the CA the Secret holds. The daemon's Role needs `get` on that ConfigMap.
-  The sidecar and `workspace-init` read the CA from the same Secret path for either cache, so the sidecar mounts the same two volumes, `vws` and `provision`, for either.
+- `workspace-init` reads it from `LEGION_GIT_CACHE_URL`, and the CA's file from `LEGION_GIT_CACHE_CA_FILE`.
+  It fetches the default branch's commits from it with no tree and no blob, once a provision, where it must tell which commits are on the default branch, and runs `git merge-base --independent` over them; a checkout instead fetches the default branch from it (`git-cache-fetch`) before the delta from GitHub.
+  `workspace-init --virtual` holds the address to `https://HOST[:PORT][/PATH]/<owner>/<repo>` with no user information, query or fragment; it leaves the host free, so a test's cache on a loopback address passes the same check. It refuses a pod told no git cache, and one told a repository cache (`LEGION_REPOSITORY_CACHE_URL`).
 
-- Any other address is refused: at the launch, by the daemon, and by `workspace-init --virtual`, an `https://` address with a path among them. The daemon holds the repository cache's address to the cluster's admission expression, `^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$`, which its own address (built from Kubernetes DNS names) always matches.
+The git cache checks the pod's GitHub lease, `LEGION_PROVISION_TOKEN`, sent as HTTP Basic auth of `x-access-token`.
+`workspace-init` sends the lease to the cache's address alone and follows no redirect from it (`stockgit.Remote.Env`), so a redirect cannot carry the lease to another host.
 
-A git cache is `--virtual`'s alone. Without `--virtual`, `workspace-init` reads any `https://` address as the repository cache's, so a `git+https://` address is refused as no `https://` address, and an `https://…/<owner>/<repo>` address is read as the repository cache's and fails on its bearer file. The daemon writes no such address: a launch whose store is neither admitted form is refused before anything is written. The checkout's own clone from the git cache is INFRA-4651's design step 6.
+The pod's provisioning Secret holds the lease and, under `LEGION_GIT_CACHE_CA`, the CA the git cache's certificate chains to: `ca.crt` of the `git-cache-client` ConfigMap in the runtime's namespace, which the git cache's deploy writes (lattice's `gitcache/deploy`). Where the ConfigMap is missing or its `ca.crt` is not one PEM CA certificate, the launch fails, naming the ConfigMap, before it writes the pod's provisioning Secret or starts its pod, so no such pod starts trusting no CA or the system's. It may already have made the issue's Sandbox, suspended. The minute refresh copies it again, so a change of the ConfigMap reaches each live pod; a ConfigMap the refresh cannot read leaves the CA the Secret holds. The daemon's Role needs `get` on that ConfigMap.
+
+Without `--virtual`, `workspace-init` reads no git cache: a checkout pod streams its repository cache as before. The checkout's own clone from a git cache is INFRA-4651's design step 6.
 
 ## The two sockets
 

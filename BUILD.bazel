@@ -740,7 +740,6 @@ filegroup(
         "//packages/daemon/internal/repocache:all_files",
         "//packages/daemon/internal/repocache/fakegcs:all_files",
         "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:all_files",
-        "//packages/daemon/internal/repocache/objectsv1:all_files",
         "//packages/daemon/internal/reviewround:all_files",
         "//packages/daemon/internal/rolefile:all_files",
         "//packages/daemon/internal/runtime:all_files",

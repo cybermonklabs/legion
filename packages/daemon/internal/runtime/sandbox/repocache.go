@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -132,19 +131,6 @@ func (r *Runtime) cacheLabels() map[string]string {
 	return map[string]string{labelProject: r.project, labelCache: cacheMarker}
 }
 
-// cachePodLabels are a cache pod's labels: the cache labels and labelCacheTLS.
-func (r *Runtime) cachePodLabels() map[string]string {
-	labels := r.cacheLabels()
-	labels[labelCacheTLS] = "true"
-	return labels
-}
-
-// cacheItems are the items of a cache pod's Secret volume: the provisioning Secret's
-// (provisionItems) and the cache's serving certificate and key, which no issue pod projects.
-func (r *Runtime) cacheItems() []corev1.KeyToPath {
-	return append(r.provisionItems(), corev1.KeyToPath{Key: cacheTLSCertKey, Path: cacheTLSCertKey}, corev1.KeyToPath{Key: cacheTLSKeyKey, Path: cacheTLSKeyKey})
-}
-
 // cacheManifest is repo's Sandbox as it is created: Suspended, as sandboxManifest creates every
 // Sandbox, so no pod starts before its Secret exists; with a headless Service of its name
 // (cacheURL), which resolves to the pod only while it is Ready; owning one claim template,
@@ -178,14 +164,11 @@ func (r *Runtime) cacheManifest(repo ghrepo.Repository) sandbox {
 // cachePodTemplate is a cache's pod: one container, cacheContainer, running `legion workspace-init
 // cache` on the runtime's image, under gVisor with the workers' pod security and the probe's
 // placement (which templateMoved holds a stored template to), mounting its volume at CacheRoot and
-// its Secret read-only —
+// its Secret's two tokens read-only —
 // the provisioning token, as workspace-init mounts the issue pod's (LEGION_PROVISION_TOKEN_FILE),
-// the bearer token its clients present (LEGION_REPOSITORY_CACHE_TOKEN_FILE), and its serving
-// certificate and key (repocache.TLSCertFileEnv, repocache.TLSKeyFileEnv), which no issue pod
-// projects (cacheItems) — with a memory TMPDIR for the cache's one-shot credential and a
-// readinessProbe of GET /readyz over HTTPS on repocache.Port, which needs no token and, as the
-// kubelet makes every HTTPS probe, checks no certificate. The pod carries labelCacheTLS, which
-// tells the daemon's health reads to use TLS. Restarted Always. It carries no model-route volume,
+// and the bearer token its clients present (LEGION_REPOSITORY_CACHE_TOKEN_FILE) — with a memory
+// TMPDIR for the cache's one-shot credential and a readinessProbe of GET /readyz on
+// repocache.Port, which needs no token. Restarted Always. It carries no model-route volume,
 // provider key, operator mount or Dispatch variable: the process reads GitHub and serves pods,
 // nothing else. It runs as cachePodAccount, and while the cache's bucket is on its container is
 // also told the bucket (repocache.BucketEnv), which is all the bucket changes: the argv and the
@@ -213,13 +196,11 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 			{Name: "TMPDIR", Value: initTempDir},
 			{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
 			{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
-			{Name: repocache.TLSCertFileEnv, Value: ProvisionDir + "/" + cacheTLSCertKey},
-			{Name: repocache.TLSKeyFileEnv, Value: ProvisionDir + "/" + cacheTLSKeyKey},
 		},
 		WorkingDir: CacheRoot,
 		Ports:      []corev1.ContainerPort{{Name: cacheContainer, ContainerPort: repocache.Port, Protocol: corev1.ProtocolTCP}},
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(repocache.Port), Scheme: corev1.URISchemeHTTPS}},
+			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstr.FromInt32(repocache.Port)}},
 			PeriodSeconds: 10, TimeoutSeconds: 5, FailureThreshold: 3,
 		},
 		VolumeMounts: []corev1.VolumeMount{
@@ -237,7 +218,7 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 	kubeletLiteral(&container)
 	return podTemplate{
 		Metadata: podMetadata{
-			Labels:      r.cachePodLabels(),
+			Labels:      r.cacheLabels(),
 			Annotations: map[string]string{annotationCacheRepo: repo.String(), "karpenter.sh/do-not-disrupt": "true", safeToEvictAnnotation: "true"},
 		},
 		Spec: corev1.PodSpec{
@@ -261,7 +242,7 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 				}},
 				{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 					SecretName:  cacheSecretName(name),
-					Items:       r.cacheItems(),
+					Items:       r.provisionItems(),
 					DefaultMode: new(int32(0o440)),
 				}}},
 				{Name: tempVolume, VolumeSource: memory},
@@ -412,24 +393,16 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 }
 
 // writeCacheSecret brings s's Secret, cacheSecretName, to the implement App's token for repo
-// (Options.Tokens), the cache's bearer token and its TLS material: the bearer token the Secret
-// holds if it matches cacheBearerShape, else 32 random bytes, hex; the CA and its key the Secret
-// holds while that CA can sign (repocache.TLS.CheckCA), else a new CA; and the serving certificate
-// for the cache's Service name (cacheHost) the Secret holds while it serves past its renewal
-// window (repocache.TLS.Check), else a new one that CA signs. So the CA, which every issue pod's
-// Secret holds, stays the same across a certificate's renewal and a token's refresh. The Secret is
-// left alone when it already holds all of these under the cache's labels, annotation and owner, and
-// otherwise written through upsertSecret: created when absent, updated in place when s owns it,
-// replaced when another uid owns it (a Secret an earlier Sandbox of the name left). The bearer
-// token and the CA are kept for the runtime's own reads (cacheBearer, cacheCA). The issue pods'
-// boot Secrets follow both in the cache Secret at the next walk of refreshGitHubCredentials,
-// including when a launch or the sweep makes the cache again.
+// (Options.Tokens) and the cache's bearer token: the one the Secret holds if it matches
+// cacheBearerShape, else 32 random bytes, hex. It is left alone when it already holds both under
+// the cache's labels, annotation and owner, and otherwise written through upsertSecret: created
+// when absent, updated in place when s owns it, replaced when another uid owns it (a Secret an
+// earlier Sandbox of the name left). The bearer token is kept for the runtime's own reads
+// (cacheBearer). The issue pods' boot Secrets follow the token in the cache Secret at the next
+// walk of refreshGitHubCredentials, including when a launch or the sweep makes the cache again.
 // Where a CA bundle is configured (Options.GitCA) the Secret holds it under gitOriginCAKey, its
 // bytes as configured now, and where none is it holds none, but for a bundle s's pod template
 // still projects, which it keeps until that template is replaced (keptGitOriginCA).
-//
-// The certificates are judged and made at the wall clock's time, not the runtime's (Options.Now):
-// every client checks them against its own wall clock.
 //
 // The token source is handed repo itself, since a configured rename resolves one repository at a
 // time and only there (ProvisionTokens). The cache keeps repo as it was recorded in everything
@@ -446,12 +419,9 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 	if err != nil && fault.Kubernetes(fault.KubeSecretGet, err).Class != fault.Gone {
 		return err
 	}
-	found := err == nil
 	bearer := ""
-	var material repocache.TLS
-	if found {
+	if err == nil {
 		bearer = string(existing.Data[cacheTokenKey])
-		material = repocache.TLS{CA: existing.Data[cacheCAKey], CAKey: existing.Data[cacheCAKeyKey], Cert: existing.Data[cacheTLSCertKey], Key: existing.Data[cacheTLSKeyKey]}
 	}
 	if !cacheBearerShape.MatchString(bearer) {
 		random := make([]byte, 32)
@@ -460,44 +430,32 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 		}
 		bearer = hex.EncodeToString(random)
 	}
-	now, host := time.Now(), r.cacheHost(s.Name)
-	if material.CheckCA(now) != nil {
-		if material, err = repocache.NewCA(now, host); err != nil {
-			return fmt.Errorf("make the repository cache's CA: %w", err)
-		}
-	}
-	if material.Check(now, host) != nil {
-		if material, err = material.IssueLeaf(now, host); err != nil {
-			return fmt.Errorf("sign the repository cache's certificate: %w", err)
-		}
-	}
-	data := r.provisionData(token, bearer, material.CA)
-	data[cacheCAKeyKey], data[cacheTLSCertKey], data[cacheTLSKeyKey] = material.CAKey, material.Cert, material.Key
-	if found {
+	data := r.provisionData(token, bearer)
+	if err == nil {
 		data = keptGitOriginCA(data, s, existing)
 	}
 	want := corev1.Secret{ObjectMeta: r.cacheSecretMeta(s, repo), Type: corev1.SecretTypeOpaque, Data: data}
-	if found && ownedBySandbox(existing.OwnerReferences, s.UID) && len(existing.OwnerReferences) == 1 &&
+	if err == nil && ownedBySandbox(existing.OwnerReferences, s.UID) && len(existing.OwnerReferences) == 1 &&
 		maps.EqualFunc(existing.Data, want.Data, func(a, b []byte) bool { return string(a) == string(b) }) &&
 		maps.Equal(existing.Labels, want.Labels) && existing.Annotations[annotationCacheRepo] == repo.String() {
-		r.keepCache(s.Name, bearer, material.CA)
+		r.keepCacheBearer(s.Name, bearer)
 		return nil
 	}
 	if err := r.upsertSecret(ctx, want); err != nil {
 		return err
 	}
-	r.keepCache(s.Name, bearer, material.CA)
+	r.keepCacheBearer(s.Name, bearer)
 	return nil
 }
 
 // cacheBearerShape is a bearer token writeCacheSecret makes.
 var cacheBearerShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// keepCache records name's bearer token and CA certificate as its Secret holds them.
-func (r *Runtime) keepCache(name, bearer string, ca []byte) {
+// keepCacheBearer records name's bearer token as its Secret holds it.
+func (r *Runtime) keepCacheBearer(name, bearer string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.cacheBearers[name], r.cacheCAs[name] = bearer, ca
+	r.cacheBearers[name] = bearer
 }
 
 // cacheBearer is the bearer token of the cache Sandbox name as its Secret last held it, "" when the
@@ -508,24 +466,10 @@ func (r *Runtime) cacheBearer(name string) string {
 	return r.cacheBearers[name]
 }
 
-// cacheCA is the CA certificate, PEM, of the cache Sandbox name as its Secret last held it, nil
-// when the runtime has not written or read that Secret.
-func (r *Runtime) cacheCA(name string) []byte {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.cacheCAs[name]
-}
-
-// cacheHost is the cache Sandbox name's headless Service's name in the runtime's namespace: the
-// host an issue pod reaches it at, and the one name its serving certificate holds.
-func (r *Runtime) cacheHost(name string) string {
-	return fmt.Sprintf("%s.%s.svc", name, r.namespace)
-}
-
-// cacheURL is the address an issue pod's fetch reaches the cache Sandbox name at, over TLS: its
-// headless Service's name (cacheHost), which resolves to the pod only while it is Ready.
+// cacheURL is the address an issue pod's fetch reaches the cache Sandbox name at: its headless
+// Service's name in the runtime's namespace, which resolves to the pod only while it is Ready.
 func (r *Runtime) cacheURL(name string) string {
-	return fmt.Sprintf("https://%s:%d", r.cacheHost(name), repocache.Port)
+	return fmt.Sprintf("http://%s.%s.svc:%d", name, r.namespace, repocache.Port)
 }
 
 // reconcileCachePod makes s's pod (again) when it must be: s is Suspended (a fresh create, or one a
@@ -534,8 +478,7 @@ func (r *Runtime) cacheURL(name string) string {
 // binds the cache to another bucket or account than the configuration now does (templateRebound:
 // the bucket turned on or off, or another bucket or account configured), tells the cache another
 // git origin than the configuration now names (templateReoriginated: git_base_url or git_ca_file
-// set, changed or removed; a renewed bundle's bytes alone reach the pod through its Secret), makes
-// a pod that serves no TLS (no labelCacheTLS: a template an earlier release wrote), or
+// set, changed or removed; a renewed bundle's bytes alone reach the pod through its Secret), or
 // places the pod other than cachePodTemplate places it now (templateMoved: its RuntimeClass, node
 // selector or tolerations differ, as for a cache an earlier release made on the retired Legion
 // pool, or after the operator changed runtime.kubernetes.scheduling's node_selector or
@@ -566,7 +509,7 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	_, accountDrifted := accountDrift(pod, account)
 	drifted := imageDrifted || accountDrifted
 	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling) ||
-		r.templateReoriginated(s) || s.Spec.PodTemplate.Metadata.Labels[labelCacheTLS] != "true"
+		r.templateReoriginated(s)
 	if s.mode() != modeSuspended && !retemplated && (!owned || (!drifted && !terminal(pod))) {
 		return nil
 	}
@@ -856,13 +799,14 @@ type cacheHealthRead struct {
 // readCacheHealth runs on the gh refresher's tick, after refreshCacheTokens: it asks every Ready
 // cache's /healthz, each bounded by a call's budget, and keeps the answer, or why there is none,
 // as that cache's last health read, which RepositoryCaches serves without asking again. It asks the
-// cache's pod at its address as the store holds it (cacheHealthRequest), so a daemon outside the
+// cache's pod at its address as the store holds it, http://<pod ip>:8418, so a daemon outside the
 // cluster that reaches pod addresses but resolves no cluster name reads it too, and it carries no
 // credential: /healthz holds nothing secret, so a pod that took the address once the cache's pod
 // was gone learns nothing, and its answer, naming another repository, is that read's failure. A
 // cache that is not Ready has no read: the store already says it is not serving.
 func (r *Runtime) readCacheHealth(ctx context.Context) {
 	reads := map[string]cacheHealthRead{}
+	client := r.cacheHealthClient()
 	for _, u := range r.storedCaches() {
 		repo, err := cacheRepository(u.GetAnnotations())
 		if err != nil {
@@ -877,7 +821,8 @@ func (r *Runtime) readCacheHealth(ctx context.Context) {
 			continue
 		}
 		read := cacheHealthRead{pod: pod.UID}
-		health, err := r.podHealth(ctx, pod, repo)
+		address := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(repocache.Port))
+		health, err := cacheHealthOf(ctx, client, address, repo)
 		if err != nil {
 			// The error is the HTTP client's or the cache's own answer, which legion state
 			// serves, so it is kept as any far side's error text is.
@@ -900,7 +845,8 @@ func (r *Runtime) cacheStreams(ctx context.Context, pod *corev1.Pod, repo ghrepo
 	if pod.Status.PodIP == "" {
 		return 0
 	}
-	health, err := r.podHealth(ctx, pod, repo)
+	address := "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(repocache.Port))
+	health, err := cacheHealthOf(ctx, r.cacheHealthClient(), address, repo)
 	if err != nil {
 		r.log.Warn("sandbox runtime: the repository cache's streams could not be read before its replacement or its deletion", "pod", pod.Name, "repo", repo.String(), "error", err)
 		return 0
@@ -909,34 +855,6 @@ func (r *Runtime) cacheStreams(ctx context.Context, pod *corev1.Pod, repo ghrepo
 		return 0
 	}
 	return *health.Streams
-}
-
-// podHealth is pod's /healthz, read where cacheHealthRequest says.
-func (r *Runtime) podHealth(ctx context.Context, pod *corev1.Pod, repo ghrepo.Repository) (repocache.Health, error) {
-	address, client, err := r.cacheHealthRequest(pod)
-	if err != nil {
-		return repocache.Health{}, err
-	}
-	return cacheHealthOf(ctx, client, address, repo)
-}
-
-// cacheHealthRequest is the address a health read asks pod, a cache's pod, at and the client it
-// asks through: over TLS where the pod carries labelCacheTLS, at https://<pod ip>:<port>, trusting
-// the cache's CA alone (cacheCA) for its Service's name (cacheHost), the one name its certificate
-// holds, since the pod's address is none; and at http://<pod ip>:<port> where the pod does not
-// carry the label, as a pod an earlier release made does not. The pod's name is its cache
-// Sandbox's. The label, not the pod's image, decides: a deploy reads the old pods it replaces,
-// which run another image, over plain HTTP, and a new pod over TLS whatever image it runs.
-func (r *Runtime) cacheHealthRequest(pod *corev1.Pod) (string, *http.Client, error) {
-	host := net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(repocache.Port))
-	if pod.Labels[labelCacheTLS] != "true" {
-		return "http://" + host, r.cacheHealthClient(nil), nil
-	}
-	ca, err := repocache.CAPool(r.cacheCA(pod.Name))
-	if err != nil {
-		return "", nil, fmt.Errorf("read the repository cache pod %s over TLS: %w", pod.Name, err)
-	}
-	return "https://" + host, r.cacheHealthClient(&tls.Config{RootCAs: ca, ServerName: r.cacheHost(pod.Name), MinVersion: tls.VersionTLS12}), nil
 }
 
 // cacheHealthOf is GET <address>/healthz through client, carrying no credential, decoded, within a
@@ -964,10 +882,10 @@ func cacheHealthOf(ctx context.Context, client *http.Client, address string, rep
 	return health, nil
 }
 
-// cacheHealthClient reaches a cache's pod directly through cacheDial, over TLS where config is
-// not nil: no proxy stands between the daemon and a pod of its namespace.
-func (r *Runtime) cacheHealthClient(config *tls.Config) *http.Client {
-	return &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: r.cacheDial, DisableKeepAlives: true, TLSClientConfig: config}}
+// cacheHealthClient reaches a cache's pod directly through cacheDial: no proxy stands between the
+// daemon and a pod of its namespace.
+func (r *Runtime) cacheHealthClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: r.cacheDial, DisableKeepAlives: true}}
 }
 
 // storedCaches are the cache Sandboxes in the store that are not being deleted.

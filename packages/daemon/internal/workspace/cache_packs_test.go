@@ -250,11 +250,11 @@ func (c *packsCache) staged() []string {
 	return found
 }
 
-// serve starts the stand-in over TLS (testCacheCA trusts it), watching gitDir at each /tar
-// (nothing where empty), and answers its address.
+// serve starts the stand-in, watching gitDir at each /tar (nothing where empty), and
+// answers its address.
 func (c *packsCache) serve(t *testing.T, gitDir string) string {
 	t.Helper()
-	server := httptest.NewTLSServer(c)
+	server := httptest.NewServer(c)
 	t.Cleanup(server.Close)
 	c.gitDir = gitDir
 	return server.URL

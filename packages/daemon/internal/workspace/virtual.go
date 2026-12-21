@@ -52,10 +52,10 @@ import (
 // `virtual-miss reason=<reason>`, so the pod counts as a miss. A directory an earlier attempt of
 // the same pod left at the virtual path is taken away first where it is the issue's own and no
 // mount (clearVirtualPath). A clone this provision made is taken away first, so the checkout's own
-// fill makes the clone a checkout needs. request.Source
-// must be the issue pod's with a cache, which answers independence queries and serves vwsd: a
-// repository cache (ForIssuePod), or a git cache (ForIssuePodFromGitCache), which answers them
-// from the default branch's commits (gitCacheHeads) and fills the checkout instead.
+// fill makes the clone a checkout needs. request.Source must be the issue pod's on the git cache
+// (ForIssuePodFromGitCache): vwsd reads the repository's objects from it, the provision answers
+// independence queries from its default branch's commits (virtualFetch.heads), and a checkout made
+// instead is filled from it.
 func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vwsclient.Client) (Workspace, error) {
 	workspace, err := LocationIn(cmp.Or(request.WorkspaceRoot, VirtualRoot), request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -107,8 +107,8 @@ func ProvisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		return Workspace{}, errors.New("workspace request names no repository source")
 	}
 	source, ok := request.Source.(issuePodSource)
-	if !ok || source.cacheURL == "" && source.gitCache.URL == "" {
-		return Workspace{}, errors.New("a virtual workspace needs the issue pod's source with its repository cache or git cache")
+	if !ok || source.gitCache.URL == "" {
+		return Workspace{}, errors.New("a virtual workspace needs the issue pod's source with its git cache")
 	}
 	if err := source.check(request.Repo); err != nil {
 		return Workspace{}, err
@@ -150,11 +150,10 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		url:           request.Origin.URL(request.Repo),
 		defaultBranch: request.DefaultBranch,
 		bookmark:      workspace.Bookmark,
-		cache:         CacheStream{Repo: request.Repo, URL: issue.cacheURL, Token: issue.cacheToken, CA: issue.cacheCA},
 		gitCache:      issue.gitCache,
 		token:         issue.token,
 		// The default branch's commits, fetched once a provision where the fork point needs them
-		// (gitCacheHeads), with no tree and no blob. opened.dir is under workspace-init's TMPDIR,
+		// (virtualFetch.heads), with no tree and no blob. opened.dir is under workspace-init's TMPDIR,
 		// a memory-backed emptyDir of the init container, so the history is held in the pod's
 		// memory for the provision: Legion's 7,464 commits of origin/main measured 8.0 MB on
 		// 2026-12-20 (git fetch --filter=tree:0 into a bare repository, then du of its pack),

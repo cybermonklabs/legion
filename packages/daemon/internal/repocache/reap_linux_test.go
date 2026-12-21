@@ -98,7 +98,7 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 			}
 		}
 		fmt.Println("orphan-ended=zombie")
-		reaped, err := reapExited(func(int) bool { return false })
+		reaped, err := reapExited()
 		fmt.Printf("reaped=%d err=%v\n", reaped, err)
 		// Return runs the helper's defers and prevents entry into the parent re-execution path.
 		return

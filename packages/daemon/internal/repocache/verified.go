@@ -117,7 +117,7 @@ func (c *cache) loadVerified() {
 func (c *cache) checkHistory(ctx context.Context) {
 	c.maint.Lock()
 	defer c.maint.Unlock()
-	defer reapOrphans(c.opts.Log, c.children)
+	defer reapOrphans(c.opts.Log)
 	c.verifyHistory(ctx)
 }
 

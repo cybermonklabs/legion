@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/cybermonklabs/legion/packages/stockgit"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -240,7 +239,7 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
-		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume,
+		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -324,8 +323,12 @@ type launch struct {
 	// (systemPromptPath says where the launcher writes it and who can read it).
 	prompt string
 	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
-	// pod but the controller's), which workspace-init is told.
+	// pod but the controller's and a virtual workspace's), which workspace-init is told.
 	cacheURL string
+	// gitCacheURL is the issue's repository's address on the git cache (gitCacheRepository), set by
+	// prepare for a pod that mounts a virtual workspace alone, which reads no repository cache: its
+	// vws sidecar and workspace-init read the repository from it.
+	gitCacheURL string
 	// Each role's own sorted owner directories of its gh bundle, which its gh volume projects;
 	// gitHubDefault is the owner whose directory every role holds and is every agent's
 	// GH_CONFIG_DIR.
@@ -655,9 +658,9 @@ func (l launch) slot() claim.Agent {
 // variables. The runtime holds no reader of its own, so a spec that carries no answer is refused:
 // read as a role that commits it would leave a review role untold its recorded commits, and read
 // as one that does not it would make every role but the architect and the controller a review role.
-// An issue pod reads its repository's repository cache, or, where its virtual block reads the
-// git cache (Virtual.GitCache), the git cache's store for its repository (GitCacheStore); a store
-// of any other form is refused before anything of the launch is written (cacheStoreRefusal).
+// An issue pod reads its repository's repository cache, or, where it mounts a virtual workspace,
+// the git cache at its virtual block's base URL (Virtual.GitCache, gitCacheRepository) and no
+// repository cache.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
@@ -682,15 +685,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	switch {
 	case spec.Role == claim.RoleController:
-	case l.virtual != nil && l.virtual.GitCache:
-		l.cacheURL = GitCacheStore(spec.Repository)
+	case l.virtual != nil:
+		l.gitCacheURL = gitCacheRepository(l.virtual.GitCache, spec.Repository)
 	default:
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
-	}
-	if l.cacheURL != "" {
-		if err := cacheStoreRefusal(l.cacheURL, spec.Repository); err != nil {
-			return launch{}, refuse("%v", err)
-		}
 	}
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
@@ -1484,29 +1482,30 @@ const (
 	goModCache   = TreeRoot + "/go/mod"
 )
 
-// cacheURLEnv is workspace-init's variable of the address of the cache it reads (initEnvironment).
-const cacheURLEnv = "LEGION_REPOSITORY_CACHE_URL"
-
 // workspace-init's PATH names no directory on the issue's disk, so the git and jj it resolves are
 // never ones an agent put there. Nothing here sizes a wait on another pod: each issue pod
 // provisions its own clone on the issue's own disk, which no other pod mounts at the same time.
-// The repository cache's bearer is named where the cache is the repository cache: a git cache
-// (stockgit.IsGitServer) checks the provisioning token instead, as the vws sidecar's does
-// (vwsTokenKey). The CA file is the provisioning Secret's for either cache, which holds the CA of
-// the cache the pod reads (issuePod.provision). The git origin comes last, and only where the
-// deployment configures one (gitOriginEnvironment).
+// A pod that mounts a virtual workspace reads the git cache and no repository cache: it is told
+// the repository's address there (workspace.GitCacheURLVariable) and the file of the git cache's
+// CA its provisioning Secret holds (issuePod.provision), and no repository cache's address or
+// bearer. The git origin comes last, and only where the deployment configures one
+// (gitOriginEnvironment).
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
-	cache := []corev1.EnvVar{{Name: cacheURLEnv, Value: l.cacheURL}}
-	if !stockgit.IsGitServer(l.cacheURL) {
-		cache = append(cache, corev1.EnvVar{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey})
+	cache := []corev1.EnvVar{
+		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
+		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
+	}
+	if l.gitCacheURL != "" {
+		cache = []corev1.EnvVar{
+			{Name: workspace.GitCacheURLVariable, Value: l.gitCacheURL},
+			{Name: workspace.GitCacheCAFileVariable, Value: ProvisionDir + "/" + gitCacheCASecretKey},
+		}
 	}
 	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
-	}, cache, []corev1.EnvVar{
-		{Name: repocache.CacheCAFileEnv, Value: ProvisionDir + "/" + cacheCAKey},
-	}, xdgEnvironment(), r.gitOriginEnvironment())
+	}, cache, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
 // ProvisionBound satisfies runtime.Runtime: the sum of the bounds of the provisioning steps whose

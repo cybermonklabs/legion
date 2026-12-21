@@ -287,23 +287,12 @@ func pathSpellings(p string) []string {
 
 // The keys of a claim's Secret that the runtime fills itself: the boot token and the provisioning
 // token for every claim, the Dispatch bearer when Dispatch is configured, and, in an issue pod's
-// provisioning Secret and its repository cache's Secret, the cache's bearer token and the CA its
-// serving certificate chains to.
+// provisioning Secret and its repository cache's Secret, the cache's bearer token.
 const (
 	bootTokenKey      = "LEGION_BOOT_TOKEN"
 	provisionTokenKey = "LEGION_PROVISION_TOKEN"
 	dispatchTokenKey  = "DISPATCH_TOKEN"
 	cacheTokenKey     = "LEGION_REPOSITORY_CACHE_TOKEN"
-	cacheCAKey        = "LEGION_REPOSITORY_CACHE_CA"
-)
-
-// The keys of a repository cache's Secret that it alone holds: its serving certificate and that
-// certificate's key, which its pod projects, and its CA's key, which no pod projects: the daemon
-// alone signs a new serving certificate with it (repocache.TLS).
-const (
-	cacheTLSCertKey = "LEGION_REPOSITORY_CACHE_TLS_CERT"
-	cacheTLSKeyKey  = "LEGION_REPOSITORY_CACHE_TLS_KEY"
-	cacheCAKeyKey   = "LEGION_REPOSITORY_CACHE_CA_KEY"
 )
 
 // envoyTokenKey is the launch secret that carries the daemon's Envoy bearer to every launch
@@ -431,26 +420,31 @@ const (
 
 // The parts of a pod that mounts a virtual workspace: the vws sidecar, which runs lattice's vwsd
 // at the path agent-infra's worker images copy it to; the shared volume VWSRoot, where vwsd
-// mounts each workspace (VirtualWorkspaceDir) and serves its sockets under vwsRunDir; and the raw
-// block device it formats for the workspace's record of changes and its object cache.
+// mounts each workspace (VirtualWorkspaceDir) and serves its sockets under vwsRunDir; the raw
+// block device it formats for the workspace's record of changes and its object cache; and the
+// git cache's CA, which the sidecar reads at vwsGitCacheCAFile (vwsd's --git-cache-ca-file).
 const (
-	vwsContainer  = "vws"
-	vwsVolume     = "vws"
-	vwsDiskVolume = "vws-disk"
-	VWSRoot       = "/vws"
-	vwsRunDir     = VWSRoot + "/run"
-	vwsDiskDevice = "/dev/vws-disk"
-	vwsdBinary    = "/opt/lattice/bin/vwsd"
+	vwsContainer      = "vws"
+	vwsVolume         = "vws"
+	vwsDiskVolume     = "vws-disk"
+	vwsGitCacheVolume = "git-cache-ca"
+	VWSRoot           = "/vws"
+	vwsRunDir         = VWSRoot + "/run"
+	vwsDiskDevice     = "/dev/vws-disk"
+	vwsdBinary        = "/opt/lattice/bin/vwsd"
+	vwsGitCacheCADir  = "/etc/git-cache"
+	vwsGitCacheCAFile = vwsGitCacheCADir + "/" + gitCacheCAKey
 )
 
 // The git cache's client object in the pod's namespace (INFRA-4651, lattice's gitcache/deploy,
 // readerclient.go): the ConfigMap git-cache-client, whose ca.crt is the CA the git cache's
 // certificate chains to. The runtime copies that CA into the provisioning Secret of each issue pod
-// whose cache is a git cache (stockgit.IsGitServer), under cacheCAKey, where a pod of the
-// repository cache holds that cache's CA (gitCacheCA): at its launch and on each refresh.
+// that mounts a virtual workspace, under gitCacheCASecretKey, at its launch and on each refresh
+// (gitCacheCA).
 const (
 	gitCacheClientConfigMap = "git-cache-client"
 	gitCacheCAKey           = "ca.crt"
+	gitCacheCASecretKey     = "LEGION_GIT_CACHE_CA"
 )
 
 // volumeResetAnnotation is the reset mark on the Sandbox of an issue's kept volume. Its value names
@@ -513,12 +507,6 @@ const (
 	cacheVolume                = "cache"
 	cacheContainer             = "cache"
 )
-
-// labelCacheTLS marks a cache pod that serves over TLS, as every cache pod cachePodTemplate makes
-// does: the daemon reads a pod's /healthz over TLS where the pod carries it and over plain HTTP
-// where it does not, as a pod an earlier release made does not, so a deploy still reads the old
-// pods' streams before it replaces them (cacheHealthAddress).
-const labelCacheTLS = "legion.dev/cache-tls"
 
 // maxNameLength is a DNS-1123 label's length: a Sandbox name is also its pod's and, were one
 // asked for, its Service's.

@@ -504,12 +504,7 @@ umask 077
 od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > /scratch/run/secrets/provision-token
 od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > /scratch/run/secrets/cache-token
 printf 'Authorization: Bearer %s\n' "$(cat /scratch/run/secrets/cache-token)" > /scratch/run/secrets/auth-header
-# The cache serves over TLS alone: a self-signed certificate for its loopback address, which is also
-# the CA every provision and every curl of the probe trusts.
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj /CN=127.0.0.1 \
-  -addext subjectAltName=IP:127.0.0.1 -addext basicConstraints=critical,CA:TRUE \
-  -keyout /scratch/run/secrets/cache-tls.key -out /scratch/run/secrets/cache-tls.crt 2> /dev/null
-echo "staged the probe, two throwaway tokens and a throwaway TLS certificate"
+echo "staged the probe and two throwaway tokens"
 SCRIPT
 }
 

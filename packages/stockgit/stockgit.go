@@ -1,10 +1,9 @@
 // Package stockgit reads a repository from a stock git server: the git cache (INFRA-4651), which
 // serves each repository it holds at https://HOST[:PORT][/PATH]/<owner>/<name> over git's smart
 // HTTP protocol and admits a reader that sends a GitHub token that may read the repository as HTTP
-// Basic auth, user x-access-token. Legion's `workspace-init provision --virtual` and lattice's
-// `vwsd checkout` both read the cache through it, so both tell the cache from the repository
-// cache by one rule and send it the same credential the same way. It imports the standard
-// library alone, so a module that requires it requires nothing else with it.
+// Basic auth, user x-access-token. Legion's `workspace-init provision --virtual` reads the cache
+// through it. It imports the standard library alone, so a module that requires it requires
+// nothing else with it.
 package stockgit
 
 import (
@@ -20,23 +19,10 @@ import (
 	"strings"
 )
 
-// IsGitServer reports whether store, a store's address as vwsd's --cache-store and an issue pod's
-// LEGION_REPOSITORY_CACHE_URL name it, is a git server's: a git+https URL, the one form the
-// cluster's admission of a virtual pod takes for one. Every other address is none: the repository
-// cache's https://HOST:PORT, and every other form, which each reader of a store refuses, an https
-// URL with a path among them.
-func IsGitServer(store string) bool {
-	return strings.HasPrefix(store, "git+https://")
-}
-
-// RepositoryURL is the address git fetches store's repository from: store with no git+ before it.
-func RepositoryURL(store string) string {
-	return strings.TrimPrefix(store, "git+")
-}
-
 // Remote is one repository on a git server and what reading it takes: URL, its https address
-// (RepositoryURL); Token, the GitHub token the server checks with GitHub; and CAFile, the absolute
-// path of the CA bundle the server's certificate chains to, "" for the system's trust.
+// (https://HOST[:PORT][/PATH]/<owner>/<name>); Token, the GitHub token the server checks with
+// GitHub; and CAFile, the absolute path of the CA bundle the server's certificate chains to, "" for
+// the system's trust.
 type Remote struct {
 	URL    string
 	Token  string

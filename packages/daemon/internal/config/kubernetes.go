@@ -419,7 +419,7 @@ type MetadataConfig struct {
 
 // VirtualConfig is `runtime.kubernetes.sandbox.virtual`: which microVM issue pods mount a virtual
 // workspace (VirtualWorkspace), the size of each such pod's raw block device, how its lower
-// layer lists a commit's tree, and which store it reads the repository from.
+// layer lists a commit's tree, and the git cache's base URL it reads the repository from.
 type VirtualConfig struct {
 	// Issues are exact issue keys.
 	Issues []string
@@ -428,7 +428,9 @@ type VirtualConfig struct {
 	// DiskSize is a positive Kubernetes quantity as the file wrote it.
 	DiskSize string
 	Listing  VirtualListing
-	Store    VirtualStore
+	// GitCache is the git cache's base URL, https://HOST[:PORT][/PATH] with no trailing "/", at
+	// which the cache serves each repository at /<owner>/<name> (INFRA-4651).
+	GitCache string
 }
 
 // VirtualListing is how a virtual workspace's lower layer lists a commit's tree.
@@ -441,16 +443,9 @@ const (
 	VirtualListingLazy VirtualListing = "lazy"
 )
 
-// VirtualStore is the store a virtual workspace reads its repository from.
-type VirtualStore string
-
-const (
-	// VirtualStoreRepositoryCache is the repository's repository cache, the cache pod the daemon
-	// runs for it.
-	VirtualStoreRepositoryCache VirtualStore = "repository-cache"
-	// VirtualStoreGitCache is the cluster's git cache (INFRA-4651), which serves stock git.
-	VirtualStoreGitCache VirtualStore = "git-cache"
-)
+// defaultVirtualGitCache is the git cache's serving Service in the cluster, git-cache-serving in
+// namespace git-cache (INFRA-4651's design, step 9).
+const defaultVirtualGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
 
 // VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:
 // the block names the issue's exact key or the repository in any case, and the pod runs in a
@@ -1349,7 +1344,8 @@ const (
 // readVirtual reads `runtime.kubernetes.sandbox.virtual` beside the rest of the block, settled in
 // sandbox, and refuses a virtual workspace where an issue's pod runs in gVisor: a named issue, or
 // a repository on a gVisor project. A repository is named as written only where a refusal may name
-// it (repositoryNamed).
+// it (repositoryNamed). git_cache is an https URL with a host and no user information, query,
+// fragment or trailing "/", defaultVirtualGitCache when absent.
 func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", virtualKey)
@@ -1365,7 +1361,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if err != nil {
 		return nil, err
 	}
-	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, Store: VirtualStoreRepositoryCache}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, GitCache: defaultVirtualGitCache}
 	if issues := fields["issues"]; issues != nil {
 		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
 			return nil, err
@@ -1422,17 +1418,17 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 			return nil, fmt.Errorf("%s.listing must be '%s' or '%s'", virtualKey, VirtualListingWhole, VirtualListingLazy)
 		}
 	}
-	store, err := readString(fields["store"], virtualKey+".store")
+	gitCache, err := readString(fields["git_cache"], virtualKey+".git_cache")
 	if err != nil {
 		return nil, err
 	}
-	if store != nil {
-		switch VirtualStore(*store) {
-		case VirtualStoreRepositoryCache, VirtualStoreGitCache:
-			block.Store = VirtualStore(*store)
-		default:
-			return nil, fmt.Errorf("%s.store must be '%s' or '%s'", virtualKey, VirtualStoreRepositoryCache, VirtualStoreGitCache)
+	if gitCache != nil {
+		parsed, err := url.Parse(*gitCache)
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
+			parsed.ForceQuery || parsed.Fragment != "" || strings.HasSuffix(*gitCache, "/") {
+			return nil, fmt.Errorf("%s.git_cache must be an https:// URL with a host and no user information, query, fragment or trailing /", virtualKey)
 		}
+		block.GitCache = *gitCache
 	}
 	return block, nil
 }

@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/cybermonklabs/legion/packages/stockgit"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -477,11 +476,15 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 // vwsSidecar is the vws container of a pod that mounts a virtual workspace: a native sidecar,
 // started before workspace-init and running for the pod's life, that runs vwsd as root with every
 // privilege, which mounting the raw block device, FUSE and an overlay with trusted xattrs in the
-// guest's kernel needs. It reads objects from the issue's store over TLS with the CA the
-// provisioning Secret holds for that store (issuePod.provision) and the token that store takes
-// (vwsTokenKey), and shares its mounts with the pod through VWSRoot. Its two mounts are the same
-// for either store. Its startup probe holds workspace-init until vwsd answers on its admin socket,
-// ready or unavailable. Its reservation is its own, on top of the issue pod's (vwsResources).
+// guest's kernel needs. vwsd reads the repository's objects with stock git from the git cache at
+// the virtual block's base URL (--git-cache, Virtual.GitCache), at base/<owner>/<name> of --repo,
+// the same address workspace-init reads (gitCacheRepository). It trusts the git cache's CA, which
+// its git-cache-ca volume projects from the provisioning Secret at vwsGitCacheCAFile, and sends
+// the pod's provisioning token, the GitHub token provisioning reads the repository with and the
+// git cache checks with GitHub, from its file in ProvisionDir (--git-token-file,
+// issuePod.provision). It shares its mounts with the pod through VWSRoot. Its startup probe holds
+// workspace-init until vwsd answers on its admin socket, ready or unavailable. Its reservation is
+// its own, on top of the issue pod's (vwsResources).
 func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 	owner := fmt.Sprintf("%d:%d", podUser, podUser)
 	return corev1.Container{
@@ -489,8 +492,8 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		Image: r.image,
 		Command: []string{
 			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
-			"--cache-store", l.cacheURL, "--cache-ca-file", ProvisionDir + "/" + cacheCAKey,
-			"--cache-token-file", ProvisionDir + "/" + vwsTokenKey(l.cacheURL), "--repo", l.spec.Repository.String(),
+			"--git-cache", l.virtual.GitCache, "--git-cache-ca-file", vwsGitCacheCAFile,
+			"--git-token-file", ProvisionDir + "/" + provisionTokenKey, "--repo", l.spec.Repository.String(),
 		},
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		StartupProbe: &corev1.Probe{
@@ -502,24 +505,11 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		VolumeMounts: []corev1.VolumeMount{
 			vwsMount(corev1.MountPropagationBidirectional),
 			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+			{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
 		},
 		Resources:       vwsResources(),
 		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0)), RunAsNonRoot: new(false)},
 	}
-}
-
-// vwsTokenKey is the provisioning Secret's key of the token the store vwsd reads takes. vwsd
-// tells a git server from the repository cache by the store's address alone (lattice's cmd/vwsd,
-// openStore), by the rule stockgit.IsGitServer states, which workspace-init's --virtual reads the
-// same address by: a git+https URL is the git cache, which checks a GitHub token that may read
-// the repository, sent as HTTP Basic, so it takes the pod's lease (provisionTokenKey); every
-// other address is the repository cache's, which takes its own bearer (cacheTokenKey). A launch
-// writes one of those two forms and no other (cacheStoreRefusal).
-func vwsTokenKey(store string) string {
-	if stockgit.IsGitServer(store) {
-		return provisionTokenKey
-	}
-	return cacheTokenKey
 }
 
 // vwsMount is the shared volume at VWSRoot: Bidirectional in the sidecar, whose mounts there reach
@@ -539,14 +529,16 @@ func vwsResources() corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{Requests: reserved, Limits: reserved.DeepCopy()}
 }
 
-// initVolumes are the provisioning material workspace-init mounts: the provisioning Secret and its
-// in-memory TMPDIR, and, for a pod that mounts a virtual workspace, the vws sidecar's raw block
-// device, a generic ephemeral claim on the issue disk's class. A pod whose cache is a git cache
-// projects no repository cache bearer, which its Secret does not hold (issuePod.provision).
+// initVolumes are the provisioning material workspace-init mounts: the provisioning Secret
+// (provisionItems) and its in-memory TMPDIR. A pod that mounts a virtual workspace projects the
+// git cache's CA in place of the repository cache's bearer (virtualProvisionItems), and adds the
+// vws sidecar's two volumes: git-cache-ca, the same Secret's git cache CA alone at the name vwsd
+// reads (vwsGitCacheCAFile), which the kubelet rewrites when the refresh writes a new CA, and the
+// raw block device, a generic ephemeral claim on the issue disk's class.
 func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	items := r.provisionItems()
-	if stockgit.IsGitServer(l.cacheURL) {
-		items = slices.DeleteFunc(items, func(item corev1.KeyToPath) bool { return item.Key == cacheTokenKey })
+	if l.virtual != nil {
+		items = r.virtualProvisionItems()
 	}
 	volumes := []corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
@@ -561,24 +553,40 @@ func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	}
 	disk := claimSpec(r.storageClass, l.virtual.DiskSize, l.kind, l.microVM)
 	disk.VolumeMode = new(corev1.PersistentVolumeBlock)
-	return append(volumes, corev1.Volume{Name: vwsDiskVolume, VolumeSource: ephemeralDisk(disk)})
+	return append(volumes,
+		corev1.Volume{Name: vwsGitCacheVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  secretName(l.name),
+			Items:       []corev1.KeyToPath{{Key: gitCacheCASecretKey, Path: gitCacheCAKey}},
+			DefaultMode: new(int32(0o440)),
+		}}},
+		corev1.Volume{Name: vwsDiskVolume, VolumeSource: ephemeralDisk(disk)},
+	)
 }
 
 // provisionItems are the items of a provisioning Secret's volume, an issue pod's (initVolumes) and
 // a repository cache's (cachePodTemplate): the provisioning token, the repository cache's bearer
-// token and the CA its serving certificate chains to, and, where one is configured, the git
-// origin's CA bundle (gitOriginItems), each at its key's name.
+// token and, where one is configured, the git origin's CA bundle (gitOriginItems), each at its
+// key's name.
 func (r *Runtime) provisionItems() []corev1.KeyToPath {
 	return append([]corev1.KeyToPath{
-		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey}, {Key: cacheCAKey, Path: cacheCAKey},
+		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
+	}, r.gitOriginItems()...)
+}
+
+// virtualProvisionItems are provisionItems for a pod that mounts a virtual workspace, which reads
+// the git cache and no repository cache: the git cache's CA in place of the repository cache's
+// bearer.
+func (r *Runtime) virtualProvisionItems() []corev1.KeyToPath {
+	return append([]corev1.KeyToPath{
+		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: gitCacheCASecretKey, Path: gitCacheCASecretKey},
 	}, r.gitOriginItems()...)
 }
 
 // provisionData is the data of a provisioning Secret, an issue pod's (issuePod.provision) and a
-// repository cache's (writeCacheSecret): token, the repository cache's bearer token and its CA
-// certificate, and, where one is configured, the git origin's CA bundle (withGitOriginCA).
-func (r *Runtime) provisionData(token, bearer string, ca []byte) map[string][]byte {
-	return r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer), cacheCAKey: ca})
+// repository cache's (writeCacheSecret): token, the repository cache's bearer token and, where one
+// is configured, the git origin's CA bundle (withGitOriginCA).
+func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
+	return r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)})
 }
 
 // launcherContainer is an issue pod's one container, `roles`: `legion launcher` in its roles-dir
@@ -872,20 +880,19 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 // provision is what a new issue pod needs before it starts: it mints the provisioning token for
 // the repository, makes sure the repository has its cache (EnsureRepositoryCache: one a sweep has
 // not made yet is made now), waits until the cache's Service is its own (awaitCacheService), and
-// writes the token to the pod's init-only provisioning Secret with the cache's bearer token and
-// the CA its serving certificate chains to.
+// writes the token to the pod's init-only provisioning Secret with the cache's bearer token.
 // Workspace-init waits for the cache to be ready itself and fills the clone from it. Provision
 // waits on no other pod, the cache included, and the issue's clone lives on the pod's own disk,
 // which no other pod mounts. A cache that cannot be made, or whose Service is not its own by the
 // boot timeout, fails the launch, with nothing written: workspace-init cannot use the cache
 // safely.
 //
-// A pod whose cache is a git cache (stockgit.IsGitServer) reads no repository cache, so none is
+// A pod that mounts a virtual workspace reads the git cache and no repository cache, so none is
 // made or waited for: its Secret holds the token, which the git cache checks with GitHub, and the
-// git cache's CA (gitCacheCA) under the key the repository cache's CA takes, and no bearer. A git
-// cache CA that cannot be read fails the launch before it writes the pod's provisioning Secret or
-// starts its pod, so no such pod starts trusting no CA or the system's; the issue's suspended
-// Sandbox may already exist (ensureSandbox).
+// git cache's CA (gitCacheCA) under gitCacheCASecretKey, and no bearer. A git cache CA that cannot
+// be read fails the launch before it writes the pod's provisioning Secret or starts its pod, so no
+// such pod starts trusting no CA or the system's; the issue's suspended Sandbox may already exist
+// (ensureSandbox).
 //
 // The repository the token is minted for is the one the launch names, and the token source is what
 // reads a configured rename off it (ProvisionTokens): every address below — the cache, its Service
@@ -898,12 +905,12 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 		return fmt.Errorf("mint the provisioning token for %s: %w", l.spec.Repository, err)
 	}
 	var data map[string][]byte
-	if stockgit.IsGitServer(l.cacheURL) {
+	if l.virtual != nil {
 		ca, err := r.gitCacheCA(ctx)
 		if err != nil {
 			return err
 		}
-		data = r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheCAKey: ca})
+		data = r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), gitCacheCASecretKey: ca})
 	} else {
 		cache, err := r.ensureRepositoryCache(ctx, l.spec.Repository)
 		if err != nil {
@@ -912,11 +919,11 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 		if err := r.awaitCacheService(ctx, l.spec.Repository, cache); err != nil {
 			return err
 		}
-		bearer, ca := r.cacheBearer(cache.Name), r.cacheCA(cache.Name)
-		if bearer == "" || len(ca) == 0 {
-			return fmt.Errorf("the repository cache %s of %s holds no token or no CA", cache.Name, l.spec.Repository)
+		bearer := r.cacheBearer(cache.Name)
+		if bearer == "" {
+			return fmt.Errorf("the repository cache %s of %s holds no token", cache.Name, l.spec.Repository)
 		}
-		data = r.provisionData(token, bearer, ca)
+		data = r.provisionData(token, bearer)
 	}
 	if err := r.upsertSecret(ctx, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),

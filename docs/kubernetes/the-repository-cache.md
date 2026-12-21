@@ -10,25 +10,17 @@ no model route, provider key or Dispatch variable.
 It owns one volume, `cache-<sandbox>`, of `runtime.kubernetes.repository_cache.volume` (20Gi by default), holding a bare clone of the repository at `/legion/cache/<owner>/<repo>.git`, and a headless Service of its own name, whose DNS name resolves to the pod only while it is Ready.
 Its Secret, `<sandbox>-token`, holds the implement App's reading lease on the repository's owner,
 read again as every transfer from GitHub starts and brought to the current lease on the gh
-refresher's minute, the cache's own bearer token, 32 random bytes made with the Secret and
-kept while it stands, and the cache's TLS material: a CA of its own, valid for 20 years, the CA's
-key, and a serving certificate the CA signs for the Service's name, `<sandbox>.<namespace>.svc`,
-valid for one year, with its key (`repocache.TLS`).
-The daemon signs a new serving certificate under the same CA once the old one has 30 days or less
-to run, and makes a new CA only where the Secret holds none that can sign a whole certificate's
-life: no Secret, a CA or key it cannot read, a key that is not the CA's, or a CA with a year or
-less to run.
-So a renewal leaves the CA that every issue pod holds as it is.
-The cache pod mounts the serving certificate and its key; no pod mounts the CA's key.
-The issue pods of that repository receive the bearer token and the CA certificate in their provisioning Secret at their launch (`LEGION_REPOSITORY_CACHE_TOKEN` and `LEGION_REPOSITORY_CACHE_CA`, read through `LEGION_REPOSITORY_CACHE_TOKEN_FILE` and `LEGION_REPOSITORY_CACHE_CA_FILE`), and the gh refresher's minute brings each live one's to the token and CA this Secret holds then (`refreshProvisioningToken`, `internal/runtime/sandbox/ghcredential.go`), logging `sandbox runtime: repository cache token refreshed` and `sandbox runtime: repository cache CA refreshed`;
-no other pod has them.
-So an issue pod that Kubernetes makes again with no launch, after the cache was made again or its Secret was lost and made with a new token and CA, presents the cache's current token and trusts its current CA, where the cache would otherwise refuse its token with 401 (`it is not the cache whose token this pod holds`) and the pod would refuse the cache's certificate.
+refresher's minute, and the cache's own bearer token, 32 random bytes made with the Secret and
+kept while it stands.
+The issue pods of that repository receive the bearer token in their provisioning Secret at their launch, and the gh refresher's minute brings each live one's to the token this Secret holds then (`refreshProvisioningToken`, `internal/runtime/sandbox/ghcredential.go`), logging `sandbox runtime: repository cache token refreshed`;
+no other pod has it.
+So an issue pod that Kubernetes makes again with no launch, after the cache was made again or its Secret was lost and made with a new token, presents the cache's current token, which the cache would otherwise refuse with 401 (`it is not the cache whose token this pod holds`).
 The walk reads this Secret, the one the cache checks each request against, never the daemon's copy in memory.
 The walk reads the cache's Secret after the pod's boot Secret, once per cache a tick and again when the latest cache read yielded a usable token and a pod's boot Secret holds a different one, and it updates the boot Secret at the version it read: a launch that wrote a newer token before that read leaves a token the second read agrees with, and one that writes after it makes the update conflict.
 A conflict is retried once: the walk reads the boot Secret again, and reads the cache's Secret again only when the tick's read found a usable token that the boot Secret does not hold.
 The walk takes the pod's repository from the pod as it listed it, and the boot Secret records none, so a launch that moves the pod's Sandbox to another repository while a tick runs can have that tick write the old repository's lease and cache token into the new boot Secret; the next tick writes both keys for the new repository.
 A cache with no Secret is passed over in silence, and a token it cannot read, or one that is not 64 lowercase hex characters, is logged once per repository a tick (`sandbox runtime: repository cache token read failed`) and left to the next tick.
-The cache token, its CA and the implement App's lease are written in one update of the pod's Secret, each where it differs: a pod whose lease did not mint that tick still gets the cache's token and CA, and a cache token the walk cannot read leaves the lease's write as it is, and the CA as it was.
+The cache token and the implement App's lease are written in one update of the pod's Secret, each where it differs: a pod whose lease did not mint that tick still gets the cache's token, and a cache token the walk cannot read leaves the lease's write as it is.
 Its pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "true"` beside `karpenter.sh/do-not-disrupt: "true"`, so the cluster autoscaler can move the pod and remove its node ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):
 a Sandbox is no controller the autoscaler knows, so without the annotation the autoscaler keeps every node a cache pod runs on;
 a move makes the pod again on the same volume, in the same zone, and each `/tar` stream the move cuts fails its provision, whose issue pod the daemon makes again.
@@ -47,10 +39,10 @@ A cache without that marker is unready and serves no tar and no `/packs`.
 A narrowing that repacks a clone the cache already serves makes it unready until the repack ends, and a pod waits for it as for a cache not yet narrowed: after a force-push or a rename of the default branch, or after a fetch that failed once it had written its pack, whose objects no ref reaches.
 Such a narrowing, and a fresh fill, also drop the set of packs `/packs` lists ("The bucket", below), so `/packs` answers 503 until the sync after it lists the narrowed packs, and never answers a set made before the narrowing.
 
-It serves, on port 8418, over TLS alone (HTTP/1.1 and HTTP/2), with the serving certificate its Secret holds, which it reads again at each handshake, so a renewal reaches it without a restart:
+It serves, on port 8418:
 
 - `GET /readyz`: 503 until the default-branch-only clone is ready, then 200, with nothing else;
-  the pod's readiness probe asks it over HTTPS, which checks no certificate, and carries no token.
+  the pod's readiness probe carries no token.
 
 - `GET /healthz`: `503 {"ready":false,…}` until the clone has been narrowed, then
   `200 {"ready":true,"defaultBranchOnly":true,…}`.
@@ -70,18 +62,10 @@ It serves, on port 8418, over TLS alone (HTTP/1.1 and HTTP/2), with the serving 
   It answers 503 while the cache is not ready with its clone narrowed, as `/tar` does, while no set is listed, and when an address cannot be signed.
   A cache with no bucket serves no `/packs`: it answers the mux's plain 404 there, which names no repository.
 
-- `POST /v1/independent`: given `{"commits":[<hex>…]}`, the commits of those that no other of them reaches, as `git merge-base --independent` gives them, as `{"heads":[<hex>…]}`.
-  A body that is not that, names no commit, or names an id that is not 40 lowercase hex digits is 400; a commit the clone does not hold is 404 naming it; it answers 503 while the cache is not ready.
-
-- gRPC, every request whose `Content-Type` is `application/grpc`: `lattice.objects.v1.Objects` (`internal/repocache/objectsv1/objects.proto`, a copy of lattice's `proto/lattice/objects/v1/objects.proto`), over the clone: `CommitTree`, `Tree` (one directory's entries with each file's size and the mode bytes the tree holds, streamed), `Manifest` (every entry of a commit's tree, in `git ls-tree -r -t -l -z --full-tree` order), `Read` and `Has`.
-  Each object is read from a pool of eight `git cat-file --batch-command` processes, started again after each refresh, and hashed with SHA-1 collision detection as it is read. `Read` sends it as consecutive chunks of at most 1 MiB, the first carrying its id, kind and size, and holds the last chunk back until the sum is its id. `Tree` checks the whole tree against its id before it sends any entry, then sends the entries in chunks of at most 1 MiB, the first carrying the tree's id and entry count; `CommitTree` checks the whole commit before it answers. An object whose bytes do not give its id, or that holds a known SHA-1 collision pattern, ends the call with `DATA_LOSS` naming the id, so no client receives it whole, and one of a single chunk sends nothing. A client verifies each object over all its chunks, and writes a tree's entries back as the tree's bytes to check its id, before it uses any of it.
-  A call whose repository name is not `owner/name` (each part letters, digits, `-`, `_` and `.`, starting with no `-`, and neither `.` nor `..`), or whose id is not 20 bytes, is `INVALID_ARGUMENT` before any object is read; one that names another repository, or an object the clone does not hold, is `NOT_FOUND` naming it; a tree with an entry that no 1 MiB chunk holds is `FAILED_PRECONDITION` naming the tree and the entry, with no chunk sent; and every call is `UNAVAILABLE` while the cache is not ready. A directory's and a gitlink's `size` is 0.
-  After each refresh the cache keeps the manifest of each of the default branch's eight newest first-parent commits in `.legion-manifests/<commit>.gz` at the volume's root, outside the clone, which `Manifest` answers from; an older commit's manifest is listed afresh.
-
-`/tar`, `/packs`, `/v1/independent` and gRPC answer only a request whose `Authorization: Bearer` is the cache's own token;
+`/tar` and `/packs` answer only a request whose `Authorization: Bearer` is the cache's own token;
 any other is 401 and names nothing.
-`/healthz`, `/tar`, `/packs`, `/v1/independent` and gRPC name their repository in a `Legion-Repository` header on every
-answer past the token.
+`/healthz`, `/tar` and `/packs` name their repository in a `Legion-Repository` header on every
+answer.
 A fetch that fails is logged and tried at the next tick; a first clone or narrowing that fails
 keeps the cache unready.
 
@@ -99,13 +83,12 @@ bucket each pack comes with its index, and none is indexed in the pod ("The buck
 The clone takes the index's names on the cache's word, which trusts every writer of the cache's
 indexes: `git index-pack`, which named every object by its content when `git fetch` received the
 pack from GitHub; the daily `git repack -a -d` and the narrowing's, whose `pack-objects` writes new
-indexes from names it already holds without hashing the objects again; and the cache pod's volume.
-The pod reaches the cache over TLS and takes only a certificate that the cache's CA signed for the
-cache's Service name, so only the pod that holds the serving key answers it, and the bearer token
-proves the pod to the cache.
+indexes from names it already holds without hashing the objects again; the cache pod's volume; and
+whoever answers at the cache's address, since the bearer token proves the pod to the cache and
+nothing proves the cache to the pod.
 It then fetches the clone's narrow GitHub delta with the provisioning token.
-The daemon checks the cache's Service is the cache's own before it hands a pod the address, token
-and CA.
+The daemon checks the cache's Service is the cache's own before it hands a pod the address and
+token.
 
 **The checked history.**
 After each refresh, once the cache serves, and holding the lock that keeps the next fetch and repack from starting, the cache checks that every object the refs `/tar` streams reach is in the packs `/tar` streams, once for each snapshot of the clone; a long check holds back no readiness, and until it ends `/tar` vouches for no history.
@@ -124,11 +107,11 @@ A clone that holds another history (a ref or a pack more, fewer or other), and a
 Taking the cache's word adds nothing to what the clone trusts: it already takes every index's names on that word, from the same answer.
 A `/packs` answer names no checked history, so a provision from the bucket checks the history in the pod.
 
-The issue pods reach the cache on port 8418 at `https://<cache>.<namespace>.svc:8418`, the headless
-Service the Agent Sandbox controller makes for the cache's Sandbox; `workspace-init provision`
-refuses a `LEGION_REPOSITORY_CACHE_URL` that is not `https://` and a cache with no CA file.
+The issue pods reach the cache on port 8418 at its Service's name,
+`<cache>.<namespace>.svc`, the headless Service the Agent Sandbox controller makes for the cache's
+Sandbox.
 Since provisioning presents the cache token to whatever that name reaches, the daemon hands an
-issue pod the cache's address, token and CA only once the Service is controlled by the cache's Sandbox,
+issue pod the cache's address and token only once the Service is controlled by the cache's Sandbox,
 selects exactly that Sandbox's pods and is headless with no `externalName`.
 Otherwise the launch waits, logs `the repository cache's Service is not the cache's` with the
 Service and why, and fails at the boot timeout with no pod made and no token written.
@@ -139,10 +122,10 @@ each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starti
 — `ready`, `address`, the cache's Service, while Ready behind its own Service, and from the last health read of the pod it runs now `head`, `lastFetchAt` and `bytes`, or `healthError`) once the cache exists, and `caches` lists the caches of repositories no live record names any more, each with `retainedUntil`.
 
 An issue pod's launch makes its repository's cache when there is none yet, and the daemon makes the cache of each repository a live record names at boot and on every orphan sweep after it, once a minute:
-a missing cache is created (its Sandbox `Suspended`, then its Secret owned by that Sandbox, then its pod template and `Running`), and a cache whose pod runs another image than the daemon's, runs as a ServiceAccount other than the one a cache pod runs as now (`runtime.kubernetes.pod.service_account`, or `runtime.kubernetes.repository_cache.service_account` while the bucket is on), has ended, or was left `Suspended`, or whose Sandbox's pod template reserves other than `runtime.kubernetes.repository_cache.resources` now says, binds another bucket or account than the configuration does ("The bucket", below), makes a pod that serves no TLS (no `legion.dev/cache-tls: "true"` label, as on a template an earlier release wrote), or places its pod other than the daemon now would (a RuntimeClass other than `gvisor`, or a node selector or tolerations other than `runtime.kubernetes.scheduling`'s, such as the retired Legion pool's `legion.dev/pool` selector and toleration that a cache an earlier release made carries), gets a new pod while its Sandbox and volume stay, so a new release, a new account, a new reservation, a new bucket or a new placement costs a pod, not a clone.
+a missing cache is created (its Sandbox `Suspended`, then its Secret owned by that Sandbox, then its pod template and `Running`), and a cache whose pod runs another image than the daemon's, runs as a ServiceAccount other than the one a cache pod runs as now (`runtime.kubernetes.pod.service_account`, or `runtime.kubernetes.repository_cache.service_account` while the bucket is on), has ended, or was left `Suspended`, or whose Sandbox's pod template reserves other than `runtime.kubernetes.repository_cache.resources` now says, binds another bucket or account than the configuration does ("The bucket", below), or places its pod other than the daemon now would (a RuntimeClass other than `gvisor`, or a node selector or tolerations other than `runtime.kubernetes.scheduling`'s, such as the retired Legion pool's `legion.dev/pool` selector and toleration that a cache an earlier release made carries), gets a new pod while its Sandbox and volume stay, so a new release, a new account, a new reservation, a new bucket or a new placement costs a pod, not a clone.
 The reservation, the placement and the bucket are read from the Sandbox's pod template, never from the pod, since GKE Autopilot rewrites a pod's requirements at admission and RuntimeClass admission adds the class's own node selector and tolerations to the pod, and the template is the pod the controller makes next; the account is read from the template too, and from the pod as well, where the API server keeps a named account as written and writes `default` for a pod that names none.
 A pod still running is replaced only once it serves no stream:
-the daemon asks its `/healthz` first at the pod's address, over TLS trusting the cache's CA for the Service's name where the pod carries `legion.dev/cache-tls: "true"`, and over plain HTTP where it does not, as a pod of an earlier release does not; its `streams` counts the tars it is sending or holding in its queue, and while that is above 0 it logs `repository cache pod is replaced once it serves no
+the daemon asks its `/healthz` first, whose `streams` counts the tars it is sending or holding in its queue, and while that is above 0 it logs `repository cache pod is replaced once it serves no
 stream` and leaves the pod to a later sweep, because the replacement would end every one of those tars, failing each fetch reading one and making its issue pod again.
 A cache of an earlier release answers no `streams`, and one whose `/healthz` cannot be read is replaced at once, as before.
 Before it sets the cache Sandbox `Running`, the daemon waits for the controller to acknowledge the current `Suspended` generation.

@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/x509"
 	"errors"
 	"io"
 	"maps"
@@ -450,17 +449,16 @@ var gitHubTransfers = []struct {
 
 // issuePodRemote is the remote a Kubernetes issue pod's provision opens (ForIssuePod) for
 // WIDGETS-42 of acme/widgets, whose recorded default branch is main: token reads its provisioning
-// token, cacheURL is the repository cache it streams first, with testCacheToken and testCacheCA
-// (neither when it is empty), and clock and log are its fill's, whose bound is FetchTimeout's
-// (zero). Its one-shot credential is gone when the test ends.
+// token, cacheURL is the repository cache it streams first, with testCacheToken (none when empty),
+// and clock and log are its fill's, whose bound is FetchTimeout's (zero). Its one-shot credential
+// is gone when the test ends.
 func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string, clock Clock, log func(string)) remote {
 	t.Helper()
 	cacheToken := ""
-	var cacheCA *x509.CertPool
 	if cacheURL != "" {
-		cacheToken, cacheCA = testCacheToken, testCacheCA()
+		cacheToken = testCacheToken
 	}
-	source := ForIssuePod(token, t.TempDir(), cacheURL, cacheToken, cacheCA, clock, 0, procgroup.NoReaper, log)
+	source := ForIssuePod(token, t.TempDir(), cacheURL, cacheToken, clock, 0, procgroup.NoReaper, log)
 	if err := source.check(ghrepo.MustParse("acme/widgets")); err != nil {
 		t.Fatal(err)
 	}
@@ -1979,29 +1977,18 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serve starts c over TLS, as the repository cache serves, and returns its address, closed when the
-// test ends; testCacheCA trusts its certificate.
+// serve starts c and returns its address, closed when the test ends.
 func (c *fakeCache) serve(t *testing.T) string {
 	t.Helper()
-	server := httptest.NewTLSServer(c)
+	server := httptest.NewServer(c)
 	t.Cleanup(server.Close)
 	return server.URL
 }
 
-// testCacheCA trusts the certificate every httptest TLS server presents, which each stand-in
-// cache serves (fakeCache.serve). The server it reads it from is never closed: a close reaches
-// http.DefaultTransport's idle connections, which a test beside it may be using.
-var testCacheCA = sync.OnceValue(func() *x509.CertPool {
-	server := httptest.NewTLSServer(http.NotFoundHandler())
-	pool := x509.NewCertPool()
-	pool.AddCert(server.Certificate())
-	return pool
-})
-
 // cacheStream is an issue pod's stream of acme/widgets from the repository cache at url, with
-// testCacheToken and testCacheCA, on clock and log.
+// testCacheToken, on clock and log.
 func cacheStream(url string, clock Clock, log func(string)) CacheStream {
-	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, CA: testCacheCA(), Log: log, Clock: clock}
+	return CacheStream{Repo: ghrepo.MustParse("acme/widgets"), URL: url, Token: testCacheToken, Log: log, Clock: clock}
 }
 
 // assertNoGitHubTransfer fails when run reached GitHub: a clone, a fetch or a read of GitHub's refs.
@@ -2072,7 +2059,7 @@ func TestStreamCacheFailsWhenTheRepositoryCacheIsNeverReady(t *testing.T) {
 	}{
 		{"a cache answering not ready", func(t *testing.T) string { return (&fakeCache{notReady: 1 << 30}).serve(t) }, "503 Service Unavailable"},
 		{"a cache that is never narrowed", func(t *testing.T) string { return (&fakeCache{wide: 1 << 30}).serve(t) }, "answered ready without defaultBranchOnly"},
-		{"a cache that does not answer", func(t *testing.T) string { return "https://" + testport.Refused(t) }, "connection refused"},
+		{"a cache that does not answer", func(t *testing.T) string { return "http://" + testport.Refused(t) }, "connection refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2220,37 +2207,6 @@ func TestStreamCacheTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	}
 	if served.healthAsked+served.tarAsked != 0 {
 		t.Errorf("StreamCache with no token asked the cache %d times, want none", served.healthAsked+served.tarAsked)
-	}
-}
-
-// A stream with no CA, or at an address that is not https://, is refused before the cache is asked:
-// the cache serves over TLS alone, and the pod trusts only the CA its provisioning Secret holds.
-// Control: the same stream with the CA and the https:// address is answered.
-func TestStreamCacheRefusesAPlainOrUntrustedCache(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	served := &fakeCache{body: cacheTar(t, cacheOf(t, run.remote))}
-	address := served.serve(t)
-	for name, tc := range map[string]struct {
-		edit func(*CacheStream)
-		says string
-	}{
-		"no CA":           {func(s *CacheStream) { s.CA = nil }, "workspace repository cache CA is required"},
-		"an http address": {func(s *CacheStream) { s.URL = "http://" + strings.TrimPrefix(address, "https://") }, "is not an https:// URL"},
-	} {
-		clock := newTestClock()
-		stream := cacheStream(address, clock, func(string) {})
-		tc.edit(&stream)
-		_, err := StreamCache(context.Background(), run, stream, filepath.Join(t.TempDir(), "widgets.git"))
-		if err == nil || !errors.Is(err, ErrOutsideVolume) || !strings.Contains(err.Error(), tc.says) || len(clock.waits) != 0 {
-			t.Errorf("StreamCache with %s = %v after waits %v, want a refusal outside the volume naming %q and no wait", name, err, clock.waits, tc.says)
-		}
-	}
-	if served.healthAsked+served.tarAsked != 0 {
-		t.Errorf("the refused streams asked the cache %d times, want none", served.healthAsked+served.tarAsked)
-	}
-	if _, err := StreamCache(context.Background(), run, cacheStream(address, newTestClock(), func(string) {}), filepath.Join(t.TempDir(), "widgets.git")); err != nil || served.tarAsked != 1 {
-		t.Errorf("control: the stream with the CA over https = %v after %d asks of /tar, want the tar", err, served.tarAsked)
 	}
 }
 

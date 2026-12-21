@@ -108,13 +108,13 @@ type MetadataEndpoint struct {
 // Virtual is runtime.kubernetes.sandbox.virtual: which microVM issue pods mount a virtual
 // workspace (VirtualWorkspace), the size of each such pod's raw block device, which the microVM
 // block's StorageClass provisions, whether its lower layer lists each directory on its first
-// lookup rather than the whole tree when it mounts, and whether it reads the git cache
-// (GitCacheStore) rather than the repository's repository cache (store: git-cache).
+// lookup rather than the whole tree when it mounts, and the git cache's base URL its vws sidecar
+// and workspace-init read the repository from (DefaultGitCache unless the block names another).
 type Virtual struct {
 	Issues, Repositories []string
 	DiskSize             resource.Quantity
 	LazyListing          bool
-	GitCache             bool
+	GitCache             string
 }
 
 // VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:

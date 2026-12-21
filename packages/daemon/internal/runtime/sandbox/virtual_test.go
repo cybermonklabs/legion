@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,14 +11,17 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// testVirtual names the root's issue, LEGION-208, for a virtual workspace on a 64Gi disk.
+// testVirtual names the root's issue, LEGION-208, for a virtual workspace on a 64Gi disk, reading
+// the git cache at its default base URL.
 func testVirtual() *Virtual {
-	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi")}
+	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache}
 }
 
 // virtualSandbox is a microVM project whose virtual block is v.
@@ -30,10 +34,15 @@ const virtualWorkspace = "/vws/workspaces/sjawhar/legion-smoke/legion-208"
 // A virtual issue pod is the golden root-microvm-virtual.json, and holds each part of the virtual
 // pod shape by name: the template's workspace label, and the Kata kernel parameters that turn its
 // guest NIC's segmentation offload off; the vws sidecar first, privileged as root, with vwsd's
-// command line, startup probe, block device and mounts; workspace-init second, told --virtual and
-// mounting the shared volume as the roles container does; the roles container in /legion, its
-// launcher told the workspace, and every role told LEGION_WORKSPACE under /vws; and the two
-// volumes. A lazy listing adds `--listing lazy` to workspace-init's command alone.
+// command line, which reads the repository from the git cache at the virtual block's base URL,
+// trusting the git cache's CA and sending the pod's provisioning token, the GitHub lease the cache
+// checks, its startup probe, block device and mounts; workspace-init second, told --virtual and
+// the git cache's address and CA and no repository cache's, and mounting the shared volume as the
+// roles container does; the roles container in /legion, its launcher told the workspace, and every
+// role told LEGION_WORKSPACE under /vws; and the volumes: the provisioning Secret's token and git
+// cache CA, the git cache's CA alone at the name vwsd reads, and the shared volume and block device.
+// A lazy listing adds `--listing lazy` to workspace-init's command alone, and a virtual block that
+// names another git cache base URL moves vwsd's and workspace-init's address with it.
 func TestVirtualPodShape(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
@@ -64,8 +73,8 @@ func TestVirtualPodShape(t *testing.T) {
 	}
 	vws := pod.InitContainers[0]
 	wantCommand := []string{"/opt/lattice/bin/vwsd", "pod", "--device", "/dev/vws-disk", "--run", "/vws/run", "--owner", "1000:1000",
-		"--cache-store", l.cacheURL, "--cache-ca-file", ProvisionDir + "/LEGION_REPOSITORY_CACHE_CA",
-		"--cache-token-file", ProvisionDir + "/LEGION_REPOSITORY_CACHE_TOKEN", "--repo", "sjawhar/legion-smoke"}
+		"--git-cache", "https://git-cache-serving.git-cache.svc.cluster.local", "--git-cache-ca-file", "/etc/git-cache/ca.crt",
+		"--git-token-file", ProvisionDir + "/LEGION_PROVISION_TOKEN", "--repo", "sjawhar/legion-smoke"}
 	if !slices.Equal(vws.Command, wantCommand) {
 		t.Errorf("vws runs %q, want %q", vws.Command, wantCommand)
 	}
@@ -88,12 +97,28 @@ func TestVirtualPodShape(t *testing.T) {
 	}
 	expectMount(t, vws, "vws", "/vws", corev1.MountPropagationBidirectional, false)
 	expectMount(t, vws, provisionVolume, ProvisionDir, "", true)
+	expectMount(t, vws, "git-cache-ca", "/etc/git-cache", "", true)
 
 	init := pod.InitContainers[1]
 	if !slices.Contains(init.Command, "--virtual") || slices.Contains(init.Command, "--listing") {
 		t.Errorf("workspace-init runs %q, want --virtual and no --listing for the whole listing", init.Command)
 	}
 	expectMount(t, init, "vws", "/vws", corev1.MountPropagationHostToContainer, false)
+	initEnv := map[string]string{}
+	for _, e := range init.Env {
+		initEnv[e.Name] = e.Value
+	}
+	if got := initEnv[workspace.GitCacheURLVariable]; got != "https://git-cache-serving.git-cache.svc.cluster.local/sjawhar/legion-smoke" {
+		t.Errorf("workspace-init is told %s %q, want the repository's address on the git cache", workspace.GitCacheURLVariable, got)
+	}
+	if got := initEnv[workspace.GitCacheCAFileVariable]; got != ProvisionDir+"/LEGION_GIT_CACHE_CA" {
+		t.Errorf("workspace-init is told %s %q, want the provisioning Secret's git cache CA", workspace.GitCacheCAFileVariable, got)
+	}
+	for _, name := range []string{"LEGION_REPOSITORY_CACHE_URL", "LEGION_REPOSITORY_CACHE_TOKEN_FILE"} {
+		if value, told := initEnv[name]; told {
+			t.Errorf("workspace-init of a virtual pod is told %s %q, want no repository cache", name, value)
+		}
+	}
 
 	roles := containerNamed(t, pod, workerContainer)
 	if roles.WorkingDir != TreeRoot {
@@ -110,6 +135,13 @@ func TestVirtualPodShape(t *testing.T) {
 	volumes := map[string]corev1.VolumeSource{}
 	for _, volume := range pod.Volumes {
 		volumes[volume.Name] = volume.VolumeSource
+	}
+	provisioning, caOnly := volumes[provisionVolume].Secret, volumes["git-cache-ca"].Secret
+	if provisioning == nil || !slices.Equal(provisioning.Items, []corev1.KeyToPath{{Key: "LEGION_PROVISION_TOKEN", Path: "LEGION_PROVISION_TOKEN"}, {Key: "LEGION_GIT_CACHE_CA", Path: "LEGION_GIT_CACHE_CA"}}) {
+		t.Errorf("the provisioning volume is %+v, want the token and the git cache's CA and no repository cache bearer", volumes[provisionVolume])
+	}
+	if caOnly == nil || provisioning == nil || caOnly.SecretName != provisioning.SecretName || !slices.Equal(caOnly.Items, []corev1.KeyToPath{{Key: "LEGION_GIT_CACHE_CA", Path: "ca.crt"}}) {
+		t.Errorf("the git-cache-ca volume is %+v, want the provisioning Secret's git cache CA alone at ca.crt", volumes["git-cache-ca"])
 	}
 	if dir := volumes["vws"].EmptyDir; dir == nil || dir.Medium != corev1.StorageMediumMemory || dir.SizeLimit == nil || dir.SizeLimit.String() != "16Mi" {
 		t.Errorf("the vws volume is %+v, want an emptyDir in memory of 16Mi", volumes["vws"])
@@ -129,6 +161,73 @@ func TestVirtualPodShape(t *testing.T) {
 	init = podOf(t, sandboxRuntime(t, virtualSandbox(lazy)), rootSpec(t)).InitContainers[1]
 	if want := []string{"--virtual", "--listing", "lazy"}; !slices.Equal(init.Command[len(init.Command)-3:], want) {
 		t.Errorf("workspace-init under a lazy listing runs %q, want it to end %q", init.Command, want)
+	}
+
+	elsewhere := testVirtual()
+	elsewhere.GitCache = "https://git-cache.example:8443/mirror"
+	moved := podOf(t, sandboxRuntime(t, virtualSandbox(elsewhere)), rootSpec(t))
+	if i := slices.Index(moved.InitContainers[0].Command, "--git-cache"); i < 0 || moved.InitContainers[0].Command[i+1] != elsewhere.GitCache {
+		t.Errorf("vws under another git cache base runs %q, want --git-cache %s", moved.InitContainers[0].Command, elsewhere.GitCache)
+	}
+	if got := gitCacheOf(moved); got != elsewhere.GitCache+"/sjawhar/legion-smoke" {
+		t.Errorf("workspace-init under another git cache base reads %q, want %s/sjawhar/legion-smoke", got, elsewhere.GitCache)
+	}
+}
+
+// The vws sidecar's argv tells vwsd the git cache by exactly four flags beside the pod's own
+// (--device, --run, --owner): --git-cache, the block's base URL; --git-cache-ca-file, the CA's file
+// at the name the git-cache-ca volume projects; --git-token-file, the provisioning token's file,
+// the GitHub token provisioning reads the repository with; and --repo, the issue's owner/name. No
+// other flag is passed, none of the repository cache's (--cache-store, --cache-ca-file,
+// --cache-token-file) among them, and the address vwsd builds from them, base + "/" + repo, is the
+// one workspace-init reads, for the default base and for one with a path.
+func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{DefaultGitCache, "https://git-cache.example:8443/mirror"} {
+		v := testVirtual()
+		v.GitCache = base
+		pod := podOf(t, sandboxRuntime(t, virtualSandbox(v)), rootSpec(t))
+		argv := pod.InitContainers[0].Command
+		if len(argv) < 2 || argv[0] != vwsdBinary || argv[1] != "pod" || len(argv)%2 != 0 {
+			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, vwsdBinary)
+		}
+		flags := map[string]string{}
+		for i := 2; i < len(argv); i += 2 {
+			if _, again := flags[argv[i]]; again || !strings.HasPrefix(argv[i], "--") {
+				t.Fatalf("vws runs %q: %q is no flag named once", argv, argv[i])
+			}
+			flags[argv[i]] = argv[i+1]
+		}
+		want := map[string]string{
+			"--device": "/dev/vws-disk", "--run": "/vws/run", "--owner": "1000:1000",
+			"--git-cache": base, "--git-cache-ca-file": "/etc/git-cache/ca.crt",
+			"--git-token-file": ProvisionDir + "/" + provisionTokenKey, "--repo": "sjawhar/legion-smoke",
+		}
+		if !maps.Equal(flags, want) {
+			t.Errorf("vws under %s is told %v, want %v", base, flags, want)
+		}
+		if built, read := flags["--git-cache"]+"/"+flags["--repo"], gitCacheOf(pod); built != read {
+			t.Errorf("vwsd builds %s from its flags, and workspace-init reads %s", built, read)
+		}
+	}
+}
+
+// prepare gives an issue pod that mounts a virtual workspace the git cache alone, its repository's
+// address there, and every other issue pod its repository cache, as before; the controller's pod
+// reads no cache.
+func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
+	t.Parallel()
+	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
+	virtual := launchOf(t, r, rootSpec(t))
+	if virtual.gitCacheURL != DefaultGitCache+"/sjawhar/legion-smoke" || virtual.cacheURL != "" {
+		t.Errorf("a virtual pod's launch reads the git cache %q and the repository cache %q, want the git cache alone", virtual.gitCacheURL, virtual.cacheURL)
+	}
+	checkout := launchOf(t, sandboxRuntime(t, virtualSandbox(nil)), rootSpec(t))
+	if checkout.gitCacheURL != "" || checkout.cacheURL == "" {
+		t.Errorf("a checkout pod's launch reads the git cache %q and the repository cache %q, want the repository cache alone", checkout.gitCacheURL, checkout.cacheURL)
+	}
+	if l := launchOf(t, r, controllerSpec(t)); l.gitCacheURL != "" || l.cacheURL != "" {
+		t.Errorf("the controller's launch reads the git cache %q and the repository cache %q, want neither", l.gitCacheURL, l.cacheURL)
 	}
 }
 
@@ -202,7 +301,8 @@ func TestNewRefusesAVirtualBlockWithNoDiskSize(t *testing.T) {
 // A role started in a live pod is told the workspace that pod was built with, never the one a
 // changed virtual block would give a new pod: a checkout pod kept after the issue became virtual
 // tells its next role the checkout, and a virtual pod kept after the issue left the block tells it
-// the virtual workspace. The control is the issue's next pod, which takes the new block.
+// the virtual workspace. The control is the issue's next pod, which takes the new block. The
+// cluster holds the git cache's CA, which every virtual pod's launch reads.
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
 	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)
@@ -223,7 +323,8 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 					o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: testMicroVM(), Virtual: v}
 				}
 			}
-			g := newRig(t, nil, withOptions(block(tc.before)))
+			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})
+			g := newRig(t, []k8sruntime.Object{ca}, withOptions(block(tc.before)))
 			testerLoc := g.spawn(workerSpec(t))
 			r2 := secondRuntime(t, g, block(tc.after))()
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)

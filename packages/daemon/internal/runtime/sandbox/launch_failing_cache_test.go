@@ -603,7 +603,7 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 			if repo, ok := fetchRepository(g.pod(name)); !ok || repo != moved {
 				t.Errorf("the new pod's workspace-init fills %s (%t), want %s", repo, ok, moved)
 			}
-			if want := "https://" + CacheSandboxName(testProject, moved) + "." + testNamespace + ".svc:8418"; g.initEnv(name)["LEGION_REPOSITORY_CACHE_URL"] != want {
+			if want := "http://" + CacheSandboxName(testProject, moved) + "." + testNamespace + ".svc:8418"; g.initEnv(name)["LEGION_REPOSITORY_CACHE_URL"] != want {
 				t.Errorf("the new pod's workspace-init is told LEGION_REPOSITORY_CACHE_URL=%q, want %q", g.initEnv(name)["LEGION_REPOSITORY_CACHE_URL"], want)
 			}
 			if displaced := g.sandbox(name).Annotations[displacedAnnotation]; displaced == string(before) {

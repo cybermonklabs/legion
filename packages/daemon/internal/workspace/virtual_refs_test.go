@@ -52,12 +52,12 @@ func readableVirtual(t *testing.T, working Workspace) {
 }
 
 // checkoutOf is an ordinary checkout of the rig's issue from the remote as it stands, on the
-// issue volume at state.
+// issue volume at state, reading no cache (virtualRig.checkoutSource).
 func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
 	t.Helper()
 	request := r.request
 	request.StateDir = state
-	request.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), r.cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+	request.Source = r.checkoutSource()
 	working, err := Provision(testwait.Context(t), r.run, request)
 	if err != nil {
 		t.Fatalf("the control's checkout: %v", err)
@@ -103,7 +103,7 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		rig  func(*testing.T) *virtualRig
-	}{{"on a repository cache", newVirtualRig}, {"on a git cache", newVirtualRigOnGitCache}} {
+	}{{"on the git cache", newVirtualRig}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := tc.rig(t)
@@ -149,7 +149,7 @@ func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		rig  func(*testing.T) *virtualRig
-	}{{"on a repository cache", newVirtualRig}, {"on a git cache", newVirtualRigOnGitCache}} {
+	}{{"on the git cache", newVirtualRig}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := tc.rig(t)

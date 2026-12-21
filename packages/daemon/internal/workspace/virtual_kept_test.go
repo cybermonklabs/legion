@@ -46,7 +46,7 @@ func TestAVirtualProvisionKeepsTheCheckoutTheVolumeHolds(t *testing.T) {
 				r.provision()
 			case "a checkout pod":
 				request := r.request
-				request.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), r.cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+				request.Source = r.checkoutSource()
 				if _, err := Provision(testwait.Context(t), r.run, request); err != nil {
 					t.Fatal(err)
 				}

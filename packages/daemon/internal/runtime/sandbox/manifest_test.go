@@ -262,12 +262,7 @@ func (c manifestCase) applyGatewayClass(r *Runtime) {
 // applied.
 func manifestOf(t *testing.T, r *Runtime, spec runtime.SpawnSpec) any {
 	t.Helper()
-	return launchManifest(t, r, launchOf(t, r, spec))
-}
-
-// launchManifest is manifestOf for the launch l, which a test may have changed after prepare.
-func launchManifest(t *testing.T, r *Runtime, l launch) any {
-	t.Helper()
+	l := launchOf(t, r, spec)
 	s := r.sandboxManifest(l)
 	s.Spec.PodTemplate, s.Spec.OperatingMode = r.podTemplate(l), modeRunning
 	u, err := encodeSandbox(s)
@@ -776,7 +771,6 @@ func TestIssuePodHasOneWorkspaceInitAndNoFeedMount(t *testing.T) {
 				"LEGION_PROVISION_TOKEN_FILE":        ProvisionDir + "/" + provisionTokenKey,
 				"LEGION_REPOSITORY_CACHE_URL":        l.cacheURL,
 				"LEGION_REPOSITORY_CACHE_TOKEN_FILE": ProvisionDir + "/" + cacheTokenKey,
-				"LEGION_REPOSITORY_CACHE_CA_FILE":    ProvisionDir + "/" + cacheCAKey,
 				"XDG_CONFIG_HOME":                    xdgConfigHome,
 				"XDG_CACHE_HOME":                     xdgCacheHome,
 				"XDG_DATA_HOME":                      xdgDataHome,

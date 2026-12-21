@@ -19,36 +19,6 @@ import (
 	"testing"
 )
 
-// The predicate an issue pod's vws sidecar keys its token on (Legion's vwsTokenKey), and
-// workspace-init keys its --virtual provisioning on: a git+https address alone is a git server.
-// The repository cache's address, with or without a trailing "/", is none, and neither is an
-// https address with a path, with or without .git, nor a git+ address of another transport, each
-// of which the cluster's admission of a virtual pod refuses.
-func TestIsGitServer(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		store string
-		git   bool
-	}{
-		{"https://legion-cache-acme-widgets.legion.svc:8418", false},
-		{"https://legion-cache-acme-widgets.legion.svc:8418/", false},
-		{"git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", true},
-		{"git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke.git", true},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", false},
-		{"https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke.git", false},
-		{"git+http://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", false},
-		{"git+ssh://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke", false},
-		{"", false},
-	} {
-		if got := IsGitServer(tc.store); got != tc.git {
-			t.Errorf("IsGitServer(%q) = %v, want %v", tc.store, got, tc.git)
-		}
-	}
-	if got, want := RepositoryURL("git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke"), "https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke"; got != want {
-		t.Errorf("RepositoryURL = %q, want %q", got, want)
-	}
-}
-
 // Env numbers its three pairs after the caller's own, which stay where they were, and counts all
 // four. The control is the pairs numbered from zero, which takes the caller's pair's place.
 func TestEnvKeepsTheCallersPairs(t *testing.T) {

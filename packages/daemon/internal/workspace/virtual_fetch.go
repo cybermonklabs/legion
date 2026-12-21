@@ -1,13 +1,9 @@
 package workspace
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,12 +11,12 @@ import (
 	"time"
 )
 
-// virtualFetch is what a virtual provision's transfers from GitHub and its asks of the pod's cache
-// share: the fetch's request, credential and deadline (FetchRequest, fetchCredential), the
+// virtualFetch is what a virtual provision's transfers from GitHub and its asks of the pod's git
+// cache share: the fetch's request, credential and deadline (FetchRequest, fetchCredential), the
 // repository's URL at the origin, the default branch the provision works against and every default
-// branch the clone takes (advertise), the issue's bookmark, and the cache: the repository cache
-// (cache), or a git cache (gitCache), read under the provisioning token (token) into history, a
-// bare repository of the default branch's commits, which hasHistory says is filled.
+// branch the clone takes (advertise), the issue's bookmark, and the git cache (gitCache), read
+// under the provisioning token (token) into history, a bare repository of the default branch's
+// commits, which hasHistory says is filled.
 type virtualFetch struct {
 	request       FetchRequest
 	held          *fetchCredential
@@ -29,7 +25,6 @@ type virtualFetch struct {
 	defaultBranch string
 	defaults      []string
 	bookmark      string
-	cache         CacheStream
 	gitCache      GitCache
 	token         func() (string, error)
 	history       string
@@ -127,11 +122,11 @@ func shallowHistory(ctx context.Context, run Runner, f *virtualFetch, dir, scrat
 			var uncached *uncachedCommit
 			switch {
 			case errors.As(err, &uncached):
-				return virtualHistory{}, fmt.Errorf("%w; %s does not hold the branch's head %s as a commit of %s either", fetched, f.cacheName(), history.branch, f.defaultBranch)
+				return virtualHistory{}, fmt.Errorf("%w; the git cache does not hold the branch's head %s as a commit of %s either", fetched, history.branch, f.defaultBranch)
 			case err != nil:
 				return virtualHistory{}, fmt.Errorf("%w; %w", fetched, f.cacheFailure(question, err))
 			case !slices.Equal(heads, []string{history.branch}):
-				return virtualHistory{}, fmt.Errorf("%w; %s named %s when asked %s", fetched, f.cacheName(), strings.Join(heads, ", "), question)
+				return virtualHistory{}, fmt.Errorf("%w; the git cache named %s when asked %s", fetched, strings.Join(heads, ", "), question)
 			}
 			history.onMain = true
 		}
@@ -195,10 +190,10 @@ func forkPoint(ctx context.Context, run Runner, f *virtualFetch, history virtual
 		case len(heads) == 1:
 			return heads[0], "", nil
 		default:
-			return "", fmt.Sprintf("fork point not unique: %s names %s as the heads of %s", f.cacheName(), strings.Join(heads, ", "), strings.Join(boundary, ", ")), nil
+			return "", fmt.Sprintf("fork point not unique: the git cache names %s as the heads of %s", strings.Join(heads, ", "), strings.Join(boundary, ", ")), nil
 		}
 	}
-	return "", fmt.Sprintf("fork point not found: %s holds none of the parents of %s's own commits", f.cacheName(), f.bookmark), nil
+	return "", fmt.Sprintf("fork point not found: the git cache holds none of the parents of %s's own commits", f.bookmark), nil
 }
 
 // scratchCommits is every commit scratch holds, and every parent each names, read from the commit
@@ -302,120 +297,38 @@ func completeHistory(ctx context.Context, run Runner, f *virtualFetch, dir strin
 	return f.transfer(ctx, run, gitDir, dir, slices.Concat([]string{"--unshallow", "--filter=tree:0", f.url}, slices.Compact(tips))...)
 }
 
-// uncachedCommit is the cache's answer that it holds no commit commit: it holds the default branch
-// alone.
+// uncachedCommit is the git cache's answer that the default branch, the one history the fork
+// point's walk holds, does not reach commit.
 type uncachedCommit struct{ commit string }
 
 func (e *uncachedCommit) Error() string {
-	return "the cache holds no commit " + e.commit
+	return "the git cache's default branch does not reach " + e.commit
 }
 
-// cacheRefusal is the cache's refusal of the pod's token: the repository cache's 401, or a git
-// cache's 401 or 403 (fetchFromGitCache).
+// cacheRefusal is the git cache's refusal of the pod's token: its 401 or 403
+// (fetchFromGitCache).
 type cacheRefusal struct{ err error }
 
 func (e *cacheRefusal) Error() string { return e.err.Error() }
 
 func (e *cacheRefusal) Unwrap() error { return e.err }
 
-// cacheFailure is err, the pod's cache's failure to answer question, said as what happened: the
+// cacheFailure is err, the git cache's failure to answer question, said as what happened: the
 // cache refused the pod's token (*cacheRefusal), or it failed. A cache's answer that it lacks a
 // commit (*uncachedCommit) is none: its callers say so themselves.
 func (f *virtualFetch) cacheFailure(question string, err error) error {
 	if refused := (*cacheRefusal)(nil); errors.As(err, &refused) {
-		return fmt.Errorf("%s refused the pod's token when asked %s: %w", f.cacheName(), question, err)
+		return fmt.Errorf("the git cache refused the pod's token when asked %s: %w", question, err)
 	}
-	return fmt.Errorf("%s failed when asked %s: %w", f.cacheName(), question, err)
+	return fmt.Errorf("the git cache failed when asked %s: %w", question, err)
 }
 
-// independentHeads asks the repository cache's POST /v1/independent: of commits, those no other
-// of them reaches (`git merge-base --independent` over the cache's default branch). A 404 naming
-// one of commits is an *uncachedCommit. An answer that refuses the token, names another repository
-// (CacheRepositoryHeader) or names a head that is not one of commits is refused.
-func independentHeads(ctx context.Context, stream CacheStream, commits []string) ([]string, error) {
-	body, err := json.Marshal(map[string][]string{"commits": commits})
-	if err != nil {
-		return nil, err
-	}
-	bounded, cancel := context.WithTimeout(ctx, cacheAsk)
-	defer cancel()
-	cache := strings.TrimSuffix(stream.URL, "/")
-	ask, err := http.NewRequestWithContext(bounded, http.MethodPost, cache+"/v1/independent", bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	ask.Header.Set("Authorization", "Bearer "+stream.Token)
-	ask.Header.Set("Content-Type", "application/json")
-	client := cacheClientFor(stream.CA)
-	defer client.CloseIdleConnections()
-	response, err := client.Do(ask)
-	if err != nil {
-		return nil, fmt.Errorf("ask the repository cache %s for the heads of %s: %w", stream.URL, strings.Join(commits, ", "), err)
-	}
-	defer response.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("read the repository cache %s's heads: %w", stream.URL, err)
-	}
-	if response.StatusCode == http.StatusUnauthorized {
-		return nil, &cacheRefusal{fmt.Errorf("POST %s/v1/independent answered %s: it is not the cache whose token this pod holds", cache, response.Status)}
-	}
-	if named := strings.TrimSpace(response.Header.Get(CacheRepositoryHeader)); !strings.EqualFold(named, stream.Repo.String()) {
-		return nil, fmt.Errorf("the repository cache %s is the repository cache of %q, not of %s", stream.URL, named, stream.Repo)
-	}
-	switch response.StatusCode {
-	case http.StatusOK:
-	case http.StatusNotFound:
-		for _, commit := range commits {
-			if strings.Contains(string(answer), commit) {
-				return nil, &uncachedCommit{commit: commit}
-			}
-		}
-		fallthrough
-	default:
-		return nil, fmt.Errorf("POST %s/v1/independent answered %s: %s", cache, response.Status, strings.Join(strings.Fields(string(answer)), " "))
-	}
-	var heads struct {
-		Heads []string `json:"heads"`
-	}
-	if err := json.Unmarshal(answer, &heads); err != nil {
-		return nil, fmt.Errorf("POST %s/v1/independent answered a body that is no list of heads: %w", cache, err)
-	}
-	for _, head := range heads.Heads {
-		if !slices.Contains(commits, head) {
-			return nil, fmt.Errorf("POST %s/v1/independent named %q, which is none of the commits it was asked about", cache, head)
-		}
-	}
-	if len(heads.Heads) == 0 {
-		return nil, fmt.Errorf("POST %s/v1/independent named no head of %s", cache, strings.Join(commits, ", "))
-	}
-	return heads.Heads, nil
-}
-
-// heads answers independentHeads' question of the pod's cache: the repository cache's POST
-// /v1/independent, or a git cache's answer (gitCacheHeads).
+// heads is, of commits, those no other of them reaches (`git merge-base --independent`), answered
+// from the git cache with git. The default branch's commits, with no tree and no blob, fetched
+// once a provision into history, are every commit the default branch reaches and no other: a
+// commit history lacks is an *uncachedCommit; of the rest, the heads are `git merge-base
+// --independent`'s. Every read of history fetches nothing it lacks (GIT_NO_LAZY_FETCH).
 func (f *virtualFetch) heads(ctx context.Context, run Runner, commits []string) ([]string, error) {
-	if f.gitCache.URL == "" {
-		return independentHeads(ctx, f.cache, commits)
-	}
-	return f.gitCacheHeads(ctx, run, commits)
-}
-
-// cacheName is how a miss names the pod's cache.
-func (f *virtualFetch) cacheName() string {
-	if f.gitCache.URL == "" {
-		return "the repository cache"
-	}
-	return "the git cache"
-}
-
-// gitCacheHeads is independentHeads answered from the git cache, with git. The default branch's
-// commits, with no tree and no blob, fetched once a provision into history, are every commit the
-// default branch reaches and no other: a commit history lacks is an *uncachedCommit, as the
-// repository cache, which holds the default branch alone, answers it; of the rest, the heads are
-// `git merge-base --independent`'s. Every read of history fetches nothing it lacks
-// (GIT_NO_LAZY_FETCH).
-func (f *virtualFetch) gitCacheHeads(ctx context.Context, run Runner, commits []string) ([]string, error) {
 	if !f.hasHistory {
 		if _, err := RunChecked(ctx, run, []string{"git", "init", "--bare", "--quiet", f.history}, isolatedGitConfig, filepath.Dir(f.history)); err != nil {
 			return nil, err

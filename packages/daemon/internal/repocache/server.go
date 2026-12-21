@@ -65,11 +65,6 @@ const BucketEnv = "LEGION_REPOSITORY_CACHE_BUCKET"
 // its git runs under, and the logger its HTTP server writes the errors of a connection to (nil is
 // Go's standard logger).
 //
-// Git is the git executable the cache starts itself for its object reads, outside the runner: the
-// `git cat-file` processes it keeps running between requests and the `git ls-tree` it streams a
-// manifest from (objects). TLSCertFile and TLSKeyFile hold its serving certificate and that
-// certificate's key, read again at every handshake (servingCertificate).
-//
 // Bucket is the Cloud Storage bucket the cache keeps each pack it serves in (BucketEnv), or empty
 // for none: a cache with none serves /tar alone and sends Google nothing, and one with a bucket
 // also uploads its packs there and answers GET /packs (Serve). Opening the bucket is no check of
@@ -89,9 +84,6 @@ type Options struct {
 	Log            func(line string)
 	Run            workspace.Runner
 	ErrorLog       *log.Logger
-	Git            string
-	TLSCertFile    string
-	TLSKeyFile     string
 }
 
 // Health is what GET /healthz answers: whether the cache has a clone narrowed to the default branch
@@ -171,8 +163,7 @@ var repackTimeout = 2 * time.Hour
 var maxStreams = 32
 
 // Serve listens, then clones the repository onto the volume — or, when the volume holds it, fetches
-// into it — then serves until ctx ends, every route over TLS alone (HTTP/1.1 and HTTP/2) with the
-// certificate in Options.TLSCertFile (serverTLS):
+// into it — then serves until ctx ends:
 //
 //	GET /readyz   the kubelet's readiness probe, which carries no token: 200 once the narrowed clone
 //	              is there to serve, 503 before, and nothing else.
@@ -199,22 +190,13 @@ var maxStreams = 32
 //	              the narrowed packs), or when an address cannot be signed. A cache with no bucket
 //	              registers no /packs, so it answers the mux's plain 404 there, as a cache of an
 //	              earlier release does.
-//	POST /v1/independent
-//	              {"commits":[hex…]} → {"heads":[hex…]}: those of the commits that no other of them
-//	              reaches, as `git merge-base --independent` gives them (serveIndependent).
-//	gRPC          every request whose Content-Type is application/grpc: lattice.objects.v1.Objects
-//	              over the clone (objectService), Read sending each object in chunks of at most
-//	              1 MiB with its last held back until its bytes give its id (sendChunks), and each
-//	              manifest of the default branch's newest manifestCopies commits read
-//	              from the copy the cache keeps after each refresh (keepManifests).
 //
-// /tar, /packs, /v1/independent and gRPC answer only a request whose `Authorization: Bearer` is
-// the token CacheTokenFile holds now, compared in constant time; any other is 401 and names
-// nothing. /healthz answers any request: its health holds no secret and nothing of the
-// repository's content, the same class of information as /readyz, so the daemon reads it with no
-// credential at all. Each of them names the repository in workspace.CacheRepositoryHeader on every
-// answer it gives past the token, which a reader checks is the repository it asked for before it
-// takes anything.
+// /tar and /packs answer only a request whose `Authorization: Bearer` is the token CacheTokenFile
+// holds now, compared in constant time; any other is 401 and names nothing. /healthz answers any
+// request: its health holds no secret and nothing of the repository's content, the same class of
+// information as /readyz, so the daemon reads it with no credential at all. Each of them names the
+// repository in workspace.CacheRepositoryHeader on every answer it gives past the token, which a
+// reader checks is the repository it asked for before it takes anything.
 //
 // Every fetch holds the write lock for workspace.Fetch, which reaches GitHub with the one-shot
 // credential, the isolated git configuration and the pins every holder of a provisioning token
@@ -254,23 +236,18 @@ func Serve(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	tlsConfig, err := serverTLS(opts.TLSCertFile, opts.TLSKeyFile)
-	if err != nil {
-		return err
-	}
 	listener, err := net.Listen("tcp", opts.Listen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", opts.Listen, err)
 	}
 	c := newCache(opts, dir)
 	defer c.closeStore()
-	defer c.objects.close()
 	c.health.Store(&Health{Repo: opts.Repo.String()})
 	c.loadRepackFailure()
 	c.loadVerified()
-	server := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: opts.ErrorLog, TLSConfig: tlsConfig}
+	server := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: opts.ErrorLog}
 	served := make(chan error, 1)
-	go func() { served <- server.ServeTLS(listener, "", "") }()
+	go func() { served <- server.Serve(listener) }()
 	defer func() {
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -300,7 +277,6 @@ func Serve(ctx context.Context, opts Options) error {
 		c.maint.Unlock()
 	}
 	c.checkHistory(ctx)
-	c.keepManifests(ctx)
 	ticker := time.NewTicker(opts.Refresh)
 	defer ticker.Stop()
 	for {
@@ -314,7 +290,6 @@ func Serve(ctx context.Context, opts Options) error {
 				opts.Log("fetch failed; serving the clone as it was: " + oneLine(err))
 			}
 			c.checkHistory(ctx)
-			c.keepManifests(ctx)
 		}
 	}
 }
@@ -339,12 +314,6 @@ func (opts Options) check() error {
 		return errors.New("repository cache log is required")
 	case opts.Run == nil:
 		return errors.New("repository cache runner is required")
-	case opts.Git == "":
-		return errors.New("repository cache git is required")
-	case opts.TLSCertFile == "":
-		return errors.New("repository cache TLS certificate file is required")
-	case opts.TLSKeyFile == "":
-		return errors.New("repository cache TLS key file is required")
 	}
 	return nil
 }
@@ -379,9 +348,6 @@ func (opts Options) check() error {
 // packsGateBlocked are a test's seams, nil outside tests: the first runs in an answer after its
 // last check, holding the read side, before its write; the second runs where a change finds the
 // gate held.
-//
-// children are the processes the cache starts outside its runner, and objects the pool of `git
-// cat-file` processes its object reads take, started afresh after each publish (renew).
 type cache struct {
 	opts             Options
 	dir              string
@@ -406,8 +372,6 @@ type cache struct {
 	packsWrite       time.Duration
 	packsChecked     func()
 	packsGateBlocked func()
-	children         *children
-	objects          *catFiles
 }
 
 // room is the time of the fetch's and of the repack's last failure for lack of space since that
@@ -443,12 +407,10 @@ func (r *room) setRepack(at time.Time) {
 
 // newCache is the state Serve keeps for opts' clone at dir.
 func newCache(opts Options, dir string) *cache {
-	own := &children{pids: map[int]bool{}}
 	return &cache{
 		opts: opts, dir: dir, streams: make(chan struct{}, maxStreams),
 		digests: map[string]packDigest{}, absent: map[string]absence{}, foreign: map[string]bool{}, lone: map[string]bool{},
 		clock: clock.Real(), packsWrite: packsWriteBound,
-		children: own, objects: newCatFiles(opts.Git, dir, objectProcesses, own),
 	}
 }
 
@@ -503,7 +465,7 @@ func (c *cache) fillRoom(health *Health) {
 func (c *cache) refresh(ctx context.Context) error {
 	c.maint.Lock()
 	defer c.maint.Unlock()
-	defer reapOrphans(c.opts.Log, c.children)
+	defer reapOrphans(c.opts.Log)
 	fetched, first, err := c.fetch(ctx)
 	if err != nil {
 		if failed := time.Now(); !first && c.outOfSpace(err) {
@@ -825,27 +787,23 @@ func (c *cache) removePartialPacks() {
 
 // reapOrphans reaps, when this process is its container's PID 1, every exited process it was
 // handed as their parent died: git's helpers (`git remote-https`, `git index-pack`) outlive a git
-// that dies on an error, and the kernel gives them to PID 1, which nothing else waits for. It runs
-// only between refreshes, with no git of the runner's running, so every process left to it is
-// such an orphan but the cache's own children (children), which an exec.Cmd still waits for and
-// which it passes over, holding their lock so none starts unheld while it runs. As
-// launcher.reapNamespace does, it waits on each process by id with WNOHANG, so it never blocks on
-// one still running.
-func reapOrphans(log func(string), own *children) {
+// that dies on an error, and the kernel gives them to PID 1, which nothing else waits for. On
+// 2026-10-26 one deployment's cache held 56 such zombies, two more at every refresh. It runs only between
+// refreshes, with no git of this process running, so every process left to it is such an orphan
+// and none is a child an exec.Cmd still waits for. As launcher.reapNamespace does, it waits on
+// each process by id with WNOHANG, so it never blocks on one still running.
+func reapOrphans(log func(string)) {
 	if os.Getpid() != 1 {
 		return
 	}
-	own.mu.Lock()
-	defer own.mu.Unlock()
-	if _, err := reapExited(func(pid int) bool { return own.pids[pid] }); err != nil {
+	if _, err := reapExited(); err != nil {
 		log("reap the orphans git left: " + oneLine(err))
 	}
 }
 
-// reapExited waits, with WNOHANG, on every process /proc lists but this one, PID 1 and those own
-// holds, and answers how many it reaped. A process that is not this one's child answers ECHILD and
-// is passed over.
-func reapExited(own func(pid int) bool) (int, error) {
+// reapExited waits, with WNOHANG, on every process /proc lists but this one and PID 1, and answers
+// how many it reaped. A process that is not this one's child answers ECHILD and is passed over.
+func reapExited() (int, error) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return 0, err
@@ -853,7 +811,7 @@ func reapExited(own func(pid int) bool) (int, error) {
 	reaped := 0
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 1 || pid == os.Getpid() || own(pid) {
+		if err != nil || pid <= 1 || pid == os.Getpid() {
 			continue
 		}
 		got, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
@@ -900,7 +858,6 @@ func (c *cache) publishLocked(ctx context.Context, fetched time.Time) error {
 		return err
 	}
 	c.health.Store(&Health{Ready: true, DefaultBranchOnly: true, Repo: c.opts.Repo.String(), Head: strings.TrimSpace(head.Stdout), LastFetchAt: fetched, Bytes: size})
-	c.objects.renew()
 	return nil
 }
 
@@ -918,9 +875,6 @@ func (c *cache) walk(visit func(name string, entry fs.DirEntry, info fs.FileInfo
 	})
 }
 
-// handler is every route Serve answers: gRPC, a request whose Content-Type is application/grpc
-// over HTTP/2, which no route of the mux is, goes to the Objects service behind the bearer check,
-// and every other request to the mux.
 func (c *cache) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
@@ -942,18 +896,10 @@ func (c *cache) handler() http.Handler {
 		_ = json.NewEncoder(w).Encode(health)
 	})
 	mux.HandleFunc("GET /tar", c.authorized(c.serveTar))
-	mux.HandleFunc("POST /v1/independent", c.authorized(c.serveIndependent))
 	if c.opts.Bucket != "" {
 		mux.HandleFunc("GET /packs", c.authorized(c.servePacks))
 	}
-	objects := c.authorized(c.objectsHandler().ServeHTTP)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ProtoMajor == 2 && strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc") {
-			objects(w, r)
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
+	return mux
 }
 
 // authorized serves next only for a request whose bearer token is the one CacheTokenFile holds

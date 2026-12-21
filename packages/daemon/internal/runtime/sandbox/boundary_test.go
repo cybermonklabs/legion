@@ -263,8 +263,6 @@ func (rig *initRig) initialize(pod *rigPod) error {
 					value = canaryToken
 				case cacheTokenKey:
 					value = boundaryCacheToken
-				case cacheCAKey:
-					value = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rig.cache.Certificate().Raw}))
 				}
 				path := filepath.Join(dir, item.Path)
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -645,14 +643,12 @@ func newGitHubStandIn(t *testing.T, root string) *gitHubStandIn {
 const boundaryCacheToken = "the-repository-cache-token"
 
 // newCacheStandIn is the repository cache of boundaryRepo as workspace-init reaches it at the
-// address the runtime names, over TLS with httptest's certificate, which the pod's provisioning
-// Secret holds as the cache's CA: its /healthz answers ready with defaultBranchOnly, its /tar only
-// the bearer boundaryCacheToken,
+// address the runtime names: its /healthz answers ready with defaultBranchOnly, its /tar only the bearer boundaryCacheToken,
 // it names sjawhar/legion-smoke on every answer it gives, is ready at once, and streams as its
 // /tar the refs and packs (workspace.CacheEntry) of a bare clone of remote's default branch.
 func newCacheStandIn(t *testing.T, remote string) *httptest.Server {
 	t.Helper()
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/healthz":
 			w.Header().Set(workspace.CacheRepositoryHeader, "sjawhar/legion-smoke")

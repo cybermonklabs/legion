@@ -46,18 +46,17 @@ func tarSummaryLine(cache string) string {
 // bucketSummaryLine is the line provision ends a fresh clone filled from the cache's bucket with:
 // the bytes of every object it downloaded and verified, how long the manifest and the downloads
 // took and how long the history took to verify, then the delta's bytes from GitHub and its refs.
-var bucketSummaryLine = regexp.MustCompile(`^workspace-init: ([0-9,]+) bytes from the repository cache https://[^ ]+ \(bucket\) in [0-9.]+(?:µs|ms|s), its history verified in [0-9.]+(?:µs|ms|s); ([0-9,]+) bytes from GitHub for the delta \([0-9]+ refs?\)$`)
+var bucketSummaryLine = regexp.MustCompile(`^workspace-init: ([0-9,]+) bytes from the repository cache http://[^ ]+ \(bucket\) in [0-9.]+(?:µs|ms|s), its history verified in [0-9.]+(?:µs|ms|s); ([0-9,]+) bytes from GitHub for the delta \([0-9]+ refs?\)$`)
 
 // packsCacheRun is a `workspace-init cache` a test runs in-process on its volume's root, beside a
 // double of Cloud Storage and IAM (fakegcs) on a loopback address of its own that
-// STORAGE_EMULATOR_HOST names, as the real-binary harness runs it: the cache's address and a
-// client that trusts its CA, the double, how far the double's clock runs ahead of the test's, which
-// a signed download's expiry reads, what the command printed on its standard output and error, and
-// stop, which ends the command with its context and answers its exit; a run the test does not stop
-// is stopped when the test ends, and fails the test there unless it exits 0.
+// STORAGE_EMULATOR_HOST names, as the real-binary harness runs it: the cache's address, the
+// double, how far the double's clock runs ahead of the test's, which a signed download's expiry
+// reads, what the command printed on its standard output and error, and stop, which ends the
+// command with its context and answers its exit; a run the test does not stop is stopped when the
+// test ends, and fails the test there unless it exits 0.
 type packsCacheRun struct {
 	base           string
-	client         *http.Client
 	double         *fakegcs.Server
 	skew           atomic.Int64
 	stdout, stderr *lockedBuffer
@@ -95,8 +94,6 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	cache.double = double
 	v.provisionEnv()
 	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken+"\n")
-	v.cacheTLS(t)
-	cache.client = v.cacheClient(t)
 	t.Setenv("STORAGE_EMULATOR_HOST", running.Addr())
 	if bucket {
 		v.env[repocache.BucketEnv] = cmdTestBucket
@@ -145,7 +142,7 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	}) {
 		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
-	cache.base = "https://" + address
+	cache.base = "http://" + address
 	path, bearer := "/healthz", ""
 	if bucket {
 		path, bearer = "/packs", cmdCacheToken
@@ -153,7 +150,7 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	var status int
 	var body []byte
 	if !testwait.Holds(wait, 20*time.Millisecond, func() bool {
-		status, _, body = cacheGet(t, bounded, cache.client, cache.base+path, bearer)
+		status, _, body = cacheGet(t, bounded, cache.base+path, bearer)
 		return status == http.StatusOK && (bucket || bytes.Contains(body, []byte(`"ready":true`)))
 	}) {
 		t.Fatalf("%s never answered 200: last %d %s; stdout %q, stderr %q", path, status, body, stdout.String(), stderr.String())

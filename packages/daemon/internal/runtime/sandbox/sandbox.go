@@ -348,11 +348,8 @@ type Runtime struct {
 	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
 	cacheHealth map[string]cacheHealthRead
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
-	// Sandbox's name: what an issue pod's Secret is given.
+	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
 	cacheBearers map[string]string
-	// cacheCAs is each cache's CA certificate, PEM, as its Secret last held it (writeCacheSecret), by
-	// its Sandbox's name: what an issue pod's Secret is given and what a health read trusts.
-	cacheCAs map[string][]byte
 	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), which
 	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
 	// It is the fencing counter every write of the project controller pod's gateway-class mark
@@ -619,7 +616,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
-		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{}, cacheCAs: map[string][]byte{},
+		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -637,7 +636,7 @@ func TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh(t *testing.T) {
 		}
 		for _, name := range live {
 			secret := g.secret(secretName(name))
-			if got := string(secret.Data[provisionTokenKey]); got != "ghs_second_"+owner || string(secret.Data[cacheTokenKey]) != bearer || len(secret.Data) != 3 || len(secret.Data[cacheCAKey]) == 0 {
+			if got := string(secret.Data[provisionTokenKey]); got != "ghs_second_"+owner || string(secret.Data[cacheTokenKey]) != bearer || len(secret.Data) != 2 {
 				t.Errorf("%s's provisioning Secret holds %q beside the cache token %q, want the second lease's and the bearer token %q kept",
 					name, got, secret.Data[cacheTokenKey], bearer)
 			}
@@ -832,8 +831,7 @@ func cacheSecretToken(g *rig, cache string) string {
 	return string(secret.Data[cacheTokenKey])
 }
 
-// wantBootTokens checks both tokens without printing any of their values, and that the Secret holds
-// the cache's CA certificate beside them and nothing else.
+// wantBootTokens checks both keys without printing any of their values.
 func wantBootTokens(g *rig, pod, cacheToken, lease, cacheTokenDescription string) {
 	g.t.Helper()
 	s := g.secret(secretName(pod))
@@ -851,8 +849,8 @@ func wantBootTokens(g *rig, pod, cacheToken, lease, cacheTokenDescription string
 	if string(s.Data[provisionTokenKey]) != lease {
 		g.t.Errorf("%s's boot Secret holds a different provisioning lease, want the expected lease", pod)
 	}
-	if _, err := repocache.CAPool(s.Data[cacheCAKey]); len(s.Data) != 3 || err != nil {
-		g.t.Errorf("%s's boot Secret holds %d data keys (its CA: %v), want just the cache token, the cache's CA and the provisioning lease", pod, len(s.Data), err)
+	if len(s.Data) != 2 {
+		g.t.Errorf("%s's boot Secret holds %d data keys, want just the cache token and provisioning lease", pod, len(s.Data))
 	}
 }
 

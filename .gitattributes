@@ -47,7 +47,6 @@ bazel/tools/served-modules/** quality-class=config
 *.lean         quality-class=lean
 lean-toolchain quality-class=lean
 *.qnt          quality-class=quint
-*.proto        quality-class=vendored
 *.jq           quality-class=jq
 *.grit         quality-class=gritql
 *.toml         quality-class=toml

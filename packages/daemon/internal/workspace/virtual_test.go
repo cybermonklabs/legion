@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,17 +77,14 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 }
 
 // virtualRig is a virtual provision of WIDGETS-42 of acme/widgets: a bare remote that stands in
-// for GitHub and a git clone of it to make history in (history), a stand-in repository cache that
-// answers independence queries from the remote's default branch alone and streams a fallback checkout
-// (virtualCache), or, for a rig made on a git cache (newVirtualRigOnGitCache), the git cache that
-// serves the remote (gitCache), a stand-in vwsd (vwstest), and a runner that acts out jj's vws
-// working copy (k6Runner). Its virtual root, state directory and vwsd run directory are the test's
-// own.
+// for GitHub and a git clone of it to make history in (history), the git cache that serves the
+// remote (fixturegit's GitCache, which admits the provisioning token as Basic auth), a stand-in
+// vwsd (vwstest), and a runner that acts out jj's vws working copy (k6Runner). Its virtual root,
+// state directory and vwsd run directory are the test's own.
 type virtualRig struct {
 	t        *testing.T
 	run      *k6Runner
 	history  *history
-	cache    *virtualCache
 	gitCache *fixturegit.GitCache
 	vwsd     *vwstest.Server
 	request  Request
@@ -107,7 +101,7 @@ func newVirtualRig(t *testing.T) *virtualRig {
 	t.Helper()
 	r := &virtualRig{t: t, run: &k6Runner{recordingRunner: newLocalRunner(t)}}
 	r.history = newHistory(t, r.run.remote)
-	r.cache = &virtualCache{remote: r.run.remote}
+	r.gitCache = fixturegit.ServeGitCache(t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
 	r.vwsd = vwstest.Serve(t, r.answer)
 	state := filepath.Join(t.TempDir(), "legion")
 	r.request = Request{
@@ -116,6 +110,18 @@ func newVirtualRig(t *testing.T) *virtualRig {
 		CredentialHelper: GitHubCredentialHelper, Log: r.log,
 	}
 	return r
+}
+
+// source is the issue pod's source on the rig's git cache, as a virtual pod's workspace-init makes
+// it (ForIssuePodFromGitCache).
+func (r *virtualRig) source() Source {
+	return ForIssuePodFromGitCache(staticToken(testInstallationToken), r.t.TempDir(), GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}, newTestClock(), 0, r.log)
+}
+
+// checkoutSource is an ordinary issue pod's source reading no cache, which fetches the issue's
+// refs from GitHub alone: the source of a test's control checkout.
+func (r *virtualRig) checkoutSource() Source {
+	return ForIssuePod(staticToken(testInstallationToken), r.t.TempDir(), "", "", newTestClock(), 0, nil, r.log)
 }
 
 func (r *virtualRig) log(line string) {
@@ -171,8 +177,7 @@ func (r *virtualRig) provision() Workspace {
 	return working
 }
 
-// try runs ProvisionVirtual once, from the remote as it stands, reading the rig's git cache where
-// it has one and its repository cache where not.
+// try runs ProvisionVirtual once, from the remote as it stands, reading the rig's git cache.
 func (r *virtualRig) try() (Workspace, error) {
 	r.t.Helper()
 	return r.tryWith(r.run)
@@ -182,11 +187,7 @@ func (r *virtualRig) try() (Workspace, error) {
 func (r *virtualRig) tryWith(run Runner) (Workspace, error) {
 	r.t.Helper()
 	request := r.request
-	if r.gitCache != nil {
-		request.Source = ForIssuePodFromGitCache(staticToken(testInstallationToken), r.t.TempDir(), GitCache{URL: r.gitCache.URL + "/acme/widgets", CAFile: r.gitCache.CAFile}, newTestClock(), 0, r.log)
-	} else {
-		request.Source = ForIssuePod(staticToken(testInstallationToken), r.t.TempDir(), r.cache.serve(r.t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
-	}
+	request.Source = r.source()
 	return ProvisionVirtual(testwait.Context(r.t), run, request, vwsclient.New(r.vwsd.Run))
 }
 
@@ -241,7 +242,7 @@ func TestVirtualRetryAfterRegistrationFailure(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
 	request := r.request
-	request.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), r.cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+	request.Source = r.source()
 	runner := &failVirtualAddOnce{Runner: r.run}
 	_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
 	if err == nil || !strings.Contains(err.Error(), "registration interrupted") {
@@ -268,7 +269,7 @@ func TestVirtualRetryAfterBookmarkFailure(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
 	request := r.request
-	request.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), r.cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+	request.Source = r.source()
 	runner := &failVirtualBookmarkOnce{Runner: r.run, dir: r.virtualDir()}
 	_, err := ProvisionVirtual(testwait.Context(t), runner, request, vwsclient.New(r.vwsd.Run))
 	if err == nil || !strings.Contains(err.Error(), "bookmark interrupted") {
@@ -416,76 +417,6 @@ func (h *history) merge(from ...string) string {
 func (h *history) push(branches ...string) {
 	h.t.Helper()
 	h.git(append([]string{"push", "--quiet", "--force", "origin"}, branches...)...)
-}
-
-// virtualCache is the stand-in repository cache of a virtual provision: POST /v1/independent,
-// answered from the remote's default branch alone, as the narrowed cache holds it (a commit main
-// does not reach is 404, naming it), and every other route as fakeCache answers it, streaming main
-// for a fallback's checkout. It records the commits each independence request named.
-type virtualCache struct {
-	fakeCache
-	remote string
-
-	asked sync.Mutex
-	asks  [][]string
-}
-
-func (c *virtualCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/independent" {
-		c.fakeCache.ServeHTTP(w, r)
-		return
-	}
-	if r.Header.Get("Authorization") != "Bearer "+testCacheToken {
-		http.Error(w, "", http.StatusUnauthorized)
-		return
-	}
-	w.Header().Set(CacheRepositoryHeader, "acme/widgets")
-	var body struct {
-		Commits []string `json:"commits"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Commits) == 0 {
-		http.Error(w, "the body is no list of commits", http.StatusBadRequest)
-		return
-	}
-	c.asked.Lock()
-	c.asks = append(c.asks, body.Commits)
-	c.asked.Unlock()
-	for _, commit := range body.Commits {
-		held := exec.Command("git", "--git-dir="+c.remote, "merge-base", "--is-ancestor", commit, "refs/heads/main")
-		held.Dir = c.remote
-		held.Env = setupEnvironment()
-		if held.Run() != nil {
-			http.Error(w, "the repository cache holds no commit "+commit, http.StatusNotFound)
-			return
-		}
-	}
-	heads := exec.Command("git", append([]string{"--git-dir=" + c.remote, "merge-base", "--independent"}, body.Commits...)...)
-	heads.Dir = c.remote
-	heads.Env = setupEnvironment()
-	out, err := heads.Output()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string][]string{"heads": strings.Fields(string(out))})
-}
-
-func (c *virtualCache) serve(t *testing.T) string {
-	t.Helper()
-	c.mu.Lock()
-	if c.body == nil {
-		c.body = cacheTar(t, cacheOf(t, c.remote))
-	}
-	c.mu.Unlock()
-	server := httptest.NewTLSServer(c)
-	t.Cleanup(server.Close)
-	return server.URL
-}
-
-func (c *virtualCache) independentAsks() [][]string {
-	c.asked.Lock()
-	defer c.asked.Unlock()
-	return slices.Clone(c.asks)
 }
 
 // k6Runner is the test's runner, recordingRunner, with jj's vws working copy acted out: a `jj
@@ -752,8 +683,8 @@ func TestProvisionVirtualWritesNoFileForNewIssue(t *testing.T) {
 			if written := r.run.written(); len(written) != 0 {
 				t.Errorf("the vws add wrote %v, want nothing", written)
 			}
-			if asks := r.cache.independentAsks(); tc.branch && len(asks) != 1 {
-				t.Errorf("the repository cache was asked %v, want one ask whether it holds the branch's commit", asks)
+			if tc.branch {
+				r.requireGitCacheOnly()
 			}
 		})
 	}
@@ -817,7 +748,7 @@ func TestProvisionVirtualAgainOnAKeptVolume(t *testing.T) {
 }
 
 // An issue branch that merged main twice holds two main commits; its fork point is
-// the newer one, which the repository cache names as the one head, whatever commits of the
+// the newer one, which the git cache's default branch names as the one head, whatever commits of the
 // branch the shallow history leaves out. A branch whose main parents are two commits neither of
 // which holds the other has no one fork point: it is checked out instead, saying why by name.
 func TestForkPointWithTwoBoundaryParents(t *testing.T) {
@@ -847,9 +778,7 @@ func TestForkPointWithTwoBoundaryParents(t *testing.T) {
 		if written, want := r.run.written(), wantUpper(t, r.run.remote, newest, branch); !maps.Equal(written, want) {
 			t.Errorf("the vws add wrote %v, want diff(%s, branch) %v", written, newest, want)
 		}
-		if asks := r.cache.independentAsks(); len(asks) == 0 || !slices.Contains(asks[len(asks)-1], newest) {
-			t.Errorf("the repository cache was asked %v, want a last ask naming %s", asks, newest)
-		}
+		r.requireGitCacheOnly()
 	})
 	t.Run("two independent main parents", func(t *testing.T) {
 		t.Parallel()
@@ -870,10 +799,11 @@ func TestForkPointWithTwoBoundaryParents(t *testing.T) {
 		if len(r.mounted()) != 0 {
 			t.Errorf("vwsd mounted %v, want no mount for a branch with no one fork point", r.mounted())
 		}
-		requireFallback(t, r, working, "fork point not unique")
-		if asks := r.cache.independentAsks(); len(asks) == 0 || !slices.Contains(asks[len(asks)-1], side) || !slices.Contains(asks[len(asks)-1], ahead) {
-			t.Errorf("the repository cache was asked %v, want a last ask naming %s and %s", asks, side, ahead)
+		requireFallback(t, r, working, "fork point not unique: the git cache names ")
+		if miss := r.lines()[len(r.lines())-1]; !strings.Contains(miss, side) || !strings.Contains(miss, ahead) {
+			t.Errorf("the miss %q does not name both %s and %s", miss, side, ahead)
 		}
+		r.requireGitCacheOnly()
 	})
 }
 
@@ -946,7 +876,7 @@ func TestProvisionVirtualFallsBackWhenUnavailable(t *testing.T) {
 			t.Errorf("vwsd was asked for %v, want the lazy listing the request named", mount)
 		}
 		if _, err := os.Stat(filepath.Join(working.Clone, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the checkout's clone is shallow (%v): the virtual provision's clone was kept, where the checkout needs one made from the repository cache", err)
+			t.Errorf("the checkout's clone is shallow (%v): the virtual provision's clone was kept, where the checkout needs one made from the git cache", err)
 		}
 	})
 }
@@ -1079,8 +1009,6 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 		{"a new issue on a default branch of one commit", newVirtualRig, nil},
 		{"a new issue on a default branch of several commits", newVirtualRig, moved},
 		{"an issue branch with commits of its own", newVirtualRig, branched},
-		{"a new issue on a default branch of several commits, from a git cache", newVirtualRigOnGitCache, moved},
-		{"an issue branch with commits of its own, from a git cache", newVirtualRigOnGitCache, branched},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

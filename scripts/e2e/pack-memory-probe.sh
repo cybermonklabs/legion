@@ -937,27 +937,16 @@ if going; then
   od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$secrets/provision-token"
   od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$secrets/cache-token"
   chmod 0600 "$secrets/provision-token" "$secrets/cache-token"
-  # The cache serves over TLS alone: a throwaway self-signed certificate for its loopback address,
-  # which is also the CA the provision below trusts (LEGION_REPOSITORY_CACHE_CA_FILE).
-  if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=${cache_listen%:*}" \
-    -addext "subjectAltName=IP:${cache_listen%:*}" -addext basicConstraints=critical,CA:TRUE \
-    -keyout "$secrets/cache-tls.key" -out "$secrets/cache-tls.crt" > "$scratch/logs/cache-tls.log" 2>&1; then
-    verdict "setup cache ready" fail "openssl made no certificate: $(tail -n 1 "$scratch/logs/cache-tls.log")" "/healthz answers ready and defaultBranchOnly"
-    stop "the repository cache has no TLS certificate"
-  fi
-fi
-if going; then
   started=$SECONDS
   # --refresh is a day so no refresh of its own runs while the provision below reads the cache; it
   # stays up until that provision finishes.
   LEGION_PROVISION_TOKEN_FILE=$secrets/provision-token LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
-    LEGION_REPOSITORY_CACHE_TLS_CERT_FILE=$secrets/cache-tls.crt LEGION_REPOSITORY_CACHE_TLS_KEY_FILE=$secrets/cache-tls.key \
     setsid legion workspace-init cache --repo "$repo" --root "$scratch/cache" --listen "$cache_listen" --refresh 24h \
     > "$scratch/logs/cache.log" 2>&1 < /dev/null &
   cache_pid=$!
   health=""
   while :; do
-    if health=$(curl -fsS --max-time 10 --cacert "$secrets/cache-tls.crt" "https://$cache_listen/healthz" 2> /dev/null) &&
+    if health=$(curl -fsS --max-time 10 "http://$cache_listen/healthz" 2> /dev/null) &&
       [ "$(jq -r .ready <<< "$health" 2> /dev/null)" = true ] && [ "$(jq -r '.defaultBranchOnly // false' <<< "$health" 2> /dev/null)" = true ]; then
       break
     fi
@@ -1033,15 +1022,14 @@ SH
   before=$(wc -l < "$results")
   started=$SECONDS
   (cd "$root" && PATH=$here/bin:$PATH TMPDIR=/tmp LEGION_PROVISION_TOKEN_FILE=$secrets/provision-token \
-    LEGION_REPOSITORY_CACHE_URL="https://$cache_listen" LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
-    LEGION_REPOSITORY_CACHE_CA_FILE=$secrets/cache-tls.crt \
+    LEGION_REPOSITORY_CACHE_URL="http://$cache_listen" LEGION_REPOSITORY_CACHE_TOKEN_FILE=$secrets/cache-token \
     legion workspace-init provision --issue "$issue" --repo "$repo" --default-branch "$default_branch" \
     --root "$root" --credential-helper '!legion git-credential') \
     > "$scratch/logs/provision.log" 2>&1 < /dev/null
   status=$?
   cat "$scratch/logs/provision.log"
   echo "exit $status in $((SECONDS - started)) s"
-  cache_success_re="^workspace-init: [1-9][0-9,]* bytes from the repository cache https://${cache_listen//./\\.} in [0-9a-zµ.]+, its history verified in [0-9a-zµ.]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$"
+  cache_success_re="^workspace-init: [1-9][0-9,]* bytes from the repository cache http://${cache_listen//./\\.} in [0-9a-zµ.]+, its history verified in [0-9a-zµ.]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$"
   from_cache=$(grep -cE "$cache_success_re" "$scratch/logs/provision.log")
   if [ "$status" -eq 0 ] && [ "$from_cache" -gt 0 ]; then
     verdict "setup cache-backed provision" pass "exit 0, filled the clone from the repository cache" "exit 0, filled the clone from the repository cache"

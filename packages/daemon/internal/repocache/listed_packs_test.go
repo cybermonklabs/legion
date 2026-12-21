@@ -5,8 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,9 +41,9 @@ var packsStart = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 // packsRig is one cache of acme/widgets that keeps its packs in the test bucket of a double of its
 // own, in emulator mode, as the real-binary harness runs it: driven refresh by refresh with the
 // real git against a local remote, its switches and retirement reading a fake clock, its handler
-// served over TLS on a loopback address of its own, and the double read apart from the
+// served over real HTTP on a loopback address of its own, and the double read apart from the
 // cache's code (reader) at a clock of the test's (doubleClock), which the double checks a signed
-// download's expiry by. client trusts ca, the CA of the handler's certificate.
+// download's expiry by.
 type packsRig struct {
 	remote      string
 	run         *testRunner
@@ -58,8 +56,6 @@ type packsRig struct {
 	clock       *clocktest.Fake
 	c           *cache
 	url         string
-	client      *http.Client
-	ca          *x509.CertPool
 }
 
 // newPacksRig is a rig whose cache has not refreshed yet.
@@ -89,8 +85,7 @@ func (r *packsRig) restart(t *testing.T, clk *clocktest.Fake) {
 	c := cacheOn(t, r.opts)
 	c.clock = clk
 	t.Cleanup(c.closeStore)
-	r.c, r.clock = c, clk
-	r.url, r.client, r.ca = serveTLSHandler(t, c.handler())
+	r.c, r.clock, r.url = c, clk, serveHandler(t, c.handler())
 }
 
 // serveHandler serves handler on a loopback address of the test's own (testport.ListenLoopback)
@@ -105,41 +100,6 @@ func serveHandler(t *testing.T, handler http.Handler) string {
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()
-}
-
-// serveTLSHandler serves handler over TLS, as Serve serves the cache, on a loopback address of
-// the test's own until the test ends, with a certificate for that address: its base address, a
-// client that trusts the certificate's CA, and that CA.
-func serveTLSHandler(t *testing.T, handler http.Handler) (string, *http.Client, *x509.CertPool) {
-	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen for the cache: %v", err)
-	}
-	host, _, err := net.SplitHostPort(listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := NewTLS(time.Now(), host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pair, err := tls.X509KeyPair(m.Cert, m.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ca, err := CAPool(m.CA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
-	go func() { _ = server.ServeTLS(listener, "", "") }()
-	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}}
-	t.Cleanup(func() {
-		transport.CloseIdleConnections()
-		_ = server.Close()
-	})
-	return "https://" + listener.Addr().String(), &http.Client{Transport: transport}, ca
 }
 
 // refresh runs one refresh of the cache, failing the test where it fails.
@@ -166,7 +126,7 @@ func (r *packsRig) get(t *testing.T, path, bearer string) (int, http.Header, []b
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := r.client.Do(request)
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", path, err)
 	}
@@ -1556,7 +1516,7 @@ func TestSignedPackFetchMatchesTar(t *testing.T) {
 		before := len(r.run.argv)
 		r.run.mu.Unlock()
 		report, err := workspace.StreamCache(testwait.Context(t), r.run, workspace.CacheStream{
-			Repo: ghrepo.MustParse("acme/widgets"), URL: r.url, Token: testCacheToken, CA: r.ca,
+			Repo: ghrepo.MustParse("acme/widgets"), URL: r.url, Token: testCacheToken,
 			Log: func(line string) { t.Logf("the fill %s logged: %s", what, line) }, Clock: clock.Real(),
 		}, gitDir)
 		if err != nil {
@@ -1742,7 +1702,7 @@ func TestAPacksAnswerIsWrittenBeforeANarrowingDropsItsSet(t *testing.T) {
 			return
 		}
 		request.Header.Set("Authorization", "Bearer "+testCacheToken)
-		response, err := r.client.Do(request)
+		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			answers <- answered{err: err}
 			return

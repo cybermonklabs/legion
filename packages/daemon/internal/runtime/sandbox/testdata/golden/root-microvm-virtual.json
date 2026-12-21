@@ -256,12 +256,12 @@
               "/vws/run",
               "--owner",
               "1000:1000",
-              "--cache-store",
-              "https://legion-legion-cache-sjawhar-legion-smoke-6687cbae.legion.svc:8418",
-              "--cache-ca-file",
-              "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_CA",
-              "--cache-token-file",
-              "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TOKEN",
+              "--git-cache",
+              "https://git-cache-serving.git-cache.svc.cluster.local",
+              "--git-cache-ca-file",
+              "/etc/git-cache/ca.crt",
+              "--git-token-file",
+              "/var/run/legion/provision/LEGION_PROVISION_TOKEN",
               "--repo",
               "sjawhar/legion-smoke"
             ],
@@ -313,6 +313,11 @@
                 "mountPath": "/var/run/legion/provision",
                 "name": "provision",
                 "readOnly": true
+              },
+              {
+                "mountPath": "/etc/git-cache",
+                "name": "git-cache-ca",
+                "readOnly": true
               }
             ]
           },
@@ -347,16 +352,12 @@
                 "value": "/var/run/legion/provision/LEGION_PROVISION_TOKEN"
               },
               {
-                "name": "LEGION_REPOSITORY_CACHE_URL",
-                "value": "https://legion-legion-cache-sjawhar-legion-smoke-6687cbae.legion.svc:8418"
+                "name": "LEGION_GIT_CACHE_URL",
+                "value": "https://git-cache-serving.git-cache.svc.cluster.local/sjawhar/legion-smoke"
               },
               {
-                "name": "LEGION_REPOSITORY_CACHE_TOKEN_FILE",
-                "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_TOKEN"
-              },
-              {
-                "name": "LEGION_REPOSITORY_CACHE_CA_FILE",
-                "value": "/var/run/legion/provision/LEGION_REPOSITORY_CACHE_CA"
+                "name": "LEGION_GIT_CACHE_CA_FILE",
+                "value": "/var/run/legion/provision/LEGION_GIT_CACHE_CA"
               },
               {
                 "name": "XDG_CONFIG_HOME",
@@ -482,12 +483,8 @@
                   "path": "LEGION_PROVISION_TOKEN"
                 },
                 {
-                  "key": "LEGION_REPOSITORY_CACHE_TOKEN",
-                  "path": "LEGION_REPOSITORY_CACHE_TOKEN"
-                },
-                {
-                  "key": "LEGION_REPOSITORY_CACHE_CA",
-                  "path": "LEGION_REPOSITORY_CACHE_CA"
+                  "key": "LEGION_GIT_CACHE_CA",
+                  "path": "LEGION_GIT_CACHE_CA"
                 }
               ],
               "secretName": "legion-legion-legion-208-boot"
@@ -498,6 +495,19 @@
               "medium": "Memory"
             },
             "name": "tmp"
+          },
+          {
+            "name": "git-cache-ca",
+            "secret": {
+              "defaultMode": 288,
+              "items": [
+                {
+                  "key": "LEGION_GIT_CACHE_CA",
+                  "path": "ca.crt"
+                }
+              ],
+              "secretName": "legion-legion-legion-208-boot"
+            }
           },
           {
             "ephemeral": {

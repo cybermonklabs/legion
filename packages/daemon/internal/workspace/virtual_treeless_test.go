@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The fork point's fetch from a git cache (gitCacheHeads) brings the default branch's commits and
+// The fork point's fetch from a git cache (virtualFetch.heads) brings the default branch's commits and
 // no tree but the empty tree, the root of the rig's first commit, which holds nothing, and no blob,
 // from a git cache that serves with the cache's own upload-pack settings
 // (fixturegit.ServeGitCache), which allow tree:0 and no other tree filter. It answers the head of
@@ -18,7 +18,7 @@ import (
 // the cache serves too: it brings the trees the count is to find.
 func TestTheForkPointFetchFromAGitCacheIsTreeless(t *testing.T) {
 	t.Parallel()
-	r := newVirtualRigOnGitCache(t)
+	r := newVirtualRig(t)
 	r.history.write(map[string]*string{"dir/sub/moved.txt": new("main moved on\n")}, "main moved on")
 	r.history.push("main")
 	head := r.history.git("rev-parse", "HEAD")
@@ -32,9 +32,9 @@ func TestTheForkPointFetchFromAGitCacheIsTreeless(t *testing.T) {
 		history:       filepath.Join(t.TempDir(), "default-history.git"),
 	}
 	ctx, run := testwait.Context(t), newLocalRunner(t)
-	heads, err := f.gitCacheHeads(ctx, run, []string{head})
+	heads, err := f.heads(ctx, run, []string{head})
 	if err != nil || !slices.Equal(heads, []string{head}) {
-		t.Fatalf("gitCacheHeads(%s) = %v, %v; want the head alone", head, heads, err)
+		t.Fatalf("heads(%s) = %v, %v; want the head alone", head, heads, err)
 	}
 	if kinds := objectKinds(t, f.history); kinds["commit"] < 2 || kinds["tree"] != 0 || kinds["blob"] != 0 {
 		t.Errorf("the history holds %v, want two commits or more, no tree but the empty tree, and no blob", kinds)

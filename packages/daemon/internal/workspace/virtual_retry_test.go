@@ -194,7 +194,7 @@ func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 				working, err = r.try()
 			} else {
 				request := r.request
-				request.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), r.cache.serve(t), testCacheToken, testCacheCA(), newTestClock(), 0, nil, r.log)
+				request.Source = r.checkoutSource()
 				working, err = Provision(testwait.Context(t), r.run, request)
 			}
 			if err != nil {
