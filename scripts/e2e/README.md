@@ -175,6 +175,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [behind-entry-fence.sh](docs/behind-entry-fence.md)
 
+## [failure-on-main-stands.sh](docs/failure-on-main-stands.md)
+
 ## [merge-wait-readable.sh](docs/merge-wait-readable.md)
 
 ## [phase-entry-converge.sh](docs/phase-entry-converge.md)
