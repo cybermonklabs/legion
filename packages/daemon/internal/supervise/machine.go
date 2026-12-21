@@ -6865,7 +6865,8 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	return errors.Join(m.persist(ctx), m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) }))
 }
 
-// A saved start belongs to the workflow: only its return can bring back a worker with no running step.
+// Replacing a worker must not get ahead of the workflow's saved start, even when a
+// wait began between steps and there was no old delivery to retire.
 func (m *Machine) suspendForChildWait(ctx context.Context, stops suspensionStops) (bool, error) {
 	if m.deps.ChildWaitHolds == nil || m.held != nil || m.claim.Role == claim.RoleArchitect ||
 		claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
