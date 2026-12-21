@@ -4171,8 +4171,9 @@ theorem Ok.roundAfter {st : Stepping} {ti : Nat} {by_ : String} (h : Ok s e A st
        · exact hr.settlesAt h.settings.1
        · exact hr.settlesAt h.settings.1)
 
-/-- S3: the widened `pull_request` event: the gate's own at implementing, else the review event or the change, then the
-round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), the gate's own at implementing, else the review event or the change, then the round, which a passed task
+on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e.pullRequest.cause ≠ "") :
     Good s e (roundEvent s t e.pullRequest).2 := by
   unfold roundEvent
@@ -4181,6 +4182,8 @@ theorem good_roundEvent {t : Core.Time} (he : e.kind = EventPullRequest) (hc : e
   · exact good_nil
   · rename_i hfound
     have hf : (taskIndex s.tasks e.pullRequest.task).2 = true := by simpa using hfound
+    split
+    · exact good_nil
     split
     · rename_i himp
       refine good_pullRequestEvent he ?_

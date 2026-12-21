@@ -703,8 +703,9 @@ theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String
   · split <;> exact hT _ (settleRound_reached (NoNew.same h rfl rfl) hti)
   · exact hT _ h.reached
 
-/-- S3: the widened `pull_request` event: the review event or the change, then the round, which a passed task on main
-skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, then the round, which a passed task on main skips (`roundEvent`'s
+guard, LEGION 2026-12-17 22:52Z). -/
 theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (roundEvent s t p) := by
   have h0 : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
@@ -716,6 +717,8 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
   · rename_i hf
     have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
     have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+    split
+    · exact doneOut_same hN []
     split
     · exact doneOut_pullRequestEvent _ _ _ hN
     · try dsimp only

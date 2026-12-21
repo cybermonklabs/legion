@@ -2888,12 +2888,16 @@ theorem roundAfter_answer_no_read (st : Stepping) (ti : Nat) :
       exact NoRead.mk h rfl rfl
 
 /-- The pull request event settles the round of its task (S3's widened event, `roundEvent`'s `roundAfter`): the event
-names a task of the state and a cause; the task is not at implementing with a change of its pull request (the
-implementing gate's own event, `pullRequestEvent`, which settles no round, as does the event of cause ""); and it is
-not a passed task whose work is on main (`roundEvent` writes the round's own record there and settles nothing: no step
-changes such a task except to close it, LEGION 2026-12-17 22:52Z). -/
+names a task of the state and a cause; it is no fact only the review round reads of a task whose round neither stands
+nor is held (`roundOnly`, `roundEvent`'s first guard, Go 8b3e3a2f: such a fact changes nothing); the task is not at
+implementing with a change of its pull request (the implementing gate's own event, `pullRequestEvent`, which settles no
+round, as does the event of cause ""); and it is not a passed task whose work is on main (`roundEvent` writes the round's
+own record there and settles nothing: no step changes such a task except to close it, LEGION 2026-12-17 22:52Z).
+Restated for Go 8b3e3a2f (old form: without the second conjunct). -/
 def SettlesRound (s : State) (p : PullRequestEvent) : Prop :=
   (taskIndex s.tasks p.task).2 = true ∧ p.cause ≠ "" ∧
+    (roundOnly p.cause && !roundStands (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
+      !roundHeld (s.tasks.getD (taskIndex s.tasks p.task).1 default)) = false ∧
     ¬ (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) = Implementing ∧ p.cause ≠ CauseReview) ∧
     ¬ (onMain (s.tasks.getD (taskIndex s.tasks p.task).1 default) = true ∧
       stepsPassed (s.tasks.getD (taskIndex s.tasks p.task).1 default) = true)
@@ -2905,7 +2909,7 @@ theorem pullRequestStep_settles (s : State) (at_ : Core.Time) (p : PullRequestEv
     ∃ Y b, KN { s, effects := [], «at» := at_ } Y ∧
       pullRequestStep s at_ p =
         ((roundAfter Y (taskIndex s.tasks p.task).1 b).s, (roundAfter Y (taskIndex s.tasks p.task).1 b).effects) := by
-  obtain ⟨hf, hc, hi, hm⟩ := h
+  obtain ⟨hf, hc, hk, hi, hm⟩ := h
   have hti := taskIndex_bound hf
   have hc' : (p.cause == "") = false := by simpa using hc
   have hi' : (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) == Implementing &&
@@ -2924,7 +2928,7 @@ theorem pullRequestStep_settles (s : State) (at_ : Core.Time) (p : PullRequestEv
   unfold pullRequestStep
   rw [ite_eq_right (by rw [hc']; decide)]
   ro_unfold [Workflow.roundEvent]
-  simp only [hf, hi', hm', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  simp only [hf, hk, hi', hm', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   refine ⟨_, _, ?_, rfl⟩
   split
   · exact ⟨KK.reviewOn (KeysKept.refl _) hN hti, NR.reviewOn hR⟩

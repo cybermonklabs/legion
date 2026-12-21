@@ -116,8 +116,8 @@ theorem roundEvent_earlier (s : State) (at_ : Core.Time) (p : PullRequestEvent) 
   unfold roundEvent
   cases found
   · simp only [hti, Bool.not_false, ↓reduceIte]
-  · simp only [hti, hc, hrv, reviewOn_comment, Bool.not_true, Bool.false_eq_true, ↓reduceIte, bne_self_eq_false,
-      Bool.and_false, Bool.false_and, beq_self_eq_true]
+  · simp only [hti, hc, hrv, reviewOn_comment, roundOnly_review, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+      bne_self_eq_false, Bool.and_false, Bool.false_and, beq_self_eq_true]
 
 /-- G1: a review given for an earlier run of the review step decides nothing (INFRA-3570 spec v109, R27, "A review of
 an earlier run"). -/

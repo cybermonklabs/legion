@@ -114,11 +114,16 @@ def stuckRoleMessageWords (reason : String) : String :=
 /-! ## S3's words: what caused a notice, and what the merger and the reviewer are told -/
 
 /-- The summary of a round's notice: the fact that caused it (INFRA-3570 spec v109, R27; the engine's `by`). A
-pull-request event's own cause is its summary, but for a read of GitHub's merge state, whose words are the engine's
-`byMergeState` (`internal/workflow/review.go:1337` at 0d2156a2); these two are the round's own. -/
+pull-request event's own cause is its summary, but for a read of GitHub's merge state, a failed read of it, a change of
+the draft flag alone and a push to the branch, whose words are the engine's (`summaryOf`; `byMergeState`,
+`internal/workflow/review.go:1337` at 0d2156a2; the others Go `core/workflow/words_review.go:15-22` at CoreDeletions-2's
+1d26d7c0); the first two are the round's own. -/
 def byAnswer : String := "the reviewer's review"
 def byOtherReview : String := "a review that is not the reviewer's answer"
 def byMergeState : String := "GitHub's merge state for the head"
+def byMergeStateUnread : String := "a read of GitHub's merge state for the head that failed"
+def byDraft : String := "GitHub's draft flag of the pull request"
+def byPush : String := "a push"
 
 /-- R13 (v117) and A8: the merger may merge the head, which the approval reads yes at. -/
 def mergeMayWords (pr : PullRequest) (head : String) : String :=

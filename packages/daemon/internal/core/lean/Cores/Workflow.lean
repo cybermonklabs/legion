@@ -220,6 +220,7 @@ import Cores.Workflow.Faults.ClarifySilent
 import Cores.Workflow.Faults.OnMainOutsideMoves
 import Cores.Workflow.Witnesses.ClearedEntryReview
 import Cores.Workflow.Faults.ClearedEntryMoves
+import Cores.Workflow.Faults.RoundOnlyGate
 import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound

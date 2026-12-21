@@ -930,13 +930,33 @@ pull request it carries, which a notice it causes names (INFRA-3570 spec v109, R
 the task's round stands (`roundAfter`), keeps the yes/no approval of the task's own pull request (`Approval`; spec v117,
 R13; the owner's answer to D7), and keeps the round's wait on GitHub as one obligation (N1). -/
 
+/-- The causes of a widened `pull_request` event the round reads by name (Go `core/workflow/types.go:524-535` at
+CoreDeletions-2's 1d26d7c0): a review event, a merge-state read, a failed merge-state read, a change of the draft flag
+alone and a push to the branch. Only the review round reads the last four (`roundOnly`). Any other cause is a change of
+the pull request, which names the notice it causes. -/
 def CauseReview : String := "review"
 def CauseMergeState : String := "merge_state"
+def CauseMergeStateUnread : String := "merge_state_unread"
+def CauseDraft : String := "draft"
+def CausePush : String := "push"
 
 /-- The summary of the fact `by_` in a round's notice: the engine's words for a read of GitHub's merge state
-(`byMergeState`), any other summary as it is. Used only for the summary: `roundAfter` reads the cause itself to end a
-deferred technical read. -/
-def summaryOf (by_ : String) : String := if by_ == CauseMergeState then byMergeState else by_
+(`byMergeState`), a failed read of it (`byMergeStateUnread`), a change of the draft flag alone (`byDraft`) and a push to
+the branch (`byPush`), any other summary as it is. Used only for the summary: `roundAfter` reads the cause itself to end
+a deferred technical read (Go `summaryOf`, `core/workflow/approval.go:652-664` at 1d26d7c0). -/
+def summaryOf (by_ : String) : String :=
+  if by_ == CauseMergeState then byMergeState
+  else if by_ == CauseMergeStateUnread then byMergeStateUnread
+  else if by_ == CauseDraft then byDraft
+  else if by_ == CausePush then byPush
+  else by_
+
+/-- The cause names a change only the review round reads: GitHub's merge-state answer, a failed read of it, a change of
+the draft flag alone, or a push to the branch, which records only the head on its way. Main's engine raised the core no
+event of these: its round read them where it stood, and the implementing gate's event was raised only at opened,
+reopened, synchronize, merge and close (Go `roundOnly`, `core/workflow/approval.go:666-673` at 1d26d7c0). -/
+def roundOnly (cause : String) : Bool :=
+  cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
 
 /-- Ten seconds between GitHub's clock and the daemon's (INFRA-3570 spec v109, R27, "A review of an earlier run"; the
 engine's `answerSkew`), in runner milliseconds. -/
@@ -1284,15 +1304,18 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
 
-/-- The widened `pull_request` event (S3). At implementing, a change of the task's own pull request is the implementing
-gate's, as before (`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then
-the round settles (`roundAfter`), except for a passed task whose work is on main: as S1's `pullRequestEvent` does, the
-event writes the round's own record and moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes
-such a task except to close it). -/
+/-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:714-749` at 1d26d7c0). A change
+only the review round reads (`roundOnly`) changes nothing where the round neither stands nor is held from its place. At
+implementing, any other change of the task's own pull request is the implementing gate's, as before
+(`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then the round settles
+(`roundAfter`), except for a passed task whose work is on main: as S1's `pullRequestEvent` does, the event writes the
+round's own record and moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes such a task except
+to close it). -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
+  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer

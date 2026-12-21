@@ -1483,8 +1483,9 @@ theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent
        simp_all)
 
 set_option maxHeartbeats 1000000 in
-/-- S3's widened `pull_request` event: the review event or the change, from the input's tasks (`AllAt`), then the round,
-which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, from the input's tasks (`AllAt`), then the round, which a passed task
+on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (roundEvent s t p) := by
   have hS : StaysIn id s.tasks := AllAt.stays hA
@@ -1493,6 +1494,8 @@ theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA 
   split
   · exact hS
   · split
+    · exact hS
+    split
     · exact stays_pullRequestEvent hS
     · have hE : ∀ (Y : Stepping) (c : Prop) [Decidable c] (by_ : String), Stays id Y →
           Stays id (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_) := by

@@ -289,7 +289,7 @@ theorem refutes_of {f : State → Event → State × List Effect} {s : State} {p
     (hf : Site5 f s pr tells) : ¬ HeldCompletion.PassedHolds f := by
   intro h
   obtain ⟨ho, hc, hn, hI, hp, hne⟩ := hf
-  exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hc hn hI hp)
+  exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hc rfl hn hI hp)
 
 /-- Open at the passed head, `stepOld` moves the passed task. -/
 theorem refutes_open : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.1
@@ -308,7 +308,7 @@ theorem refutes_pull_request : ¬ PullRequestEventRule stepNoGuard := by
   obtain ⟨ho, hc, hn, hI, hp, hne⟩ := site5_facts.2.2.2.2.1
   have h1 := h (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl
   rw [← pull_request_event_rule (passedBefore mergedToMainPr) (prEvent mergedToMainPr false) rfl rfl] at h1
-  exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hc hn hI hp))
+  exact hne (h1.trans (HeldCompletion.passed_holds _ 200 _ 0 ho hc rfl hn hI hp))
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
