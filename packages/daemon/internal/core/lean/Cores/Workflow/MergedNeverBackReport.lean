@@ -443,12 +443,13 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   have hD := KeepsMerged.joinCarried hC
   have hE := KeepsMerged.returnLacking hD
   have hcD : Rows.Contract D.s := hD.contract (hr.contract hc)
+  have hrlen : r.length = s.tasks.length := hr.1
   have hDlen : D.s.tasks.length = s.tasks.length := hD.2.1.trans hr.1
   have hwait : ∀ i, r.getD i default ≠ s.tasks.getD i default →
       (E.s.tasks.getD i default).state = TaskRunning ∧ (E.s.tasks.getD i default).wait = WaitJoin := by
     intro i hne
     have hi : i < s.tasks.length := by
-      by_contra hn
+      refine Classical.byContradiction fun hn => ?_
       have ha := getD_default_of_le (l := s.tasks) (i := i) (by omega)
       have hb := getD_default_of_le (l := r) (i := i) (by omega)
       exact hne (hb.trans ha.symm)
@@ -468,7 +469,7 @@ theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut 
   obtain ⟨r', hr', hrwait, hfinal⟩ := KeepsMerged.releaseBlockingAttesters hE
   have hdis : ∀ i, r.getD i default ≠ s.tasks.getD i default → r'.getD i default = r.getD i default := by
     intro i hi
-    by_contra hne
+    refine Classical.byContradiction fun hne => ?_
     have h1 := (hwait i hi).2
     have h2 := (hrwait i hne).2.2.1
     rw [h2] at h1
