@@ -67,7 +67,7 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
   --image-evidence <signature and provenance record> \
   --selection-record <the record that selected the image> \
   [--recovery-index-digest sha256:<64 hex> --index-manifest <signed index bytes>] \
-  --head-commit <40-hex> [--role recovery|rehearsal] [--fill-pass natural|forced|negative-control] \
+  --head-commit <40-hex> [--role recovery|rehearsal] [--fill-pass natural|forced|forced-retention|negative-control] \
   [--base-commit <40-hex> --enforcement-commit <40-hex> --target-commit <40-hex> --p-commit <40-hex> \
    [--rehearsal-parts all|inventory]] \
   --namespace <namespace> --node-selector <key=value>[,<key=value>...] \
@@ -1427,7 +1427,9 @@ Against the recovery image the test asserts:
   The waits' controls name each work that still owes rows, with how many, and each registry row still live, and name nothing for a drained database or for a row that last beat 15 s ago.
   A window opened with a suggestion still owed is refused naming it, before its capture and its request, and opens once the suggestion is swept.
   The fill's controls refuse a period record that lacks either row, holds another boundary or period, or holds a row of another period, and a removal after which no pass was logged; they read a pass from its log line and no skipped pass; the negative control waits on every owed work but the fill's; and its judgement names the trees and the cursor a startup added at version 10, and nothing for a startup that added none or added trees of another version.
+  The forced-retention controls refuse, by name, an extra row deleted, a selected row kept, a row one build deleted and the other kept, a tree at version 10 deleted, a planted difference between the image's answer and `B`'s, an answer that lacks the text it answers, a read not answered 200, a row no read answers and a bound that leaves the window unaged; the startup check allows the selected rows in that case alone, and refuses them, and any tree it does not select, by name.
   `TestIdentifierRecoveryFillPassAgainstARealFill` holds them to a pass of the head's own fill on a database of its own: the fill is owed until that pass has run, a removal binds the rows to the pass's line and then refuses a removal with no pass since and a row that differs, keeping both rows, a forced pass writes nothing in the fill, and a process that starts while the lease is held runs no pass.
+  With an older version's trees and cursor planted, a process of a build with no version that beat just now keeps retention at that version, and once its row has aged a pass deletes exactly the rows the test's `retainBoundQuery` selects, and the lens catalogue's read answers every text of the rows that hold them.
 
 The test holds the idle-duty leases (`identifierIdleDuties`, through `holdIdleDuties`) for the whole run, so `W`, `H` and the recovery image skip those background passes, all but the reference forms drain (`recoveryDrivenDuties`).
 That drain stays free because the test waits for its queues to empty before each window, and the startup judge allows its passes as it allows those of any lease the test does not hold.
@@ -1444,7 +1446,7 @@ A real `H` runs that pass by its next hour at the latest, and leaves nothing of 
 The test holds no lease of the fill while `W` runs, so `W`'s pass runs and leaves `W`'s trees of version 8, as production does.
 Once `W` stops and before `H` starts, the test removes those two rows, so `H`'s first tick, which comes as `H` starts, runs that pass.
 Before `H` stops, `recoveryOwedWork` holds the test until `H`'s pass is done: it names the fill of version 10 unfinished, and the rows of texts with no tree at version 10 that the pass reads, counted with the fill's own queries (`recoveryFillOwedRows`).
-The image's startup check adds no allowance for the fill: its pass may change no row of `text_trees` or `text_tree_rebuild`, and only the allowances every startup has cover the rows of `duty_passes` that record the pass and the builds its retention records in `text_tree_builds`.
+Outside `forced-retention`, the image's startup check adds no allowance for the fill: its pass may change no row of `text_trees` or `text_tree_rebuild`, and only the allowances every startup has cover the rows of `duty_passes` that record the pass and the builds its retention records in `text_tree_builds`.
 
 A removal takes the period from the last `dispatch duty: leased pass ran` line of `text-tree-fill` that a `W` or `H` process logged after the previous removal, in the process logs of the evidence directory.
 It removes the two rows only where they are exactly the rows that pass recorded: both keys, each at the fill's period and that period's boundary, and no other row of the lease.
@@ -1456,12 +1458,24 @@ Otherwise it removes nothing and fails the run, naming each row that differs or 
 
 - `forced`: once `H` stops, the test removes the record of `H`'s last pass the same way, so the image's first tick runs a pass in any hour.
   That pass finds version 10 done and may change no row of `text_trees` or `text_tree_rebuild`.
+  In the exercise it runs minutes after `W` stopped, while a row of the `W` process the seeds killed has beaten within the legacy window (10 minutes, `store.OwnerLockLegacyWindow`), so its retention keeps version 8; `forced-retention` covers the retention that comes once the window has aged.
+
+- `forced-retention`, with `--base-commit` naming `B`: the `forced` pass, once the legacy window has aged.
+  Once `H` stops, the test waits until no registry row of a build that records no display tree version, as `W` records none, has beaten within the window, which no process beats meanwhile; it fails naming any other work that came due while it waited.
+  The image's pass then retains as it does in a recovery long after `W` stopped: it deletes the trees and the cursor of each version below its bound, main's own cache retention (`retainBoundQuery`, `texttreefill.go:825-846`).
+  Before the image starts, the test reads the bound that `retainBoundQuery`, run as the test's copy of it, answers for the image, and the rows of `text_trees` and `text_tree_rebuild` below that bound.
+  It reads the rows that hold the texts of those trees, from every row the fill reads, and the display read that answers each (`Dispatch-Trees: 1`): a comment's and an ask's own read, a document version's, and the lens catalogue's, which answers each lens kind's words and its constraints' texts.
+  It then copies the database, starts `B`, built from `--base-commit`, on the copy, and once `B`'s pass of the fill has run reads what `B` deleted and `B`'s answers to those reads.
+  The startup check allows the image to delete exactly the rows below the bound, in this case alone (`recoveryStartupRetainedAllowance`, as the architect ruled in [LINUX-3242's comment 2b4865d5](https://dispatch.tail12ec1c.ts.net/issues/LINUX-3242/comments/2b4865d5-4f43-412e-9897-fefe3a03f7b9)).
+  The case passes only when the bound is 10 and selects a tree, the image and `B` each delete exactly the rows it selects, every tree at version 10 is kept, each row that holds a deleted tree's text has a read, and the image answers each read with `B`'s status and body bytes, which hold every such text.
+  Each other outcome fails the run by name: a row kept or deleted, by table and key; a read's statuses; or the first JSON path where the image's answer differs from `B`'s.
+  `recovery-retention.json` keeps the bound, the rows selected and deleted by each build, by table and by version, the reads and their digests, and each problem.
 
 - `negative-control`: the test holds the fill's lease while `H` runs, so each tick of `H` skips its pass, leaves the fill out of `H`'s waits, and removes the record of `W`'s pass before the image starts.
   The test then fails on the trees the image's pass adds, naming how many it added at version 10 and the first, and the startup check fails naming them as well; the test fails too where the image adds none.
   The harness exits 1 even where the test passes, and every line of the launcher, its last line included, carries `NEGATIVE CONTROL, NEVER A PROOF`.
 
-The proof is a `natural` run and a `forced` run at one head: together they cover an image that starts in `H`'s last hour and one that starts in any later hour.
+The proof is a `natural` run, a `forced` run and a `forced-retention` run at one head, beside the `negative-control` run: together they cover an image that starts in `H`'s last hour, one that starts in any later hour, and one that starts once `W` has long stopped.
 
 ### Image identity
 
@@ -1553,12 +1567,14 @@ It holds the inputs, image record, selection record and index membership, source
 `recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
 `recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.
 `recovery-startup-state.json` keeps both readings around the image's startup, its expectation, the migrations it applied, the tables only its schema holds and each change found; the report binds its digest.
-`recovery-fill-pass.json` keeps the run's `--fill-pass`, the commits and selection record that bind it to the run, and each step the test took on the display tree fill: its label, `removed` or `held`, the database's `now()`, and for a removal the period, the log lines of the passes it binds the rows to and the rows it removed; the report binds its digest (`fill_pass_sha256`).
+`recovery-fill-pass.json` keeps the run's `--fill-pass`, the commits and selection record that bind it to the run, and each step the test took on the display tree fill: its label, `removed`, `aged` or `held`, the database's `now()`, and for a removal the period, the log lines of the passes it binds the rows to and the rows it removed; the report binds its digest (`fill_pass_sha256`).
+With `forced-retention`, `recovery-retention.json` keeps `B`'s commit and what [The display tree fill](#the-display-tree-fill) says it keeps; the report binds its digest (`retention_sha256`), and `B`'s build log, `go version -m` and SHA-256 sit beside `W`'s and `H`'s.
 The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status with the running `imageID`, the followed harness log and the Job's final conditions.
 It follows the harness log again from the last line's timestamp when the stream ends while the harness still runs, and keeps its record in its scratch directory, naming that directory, when the upload fails.
 Neither upload replaces an object.
 The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings, full state evidence and the startup state validate, the Job completes, the running image is bound, and both uploads succeed.
-It also needs `recovery-fill-pass.json` to bind the run and to hold exactly the removals of its `--fill-pass`, each of two rows at the period of a logged pass: the one before `H` starts, and with `forced` the one before the image starts.
+It also needs `recovery-fill-pass.json` to bind the run and to hold exactly the steps of its `--fill-pass`, each removal of two rows at the period of a logged pass: the removal before `H` starts, and with `forced` the one before the image starts, which `forced-retention` takes once the window has aged.
+With `forced-retention`, `recovery-retention.json` must bind `B`'s commit and name no problem, and the image and `B` must each have deleted exactly the selected rows.
 A `negative-control` run never passes.
 The last line names the run's `fill_pass`.
 With `--role rehearsal` it also needs `TestIdentifierRefusalsRehearsalLive` and its controls to print `--- PASS` with no `FAIL` or `SKIP`, `rehearsal-report.json` to bind the run's image, history and every inventory refusal row with no problem, each image process to have run the image's executable, and the `rehearsal` container's `imageID` to bind.
@@ -1583,7 +1599,7 @@ bash scripts/e2e/dispatch-identifier-refusals-recovery.sh \
 ```
 
 The same command without `--dry-run` submits the run.
-The proof submits it twice at one head, once as it stands and once with `--fill-pass forced`; `--fill-pass negative-control` submits the negative control.
+The proof submits it four times at one head: as it stands, with `--fill-pass forced`, with `--fill-pass forced-retention --base-commit <B>`, and with `--fill-pass negative-control`, the one run of the four that must fail.
 
 A rehearsal before any `T` exists stands in `B`'s own signed release image for the rehearsal image, `B` for `T` and the image's source, and the pushed head for the enforcement commit and `P`; `--rehearsal-parts inventory` makes it a non-proof run of the inventory drive:
 

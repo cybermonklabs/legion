@@ -35,7 +35,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -58,12 +61,15 @@ const (
 
 	// What the target's first pass of the display tree fill finds (recoveryRemoveFillPeriod):
 	// natural, where R's pass runs only where the clock has left H's last hour behind; forced, where
-	// the record of H's last hour is removed before R starts, so R's pass runs in any hour; and the
-	// negative control, where H leaves the fill owed and R's pass is forced, which must fail on the
-	// trees R adds and is never a proof.
-	idRefRecoveryFillNatural = "natural"
-	idRefRecoveryFillForced  = "forced"
-	idRefRecoveryFillControl = "negative-control"
+	// the record of H's last hour is removed before R starts, so R's pass runs in any hour;
+	// forced-retention, the forced pass once the legacy window has aged past its bound, so that pass
+	// retains as it does once W has long stopped (recoveryAgeLegacyWindow, recoveryRetention); and
+	// the negative control, where H leaves the fill owed and R's pass is forced, which must fail on
+	// the trees R adds and is never a proof.
+	idRefRecoveryFillNatural   = "natural"
+	idRefRecoveryFillForced    = "forced"
+	idRefRecoveryFillRetention = "forced-retention"
+	idRefRecoveryFillControl   = "negative-control"
 
 	idRefRecoveryPersonLogin = "recovery@example.test"
 	idRefRecoverySession     = "0195d1a0-3242-7000-8000-00000000c001"
@@ -91,6 +97,10 @@ type recoveryInputs struct {
 	HeadBin     string
 	HeadSHA     string
 	FillPass    string
+	// BaseBin and BaseSHA are B, whose retention on a copy of the database R starts on R's is held
+	// to in the forced-retention case, and are empty in every other run.
+	BaseBin string
+	BaseSHA string
 
 	SelectionSHA256 string
 	Expectation     recoveryStartupExpectation
@@ -209,6 +219,7 @@ type recoveryEvidenceReport struct {
 	StartupStateSHA256      string                  `json:"startup_state_sha256"`
 	FillPass                string                  `json:"fill_pass"`
 	FillPassSHA256          string                  `json:"fill_pass_sha256"`
+	RetentionSHA256         string                  `json:"retention_sha256,omitempty"`
 	StartupUnchanged        bool                    `json:"startup_unchanged"`
 	StartupMigrations       []string                `json:"startup_migrations"`
 	RecoveryOnlyTables      []string                `json:"recovery_only_tables"`
@@ -1386,7 +1397,7 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 				t.Errorf("the fill's %q is not owed work", work)
 			}
 		}
-		for _, fillPass := range []string{idRefRecoveryFillNatural, idRefRecoveryFillForced} {
+		for _, fillPass := range []string{idRefRecoveryFillNatural, idRefRecoveryFillForced, idRefRecoveryFillRetention} {
 			if got := works(recoveryOwedWorkFor(fillPass)); !slices.Equal(got, all) {
 				t.Errorf("a %s run waits on %v, not every owed work", fillPass, got)
 			}
@@ -1427,6 +1438,119 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			t.Errorf("a tree of another version was named as one of version 10: %q", finding)
 		}
 	})
+	t.Run("forced-retention", func(t *testing.T) {
+		table := func(primaryKey []string, rows ...string) recoveryStartupTable {
+			t.Helper()
+			built, err := recoveryStartupTableOf(primaryKey, rows, map[string]map[string]string{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return built
+		}
+		snapshot := func(trees, cursors []string) recoveryStartupSnapshot {
+			return recoveryStartupSnapshot{Tables: map[string]recoveryStartupTable{
+				"text_trees": table([]string{"sum", "mode", "version"}, trees...), "text_tree_rebuild": table([]string{"version"}, cursors...),
+			}}
+		}
+		w1, w2, h1 := `{"sum":"\\x01","mode":0,"version":8}`, `{"sum":"\\x02","mode":2,"version":8}`, `{"sum":"\\x03","mode":0,"version":10}`
+		c8, c10 := `{"version":8,"through":"2026-12-21T08:55:28Z","done":true}`, `{"version":10,"through":"2026-12-21T08:55:37Z","done":true}`
+		before := snapshot([]string{w1, w2, h1}, []string{c8, c10})
+		retained := snapshot([]string{h1}, []string{c10})
+		keyOf := func(table string, row int) string { return before.Tables[table].Rows[row].Key }
+		const body = `{"id":"c1","body":"W seeded comment initial."}`
+		judged := func(edit func(r *recoveryRetention)) []string {
+			r := &recoveryRetention{Bound: 10, Selected: recoveryRowsBelow(before.Tables, 10),
+				B: recoveryDeletedRows(before.Tables, retained.Tables), R: recoveryDeletedRows(before.Tables, retained.Tables),
+				Kept: []string{keyOf("text_trees", 2)}}
+			r.Owners = []recoveryRetentionOwner{{Kind: "comment", ID: "c1", Read: "/api/v2/comments/c1", texts: []string{"W seeded comment initial."}}}
+			r.Reads = recoveryRetentionReads(r.Owners)
+			r.Reads[0].BStatus, r.Reads[0].RStatus, r.Reads[0].bBody, r.Reads[0].rBody = http.StatusOK, http.StatusOK, []byte(body), []byte(body)
+			if edit != nil {
+				edit(r)
+			}
+			return recoveryRetentionProblems(r, 10)
+		}
+		if problems := judged(nil); len(problems) != 0 {
+			t.Fatalf("a retention of exactly what retainBoundQuery selects, the same on R and B, was refused: %v", problems)
+		}
+		if selected := recoveryRowsBelow(before.Tables, 10); len(selected["text_trees"]) != 2 || len(selected["text_tree_rebuild"]) != 1 {
+			t.Fatalf("the rows below version 10 were not selected alone: %v", selected)
+		}
+		for name, c := range map[string]struct {
+			edit  func(r *recoveryRetention)
+			named []string
+		}{
+			"an extra deleted row": {
+				edit: func(r *recoveryRetention) { r.R["text_trees"] = append(r.R["text_trees"], keyOf("text_trees", 2)) },
+				named: []string{
+					"R deleted row " + keyOf("text_trees", 2) + " of text_trees, which retainBoundQuery does not select",
+					"R deleted row " + keyOf("text_trees", 2) + " of text_trees, which B kept",
+					"R deleted the tree " + keyOf("text_trees", 2) + " at version 10, which H wrote"},
+			},
+			"a selected row kept": {
+				edit: func(r *recoveryRetention) { r.R["text_trees"] = r.R["text_trees"][1:] },
+				named: []string{
+					"R kept row " + keyOf("text_trees", 0) + " of text_trees, which retainBoundQuery selects",
+					"B deleted row " + keyOf("text_trees", 0) + " of text_trees, which R kept"},
+			},
+			"B kept a cursor": {
+				edit: func(r *recoveryRetention) { r.B["text_tree_rebuild"] = nil },
+				named: []string{
+					"B kept row " + keyOf("text_tree_rebuild", 0) + " of text_tree_rebuild, which retainBoundQuery selects",
+					"R deleted row " + keyOf("text_tree_rebuild", 0) + " of text_tree_rebuild, which B kept"},
+			},
+			"a planted answer difference": {
+				edit: func(r *recoveryRetention) {
+					r.Reads[0].rBody = []byte(`{"id":"c1","body":"W seeded comment initial.","planted":1}`)
+				},
+				named: []string{"display read /api/v2/comments/c1: R's answer differs from B's at $.planted"},
+			},
+			"an answer without the text": {
+				edit: func(r *recoveryRetention) {
+					r.Reads[0].rBody, r.Reads[0].bBody = []byte(`{"id":"c1"}`), []byte(`{"id":"c1"}`)
+				},
+				named: []string{"display read /api/v2/comments/c1 does not answer every text of comment c1"},
+			},
+			"a read refused": {
+				edit:  func(r *recoveryRetention) { r.Reads[0].RStatus = http.StatusNotFound },
+				named: []string{"display read /api/v2/comments/c1: R answered 404 and B 200"},
+			},
+			"a row no read answers": {
+				edit: func(r *recoveryRetention) {
+					r.Owners = append(r.Owners, recoveryRetentionOwner{Kind: "message", ID: "m1"})
+				},
+				named: []string{"no display read of the case answers message m1, which holds the text of a tree retention deletes"},
+			},
+			"an unaged window": {
+				edit:  func(r *recoveryRetention) { r.Bound = 8 },
+				named: []string{"retainBoundQuery keeps version 8 before R starts, not 10: the legacy window has not aged"},
+			},
+		} {
+			problems := judged(c.edit)
+			for _, named := range c.named {
+				if !slices.Contains(problems, named) {
+					t.Errorf("%s: not refused naming %q: %v", name, named, problems)
+				}
+			}
+		}
+		changesOf := func(retainedRows map[string]map[string]bool, after recoveryStartupSnapshot) []string {
+			c := newRecoveryStartupContext("6d9d8ebba9fa8c37bd7f828426d5f602a61fccbe", recoveryStartupExpectation{}, before, after)
+			c.retained = retainedRows
+			return recoveryStartupChanges(c)
+		}
+		selected := recoveryRetainedSet(recoveryRowsBelow(before.Tables, 10))
+		if changes := changesOf(selected, retained); len(changes) != 0 {
+			t.Errorf("the startup check refused the rows retainBoundQuery selects in the forced-retention case: %v", changes)
+		}
+		if changes := changesOf(nil, retained); len(changes) != 2 || !strings.HasPrefix(changes[0], "table text_tree_rebuild: row {version=8} deleted") ||
+			!strings.HasPrefix(changes[1], "table text_trees: row {") || !strings.Contains(changes[1], "version=8} deleted") {
+			t.Errorf("outside the forced-retention case, the startup check did not refuse the retained rows by name: %v", changes)
+		}
+		if changes := changesOf(selected, snapshot(nil, []string{c10})); len(changes) != 1 || !strings.HasPrefix(changes[0], "table text_trees: row {") ||
+			!strings.Contains(changes[0], "version=10} deleted") {
+			t.Errorf("the startup check did not refuse, by name, a tree retainBoundQuery does not select: %v", changes)
+		}
+	})
 }
 
 // TestIdentifierRecoveryFillPassAgainstARealFill holds the recovery exercise's display tree fill
@@ -1436,7 +1560,12 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 // (recoveryRemoveFillPeriod) binds the rows to the pass's line, and afterwards refuses, removing
 // nothing, a removal no pass ran since and rows that differ from the pass's. The next process's
 // first tick runs a pass, which writes nothing in the fill. A process that starts while the lease is
-// held (recoveryHoldFill) skips its pass and records no period.
+// held (recoveryHoldFill) skips its pass and records no period. With the trees and cursor of an
+// older version planted, a process of a build with no version that beat within the legacy window
+// keeps retention at that version (recoveryLegacyRows, recoveryRetainBoundQuery); once the window
+// has aged, a pass deletes exactly the rows retainBoundQuery selects (recoveryRowsBelow), and the
+// lens catalogue's display read answers every text of the rows that hold them
+// (recoveryRetentionOwners).
 func TestIdentifierRecoveryFillPassAgainstARealFill(t *testing.T) {
 	database := storetest.Open(t)
 	dbURL := database.Pool.Config().ConnString()
@@ -1559,6 +1688,102 @@ func TestIdentifierRecoveryFillPassAgainstARealFill(t *testing.T) {
 	}
 	if recoverySHA256Bytes(written) != report.FillPassSHA256 || len(record.Steps) != 3 || record.Steps[2].Action != "held" {
 		t.Errorf("the fill pass record does not hold its three steps under the digest the report binds: %+v", record.Steps)
+	}
+
+	// The trees and cursor of an older version, as W leaves them, a build of the older version that
+	// recorded none and one of this version that started after it, as W's and H's rows are, and a
+	// process of the build with no version that beat just now.
+	for _, planted := range []string{
+		`INSERT INTO text_trees (sum, mode, version, tree) SELECT sum, mode, 8, tree FROM text_trees WHERE version = ` + strconv.Itoa(pmdoc.DisplayTreeVersion),
+		`INSERT INTO text_tree_rebuild (version, through, done) VALUES (8, now(), true)`,
+		`INSERT INTO text_tree_builds (build_commit, version, last_started) VALUES ('w-build', NULL, now() - interval '1 hour'), ('h-build', ` +
+			strconv.Itoa(pmdoc.DisplayTreeVersion) + `, now() - interval '1 minute')`,
+		`INSERT INTO server_processes (instance, commit, started_at, heartbeat_at) VALUES (gen_random_uuid(), 'w-build', now(), now())`,
+	} {
+		if _, err := pool.Exec(ctx, planted); err != nil {
+			t.Fatalf("plant the older version's rows: %v", err)
+		}
+	}
+	bound := func() int64 {
+		t.Helper()
+		var kept int64
+		if err := pool.QueryRow(ctx, recoveryRetainBoundQuery, pmdoc.DisplayTreeVersion, "", recoveryLegacyWindow.Seconds()).Scan(&kept); err != nil {
+			t.Fatal(err)
+		}
+		return kept
+	}
+	legacy := func() int64 {
+		t.Helper()
+		var held int64
+		if err := pool.QueryRow(ctx, recoveryLegacyRows, recoveryLegacyWindow.Seconds()).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if held, kept := legacy(), bound(); held != 1 || kept != 8 {
+		t.Fatalf("a process of the build with no version that beat just now did not keep retention at version 8: %d rows, bound %d", held, kept)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE server_processes SET heartbeat_at = now() - make_interval(secs => $1) WHERE commit = 'w-build'`,
+		(recoveryLegacyWindow + time.Minute).Seconds()); err != nil {
+		t.Fatal(err)
+	}
+	if held, kept := legacy(), bound(); held != 0 || kept != pmdoc.DisplayTreeVersion {
+		t.Fatalf("once the legacy window aged, retention was not at version %d: %d rows, bound %d", pmdoc.DisplayTreeVersion, held, kept)
+	}
+	before, err := recoveryReadRetentionTables(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := recoveryRowsBelow(before, bound())
+	sums := map[string]bool{}
+	for _, row := range before["text_trees"].Rows {
+		columns := recoveryStartupDecode(row)
+		if version, _ := recoveryStartupInt(columns, "version"); version < pmdoc.DisplayTreeVersion {
+			sums[strings.TrimPrefix(recoveryStartupString(columns, "sum"), `\x`)] = true
+		}
+	}
+	owners, unheld, err := recoveryRetentionOwners(ctx, pool, sums)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected["text_trees"]) == 0 || len(selected["text_tree_rebuild"]) != 1 || len(sums) != len(selected["text_trees"]) || unheld != 0 || len(owners) == 0 {
+		t.Fatalf("the older version's rows and the rows that hold their texts were not read: %d trees, %d cursors, %d sums, %d unheld, %d owners",
+			len(selected["text_trees"]), len(selected["text_tree_rebuild"]), len(sums), unheld, len(owners))
+	}
+	reads := recoveryRetentionReads(owners)
+	for _, owner := range owners {
+		if owner.Read == "" {
+			t.Errorf("no display read answers %s %s", owner.Kind, owner.ID)
+		}
+	}
+	proc := startDispatchProcessWith(t, dbURL, dispatchOptions{Binary: binary})
+	proc.waitHealthy(t)
+	testwait.Until(t, "the retaining pass of the fill", func() (string, bool) {
+		return "a line holding " + ran, strings.Contains(proc.Output.String(), ran)
+	})
+	for _, read := range reads {
+		status, body, err := recoveryDisplayRead(&http.Client{Timeout: 30 * time.Second}, proc.url(""), in, read.Path)
+		if err != nil || status != http.StatusOK {
+			t.Fatalf("display read %s: status %d, %v", read.Path, status, err)
+		}
+		for _, text := range read.texts {
+			if !recoveryAnswerHolds(body, text) {
+				t.Errorf("display read %s does not answer a text of %s", read.Path, strings.Join(read.Owners, ", "))
+				break
+			}
+		}
+	}
+	proc.Terminate(t)
+	proc.WaitExit(t, "stop the retaining pass")
+	after, err := recoveryReadRetentionTables(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := recoveryDeletedRows(before, after)
+	for _, table := range recoveryRetentionTables {
+		if !slices.Equal(deleted[table], selected[table]) {
+			t.Errorf("the pass deleted %d rows of %s, not the %d retainBoundQuery selects", len(deleted[table]), table, len(selected[table]))
+		}
 	}
 }
 
@@ -2991,8 +3216,12 @@ func loadRecoveryInputs(t *testing.T) recoveryInputs {
 	case "":
 		in.FillPass = idRefRecoveryFillNatural
 	case idRefRecoveryFillNatural, idRefRecoveryFillForced, idRefRecoveryFillControl:
+	case idRefRecoveryFillRetention:
+		in.BaseBin = requireExecutableFile(t, idRefBaseBinEnv, strings.TrimSpace(os.Getenv(idRefBaseBinEnv)))
+		in.BaseSHA = requireCommit(idRefBaseCommitEnv)
 	default:
-		t.Fatalf("%s=%q invalid, want %q, %q or %q", idRefRecoveryFillPassEnv, in.FillPass, idRefRecoveryFillNatural, idRefRecoveryFillForced, idRefRecoveryFillControl)
+		t.Fatalf("%s=%q invalid, want %q, %q, %q or %q", idRefRecoveryFillPassEnv, in.FillPass, idRefRecoveryFillNatural, idRefRecoveryFillForced,
+			idRefRecoveryFillRetention, idRefRecoveryFillControl)
 	}
 	recordPath := requireNonEmpty(idRefRecoverySelectionEnv)
 	record, err := os.ReadFile(recordPath)
@@ -4271,7 +4500,8 @@ func recoveryStartupChangedColumns(was, is map[string]json.RawMessage) []string 
 // expectation, both snapshots, and what the after snapshot holds of the target's own: the registry
 // instances added under the recovery commit, every instance registered after the startup, the
 // dashboard builds added under the recovery commit and their assets, and the holder of the keyword
-// fill's hold, "" where it holds none.
+// fill's hold, "" where it holds none. retained is, in the forced-retention case alone, the keys of
+// the rows that retainBoundQuery selects by table (recoveryRetention.Selected), and nil otherwise.
 type recoveryStartupContext struct {
 	commit        string
 	expectation   recoveryStartupExpectation
@@ -4281,6 +4511,7 @@ type recoveryStartupContext struct {
 	builds        map[string]bool
 	assets        map[string]bool
 	fillHolder    string
+	retained      map[string]map[string]bool
 }
 
 func newRecoveryStartupContext(commit string, expectation recoveryStartupExpectation, before, after recoveryStartupSnapshot) *recoveryStartupContext {
@@ -4374,13 +4605,30 @@ var recoveryStartupSideAllowance = recoveryStartupAllowance{
 	},
 }
 
+// recoveryStartupRetainedAllowance is the allowance of table, one of recoveryRetentionTables, in the
+// forced-retention case: there R's pass deletes the trees, and the cursors, of the versions below
+// its retention bound, main's own cache retention, which the startup may do in that case alone, and
+// only to the rows retainBoundQuery selected before it started (recoveryStartupContext.retained),
+// as ruled in
+// https://dispatch.tail12ec1c.ts.net/issues/LINUX-3242/comments/2b4865d5-4f43-412e-9897-fefe3a03f7b9.
+func recoveryStartupRetainedAllowance(table string) recoveryStartupAllowance {
+	return recoveryStartupAllowance{
+		rule: "in the forced-retention case alone, a row deleted that retainBoundQuery selected before the startup",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before != nil && d.After == nil && c.retained[table][d.Key]
+		},
+	}
+}
+
 // recoveryStartupAllowances are the row changes R's boot code makes whatever the database holds, by
 // table: its migrations' schema_migrations rows (startup_database.go Migrate), its registry row and
 // the prune of rows ten minutes stale (processes.go Register and prune), the keyword fill's hold
 // (textversions), the passes of the leased loops the exercise does not hold (duty.Exclusive), its
 // display tree build (texttreefill.RecordBuild), its dashboard build (dashboard.Publish), its build
-// announcement (startup.Announcer), the stamps of its Legion facts pass, and the keyword fill's
-// hold on its cursor row with the reach its batch stores. Every other table must keep its rows:
+// announcement (startup.Announcer), the stamps of its Legion facts pass, the keyword fill's hold on
+// its cursor row with the reach its batch stores, and, in the forced-retention case alone, the trees
+// and cursors its retention deletes that retainBoundQuery selected (recoveryStartupRetainedAllowance).
+// Every other table must keep its rows:
 // the work H owes is drained before H stops (recoveryOwedWork), and the target starts only once
 // no row of another build is live in the registry (recoveryLiveRegistryRows), so its facts pass
 // finds no roll. The registry admits a process before it serves (registry.go joinRegistry), so the
@@ -4445,6 +4693,8 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 			return recoveryStartupOnly(d.Columns, "last_started")
 		},
 	},
+	"text_trees":        recoveryStartupRetainedAllowance("text_trees"),
+	"text_tree_rebuild": recoveryStartupRetainedAllowance("text_tree_rebuild"),
 	"dashboard_builds": {
 		rule: "its own build's row added",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
@@ -4680,15 +4930,18 @@ func recoveryStartupMigrationsAdded(before, after []recoveryMigration, expected 
 }
 
 // recoveryJudgeStartup holds the image's startup to the expectation of its selection record
-// (recoveryInputs.Expectation) and to recoveryStartupAllowances: across it, every table of schema
-// public keeps its schema and keeps its rows but what those permit (recoveryStartupChanges), and
-// schema_migrations gains exactly the expected versions. It retains both snapshots, the changes,
-// the migrations and the tables only the image's schema holds in recovery-startup-state.json, binds
-// that file in report, and fails the run naming each problem.
-func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvidenceReport, before, after recoveryStartupSnapshot) {
+// (recoveryInputs.Expectation) and to recoveryStartupAllowances, with retained the rows its
+// retention may delete in the forced-retention case and nil otherwise: across it, every table of
+// schema public keeps its schema and keeps its rows but what those permit (recoveryStartupChanges),
+// and schema_migrations gains exactly the expected versions. It retains both snapshots, the
+// changes, the migrations and the tables only the image's schema holds in
+// recovery-startup-state.json, binds that file in report, and fails the run naming each problem.
+func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvidenceReport, before, after recoveryStartupSnapshot, retained map[string]map[string]bool) {
 	t.Helper()
 	expectation := in.Expectation
-	changes := recoveryStartupChanges(newRecoveryStartupContext(in.Commit, expectation, before, after))
+	judged := newRecoveryStartupContext(in.Commit, expectation, before, after)
+	judged.retained = retained
+	changes := recoveryStartupChanges(judged)
 	problems := slices.Clone(changes)
 	added, err := recoveryStartupMigrationsAdded(recoveryStartupMigrations(before), recoveryStartupMigrations(after), expectation.Migrations)
 	if err != nil {
@@ -4761,29 +5014,45 @@ var recoveryFillPeriodKey = recoveryFillLease + "/" + strconv.FormatInt(recovery
 // recoveryFillSource is one kind of row that holds stored texts as the display tree fill walks it
 // (texttreefill.go treeSource, :183-202 at H and R): what a count of it reads from, its filter
 // under the pass's bound $1, and the rows past the key a pass stopped at, past $2 or, where pair is
-// set, past ($2, $3).
+// set, past ($2, $3). owner and texts are what recoveryRetentionOwners reads of a row: the name it
+// is read by and the texts the fill reads of it, as a text[] (texttreefill's columns); an ask's
+// texts are decoded as the fill decodes them instead.
 type recoveryFillSource struct {
 	kind, from, filter, after string
 	pair                      bool
+	owner, texts              string
+}
+
+// recoveryFillNodeTexts are the attributes that hold a node's stored texts, by kind
+// (texttreefill.go nodeTextAttributes, :205-211 at H and R).
+var recoveryFillNodeTexts = map[string][]string{
+	graphstore.KindRisk:        {graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention},
+	graphstore.KindConstraint:  {graphstore.AttributeStandard, graphstore.AttributeReference, graphstore.AttributeMeasurement, graphstore.AttributeValue, graphstore.AttributeTakenWhere},
+	graphstore.KindLens:        {graphstore.AttributeVerdict},
+	graphstore.KindInteraction: {graphstore.AttributeWords},
+	graphstore.KindLensKind:    {graphstore.AttributeWords},
 }
 
 // recoveryFillSources are the fill's kinds in the order its pass walks them, each in texttreefill's
 // own text (treeSources, nodeSource, findingSource and textSource, :213-281 at H and R), so
-// recoveryFillOwedRows counts what its countFirstQuery and countAfterQuery count (:294-296).
+// recoveryFillOwedRows counts what its countFirstQuery and countAfterQuery count (:294-296). A
+// document version is named by its document and number, the path its version read takes.
 var recoveryFillSources = func() []recoveryFillSource {
 	text := func(kind, table, column string) recoveryFillSource {
 		return recoveryFillSource{kind: kind, from: table + ` stored`,
-			filter: `stored.` + column + ` <> '' and stored.created_at < $1`, after: `stored.id > $2::uuid`}
+			filter: `stored.` + column + ` <> '' and stored.created_at < $1`, after: `stored.id > $2::uuid`,
+			owner: `stored.id::text`, texts: `array[stored.` + column + `]`}
 	}
-	node := func(kind string, attributes ...string) recoveryFillSource {
-		quoted := make([]string, len(attributes))
-		for i, attribute := range attributes {
+	node := func(kind string) recoveryFillSource {
+		quoted := make([]string, len(recoveryFillNodeTexts[kind]))
+		for i, attribute := range recoveryFillNodeTexts[kind] {
 			quoted[i] = "'" + attribute + "'"
 		}
 		texts := `array(select held.value from jsonb_each_text(stored.attributes) held where held.key = any(array[` +
 			strings.Join(quoted, ",") + `]::text[]) and held.value <> '')`
 		return recoveryFillSource{kind: kind, from: `graph_nodes stored`,
-			filter: `stored.kind = '` + kind + `' and stored.made_at < $1 and cardinality(` + texts + `) > 0`, after: `stored.id > $2::text`}
+			filter: `stored.kind = '` + kind + `' and stored.made_at < $1 and cardinality(` + texts + `) > 0`, after: `stored.id > $2::text`,
+			owner: `stored.id`, texts: texts}
 	}
 	finding := `stored.kind = '` + refs.BlockNodeKind + `' and stored.id in (
 		select placed.from_id from graph_nodes lens
@@ -4792,23 +5061,26 @@ var recoveryFillSources = func() []recoveryFillSource {
 		 and placed.to_kind <> '` + graphstore.KindValue + `'
 		where lens.kind = '` + graphstore.KindLens + `'
 	) and ` + graphstore.FindingIDSQL("stored.id") + ` and ` + refs.FindingTextSQL("stored") + ` <> '' and stored.made_at < $1`
+	version := text("version", "artifact_versions", "markdown")
+	version.owner = `stored.artifact_id::text || '/versions/' || stored.number`
 	return []recoveryFillSource{
 		text("comment", "comments", "body"),
 		text("message", "messages", "body"),
 		text("broadcast", "broadcasts", "body"),
-		{kind: "ask", from: `asks stored`, filter: `stored.created_at < $1`, after: `stored.id > $2::uuid`},
-		text("version", "artifact_versions", "markdown"),
+		{kind: "ask", from: `asks stored`, filter: `stored.created_at < $1`, after: `stored.id > $2::uuid`, owner: `stored.id::text`},
+		version,
 		text("review", "artifact_reviews", "reason"),
 		text("result", "check_results", "observed"),
 		{kind: "component", from: `components stored join architecture_snapshots snapshot on snapshot.id = stored.snapshot_id`,
-			filter: `stored.prose <> '' and snapshot.imported_at < $1`, after: `(stored.project_key, stored.id) > ($2, $3)`, pair: true},
-		node(graphstore.KindRisk, graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention),
-		node(graphstore.KindConstraint, graphstore.AttributeStandard, graphstore.AttributeReference, graphstore.AttributeMeasurement,
-			graphstore.AttributeValue, graphstore.AttributeTakenWhere),
-		node(graphstore.KindLens, graphstore.AttributeVerdict),
-		node(graphstore.KindInteraction, graphstore.AttributeWords),
-		node(graphstore.KindLensKind, graphstore.AttributeWords),
-		{kind: graphstore.KindLensBlock, from: `graph_nodes stored`, filter: finding, after: `stored.id > $2::text`},
+			filter: `stored.prose <> '' and snapshot.imported_at < $1`, after: `(stored.project_key, stored.id) > ($2, $3)`, pair: true,
+			owner: `stored.project_key || '/' || stored.id`, texts: `array[stored.prose]`},
+		node(graphstore.KindRisk),
+		node(graphstore.KindConstraint),
+		node(graphstore.KindLens),
+		node(graphstore.KindInteraction),
+		node(graphstore.KindLensKind),
+		{kind: graphstore.KindLensBlock, from: `graph_nodes stored`, filter: finding, after: `stored.id > $2::text`,
+			owner: `stored.id`, texts: `array[` + refs.FindingTextSQL("stored") + `]`},
 	}
 }()
 
@@ -4846,6 +5118,9 @@ var recoveryFillOwedWork = []string{
 	fmt.Sprintf("display tree fill of version %d unfinished", pmdoc.DisplayTreeVersion),
 	fmt.Sprintf("rows of texts without a tree at display tree version %d", pmdoc.DisplayTreeVersion),
 }
+
+// recoveryPruneOwedWork is the registry prune's entry of recoveryOwedWork.
+const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 
 // recoveryOwedWork is the work a loop of H or of the recovery target takes up later from rows
 // already written, each with the count of the rows it owes: the loops that run under no lease the
@@ -4892,7 +5167,7 @@ var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
 	{"document_edit_notices due", `SELECT count(*) FROM document_edit_notices WHERE due_at IS NOT NULL`},
-	{"server_processes rows the prune comes due for", fmt.Sprintf(`SELECT count(*) FROM server_processes WHERE heartbeat_at < now() - make_interval(secs => %d)`,
+	{recoveryPruneOwedWork, fmt.Sprintf(`SELECT count(*) FROM server_processes WHERE heartbeat_at < now() - make_interval(secs => %d)`,
 		int((recoveryStartupPruneAge-recoveryWindowSpan)/time.Second))},
 	{"meaning_vectors_owner_repairs", `SELECT count(*) FROM meaning_vectors_owner_repairs`},
 	{"comment_deliveries pending", `SELECT count(*) FROM comment_deliveries WHERE state = 'pending'`},
@@ -5151,9 +5426,9 @@ func recoveryFillRowsRefusal(rows []recoveryFillPassRow, boundary time.Time) err
 }
 
 // recoveryFillStep is one thing the exercise did to the display tree fill: held its lease
-// (recoveryHoldFill), or removed the rows that record the period of its last pass
-// (recoveryRemoveFillPeriod), with that period, the lines of the passes it binds the rows to, and
-// the rows.
+// (recoveryHoldFill), waited for the legacy window to age (recoveryAgeLegacyWindow), or removed the
+// rows that record the period of its last pass (recoveryRemoveFillPeriod), with that period, the
+// lines of the passes it binds the rows to, and the rows.
 type recoveryFillStep struct {
 	Label       string                 `json:"label"`
 	Action      string                 `json:"action"`
@@ -5316,6 +5591,605 @@ func recoveryFillControlFinding(before, after recoveryStartupSnapshot, version i
 		finding += ", and the cursor of its fill, " + cursor
 	}
 	return finding
+}
+
+// recoveryLegacyWindow is how recently a process of a build with no recorded display tree version
+// must have beaten to keep retention at the older versions (retainBoundQuery's fleet term):
+// store.OwnerLockLegacyWindow (ownerlock.go:78, the same at B, H and R).
+const recoveryLegacyWindow = store.OwnerLockLegacyWindow
+
+// recoveryLegacyRows counts the registry rows that keep retention at the older versions: each
+// process of a build that text_tree_builds records no version of, whose heartbeat is within $1
+// seconds, the legacy window (texttreefill.go:835-839, the same at B, H and R).
+const recoveryLegacyRows = `SELECT count(*) FROM server_processes p
+	WHERE p.heartbeat_at > now() - make_interval(secs => $1)
+	  AND NOT EXISTS (SELECT FROM text_tree_builds b WHERE b.build_commit = p.commit AND b.version IS NOT NULL)`
+
+// recoveryRetainBoundQuery is retainBoundQuery (texttreefill.go:825-846, the same at B, H and R):
+// the oldest display tree version that a build $2 at version $1 keeps, with the legacy window $3
+// seconds.
+const recoveryRetainBoundQuery = `
+	with fallback as (
+	  select coalesce(
+	    (select max(version) from text_trees where version < (select max(version) from text_trees)),
+	    (select max(version) from text_trees),
+	    $1::integer) as version)
+	select least($1::integer,
+	  coalesce(
+	    (select version from text_tree_builds where build_commit <> $2 order by last_started desc, build_commit desc limit 1),
+	    fallback.version),
+	  case when exists (
+	    select from server_processes p
+	     where p.heartbeat_at > now() - make_interval(secs => $3)
+	       and not exists (select from text_tree_builds b where b.build_commit = p.commit and b.version is not null))
+	  then fallback.version end,
+	  case when (
+	    select b.version is null from server_build_announcements a
+	    left join text_tree_builds b on b.build_commit = a.commit
+	    where a.commit <> $2
+	    order by a.seq desc limit 1)
+	  then fallback.version end)
+	  from fallback`
+
+// recoveryAgeLegacyWindow waits, once H has stopped and before R starts, until no registry row
+// keeps retention at the older versions (recoveryLegacyRows): the row of the W process the seeds
+// killed ages past the legacy window, as every row of W has in a recovery long after W stopped. No
+// process beats meanwhile, so the window stays aged. It fails naming how many rows still keep it
+// once the window and a minute have passed, and names any work that came due while it waited, which
+// R's startup would take up, but the prune of the rows it aged, which R's startup may make. It adds
+// the step, labelled label, to record.
+func recoveryAgeLegacyWindow(t *testing.T, pool *pgxpool.Pool, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, label string) {
+	t.Helper()
+	ctx := context.Background()
+	began := time.Now()
+	r4PreparedPoll(t, label+": no registry row keeping display tree retention at the older versions", recoveryLegacyWindow+time.Minute, func() (string, bool) {
+		var held int64
+		if err := pool.QueryRow(ctx, recoveryLegacyRows, recoveryLegacyWindow.Seconds()).Scan(&held); err != nil {
+			t.Fatalf("%s: read the registry: %v", label, err)
+		}
+		return fmt.Sprintf("%d rows of a build with no recorded display tree version beat within %s", held, recoveryLegacyWindow), held == 0
+	})
+	work := slices.DeleteFunc(slices.Clone(recoveryOwedWork), func(entry struct{ work, count string }) bool { return entry.work == recoveryPruneOwedWork })
+	owed, err := identifierReadOwed(ctx, pool, work)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	if names := owed.names(); len(names) > 0 {
+		t.Fatalf("%s: work came due while the legacy window aged, which R's startup would take up: %s", label, strings.Join(names, "; "))
+	}
+	var now time.Time
+	if err := pool.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
+		t.Fatalf("%s: read the database's clock: %v", label, err)
+	}
+	record.add(t, in.EvidenceDir, report, recoveryFillStep{Label: label, Action: "aged", DatabaseNow: now})
+	t.Logf("%s: waited %s for no registry row to keep display tree retention at the older versions", label, time.Since(began).Round(time.Second))
+}
+
+// recoveryRetentionTables are the tables display tree retention deletes from: the trees of the
+// versions below its bound and their versions' cursors (texttreefill.go:853-859, :889 and :914, the
+// same at B, H and R).
+var recoveryRetentionTables = []string{"text_trees", "text_tree_rebuild"}
+
+// recoveryReadRetentionTables reads recoveryRetentionTables of the database at pool as a startup
+// snapshot reads them, in one read-only repeatable-read transaction.
+func recoveryReadRetentionTables(ctx context.Context, pool *pgxpool.Pool) (map[string]recoveryStartupTable, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tables := map[string]recoveryStartupTable{}
+	for _, table := range recoveryRetentionTables {
+		read, err := recoveryReadStartupTable(ctx, tx, table, false)
+		if err != nil {
+			return nil, fmt.Errorf("table %s: %w", table, err)
+		}
+		tables[table] = read
+	}
+	return tables, nil
+}
+
+// recoveryRowsBelow is, by table of recoveryRetentionTables, the keys of the rows of tables whose
+// version is below bound, in primary key order: what retention deletes at that bound.
+func recoveryRowsBelow(tables map[string]recoveryStartupTable, bound int64) map[string][]string {
+	below := map[string][]string{}
+	for _, table := range recoveryRetentionTables {
+		below[table] = []string{}
+		for _, row := range tables[table].Rows {
+			if version, _ := recoveryStartupInt(recoveryStartupDecode(row), "version"); version < bound {
+				below[table] = append(below[table], row.Key)
+			}
+		}
+	}
+	return below
+}
+
+// recoveryDeletedRows is, by table of recoveryRetentionTables, the keys of the rows before holds
+// and after does not.
+func recoveryDeletedRows(before, after map[string]recoveryStartupTable) map[string][]string {
+	deleted := map[string][]string{}
+	for _, table := range recoveryRetentionTables {
+		deleted[table] = []string{}
+		for _, d := range recoveryStartupDeltas(before[table], after[table]) {
+			if d.After == nil {
+				deleted[table] = append(deleted[table], d.Key)
+			}
+		}
+	}
+	return deleted
+}
+
+// recoveryRowsByVersion counts keys, by table, by the version of their rows in tables.
+func recoveryRowsByVersion(tables map[string]recoveryStartupTable, keys map[string][]string) map[string]map[int64]int {
+	counted := map[string]map[int64]int{}
+	for _, table := range recoveryRetentionTables {
+		versions := map[string]int64{}
+		for _, row := range tables[table].Rows {
+			versions[row.Key], _ = recoveryStartupInt(recoveryStartupDecode(row), "version")
+		}
+		counted[table] = map[int64]int{}
+		for _, key := range keys[table] {
+			counted[table][versions[key]]++
+		}
+	}
+	return counted
+}
+
+// recoveryRetentionOwner is a row that holds the text of a tree retention deletes: its kind, its
+// name, the display read that answers its texts ("" where the case has none for its kind), and
+// those texts.
+type recoveryRetentionOwner struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id"`
+	Read  string `json:"read,omitempty"`
+	texts []string
+}
+
+// recoveryRetentionReadOf is the display read that answers every stored text of a row of a kind,
+// by kind: a comment's and an ask's own read, a document version's, and the lens catalogue's, which
+// answers each lens kind's words and its constraints' source texts. The case has none for a row of
+// any other kind.
+var recoveryRetentionReadOf = map[string]func(owner string) string{
+	"comment":                 func(id string) string { return "/api/v2/comments/" + id },
+	"ask":                     func(id string) string { return "/api/v2/asks/" + id },
+	"version":                 func(version string) string { return "/api/v1/artifacts/" + version },
+	graphstore.KindConstraint: func(string) string { return "/api/v2/lens-kinds" },
+	graphstore.KindLensKind:   func(string) string { return "/api/v2/lens-kinds" },
+}
+
+// recoveryRetentionOwners reads, from every row the display tree fill reads (recoveryFillSources)
+// whatever its time, each that holds a text whose SHA-256, the sum a tree is keyed by, is one of
+// sums, and answers them with how many of sums no row holds: the trees of texts an edit replaced.
+func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[string]bool) ([]recoveryRetentionOwner, int, error) {
+	var owners []recoveryRetentionOwner
+	held := map[string]bool{}
+	hold := func(kind, owner string, texts []string) {
+		var affected []string
+		for _, text := range texts {
+			sum := sha256.Sum256([]byte(text))
+			if key := hex.EncodeToString(sum[:]); sums[key] {
+				affected, held[key] = append(affected, text), true
+			}
+		}
+		if len(affected) == 0 {
+			return
+		}
+		owned := recoveryRetentionOwner{Kind: kind, ID: owner, texts: affected}
+		if read, ok := recoveryRetentionReadOf[kind]; ok {
+			owned.Read = read(owner)
+		}
+		owners = append(owners, owned)
+	}
+	for _, source := range recoveryFillSources {
+		filter := strings.ReplaceAll(source.filter, "$1", "'infinity'::timestamptz")
+		if source.kind == "ask" {
+			rows, err := pool.Query(ctx, `SELECT `+source.owner+`, stored.question, stored.options, stored.answer, stored.resolution FROM `+source.from+` WHERE `+filter)
+			if err != nil {
+				return nil, 0, fmt.Errorf("read the asks: %w", err)
+			}
+			var id, question string
+			var options, answer, resolution []byte
+			if _, err := pgx.ForEachRow(rows, []any{&id, &question, &options, &answer, &resolution}, func() error {
+				content := texttrees.AskContent{Question: question}
+				if err := json.Unmarshal(options, &content.Options); err != nil {
+					return fmt.Errorf("ask %s's options: %w", id, err)
+				}
+				if len(answer) > 0 && string(answer) != "null" {
+					content.Answer = &model.AskAnswer{}
+					if err := json.Unmarshal(answer, content.Answer); err != nil {
+						return fmt.Errorf("ask %s's answer: %w", id, err)
+					}
+				}
+				if len(resolution) > 0 && string(resolution) != "null" {
+					content.Resolution = &model.AskResolution{}
+					if err := json.Unmarshal(resolution, content.Resolution); err != nil {
+						return fmt.Errorf("ask %s's resolution: %w", id, err)
+					}
+				}
+				hold(source.kind, id, texttrees.AppendAskTexts(nil, content))
+				return nil
+			}); err != nil {
+				return nil, 0, fmt.Errorf("read the asks: %w", err)
+			}
+			continue
+		}
+		rows, err := pool.Query(ctx, `SELECT `+source.owner+`, `+source.texts+` FROM `+source.from+` WHERE `+filter)
+		if err != nil {
+			return nil, 0, fmt.Errorf("read the rows of %s: %w", source.kind, err)
+		}
+		var owner string
+		var texts []string
+		if _, err := pgx.ForEachRow(rows, []any{&owner, &texts}, func() error {
+			hold(source.kind, owner, texts)
+			return nil
+		}); err != nil {
+			return nil, 0, fmt.Errorf("read the rows of %s: %w", source.kind, err)
+		}
+	}
+	unheld := 0
+	for sum := range sums {
+		if !held[sum] {
+			unheld++
+		}
+	}
+	return owners, unheld, nil
+}
+
+// recoveryRetentionRead is one display read of the rows that hold the texts of trees retention
+// deletes: its path, the rows it answers, and B's and R's status and body, the bodies kept as their
+// digests.
+type recoveryRetentionRead struct {
+	Path         string   `json:"path"`
+	Owners       []string `json:"owners"`
+	BStatus      int      `json:"b_status"`
+	BSHA256      string   `json:"b_body_sha256"`
+	RStatus      int      `json:"r_status"`
+	RSHA256      string   `json:"r_body_sha256"`
+	texts        []string
+	bBody, rBody []byte
+}
+
+// recoveryRetentionReads are the display reads of owners, one for each read path, in the order the
+// owners first name it.
+func recoveryRetentionReads(owners []recoveryRetentionOwner) []*recoveryRetentionRead {
+	var reads []*recoveryRetentionRead
+	byPath := map[string]*recoveryRetentionRead{}
+	for _, owner := range owners {
+		if owner.Read == "" {
+			continue
+		}
+		read := byPath[owner.Read]
+		if read == nil {
+			read = &recoveryRetentionRead{Path: owner.Read}
+			byPath[owner.Read], reads = read, append(reads, read)
+		}
+		read.Owners = append(read.Owners, owner.Kind+" "+owner.ID)
+		read.texts = append(read.texts, owner.texts...)
+	}
+	return reads
+}
+
+// recoveryDisplayRead answers the status and body of base's answer to a display read of path: the
+// person's GET that asks for every stored text's display tree (Dispatch-Trees: 1).
+func recoveryDisplayRead(client *http.Client, base string, in recoveryInputs, path string) (int, []byte, error) {
+	request, err := http.NewRequest(http.MethodGet, base+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	request.Header = recoveryHeaders(in, false, "", idRefRecoveryPreferNone, "rec-retention-read")
+	request.Header.Set("Dispatch-Trees", "1")
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	return response.StatusCode, body, err
+}
+
+// recoveryAnswerHolds reports whether body, a JSON answer, holds text as one of its string values.
+func recoveryAnswerHolds(body []byte, text string) bool {
+	var decoded any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return false
+	}
+	var holds func(value any) bool
+	holds = func(value any) bool {
+		switch v := value.(type) {
+		case string:
+			return v == text
+		case map[string]any:
+			for _, member := range v {
+				if holds(member) {
+					return true
+				}
+			}
+		case []any:
+			for _, item := range v {
+				if holds(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return holds(decoded)
+}
+
+// recoveryRetention is the forced-retention case's record, recovery-retention.json: B's commit, the
+// bound retainBoundQuery answers for R before R starts and the rows it selects at that bound, by
+// table and by version; what B, on a copy of the database R starts on, and R deleted; the keys of
+// the trees at H's display tree version, which both must keep; the rows that hold the selected
+// trees' texts, with the display reads that answer them, and how many selected trees no row holds
+// the text of; B's and R's answers to each read; and each problem (recoveryRetentionProblems).
+type recoveryRetention struct {
+	BaseCommit       string                   `json:"base_commit"`
+	Bound            int64                    `json:"bound"`
+	Selected         map[string][]string      `json:"selected"`
+	SelectedVersions map[string]map[int64]int `json:"selected_by_version"`
+	B                map[string][]string      `json:"b_deleted"`
+	BVersions        map[string]map[int64]int `json:"b_deleted_by_version"`
+	R                map[string][]string      `json:"r_deleted"`
+	RVersions        map[string]map[int64]int `json:"r_deleted_by_version"`
+	Kept             []string                 `json:"kept"`
+	Owners           []recoveryRetentionOwner `json:"owners"`
+	Unheld           int                      `json:"selected_trees_no_row_holds"`
+	Reads            []*recoveryRetentionRead `json:"reads"`
+	Problems         []string                 `json:"problems"`
+}
+
+// recoveryRetentionProblems names each way the retention the case saw differs from what the ruling
+// allows: a bound other than version, which leaves the legacy window unaged; no tree selected; a
+// row retainBoundQuery selects that R or B kept, or one it does not select that R or B deleted; a
+// row one of them deleted and the other kept; a tree at version that either deleted; a row that
+// holds a selected tree's text and that no read of the case answers; and each read that R or B did
+// not answer 200, whose answers differ, named by the first path where they do, or whose answer from
+// R does not hold a text of a row it answers.
+func recoveryRetentionProblems(r *recoveryRetention, version int64) []string {
+	var problems []string
+	if r.Bound != version {
+		problems = append(problems, fmt.Sprintf("retainBoundQuery keeps version %d before R starts, not %d: the legacy window has not aged", r.Bound, version))
+	}
+	if len(r.Selected["text_trees"]) == 0 {
+		problems = append(problems, fmt.Sprintf("retainBoundQuery selects no tree below version %d", r.Bound))
+	}
+	setOf := func(keys []string) map[string]bool {
+		set := map[string]bool{}
+		for _, key := range keys {
+			set[key] = true
+		}
+		return set
+	}
+	for _, table := range recoveryRetentionTables {
+		selected := setOf(r.Selected[table])
+		deleted := map[string]map[string]bool{"R": setOf(r.R[table]), "B": setOf(r.B[table])}
+		for _, build := range []string{"R", "B"} {
+			for _, key := range r.Selected[table] {
+				if !deleted[build][key] {
+					problems = append(problems, fmt.Sprintf("%s kept row %s of %s, which retainBoundQuery selects", build, key, table))
+				}
+			}
+			for _, key := range slices.Sorted(maps.Keys(deleted[build])) {
+				if !selected[key] {
+					problems = append(problems, fmt.Sprintf("%s deleted row %s of %s, which retainBoundQuery does not select", build, key, table))
+				}
+			}
+		}
+		for _, pair := range [][2]string{{"R", "B"}, {"B", "R"}} {
+			for _, key := range slices.Sorted(maps.Keys(deleted[pair[0]])) {
+				if !deleted[pair[1]][key] {
+					problems = append(problems, fmt.Sprintf("%s deleted row %s of %s, which %s kept", pair[0], key, table, pair[1]))
+				}
+			}
+		}
+	}
+	for _, build := range []struct {
+		name    string
+		deleted []string
+	}{{"R", r.R["text_trees"]}, {"B", r.B["text_trees"]}} {
+		gone := setOf(build.deleted)
+		for _, key := range r.Kept {
+			if gone[key] {
+				problems = append(problems, fmt.Sprintf("%s deleted the tree %s at version %d, which H wrote", build.name, key, version))
+			}
+		}
+	}
+	for _, owner := range r.Owners {
+		if owner.Read == "" {
+			problems = append(problems, fmt.Sprintf("no display read of the case answers %s %s, which holds the text of a tree retention deletes", owner.Kind, owner.ID))
+		}
+	}
+	for _, read := range r.Reads {
+		if read.RStatus != http.StatusOK || read.BStatus != http.StatusOK {
+			problems = append(problems, fmt.Sprintf("display read %s: R answered %d and B %d", read.Path, read.RStatus, read.BStatus))
+			continue
+		}
+		if !bytes.Equal(read.rBody, read.bBody) {
+			var fromR, fromB any
+			at := "the body, which is not JSON"
+			if json.Unmarshal(read.rBody, &fromR) == nil && json.Unmarshal(read.bBody, &fromB) == nil {
+				if at = recoveryDifferingPath("$", fromB, fromR); at == "" {
+					at = "the body's bytes, its values equal"
+				}
+			}
+			problems = append(problems, fmt.Sprintf("display read %s: R's answer differs from B's at %s", read.Path, at))
+		}
+		for _, text := range read.texts {
+			if !recoveryAnswerHolds(read.rBody, text) {
+				problems = append(problems, fmt.Sprintf("display read %s does not answer every text of %s", read.Path, strings.Join(read.Owners, ", ")))
+				break
+			}
+		}
+	}
+	return problems
+}
+
+// recoveryRetainedSet is the keys of selected as recoveryStartupContext.retained holds them.
+func recoveryRetainedSet(selected map[string][]string) map[string]map[string]bool {
+	retained := map[string]map[string]bool{}
+	for table, keys := range selected {
+		retained[table] = map[string]bool{}
+		for _, key := range keys {
+			retained[table][key] = true
+		}
+	}
+	return retained
+}
+
+// recoveryCopyDatabase copies the database of stack, which no Dispatch process serves then, as a
+// file copy on its server (famMiscReference's), and answers the copy's URL, which t's end drops.
+// Postgres copies only a database no other client is connected to, so it first closes the
+// exercise's own connections there, the idle-duty lease holder and stack's pool, and holds the idle
+// duties again once the copy is made.
+func recoveryCopyDatabase(t *testing.T, stack *identifierRoleStack, suffix string) string {
+	t.Helper()
+	server, err := url.Parse(stack.DatabaseURL)
+	if err != nil {
+		// url.Parse's error quotes the URL, which carries a credential.
+		t.Fatal("the URL of the database to copy does not parse")
+	}
+	from := strings.TrimPrefix(server.Path, "/")
+	name := from + suffix
+	ctx := context.Background()
+	admin := famMiscAdmin(t, *server)
+	defer func() { _ = admin.Close(ctx) }()
+	stack.releaseIdleDuties()
+	stack.Pool.Reset()
+	testwait.Until(t, "no client connected to the database to copy", func() (string, bool) {
+		var clients []string
+		rows, err := admin.Query(ctx, `SELECT pid::text || ' ' || coalesce(application_name, '') FROM pg_stat_activity
+			WHERE datname = $1 AND backend_type = 'client backend' ORDER BY pid`, from)
+		if err == nil {
+			clients, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil {
+			return err.Error(), false
+		}
+		return strings.Join(clients, "; "), len(clients) == 0
+	})
+	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy"); err != nil {
+		t.Fatalf("copy the database R starts on: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := testdb.DropContext(t)
+		defer cancel()
+		admin := famMiscAdmin(t, *server)
+		defer func() { _ = admin.Close(ctx) }()
+		if _, err := admin.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+			t.Errorf("drop the copy %s: %v", name, err)
+		}
+	})
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		t.Fatalf("turn JIT off on the copy %s: %v", name, err)
+	}
+	stack.holdIdleDuties(t, recoveryDrivenDuties...)
+	return testdb.WithConnectDeadline(t, testdb.DatabaseURL(*server, name))
+}
+
+// recoveryRetainOnB begins the forced-retention case once R's startup snapshot, before, is read,
+// with the legacy window aged and the fill's last hour unrecorded: it reads the bound
+// retainBoundQuery answers for R and the rows it selects, the trees at H's display tree version,
+// and the rows that hold the selected trees' texts with the reads that answer them. It then starts
+// B on a copy of the database, which must hold before's rows of recoveryRetentionTables, and once
+// B's pass of the fill has run reads what B deleted and B's answers to those reads. R's side is
+// recoveryJudgeRetention's.
+func recoveryRetainOnB(t *testing.T, stack *identifierRoleStack, in recoveryInputs, before recoveryStartupSnapshot) *recoveryRetention {
+	t.Helper()
+	ctx := context.Background()
+	r := &recoveryRetention{BaseCommit: in.BaseSHA}
+	if err := stack.Pool.QueryRow(ctx, recoveryRetainBoundQuery, pmdoc.DisplayTreeVersion, in.Commit, recoveryLegacyWindow.Seconds()).Scan(&r.Bound); err != nil {
+		t.Fatalf("forced retention: read the bound R's retention keeps: %v", err)
+	}
+	r.Selected = recoveryRowsBelow(before.Tables, r.Bound)
+	r.SelectedVersions = recoveryRowsByVersion(before.Tables, r.Selected)
+	sums := map[string]bool{}
+	for _, row := range before.Tables["text_trees"].Rows {
+		columns := recoveryStartupDecode(row)
+		if version, _ := recoveryStartupInt(columns, "version"); version == pmdoc.DisplayTreeVersion {
+			r.Kept = append(r.Kept, row.Key)
+		} else if version < r.Bound {
+			sums[strings.TrimPrefix(recoveryStartupString(columns, "sum"), `\x`)] = true
+		}
+	}
+	owners, unheld, err := recoveryRetentionOwners(ctx, stack.Pool, sums)
+	if err != nil {
+		t.Fatalf("forced retention: %v", err)
+	}
+	r.Owners, r.Unheld, r.Reads = owners, unheld, recoveryRetentionReads(owners)
+
+	copyURL := recoveryCopyDatabase(t, stack, "_b")
+	copyPool, err := pgxpool.New(ctx, copyURL)
+	if err != nil {
+		t.Fatalf("forced retention: open the copy B starts on: %v", err)
+	}
+	defer copyPool.Close()
+	copyStack := &identifierRoleStack{Role: "B", DatabaseURL: copyURL, Pool: copyPool, Rig: &identifierSharedRig{}, natsDisabled: true}
+	copyStack.holdIdleDuties(t, recoveryDrivenDuties...)
+	defer copyStack.releaseIdleDuties()
+	copied, err := recoveryReadRetentionTables(ctx, copyPool)
+	if err != nil {
+		t.Fatalf("forced retention: read the copy B starts on: %v", err)
+	}
+	for _, table := range recoveryRetentionTables {
+		if copied[table].RowsSHA256 != before.Tables[table].RowsSHA256 {
+			t.Fatalf("forced retention: the copy B starts on does not hold the rows of %s that R's startup finds", table)
+		}
+	}
+	proc := recoveryStartLocalDispatch(t, copyURL, in.BaseBin, in, false)
+	defer recoveryStopLocalDispatch(t, proc, "B")
+	verifyDispatchProcessHealth(t, "B", proc, in.BaseSHA)
+	ran := `msg="dispatch duty: leased pass ran" lease=` + recoveryFillLease + ` `
+	testwait.Until(t, "B's pass of the display tree fill", func() (string, bool) {
+		lines := proc.Output.Lines(ran)
+		return lines, lines != ""
+	})
+	after, err := recoveryReadRetentionTables(ctx, copyPool)
+	if err != nil {
+		t.Fatalf("forced retention: read what B's pass left: %v", err)
+	}
+	r.B = recoveryDeletedRows(copied, after)
+	r.BVersions = recoveryRowsByVersion(copied, r.B)
+	client := &http.Client{Timeout: 30 * time.Second}
+	for _, read := range r.Reads {
+		if read.BStatus, read.bBody, err = recoveryDisplayRead(client, proc.url(""), in, read.Path); err != nil {
+			t.Fatalf("forced retention: B's display read %s: %v", read.Path, err)
+		}
+		read.BSHA256 = recoverySHA256Bytes(read.bBody)
+	}
+	return r
+}
+
+// recoveryJudgeRetention ends the forced-retention case once R's startup has run from before to
+// after: what R deleted, R's answers to the reads B answered, and each problem
+// (recoveryRetentionProblems), each of which fails the run by name. It retains the record in
+// recovery-retention.json, whose digest report binds.
+func recoveryJudgeRetention(t *testing.T, in recoveryInputs, report *recoveryEvidenceReport, r *recoveryRetention, before, after recoveryStartupSnapshot) {
+	t.Helper()
+	r.R = recoveryDeletedRows(before.Tables, after.Tables)
+	r.RVersions = recoveryRowsByVersion(before.Tables, r.R)
+	client := &http.Client{Timeout: 30 * time.Second}
+	for _, read := range r.Reads {
+		var err error
+		if read.RStatus, read.rBody, err = recoveryDisplayRead(client, in.URL, in, read.Path); err != nil {
+			t.Fatalf("forced retention: R's display read %s: %v", read.Path, err)
+		}
+		read.RSHA256 = recoverySHA256Bytes(read.rBody)
+	}
+	r.Problems = recoveryRetentionProblems(r, pmdoc.DisplayTreeVersion)
+	encoded, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		t.Fatalf("encode the retention record: %v", err)
+	}
+	encoded = append(encoded, '\n')
+	if err := os.WriteFile(filepath.Join(in.EvidenceDir, "recovery-retention.json"), encoded, 0o600); err != nil {
+		t.Fatalf("retain the retention record: %v", err)
+	}
+	report.RetentionSHA256 = recoverySHA256Bytes(encoded)
+	t.Logf("forced retention: bound %d; selected %v; B deleted %v; R deleted %v; %d version-%d trees kept; %d reads of %d rows; %d selected trees no row holds the text of",
+		r.Bound, r.SelectedVersions, r.BVersions, r.RVersions, len(r.Kept), pmdoc.DisplayTreeVersion, len(r.Reads), len(r.Owners), r.Unheld)
+	for _, problem := range r.Problems {
+		t.Errorf("forced retention: %s", problem)
+	}
 }
 
 func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
@@ -6010,12 +6884,21 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	// counts no other build serving. Read once H has stopped and the plants above have rolled
 	// back: the database the recovery target's startup finds.
 	recoveryAwaitNoLiveRegistryRow(t, pool)
-	// The forced pass and the negative control remove the record of the fill's last hour, H's or, in
-	// the control, W's, so the target's first tick runs a pass of the fill whatever the hour.
+	if in.FillPass == idRefRecoveryFillRetention {
+		recoveryAgeLegacyWindow(t, pool, in, fill, &report, "after H stops, the legacy window aged")
+	}
+	// The forced passes and the negative control remove the record of the fill's last hour, H's or,
+	// in the control, W's, so the target's first tick runs a pass of the fill whatever the hour.
 	if in.FillPass != idRefRecoveryFillNatural {
 		recoveryRemoveFillPeriod(t, pool, in, fill, &report, fillRemoved, "after H stops, before "+in.targetLabel()+" starts")
 	}
 	startupBefore := recoveryReadStartupSnapshot(t, pool, "before "+in.targetLabel()+" starts")
+	var retention *recoveryRetention
+	var retained map[string]map[string]bool
+	if in.FillPass == idRefRecoveryFillRetention {
+		retention = recoveryRetainOnB(t, dbStack, in, startupBefore)
+		retained = recoveryRetainedSet(retention.Selected)
+	}
 
 	recording.target(in.targetLabel(), "recovery")
 	rLogPath := filepath.Join(in.CoordDir, "recovery-dispatch.log")
@@ -6041,7 +6924,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			t.Errorf("negative control, never a proof: %s startup added no display tree at version %d, so the control shows nothing", in.targetLabel(), pmdoc.DisplayTreeVersion)
 		}
 	}
-	recoveryJudgeStartup(t, in, &report, startupBefore, startupAfter)
+	if retention != nil {
+		recoveryJudgeRetention(t, in, &report, retention, startupBefore, startupAfter)
+	}
+	recoveryJudgeStartup(t, in, &report, startupBefore, startupAfter, retained)
 	if in.FillPass == idRefRecoveryFillControl {
 		return
 	}
