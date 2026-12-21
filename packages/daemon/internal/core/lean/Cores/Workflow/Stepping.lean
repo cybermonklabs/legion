@@ -332,8 +332,9 @@ def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
     if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
     else st
 
-def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
-  let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
+def refuse (st : Stepping) (status : Int64) (code words : String) (unspent : Bool := false) :
+    State × List Effect :=
+  let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words, unspent } }
   (st.s, st.effects)
 
 def spend (st : Stepping) (r : Report) : Stepping :=

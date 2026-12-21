@@ -770,12 +770,13 @@ instance : Wire Notice where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Refusal where
-  put x rest := Wire.put x.status <| Wire.put x.code <| Wire.put x.words rest
+  put x rest := Wire.put x.status <| Wire.put x.code <| Wire.put x.words <| Wire.put x.unspent rest
   get bs := do
     let (status, bs) ← Wire.get (α := Int64) bs
     let (code, bs) ← Wire.get (α := String) bs
     let (words, bs) ← Wire.get (α := String) bs
-    pure (⟨status, code, words⟩, bs)
+    let (unspent, bs) ← Wire.get (α := Bool) bs
+    pure (⟨status, code, words, unspent⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Effect where
@@ -1171,7 +1172,8 @@ instance : Mark Notice where
     Mark.mark (p + 10) x.topic⟩
 
 instance : Mark Refusal where
-  mark p x := ⟨Mark.mark (p + 1) x.status, Mark.mark (p + 2) x.code, Mark.mark (p + 3) x.words⟩
+  mark p x := ⟨Mark.mark (p + 1) x.status, Mark.mark (p + 2) x.code, Mark.mark (p + 3) x.words,
+    Mark.mark (p + 4) x.unspent⟩
 
 instance : Mark Effect where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.kind, Mark.mark (p + 3) x.owe,

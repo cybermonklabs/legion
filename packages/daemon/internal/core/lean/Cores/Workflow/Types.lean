@@ -723,10 +723,15 @@ structure Notice where
   topic : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- A refused event's answer: its HTTP status, code and words. -/
 structure Refusal where
   status : Int64
   code : String
   words : String
+  /-- Go's `Unspent`: the request's fact stays unspent, so the same request is judged again: a move back's fences
+  against a record that moved since its requester read it (its generation, its run of accepting) and a phase worker's
+  claim that does not work the step. -/
+  unspent : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 def ResultPassed : String := "passed"
