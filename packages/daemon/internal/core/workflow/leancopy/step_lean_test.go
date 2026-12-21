@@ -4207,6 +4207,180 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		{
+			// The copy's Witnesses/SettleAgain.lean wAs and Faults/FinishOwed.lean: the issue's own pull request's
+			// event moves w to passed; the settle's pass moves u to passed, so t's attestation is complete. The
+			// settle repeats its pass until a pass changes nothing, so it makes t done.
+			name:   "settle_fixpoint_finish_owed",
+			start:  settleFixpointPre("hu", settleFixpointRead(settleFixpointPassed(settleFixpointImpl())), nil, nil),
+			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
+			check:  settleFixpointLeft(1, 2, workflow.TaskDone, ""),
+		},
+		{
+			// The copy's wBs and Faults/StaleJoinUnrejoined.lean: t tests and passed; u's join was answered at hj, so
+			// once the pass moves u to passed t's join is ready and no longer current: the same settle rejoins t. The
+			// settle's last pass (returnLacking) would rejoin t after a single pass of the attestations too, since t
+			// has no run and its head is unreadable (rejoinsUnread); t's join before the end of w's run, which the
+			// settle ends between the two, shows the settle of the attestations rejoined it.
+			name: "settle_fixpoint_stale_join_unrejoined",
+			start: settleFixpointPre("hj", settleFixpointPassed(settleFixpointTest()), nil,
+				[]workflow.Attestation{{Task: "w", Attester: "t", Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt",
+					Verdict: workflow.VerdictPass}}),
+			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				settleFixpointLeft(1, 2, workflow.TaskRunning, workflow.WaitJoin)(t, states, effects)
+				join := slices.IndexFunc(effects[1], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectJoin && e.Join.Task == "t"
+				})
+				end := slices.IndexFunc(effects[1], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectEndStep && e.Step.Task == "w" && e.Step.Result == workflow.ResultStopped
+				})
+				if join < 0 || end < 0 || join > end {
+					t.Fatalf("the settle's effects %+v: want t's join before the end of w's run", effects[1])
+				}
+			},
+		},
+		{
+			// The copy's wCs and Faults/AttestationReleasable.lean: t tests, waits for its attestation, its test
+			// failed; once the pass moves u to passed t's join is ready and its work stands and failed: the same
+			// settle rejoins t.
+			name: "settle_fixpoint_attestation_releasable",
+			start: settleFixpointPre("hu",
+				workflow.Task{ID: "t", Line: []workflow.LineStep{settleFixpointTest()}, At: 1, State: workflow.TaskRunning,
+					Wait: workflow.WaitAttestation, Needs: []string{"u"}, PassedHead: "h", JoinedHead: "h",
+					JoinedInputs: []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}}},
+				[]workflow.Row{{Task: "t", Place: 1, Role: workflow.Tester, Claim: "q", Commit: "h",
+					Verdict: workflow.VerdictFail, Completed: 3}},
+				[]workflow.Attestation{{Task: "w", Attester: "t", Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt",
+					Verdict: workflow.VerdictFail}}),
+			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
+			check:  settleFixpointLeft(1, 2, workflow.TaskRunning, workflow.WaitJoin),
+		},
+		{
+			// The copy's wHold: the pass moves a past its only place, passed, its attestation complete; the same
+			// settle makes it done.
+			name:   "settle_fixpoint_holds_removal",
+			start:  settleFixpointHold(false),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check:  settleFixpointLeft(0, 0, workflow.TaskDone, ""),
+		},
+		{
+			// wHold with b, which implements, needs a and waits for its attestation at its only step: the first pass
+			// moves a, the second makes a done and moves b, the third makes b done. A settle of exactly two passes, or
+			// of as many passes as tasks, leaves b passed.
+			name:   "settle_fixpoint_three_passes",
+			start:  settleFixpointHold(true),
+			events: []workflow.Event{workflow.NewSettle(5)},
+			check:  settleFixpointLeft(0, 1, workflow.TaskDone, ""),
+		},
+		{
+			// The copy's wA (Witnesses/SettleAgain.lean): u failed w and its work is on main, so the first pass
+			// rejoins u alone and t's join then waits on u; the pass after it is quiet.
+			name:   "settle_fixpoint_rejoin_only",
+			start:  settleFixpointFailed(settleFixpointPre("hu", settleFixpointPassed(settleFixpointImpl()), nil, nil)),
+			events: []workflow.Event{settleFixpointPasses(), workflow.NewSettle(5)},
+			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
+		},
+	}
+}
+
+func settleFixpointImpl() workflow.LineStep {
+	return workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}
+}
+
+func settleFixpointTest() workflow.LineStep {
+	return workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "q", Attests: true}
+}
+
+// settleFixpointPre is the copy's Witnesses/SettleAgain.lean preSpared: w implements and runs, its own pull
+// request merged to main; u tests w, waits for its attestation, its test passed w, its own pull request merged at
+// joined; t is the dependent of the case, with its rows and evidence.
+func settleFixpointPre(joined string, t workflow.Task, rows []workflow.Row, evidence []workflow.Attestation) workflow.State {
+	return workflow.State{
+		Attests: true,
+		Tasks: []workflow.Task{
+			{ID: "w", Line: []workflow.LineStep{settleFixpointImpl()}, At: 1, State: workflow.TaskRunning,
+				PassedHead: "hw", JoinedHead: "hw", JoinedInputs: []workflow.Input{{Key: "head:w", Head: "hw"}},
+				PullState: workflow.PullRequestMerged, PullHead: "hw"},
+			{ID: "u", Line: []workflow.LineStep{settleFixpointTest()}, At: 1, State: workflow.TaskRunning,
+				Wait: workflow.WaitAttestation, Needs: []string{"w"}, PassedHead: "hu", JoinedHead: joined,
+				JoinedInputs: []workflow.Input{{Key: "w", Head: "hw"}}, PullState: workflow.PullRequestMerged, PullHead: joined},
+			t},
+		Rows: append([]workflow.Row{
+			{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "hw", Completed: 2},
+			{Task: "u", Place: 1, Role: workflow.Tester, Claim: "q", Commit: "hu", Verdict: workflow.VerdictPass, Completed: 3}},
+			rows...),
+		Evidence: append(evidence, workflow.Attestation{Task: "w", Attester: "u", Position: 1, Entry: 2, SourceHead: "hw",
+			ReadHead: "ru", Verdict: workflow.VerdictPass}),
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hw"},
+		Runs: []workflow.Run{{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true},
+			{Task: "u", Place: 1, Role: workflow.Tester, Claim: "q", Entry: 2, Given: true}},
+		RunningAgentsKnown: true,
+		OpenRuns:           []workflow.OpenRun{{Task: "w", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1}},
+	}
+}
+
+// settleFixpointPassed is the copy's tA on line: t needs u, passed, its join current at u's and w's passed heads,
+// its own head read, the read comparing u at hu and w at hw.
+func settleFixpointPassed(line workflow.LineStep) workflow.Task {
+	return workflow.Task{ID: "t", Line: []workflow.LineStep{line}, At: 1, State: workflow.TaskPassed,
+		Needs: []string{"u"}, PassedHead: "h", JoinedHead: "h",
+		JoinedInputs:      []workflow.Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
+		ReadCompared:      []workflow.Input{{Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
+		ReadComparedKnown: true}
+}
+
+// settleFixpointRead is the copy's tAs: t's join and read also hold u's pass of w, read at ru.
+func settleFixpointRead(t workflow.Task) workflow.Task {
+	held := workflow.Input{Key: "attestation:w:u:1", Head: "ru"}
+	t.JoinedInputs = append([]workflow.Input{held}, t.JoinedInputs...)
+	t.ReadCompared = append([]workflow.Input{held}, t.ReadCompared...)
+	return t
+}
+
+// settleFixpointPasses is the issue's own pull request's event at hw, for w.
+func settleFixpointPasses() workflow.Event {
+	return workflow.NewPullRequest(4, workflow.PullRequestEvent{Task: "w",
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hw"}})
+}
+
+// settleFixpointFailed is the copy's pre: u's row and evidence fail w, in place of preSpared's pass.
+func settleFixpointFailed(s workflow.State) workflow.State {
+	s.Rows[1].Verdict = workflow.VerdictFail
+	s.Evidence[len(s.Evidence)-1].Verdict = workflow.VerdictFail
+	return s
+}
+
+// settleFixpointHold is the copy's wHold: a waits for its attestation at its only step, its row completed at h1, the
+// read of its head standing for the inputs it needs, none. With b, b implements, needs a and waits for its
+// attestation at its only step, its row completed at hb and its read of a at h1 standing.
+func settleFixpointHold(withB bool) workflow.State {
+	s := workflow.State{Issue: "LEG-1", Tree: "LEG-1", Generation: 1, Attests: true,
+		Tasks: []workflow.Task{{ID: "a", Line: []workflow.LineStep{settleFixpointImpl()}, At: 1,
+			State: workflow.TaskRunning, Wait: workflow.WaitAttestation, PassedHead: "h1", JoinedHead: "h1",
+			JoinedInputs: []workflow.Input{{Key: "head:a", Head: "h1"}}, ReadComparedKnown: true}},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "h1", Completed: 2}}}
+	if withB {
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "b", Line: []workflow.LineStep{settleFixpointImpl()}, At: 1,
+			State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"a"}, PassedHead: "hb",
+			JoinedHead: "hb", JoinedInputs: []workflow.Input{{Key: "a", Head: "h1"}, {Key: "head:b", Head: "hb"}},
+			ReadCompared: []workflow.Input{{Key: "a", Head: "h1"}}, ReadComparedKnown: true})
+		s.Runs = append(s.Runs, workflow.Run{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 2,
+			Given: true})
+		s.Rows = append(s.Rows, workflow.Row{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "i", Commit: "hb",
+			Completed: 3})
+	}
+	return s
+}
+
+// settleFixpointLeft checks that the settle, the case's event at index step, left the task at index task in state,
+// waiting for wait.
+func settleFixpointLeft(step, task int, state workflow.TaskState, wait string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		if x := states[step].Tasks[task]; x.State != state || x.Wait != wait {
+			t.Fatalf("the settle left %s %s, wait %q; want %s, wait %q", x.ID, x.State, x.Wait, state, wait)
+		}
 	}
 }
 

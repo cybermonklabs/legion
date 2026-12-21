@@ -223,6 +223,12 @@ import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.RoundMembers
 import Cores.Workflow.Faults.SharesOutsideRound
 import Cores.Workflow.Faults.WaitsOutsideRound
+import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.Witnesses.SettleAgain
+import Cores.Workflow.Faults.FinishOwed
+import Cores.Workflow.Faults.StaleJoinUnrejoined
+import Cores.Workflow.Faults.AttestationReleasable
+import Cores.Workflow.LackingOnce
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

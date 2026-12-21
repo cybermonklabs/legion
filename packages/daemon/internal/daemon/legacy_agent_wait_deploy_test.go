@@ -22,13 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// seedColumnsMigration is the stamp of 20261218232801_pull_request_approval, which adds
+// seedColumnsMigration is the stamp of 20261221053235_pull_request_approval, which adds
 // pull_requests.approval and plan_tasks.reruns (INFRA-3570 S3). The fixtures write and read through
 // this release's store, which names both columns, so the database of the release before gets that
 // migration too, before its fixtures. It only adds two columns with their defaults, which the
 // conversion of legacy waits neither reads nor writes, so the deploy (Migrate, which applies each
 // version its schema_version has no row of) checks the same conversion.
-const seedColumnsMigration = 20261218232801
+const seedColumnsMigration = 20261221053235
 
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below

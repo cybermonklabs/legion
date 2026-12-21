@@ -201,10 +201,13 @@ type Task struct {
 	// read:<task>, the digest of the inputs that read compared
 	// (record.StoredPlan.ReadInputs: the join's inputs and the heads at which its inputs were
 	// attested), and a read stands only while that digest names the inputs the task needs now
-	// (record.StoredPlan.ReadStands). The record keeps only the digest, so the loader reads it back:
-	// where the record's read:<task> is the digest of the task's ReadInputs at load, it sets these to
-	// those inputs and ReadComparedKnown; otherwise to none and not known. The core compares them
-	// with the inputs the task needs at each point of the step (readStands).
+	// (record.StoredPlan.ReadStands); beside it, read:<task>.compared holds those inputs themselves.
+	// The loader sets these to them and ReadComparedKnown wherever their digest is the read's
+	// (record.ReadCompared), whatever the inputs at load; for a digest-only read, to the inputs its
+	// answer found where their digest is the read's, else only where the digest is of the task's
+	// ReadInputs at load; otherwise to none and not known. The core compares them with the inputs the
+	// task needs at each point of the step (readStands), a pass of the settle that moved one of those
+	// inputs among them.
 	ReadCompared []Input
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
