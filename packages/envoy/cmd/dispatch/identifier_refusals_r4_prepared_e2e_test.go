@@ -534,14 +534,39 @@ func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observat
 
 // r4PreparedOwnReading is what one observed answer binds through its own side alone: the start
 // reading of the Dispatch process whose GET /healthz it is (health), for a native listener's
-// answer each time and count it reports (listener) and the ENVOY_MACHINE_ID the harness started
-// that listener with (machine, "" where the answer names none), and the live frame an answer holds
-// whole, whose revisions bind through its own bytes (frame).
+// answer each time and count it reports (listener) and what it names of its own side alone (own),
+// and the live frame an answer holds whole, whose revisions bind through its own bytes (frame).
 type r4PreparedOwnReading struct {
 	health   *dispatchHealthzSnapshot
 	listener bool
-	machine  string
+	own      r4PreparedListenerOwn
 	frame    *identifierLiveFrame
+}
+
+// r4PreparedListenerOwn is what a native listener's answer names of its own side alone: the
+// ENVOY_MACHINE_ID the harness started the listener with, and the identity of the notification
+// stream it delivers from (bus.StreamIDMetadataKey), which a registration answers as its
+// delivery's stream_id. Each is "" where the answer names none or the case binds it itself.
+type r4PreparedListenerOwn struct{ machine, stream string }
+
+// r4PreparedListenerOwnOf is s's listener's machine id and s's notification stream's identity.
+func r4PreparedListenerOwnOf(t *testing.T, s *r4PreparedStack) r4PreparedListenerOwn {
+	t.Helper()
+	return r4PreparedListenerOwn{machine: r4PreparedListenerMachine(s.Listener), stream: r4PreparedStreamIdentity(t, s)}
+}
+
+// r4PreparedStreamIdentity is the identity s's notification stream carries in its metadata
+// (bus.StreamIDMetadataKey), "" for a stack without NATS.
+func r4PreparedStreamIdentity(t *testing.T, s *r4PreparedStack) string {
+	t.Helper()
+	if s.Probes.NATSJetStream == nil {
+		return ""
+	}
+	info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("%s read stream %s: %v", s.Role, bus.Stream, err)
+	}
+	return info.Config.Metadata[bus.StreamIDMetadataKey]
 }
 
 var r4PreparedOwnReadings sync.Map
@@ -599,19 +624,19 @@ func r4PreparedObserveHealthzAnswer(t *testing.T, obs *r4Observation, name strin
 	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{health: &health})
 }
 
-// r4PreparedObserveListenerAnswer adds ans, the answer of the native listener started with machine
-// as its ENVOY_MACHINE_ID to method, that ended at end, to obs as name whole, its window from obs's
-// start to end: the sessions it holds were registered, and the reads it reports made, after the
+// r4PreparedObserveListenerAnswer adds ans, a native listener's answer to method that ended at
+// end, to obs as name whole, its window from obs's start to end, with own, what it names of its
+// own side alone: the sessions it holds were registered, and the reads it reports made, after the
 // case began. Each session it holds names its last_seen's source as the binder's catalog names a
 // native session's (r4PreparedSourceCatalog), so both sides hold one whatever the listener's later
 // reads find.
-func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, method, machine string, ans httpAnswer, end time.Time) {
+func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, method string, own r4PreparedListenerOwn, ans httpAnswer, end time.Time) {
 	t.Helper()
 	obs.Answers[name] = identifierObservedAnswer{
 		Method: method, Status: ans.status, Header: ans.header, Body: ans.body,
 		Window: identifierTimeWindow{Start: obs.Window.Start, End: end},
 	}
-	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{listener: true, machine: machine})
+	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{listener: true, own: own})
 	body, err := decodeStrictJSON(ans.body)
 	if err != nil {
 		return
@@ -683,7 +708,7 @@ func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observati
 			lw.Window, rw.Window = la.Window, ra.Window
 			r4NativeHealthzConfig(cfg, name, lw, rw, [2]dispatchHealthzSnapshot{*l.health, *r.health})
 		case l.listener && r.listener:
-			r4PreparedListenerTimesConfig(cfg, name, la, ra, [2]string{l.machine, r.machine})
+			r4PreparedListenerTimesConfig(cfg, name, la, ra, [2]r4PreparedListenerOwn{l.own, r.own})
 		case l.frame != nil && r.frame != nil:
 			r4PreparedLiveRevisionsConfig(cfg, name, l.frame, r.frame)
 		}
@@ -832,10 +857,10 @@ func (r r4PreparedLiveRevision) of(frame *identifierLiveFrame) (string, error) {
 // r4PreparedListenerTimesConfig binds, in cfg's comparison of the native listener answers named
 // name, each value the left answer reports at a member r4PreparedListenerTimes names: an RFC 3339
 // time and an epoch-millisecond time each inside its own answer's window, an age each no longer
-// than its own window, and a lag count each a whole number. Where machines names each side's
-// listener's ENVOY_MACHINE_ID, a machine_id binds to its own side's. Any other member compares as
-// it stands.
-func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra identifierObservedAnswer, machines [2]string) {
+// than its own window, and a lag count each a whole number. Where own names both sides' machine
+// ids, a machine_id binds to its own side's, and where it names both sides' stream identities, a
+// stream_id to its own side's. Any other member compares as it stands.
+func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra identifierObservedAnswer, own [2]r4PreparedListenerOwn) {
 	body, err := decodeStrictJSON(la.Body)
 	if err != nil {
 		return
@@ -873,14 +898,10 @@ func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra 
 			for member, value := range v {
 				kind := r4PreparedListenerTimes[member]
 				switch {
-				case member == "machine_id" && machines[0] != "" && machines[1] != "":
-					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
-						if l == machines[0] && r == machines[1] {
-							res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-own", Source: "each side's listener's ENVOY_MACHINE_ID"})
-							return
-						}
-						res.differ(path+" is not its own listener's ENVOY_MACHINE_ID", identifierGeneratedFact("stack-own", path, "value is not its own listener's ENVOY_MACHINE_ID", l, r))
-					}}
+				case member == "machine_id" && own[0].machine != "" && own[1].machine != "":
+					answerCfg.TimestampPaths[path+"."+member] = r4PreparedOwnValueBinding("ENVOY_MACHINE_ID", own[0].machine, own[1].machine)
+				case member == "stream_id" && own[0].stream != "" && own[1].stream != "":
+					answerCfg.TimestampPaths[path+"."+member] = r4PreparedOwnValueBinding("notification stream identity", own[0].stream, own[1].stream)
 				case kind == "rfc3339" && value != nil:
 					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{SourceColumn: "the listener's own clock inside its answer's window"}
 				case (kind == "epoch-ms" || kind == "age" || kind == "count") && value != nil:
@@ -903,6 +924,18 @@ func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra 
 	}
 	walk("$", body)
 	cfg.AnswerConfigs[name] = answerCfg
+}
+
+// r4PreparedOwnValueBinding binds a listener answer's member that must be what its own side's
+// listener names as what: left on the left, right on the right.
+func r4PreparedOwnValueBinding(what, left, right string) identifierTimestampBinding {
+	return identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+		if l == left && r == right {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-own", Source: "each side's listener's " + what})
+			return
+		}
+		res.differ(path+" is not its own listener's "+what, identifierGeneratedFact("stack-own", path, "value is not its own listener's "+what, l, r))
+	}}
 }
 
 // r4PreparedObserveRows adds each row query answers, one row_to_json text each, to obs as table,
@@ -2252,33 +2285,39 @@ func TestPreparedHealthzAnswersBindTheirOwnStart(t *testing.T) {
 // TestPreparedListenerAnswersBindTheirTimesInsideTheirWindows holds a native listener's answer
 // observed whole (r4PreparedObserveListenerAnswer) to its bindings (r4PreparedBindOwnReadings):
 // two session records whose epoch-millisecond times each fall inside their own answer's window,
-// and whose machine_id is each its own listener's, compare equal, and a time before its window, a
-// machine_id that is the other side's listener's and a member one side alone carries each differ.
+// and whose machine_id and delivery stream_id are each its own side's, compare equal, and a time
+// before its window, a machine_id or a stream_id that is the other side's and a member one side
+// alone carries each differ.
 func TestPreparedListenerAnswersBindTheirTimesInsideTheirWindows(t *testing.T) {
 	start := time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC)
-	body := func(machine string, updated, seen time.Time, extra string) string {
-		return fmt.Sprintf(`{"session_id":"r4p-bc-no","machine_id":%q,"title":"t","updated_at":%d,"last_seen":%d,"roles":[]%s}`, machine, updated.UnixMilli(), seen.UnixMilli(), extra)
+	body := func(side string, updated, seen time.Time, extra string) string {
+		return fmt.Sprintf(`{"session_id":"r4p-bc-no","machine_id":"idref-%s","delivery":{"stream_id":"stream-%s"},"title":"t","updated_at":%d,"last_seen":%d,"roles":[]%s}`,
+			side, side, updated.UnixMilli(), seen.UnixMilli(), extra)
 	}
 	observe := func(role string, from time.Time, answer string) *r4Observation {
 		obs := r4PreparedNewObservation(role)
 		obs.Window = identifierTimeWindow{Start: from, End: from.Add(time.Minute)}
-		r4PreparedObserveListenerAnswer(t, obs, "v0|listener", http.MethodGet, "idref-"+strings.ToLower(role), httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(answer)}, from.Add(30*time.Second))
+		side := strings.ToLower(role)
+		own := r4PreparedListenerOwn{machine: "idref-" + side, stream: "stream-" + side}
+		r4PreparedObserveListenerAnswer(t, obs, "v0|listener", http.MethodGet, own, httpAnswer{status: http.StatusOK, header: http.Header{}, body: []byte(answer)}, from.Add(30*time.Second))
 		return obs
 	}
-	b := observe("B", start, body("idref-b", start.Add(time.Second), start.Add(2*time.Second), ""))
+	b := observe("B", start, body("b", start.Add(time.Second), start.Add(2*time.Second), ""))
 	compare := func(h *r4Observation) identifierComparisonResult {
 		cfg := r4Control(r4ComparisonConfig{})
 		r4PreparedBindOwnReadings(&cfg, b, h)
 		return compareR4BToH(*b, *h, cfg)
 	}
 	hStart := start.Add(time.Hour)
-	if res := compare(observe("H", hStart, body("idref-h", hStart.Add(time.Second), hStart.Add(2*time.Second), ""))); !res.Equal {
+	if res := compare(observe("H", hStart, body("h", hStart.Add(time.Second), hStart.Add(2*time.Second), ""))); !res.Equal {
 		t.Fatalf("two listener records compared unequal: %v", res.Differences)
 	}
+	hOwn := body("h", hStart.Add(time.Second), hStart.Add(2*time.Second), "")
 	for name, c := range map[string]struct{ answer, at string }{
-		"a-time-before-its-window":  {body("idref-h", hStart.Add(time.Second), hStart.Add(-time.Second), ""), "$.last_seen"},
-		"the-other-side's-machine":  {body("idref-b", hStart.Add(time.Second), hStart.Add(2*time.Second), ""), "$.machine_id"},
-		"a-member-one-side-carries": {body("idref-h", hStart.Add(time.Second), hStart.Add(2*time.Second), `,"plugin":"p"`), "$.plugin"},
+		"a-time-before-its-window":  {body("h", hStart.Add(time.Second), hStart.Add(-time.Second), ""), "$.last_seen"},
+		"the-other-side's-machine":  {strings.Replace(hOwn, "idref-h", "idref-b", 1), "$.machine_id"},
+		"the-other-side's-stream":   {strings.Replace(hOwn, "stream-h", "stream-b", 1), "$.delivery.stream_id"},
+		"a-member-one-side-carries": {body("h", hStart.Add(time.Second), hStart.Add(2*time.Second), `,"plugin":"p"`), "$.plugin"},
 	} {
 		if res := compare(observe("H", hStart, c.answer)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
 			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)

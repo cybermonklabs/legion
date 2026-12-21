@@ -312,10 +312,14 @@ func r4PreparedArchTitleFiles(engineYAML string) map[string][]byte {
 // timeline names the components of each project whose issue a pull request in its window names.
 // The pull request's times are the case's own, so B and H store the same ones. The issue's create,
 // which no window holds, goes on obs as answer "delivery-issue" whole with the request sent for it,
-// and the issue's row as table "delivery-issue|issues" with every column.
-func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4PreparedStack, mergedAt time.Time) {
+// and the issue's row as table "delivery-issue|issues" with every column. It answers the events
+// the create appended, which the create's answer names as its write's recipients, apart from what
+// the pull request's seeding writes after it.
+func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4PreparedStack, mergedAt time.Time) []int64 {
 	t.Helper()
+	before := r4PreparedLastEventID(t, s)
 	key, ans, req, win := r4PreparedCreateIssueAnswered(t, s, "R4 delivery issue")
+	created := r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
 	r4PreparedObserveAnswer(obs, "delivery-issue", req.Method, ans, win)
 	r4PreparedObserveSent(obs, "delivery-issue", s, req, "/api/v1/issues")
 	r4PreparedObserveRows(t, obs, "delivery-issue|issues", []string{"key"}, s, `
@@ -326,6 +330,7 @@ func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4Prepared
 		mergedAt.Add(-time.Hour), mergedAt, key); err != nil {
 		t.Fatalf("%s seed delivery pull request: %v", s.Role, err)
 	}
+	return created
 }
 
 // r4PreparedObserveCall sends method on path as the personal person and adds the answer
@@ -1148,9 +1153,7 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 			r4PreparedObserveCall(t, obs, "tree v1", s, http.MethodGet, "/api/v1/projects/"+r4PreparedArchTitleProject+"/architecture", "/api/v1/projects/{key}/architecture")
 			r4PreparedObserveCall(t, obs, "tree v2", s, http.MethodGet, "/api/v2/projects/"+r4PreparedArchTitleProject+"/architecture", "/api/v2/projects/{key}/architecture")
 		case "delivery-live":
-			before := r4PreparedLastEventID(t, s)
-			r4PreparedSeedDeliveryIssue(t, obs, s, mergedAt)
-			answerEvents["delivery-issue"] = r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
+			answerEvents["delivery-issue"] = r4PreparedSeedDeliveryIssue(t, obs, s, mergedAt)
 			r4PreparedObserveCall(t, obs, "timeline", s, http.MethodGet, "/api/v2/delivery/timeline", "/api/v2/delivery/timeline")
 			r4PreparedObserveLiveTimeline(t, obs, s)
 		case "reference-head":

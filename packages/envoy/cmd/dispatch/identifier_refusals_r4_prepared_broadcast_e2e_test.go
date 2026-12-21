@@ -144,7 +144,7 @@ func r4PreparedObserveListenerRecord(t *testing.T, obs *r4Observation, name stri
 	if stored.status != http.StatusOK {
 		t.Fatalf("%s native registry read for %s status=%d", s.Role, name, stored.status)
 	}
-	r4PreparedObserveListenerAnswer(t, obs, name, http.MethodGet, r4PreparedListenerMachine(s.Listener), stored, time.Now())
+	r4PreparedObserveListenerAnswer(t, obs, name, http.MethodGet, r4PreparedListenerOwnOf(t, s), stored, time.Now())
 	return stored
 }
 
@@ -289,7 +289,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				}
 				// The native listener refuses this session id at registration, so no send can name
 				// it; the refusal is what the programs are compared on.
-				r4PreparedObserveListenerAnswer(t, obs, prefix+"registration", http.MethodPost, r4PreparedListenerMachine(s.Listener), registration, time.Now())
+				r4PreparedObserveListenerAnswer(t, obs, prefix+"registration", http.MethodPost, r4PreparedListenerOwnOf(t, s), registration, time.Now())
 				r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d native registration refused status=%d", role.Name, name, index, registration.status))
 				continue
 			}
