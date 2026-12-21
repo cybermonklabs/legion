@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test"
 import { mkdir, readdir, stat, symlink } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { STAND_IN_USER_CODE, stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -13,6 +13,9 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 // makes for the package bin, as the installed plugin's bin/dispatch, and as the install text's
 // `bun <plugin>/dist/dispatch.js`. Each must start the device login and keep it, the same way.
 const packageRoot = resolve(import.meta.dir, "..")
+// The npm link and bin/dispatch run `exec bun` under a HOME of the row's own, where a version
+// manager's shim of bun exits 1, so the running bun's directory goes first on their PATH.
+const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
 
 type Run = { readonly exitCode: number; readonly stdout: string; readonly stderr: string }
 
@@ -74,7 +77,7 @@ async function deviceLogin(name: string, command: string[]) {
       [...command, "login", "--device", "--person", "ada@example.com"],
       home,
       {
-        PATH: process.env["PATH"] ?? "",
+        PATH: bunFirstPath,
         HOME: home,
         AGENT_SECRETS_URL: broker.url,
       },
@@ -135,7 +138,7 @@ test("bin/dispatch started by a relative path from the package's directory runs 
     ["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", installed],
     scratch,
     {
-      PATH: process.env["PATH"] ?? "",
+      PATH: bunFirstPath,
       HOME: scratch,
       CDPATH: ".",
     },
