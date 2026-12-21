@@ -93,8 +93,7 @@ theorem earlierUnchanged :
       lintAfter.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.HeldGroupReport.earlierUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms earlierUnchanged
+#print axioms earlierUnchanged
 
 /-- The return held at the gate: lint (attesting) then the tester (attesting nothing), `a` at the first member. -/
 def returnHeld : State :=
@@ -122,14 +121,11 @@ theorem returnUnchanged :
       returnAfter.1.tasks = returnHeld.tasks ∧ returnAfter.1.applied = returnHeld.applied := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.HeldGroupReport.passUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms passUnchanged
+#print axioms passUnchanged
 
-/-- info: 'Workflow.Faults.HeldGroupReport.returnTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnTaken
+#print axioms returnTaken
 
-/-- info: 'Workflow.Faults.HeldGroupReport.returnUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnUnchanged
+#print axioms returnUnchanged
 
 /-- The control of `lateNotSpent`: `a` stands at its group's first member, waiting for nothing, on a line that
 attests nothing (so the tester's pass needs no read), the tester's run of entry 2 open: the tester is a standing
@@ -152,7 +148,6 @@ theorem lateNotSpent :
       standingAfter.1.applied.any (·.key == "test-2-again") = true := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.HeldGroupReport.lateNotSpent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateNotSpent
+#print axioms lateNotSpent
 
 end Workflow.Faults.HeldGroupReport

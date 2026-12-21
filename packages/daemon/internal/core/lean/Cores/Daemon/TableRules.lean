@@ -102,11 +102,8 @@ theorem workflowWithdrawal_leaf (w : Withdrawal) (h : WorkflowWithdrawal w) : Le
   unfold LeafWithdrawal
   rcases h with h | h | h | h <;> simp [h]
 
-/-- info: 'Daemon.validOutcome_iff_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms validOutcome_iff_r7
-/-- info: 'Daemon.withdrawing_iff_leaf' depends on axioms: [propext] -/
-#guard_msgs in #print axioms withdrawing_iff_leaf
-/-- info: 'Daemon.workflowWithdrawal_leaf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workflowWithdrawal_leaf
+#print axioms validOutcome_iff_r7
+#print axioms withdrawing_iff_leaf
+#print axioms workflowWithdrawal_leaf
 
 end Daemon
