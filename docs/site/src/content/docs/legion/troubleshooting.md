@@ -1822,10 +1822,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   that the boot's relaunch is owed (`relaunch_owed_at`), so the boot writes no start row for it.
   The relaunch is tried again after `wait`: every `probe_interval_seconds`, or at the end of the
   window after a refused claim write. A daemon restart reads the same mark and relaunches the claim
-  once. A refusal is not retried, and it ends the mark: a claim write the store refuses, the tree's
-  lifecycle refusing the launch, a session another role holds, or work the issue left, even where
-  a later call of the same relaunch got no answer. A stop ends the mark too. If the line keeps
-  coming, look at the database.
+  once. A refusal ends the mark and is not retried: the tree's lifecycle refusing the launch, a
+  session another role holds, or work the issue left, even where a later call of the same relaunch
+  got no answer. A claim write the store refuses does not end the mark: the daemon reads the
+  claim's row again, and the mark it still holds is tried again at the probe interval. Every end of
+  the claim's work ends the mark too: a stop, a close, or a move of its issue out of the workflow,
+  such as to backlog, which then launches nothing. If the line keeps coming, look at the database.
 - **`503 STORE_UNAVAILABLE`**, with `Retry-After`, from `legion claims spawn`, `legion claims
   retry`, the controller's `retry` or fresh session, or an architect's `assign_review` (whose
   assignment is recorded), means the claim's writes are held for the window after a claim write
