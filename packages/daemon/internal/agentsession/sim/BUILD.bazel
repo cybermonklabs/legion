@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "sim_test",
     srcs = [
+        "a1_equivalence_test.go",
         "check_test.go",
         "model_test.go",
         "random_test.go",
