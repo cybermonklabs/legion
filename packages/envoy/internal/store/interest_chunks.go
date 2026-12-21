@@ -149,7 +149,7 @@ func (r *Registry) malformedRecordAs(msg, sessionID string, revision uint64, err
 // for an earlier build (ChunkedRecordView), so a listener of that build serves and counts the
 // session from it. A session id under the chunk keys' prefix is refused (kvchunk.ReservedKey): no
 // record stands there. sent counts each bucket write the write sends (kvchunk.Sent): the reaper's
-// stop passes its Stopped counter, and every other caller nil.
+// stop passes its Stopped counter, and every other caller its own caller's series.
 func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Interest, record []byte, revision uint64, replaced kvchunk.Layout, sent kvchunk.Sent) (kvchunk.Written, uint64, error) {
 	kv, epoch := r.watcher.Handle()
 	view := func(room int) ([]byte, error) {
@@ -159,7 +159,7 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 			return json.Marshal(seen)
 		})
 	}
-	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, head []byte) (uint64, error) {
+	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, head, revision)
 	}, r.now, r.logger(), interestRecord, sent)
 	return written, epoch, err
