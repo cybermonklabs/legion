@@ -33,12 +33,13 @@ const ownerLockLegacyGateVersion = 20261115200014
 func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 	// Not parallel: it reads the mode the process's latest owner lock took (lastOwnerLockMode), which every owner lock of the test binary writes.
 	cases := []struct {
-		name    string
-		publish bool
-		age     time.Duration
-		legacy  bool
+		name      string
+		publish   bool
+		age       time.Duration
+		legacy    bool
+		checkHead bool
 	}{
-		{name: "an earlier build's publish just before the migration", publish: true, legacy: true},
+		{name: "an earlier build's publish just before the migration", publish: true, legacy: true, checkHead: true},
 		{name: "an earlier build's publish inside the mark's window", publish: true, age: OwnerLockMarkWindow - time.Minute, legacy: true},
 		{name: "an earlier build's publish before the mark's window", publish: true, age: OwnerLockMarkWindow + time.Minute},
 		{name: "no publish before the migration"},
@@ -64,8 +65,14 @@ func TestTheMigrationMarksAnEarlierBuildThatPublishedBeforeIt(t *testing.T) {
 					t.Fatalf("age the earlier build's publish: %v", err)
 				}
 			}
-			if err := s.migrate(ctx, migrationFiles); err != nil {
-				t.Fatalf("migrate from %d: %v", ownerLockLegacyGateVersion, err)
+			// Check the window cases at the migration that stamps the mark, and keep one seeded
+			// upgrade through head to check that later migrations preserve it.
+			version := ownerLockLegacyGateVersion
+			if c.checkHead {
+				version = latestVersion
+			}
+			if err := s.MigrateThrough(ctx, version); err != nil {
+				t.Fatalf("migrate through %d: %v", version, err)
 			}
 			if marked := hasLegacyMark(t, s); marked != c.legacy {
 				t.Errorf("after the migration the earlier build's mark is stamped: %t, want %t", marked, c.legacy)
