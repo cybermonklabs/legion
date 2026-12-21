@@ -1,4 +1,5 @@
 import {
+  SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
@@ -680,8 +681,12 @@ function PaletteDialog({
   const results = search.data?.results ?? emptyResults;
   // What search made of the words, read from its own answer rather than parsed a second time
   // here, and whether meaning search ran at all. A Dispatch that predates either field answers
-  // neither, so the bar marks no operator and says nothing about meaning search.
-  const operators = searchOperators(search.data?.query?.operators);
+  // neither, so the bar marks no operator and says nothing about meaning search. An answer the
+  // search broadened (no item met the phrase, the -word or the OR as written, so it dropped those
+  // conditions) marks no form in use, since none held its hits back, and says so under the hits
+  // instead.
+  const broadened = search.data?.query?.broadened === true;
+  const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
   // An action whose label the query starts (every action, while the query is empty) is the one
@@ -1185,6 +1190,15 @@ function PaletteDialog({
                   so a hit that uses other words may be missing.
                 </>
               )}
+            </p>
+          ) : null}
+          {broadened ? (
+            <p
+              className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
+              data-testid="search-broadened"
+              role="status"
+            >
+              {SEARCH_BROADENED_NOTICE}
             </p>
           ) : null}
           {/* The palette is a keyboard surface and never said so: the keys that drive it sit
