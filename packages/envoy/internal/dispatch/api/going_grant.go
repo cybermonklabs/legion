@@ -1,12 +1,5 @@
 package api
 
-// going_grant.go is the credential a command-bar run acts with (R12). The request that starts a
-// run, or approves its plan, records the run's grant (recordGoingGrant): whom that request's
-// credential names and by what, with no secret. Each call of the run is made as the caller the
-// grant resolves to at that call (goingGrantCaller), checked against the store as it is then, as
-// the person's own request would be checked, so a sign-out, an expired sign-in, a revoked token or
-// a lost membership refuses the run's next call.
-
 import (
 	"context"
 	"errors"
@@ -114,33 +107,13 @@ func (s *server) goingGrantOf(r *http.Request) (goingGrant, error) {
 	return goingGrant{}, errRunNeedsPersonCredential()
 }
 
-// errRunNeedsPersonCredential is the refusal of a run's start or approval under a credential that
-// is no person's own: a broker-issued token, whose DPoP proof serves one request alone, the
-// deployment's shared token and a pod's service-account token, which name no person. It is a 403,
-// as a read-only token's refusal and a missing scope are: the credential resolved, and it cannot
-// do this.
 func errRunNeedsPersonCredential() *apiError {
 	return errorf(apicode.RunNeedsPersonCredential,
 		"start a run with your own sign-in or personal agent token")
 }
 
-// goingGrantCaller is the caller a call of run is made as, resolved from the run's grant and from
-// the store as both are at this call, with the checks the person's own request would get: for a
-// sign-in, the generation of the person's sign-ins is still the grant's (a sign-out moves it), the
-// cookie's expiry is ahead, and the deployment's membership check passes; for a sign-in through
-// IAP, whose assertion is signed for each request and kept by nobody, the run's working budget,
-// which ends at budgetEnds, has not ended, and the membership check passes; for a personal token,
-// its row is unrevoked and still the person's, and the caller holds the scopes the row holds now;
-// for the header identity, the login.
-//
-// A grant that no longer names its person is refused with a goingGrantEnded naming why. A
-// membership check the sign-in issuer could not answer is refused with an error matching
-// identity.ErrSignInUnavailable, which ends nothing: the person is still signed in, and the call
-// can wait and be made again. A scope the credential lacks is no refusal here: the route that
-// needs it refuses it, as it would the person's own request.
-//
-// The caller holds the credential the route's scope gate reads, and an act naming that
-// credential's scopes beside the command bar and run (goingBarCaller).
+// Recheck the grant when the agent calls Dispatch, not just when a person creates
+// the run. The stored grant contains no credential that can outlive revocation.
 func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
 	var grant goingGrant
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -250,20 +223,11 @@ func (s *server) goingTokenCaller(ctx context.Context, grant goingGrant, run str
 	return goingBarCaller(person, true, run), nil
 }
 
-// goingBarCaller is actor, a caller resolved as optionalActor resolves one (human for a person's
-// own sign-in, and for a run's call under a personal token, which acts as the person), as a call
-// of the command bar's run is made as it: the same credential, with the bar's act beside it
-// (goingBarAct).
 func goingBarCaller(actor model.Actor, human bool, run string) resolvedCaller {
 	actor.Act = goingBarAct(actor.Credential, run)
 	return resolvedCaller{actor: actor, human: human}
 }
 
-// goingBarAct is the act a call of run makes under credential: the command bar and the run, beside
-// the credential's scopes - every scope for a person's own sign-in, a personal token's own - and
-// the token it is. So a change shows in its item's history as the person's, through the command
-// bar, and an approval answered through the bar carries to the next version as the person's own
-// does (model.ActorAct.Holds).
 func goingBarAct(credential *model.Credential, run string) *model.ActorAct {
 	act := &model.ActorAct{Agent: model.ActAgentCommandBar, Run: run}
 	if credential != nil {
