@@ -294,7 +294,6 @@ func (s *session) setup() {
 	def, err := s.definition(spec.Agent, spec.AgentDigest)
 	if err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
-		s.def = agentdef.Definition{Compaction: slices.Clone(agentdef.DefaultCompaction)}
 		s.base = s.d.tools.Allowed([]string{}, s.bound)
 		return
 	}

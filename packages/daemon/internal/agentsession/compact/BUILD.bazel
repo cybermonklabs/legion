@@ -2,11 +2,24 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "compact",
-    srcs = ["render.go"],
+    srcs = [
+        "method.go",
+        "order.go",
+        "render.go",
+        "runner.go",
+        "shake.go",
+        "soft.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/compact",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/agentsession/reqctx",
+        "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/envoy/agentloop",
+        "@com_github_google_uuid//:uuid",
         "@org_golang_x_image//font",
         "@org_golang_x_image//font/gofont/gomono",
         "@org_golang_x_image//font/opentype",
@@ -18,7 +31,15 @@ go_library(
 
 go_test(
     name = "compact_test",
-    srcs = ["render_test.go"],
+    srcs = [
+        "render_test.go",
+        "runner_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":compact"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reqctx",
+    ],
 )

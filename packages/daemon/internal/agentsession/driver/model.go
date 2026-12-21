@@ -4,11 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
@@ -258,100 +255,4 @@ func (s *session) compactAt() int {
 		return 0
 	}
 	return int(float64(s.routes[0].Entry.ContextWindow) * windowShare)
-}
-
-// compact writes the checkpoint Step asked for: the items that open the next window, by the
-// methods of the definition's compaction order for the request in turn until one produces them;
-// the core's state and the facts as of CoversTo, so a resume from it reports the same sums; the
-// head of the next window; what the method spent; and each method that fell through, with why and
-// what it spent. When none does, it writes one compaction_failed, which tells Step, and so ends a
-// running turn with context_overflow.
-func (s *session) compact(e core.Compact) error {
-	order := s.def.CompactionOrder(event.Method(e.Method))
-	attempts := []event.Attempt{}
-	var spent event.Usage
-	for _, method := range order {
-		items, usage, err := s.windowItems(method, e.CoversTo)
-		spent = addUsage(spent, usage)
-		if err != nil {
-			if s.isLost(err) {
-				return err
-			}
-			s.d.cfg.Logger.Warn("driver: compaction method fell through", "session", s.id, "method", method, "error", err)
-			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: &usage})
-			continue
-		}
-		state, f := s.at(e.CoversTo)
-		ev, err := reqctx.Checkpoint(method, e.CoversTo, items, core.EncodeState(state), s.newWindowHead())
-		if err != nil {
-			return err
-		}
-		cp, err := event.Decode[event.Checkpoint](ev.Body)
-		if err != nil {
-			return err
-		}
-		cp.Attempts, cp.Usage, cp.Totals = attempts, &usage, f.totals
-		if cp.Totals.ChangedFiles == nil {
-			cp.Totals.ChangedFiles = []string{}
-		}
-		if f.turn.Turn > 0 {
-			cp.Turn = &f.turn
-		}
-		if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
-			return err
-		}
-		return s.writeEvent(ev)
-	}
-	if order == nil {
-		order = []event.Method{}
-	}
-	return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: order, Attempts: attempts, Usage: spent,
-		Reason: "no method of the order produced a checkpoint"})
-}
-
-// windowItems runs one compaction method, and answers what its model calls spent.
-func (s *session) windowItems(method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
-	switch method {
-	case event.MethodShake:
-		items, err := reqctx.Shake(s.window, coversTo, reqctx.ShakeOptions{MinBytes: s.d.cfg.ShakeMinBytes})
-		return items, event.Usage{}, err
-	case event.MethodSoft:
-		var spent event.Usage
-		items, err := reqctx.Soft(s.ctx(), s.window, coversTo, func(ctx context.Context, req modelcall.Request) (string, error) {
-			summary, usage, err := s.summarize(ctx, req)
-			spent = addUsage(spent, usage)
-			return summary, err
-		})
-		return items, spent, err
-	}
-	return nil, event.Usage{}, fmt.Errorf("this release does not run the compaction method %q", method)
-}
-
-// summarize asks the session's models for a soft compaction's summary, and answers what the
-// attempts spent.
-func (s *session) summarize(ctx context.Context, req modelcall.Request) (string, event.Usage, error) {
-	if s.setupErr != nil {
-		return "", event.Usage{}, s.setupErr
-	}
-	req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
-	out, err := s.client().Call(ctx, s.routes, 0, func(modelcall.Route) (modelcall.Request, error) { return req, nil }, nil)
-	var spent event.Usage
-	for _, a := range out.Attempts {
-		u := a.Result.Step.Usage
-		spent = addUsage(spent, event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite, CacheRead: u.CacheRead,
-			Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered})
-	}
-	if err != nil {
-		return "", spent, err
-	}
-	if out.Answer == nil {
-		return "", spent, fmt.Errorf("no model wrote the summary: %s", out.Code)
-	}
-	var b strings.Builder
-	for _, block := range out.Answer.Result.Step.Blocks {
-		if block.Kind == agentloop.TextBlock {
-			b.WriteString(block.Text)
-		}
-	}
-	return b.String(), spent, nil
 }

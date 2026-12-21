@@ -1,15 +1,38 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -88,6 +88,15 @@
+@@ -101,6 +101,38 @@
  			if err != nil {
  				return err
  			}
-+			for _, b := range a.Result.Step.Blocks {
-+				if b.Kind == agentloop.ToolCallBlock {
++			if reply, err := event.Decode[event.ModelReply](ev.Body); err == nil {
++				for _, item := range reply.Items {
++					if item.Type != event.ItemFunctionCall {
++						continue
++					}
++					// Close the planted call without asking the executor to run it.
++					id := "early_" + item.CallID
 +					plan, perr := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
-+						Turn: turn, CallID: b.ToolCallID, Name: b.Name, Args: b.Input, Placement: event.PlacementExecutor})
-+					if perr == nil {
-+						_, _ = s.commit(plan)
++						Turn: turn, CallID: id, Name: item.Name, Placement: event.PlacementExecutor})
++					if perr != nil {
++						return perr
++					}
++					result, perr := event.New(event.KindToolResult, event.AuthorDriver, event.ToolResult{
++						CallID: id, Status: event.StatusError, Result: event.TextResult("not dispatched", true)})
++					if perr != nil {
++						return perr
++					}
++					// Record the same call in a later, failed attempt so only an order-aware
++					// trace check rejects the plan, without dispatching a second tool call.
++					item.CallID = id
++					saved, perr := event.New(event.KindModelReply, event.AuthorDriver, event.ModelReply{
++						Turn: turn, Step: step, Items: []event.Item{item},
++						Fault: &event.Fault{Detail: "control attempt failed"},
++					})
++					if perr != nil {
++						return perr
++					}
++					if _, perr := s.log().Write(ctx, s.id, s.lease.epoch, plan, saved, result); perr != nil {
++						return perr
 +					}
 +				}
 +			}
