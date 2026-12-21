@@ -22,11 +22,10 @@ bun_output: the same build action for a command that writes a directory outside 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
 also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
-install reads), the install's workspace list, beside which the runner finds node_modules, the
-install's files and links (@bun_deps//:install), and their package's own package.json, not every
-workspace's manifest: an edit to a field no install reads (a script, a version, a note) reruns
-only the targets that hold that manifest themselves, those of its package and those that read it
-by path, which name it. A deadline bounds
+install reads), the install's workspace list, beside which the runner finds node_modules, and
+their package's own package.json, not every workspace's manifest: an edit to a field no install
+reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
+those of its package and those that read it by path, which name it. A deadline bounds
 the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
 bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
 their build copy.
@@ -61,12 +60,9 @@ _PINS = [
 
 # The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
 # so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
-# it), the install's workspace list, which the runner finds node_modules beside and whose bytes
-# change only when the workspaces do, and the install's files and links (@bun_deps//:install,
-# bazel/bun/install.bzl), which the target's runfiles hold, so each file of the install the test
-# reads is a declared input of it.
+# it), and the install's workspace list, which the runner finds node_modules beside and whose
+# bytes change only when the workspaces do.
 _INSTALL = [
-    "@bun_deps//:install",
     "@bun_deps//:workspaces.txt",
     "//:bun_install_key",
 ]

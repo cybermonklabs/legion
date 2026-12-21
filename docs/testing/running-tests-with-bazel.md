@@ -34,8 +34,6 @@ For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
-A Bun target holds the install in its runfiles (`@bun_deps//:install`: each file of the install, and each of its links as a declared link).
-Under the hermetic sandbox the runner reads it there; outside that sandbox, where each runfile is a link into the install's repository, the runner follows the `workspaces.txt` runfile's link and reads the same declared tree where it lies.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
