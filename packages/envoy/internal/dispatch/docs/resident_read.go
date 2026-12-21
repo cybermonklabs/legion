@@ -27,8 +27,8 @@ type residentRendering struct {
 // residentReadFlight shares one snapshot and build between the readers of one generation.
 // Result fields are published by closing done. A new generation can start its own flight
 // without waiting for the old one, whose readers still get the version they asked for.
-// tree is kept only on the flight (never on the resident entry) so concurrent ask-text readers
-// joining the flight receive the snapshot of that build and drop it once the flight ends.
+// The tree is kept only on the flight, so readers needing the snapshot share one without
+// keeping a tree in every cached resident read.
 type residentReadFlight struct {
 	done       chan struct{}
 	read       *documentRead
@@ -37,18 +37,16 @@ type residentReadFlight struct {
 	panicValue any
 }
 
-// residentRead returns the current room entry or shares one build of a miss. When wantAskTree is
-// true and the entry holds an ask block (holdsAsk), it also returns an owned tree of the same
-// generation: on a hit, read alongside the entry inside one live.View and validated after; on a
-// miss, the build's own owned snapshot, handed to that flight's readers and kept in no entry.
-// Validation and rendering run after releasing that view. If the generation changed, the old
-// result answers its readers but cannot replace the room's current entry.
-func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (read *documentRead, tree *pmdoc.Node, err error) {
+// residentRead returns the current room entry or shares one build of a miss. If mode needs
+// a tree, the snapshot is taken under the same live.View as the entry on a hit and shared
+// from the build on a miss. Validation and rendering run outside live.View. If the generation
+// changed, the old result answers its readers but cannot replace the room's current entry.
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, mode documentReadMode) (read *documentRead, tree *pmdoc.Node, err error) {
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
 	cache.mu.Unlock()
-	if read != nil && (!wantAskTree || !read.holdsAsk) {
+	if read != nil && !mode.wantsTree(read) {
 		return read, nil, nil
 	}
 
@@ -79,7 +77,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		read, flight = cache.entry, cache.flight
 		if read != nil {
 			cache.mu.Unlock()
-			if wantAskTree && read.holdsAsk {
+			if mode.wantsTree(read) {
 				snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
 			}
 			return
@@ -96,7 +94,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
 	})
 	if read != nil {
-		if !wantAskTree || !read.holdsAsk {
+		if !mode.wantsTree(read) {
 			return read, nil, nil
 		}
 		valid, validErr := validOwnedTree(snapshot, err)
@@ -114,7 +112,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 			if flight.panicValue != nil {
 				panic(flight.panicValue)
 			}
-			if flight.read != nil && !wantAskTree {
+			if flight.read != nil && !mode.wantsTree(flight.read) {
 				return flight.read, nil, flight.err
 			}
 			return flight.read, flight.tree, flight.err
@@ -134,9 +132,9 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		flightTree = valid.Node()
 		return nil, flightTree, nil
 	}
-	if read.holdsAsk {
+	if read.holdsAsk || read.ownerTasks {
 		flightTree = valid.Node()
-		if wantAskTree {
+		if mode.wantsTree(read) {
 			tree = flightTree
 		}
 	}

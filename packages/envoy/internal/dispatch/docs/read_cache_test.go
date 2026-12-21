@@ -808,6 +808,97 @@ func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (per
 	return s.VersionedStore.Load(ctx, room)
 }
 
+func TestDaemonLivePlanReadsShareColdCache(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest changes the process-wide document schema.
+	defer pmdoc.CreateStagedForTest()()
+	const owner = ":::plan_task{#owner run=\"none\"}\nInspect it privately.\n:::\n\n"
+	const plan = ":::plan_task{#task steps=\"implementer\"}\nBuild café.\n:::\n\n"
+	const ask = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n\n"
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, test := range []struct {
+		name, owner, ask string
+	}{
+		{"ordinary_first_without_owner", "", ask},
+		{"daemon_first_with_owner", owner, ""},
+		{"daemon_first_with_owner_and_ask", owner, ask},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			visible := plan + test.ask + "Context.\n"
+			source := test.owner + visible
+			versioned := NewPgVersioned(database)
+			persistence := &historyDecodeCountingStore{VersionedStore: versioned}
+			artifactID := createDocument(t, database, "before")
+			appendUpdates(t, versioned, artifactID, newProofHistory(t, 1).write(source))
+			service := newReadCacheService(t, database, persistence)
+			readOrdinary := func() AskedText {
+				t.Helper()
+				answer, err := service.TextWithAsks(ctx, artifactID, true)
+				if err != nil {
+					t.Fatalf("read ordinary text with blocks: %v", err)
+				}
+				return answer
+			}
+			var ordinary AskedText
+			if test.owner == "" {
+				ordinary = readOrdinary()
+			}
+			daemon, err := service.DaemonPlanText(ctx, artifactID, true, true, false)
+			if err != nil {
+				t.Fatalf("read daemon text with blocks: %v", err)
+			}
+			if test.owner != "" {
+				ordinary = readOrdinary()
+			}
+			blocks, err := service.DaemonPlanText(ctx, artifactID, false, true, true)
+			if err != nil || !reflect.DeepEqual(blocks.Blocks, daemon.Blocks) {
+				t.Fatalf("read daemon blocks alone: %+v, %v; want %+v", blocks.Blocks, err, daemon.Blocks)
+			}
+			path, err := service.DaemonPlanBlockPath(ctx, artifactID, "task")
+			if err != nil || path.ID != "task" || len(path.Path) != 1 || path.Path[0].Index != 0 {
+				t.Fatalf("daemon task path = %+v, %v; want task at index 0", path, err)
+			}
+			if _, err := service.DaemonPlanBlockPath(ctx, artifactID, "owner"); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+				t.Fatalf("daemon owner path error = %v, want not found", err)
+			}
+			if folds, loads := persistence.folds.Load(), persistence.loads.Load(); folds != 1 || loads != 0 {
+				t.Fatalf("ordinary and daemon reads folded history %d times and used the room loader %d times, want one fold and no room loads", folds, loads)
+			}
+			if test.owner == "" && !reflect.DeepEqual(daemon, ordinary) {
+				t.Fatalf("owner-free daemon read differs from the ordinary read: %+v, want %+v", daemon, ordinary)
+			}
+			if ordinary.Markdown != source || daemon.Markdown != visible || daemon.Kept != source || ordinary.Token == "" {
+				t.Fatalf("daemon text = %+v, ordinary text = %+v; want the visible text with the source version text", daemon, ordinary)
+			}
+			if test.owner != "" {
+				if daemon.Token != "" {
+					t.Fatal("projected daemon read returned a document edit token")
+				}
+				for _, block := range daemon.Blocks {
+					if block.Token != "" {
+						t.Fatalf("projected daemon read returned a block edit token for %s", block.ID)
+					}
+				}
+			}
+			if test.ask == "" && len(daemon.Asks) != 0 ||
+				test.ask != "" && (len(daemon.Asks) != 1 || daemon.Asks[0].BlockID != "ask-1") {
+				t.Fatalf("daemon asks = %+v for ask text %q", daemon.Asks, test.ask)
+			}
+			if len(ordinary.Blocks) == 0 {
+				t.Fatal("ordinary read did not report any blocks")
+			}
+			contextID := ordinary.Blocks[len(ordinary.Blocks)-1].ID
+			for _, block := range daemon.Blocks {
+				if block.ID == contextID && block.From >= 0 && block.To >= block.From && block.To <= len(daemon.Markdown) &&
+					strings.TrimSpace(daemon.Markdown[block.From:block.To]) == "Context." {
+					return
+				}
+			}
+			t.Fatalf("daemon blocks lost the source ID or shifted the byte range of the context paragraph: %+v", daemon.Blocks)
+		})
+	}
+}
+
 // The text an agent reads takes the server-owned attributes off each ask block, and reads each
 // ask block's answer from the store, on the tree of the read that served the text (TextWithAsks):
 // for a document no room holds, the tree the cold read folded, which the read cache keeps beside

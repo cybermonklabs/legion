@@ -107,15 +107,16 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 	if token == nil {
 		leaveOut(ctx, "/token")
 	}
-	read := s.deps.Docs.VersionAskedText
+	var text docs.AskedText
 	if daemonView {
-		read = s.deps.Docs.DaemonPlanVersionText
+		text, err = s.deps.Docs.DaemonPlanVersionText(ctx, artifactID, markdown, deref(token), blocks, kept)
+	} else {
+		text, err = s.deps.Docs.VersionAskedText(ctx, artifactID, markdown, blocks, kept)
+		text.Token = deref(token)
 	}
-	text, err := read(ctx, artifactID, markdown, blocks, kept)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the text of document %s at the cut: %w", artifactID, err)
 	}
-	text.Token = deref(token)
 	if !blocks {
 		return text, nil, nil
 	}
@@ -137,7 +138,7 @@ func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string, 
 	var rendered string
 	var blocks []model.ArtifactBlock
 	if daemonView {
-		rendered, blocks, err = docs.DaemonPlanVersion(markdown, true, false)
+		rendered, blocks, _, err = docs.DaemonPlanVersion(markdown, true, false)
 	} else {
 		rendered, blocks, err = docs.VersionRenderingBlocks(markdown)
 	}

@@ -592,6 +592,35 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
 }
 
+type plannedStepKey struct {
+	task  string
+	place int
+	role  string
+}
+
+type plannedStepStates map[plannedStepKey]string
+
+// Record runs in order so a later retry replaces the earlier result.
+func (states plannedStepStates) record(run *workflowstore.Step) {
+	if run.Kind == workflowstore.StepKindStep {
+		states[plannedStepKey{run.Task, run.Place, run.Role}] = cmp.Or(run.Result, contracts.PlannedStepRunning)
+	}
+}
+
+func (states plannedStepStates) forTask(task *workflowstore.PlanTask) []model.PlannedStep {
+	planned := make([]model.PlannedStep, 0, len(task.Steps))
+	for _, word := range task.Steps {
+		for _, name := range workflowstore.JoinedSteps(word) {
+			place := len(planned) + 1
+			// Plans can change roles at a place, and runs do not carry the agent key.
+			role, _, _ := strings.Cut(name, ":")
+			state := cmp.Or(states[plannedStepKey{task.ID, place, role}], contracts.PlannedStepNotStarted)
+			planned = append(planned, model.PlannedStep{Step: place, Name: name, State: state})
+		}
+	}
+	return planned
+}
+
 // issueStepTasks is what GET /api/v1/issues/{key}/steps answers of issue: the tasks of its newest
 // plan first, the last of plans as IssuesPlans orders them, in the plan's order and each with its
 // planned steps and needs, then each other task a run names, in the order of its first run, each
@@ -601,47 +630,19 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
 	read := model.IssueSteps{Issue: issue, Tasks: []model.StepTask{}}
 	tasks := map[string]int{}
-	var plan *workflowstore.Plan
 	if len(plans) > 0 {
-		plan = &plans[len(plans)-1].Plan
-	}
-	if plan != nil {
-		// A planned step stands where the newest run of it stands among the records of the plan's
-		// own run of the issue (its generation): the runs come in the order they happened. A run is
-		// of the step only where it stands at the step's place with the step's role: a later version
-		// of the plan in force can put another step at a place where an earlier step already ran.
-		// A run names no agent key, so a step `role:key` is matched by its role, which this release
-		// names at most once in a task. A word that joins steps that run together
-		// (`tester+reviewer`, workflowstore.JoinedSteps) is each of its steps, each at a place of
-		// its own and named by its own word, as the runs of those steps are placed. Its state is a
-		// word of contracts' PLANNED_STEP_STATES, which PlannedStep.State's enum tag holds
-		// (TestTheStepRouteNamesContractsWords).
-		type stepOf struct {
-			task string
-			step int
-			role string
-		}
-		newest := map[stepOf]string{}
-		for _, step := range steps {
-			if step.Generation == plan.Generation && step.Kind == workflowstore.StepKindStep {
-				newest[stepOf{step.Task, step.Place, step.Role}] = step.Result
+		plan := &plans[len(plans)-1].Plan
+		states := plannedStepStates{}
+		for i := range steps {
+			if run := &steps[i].Step; run.Generation == plan.Generation {
+				states.record(run)
 			}
 		}
 		document := stepPlanDocument(plan.Document)
-		for _, task := range plan.Tasks {
+		for i := range plan.Tasks {
+			task := &plan.Tasks[i]
 			tasks[task.ID] = len(read.Tasks)
-			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
-			for _, word := range task.Steps {
-				for _, name := range workflowstore.JoinedSteps(word) {
-					place := len(planned.Planned) + 1
-					role, _, _ := strings.Cut(name, ":")
-					state := contracts.PlannedStepNotStarted
-					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
-						state = cmp.Or(result, contracts.PlannedStepRunning)
-					}
-					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})
-				}
-			}
+			planned := model.StepTask{Task: task.ID, Document: document, Planned: states.forTask(task), Steps: []model.StepRecord{}}
 			if task.Needs != nil {
 				needs := append([]string{}, (*task.Needs)...)
 				planned.Needs = &needs

@@ -58,7 +58,7 @@ type API interface {
 	VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error)
 	DaemonPlanText(ctx context.Context, artifactID string, withText, withBlocks, kept bool) (AskedText, error)
 	DaemonPlanBlockPath(ctx context.Context, artifactID, blockID string) (model.BlockPath, error)
-	DaemonPlanVersionText(ctx context.Context, artifactID, stored string, withBlocks, kept bool) (AskedText, error)
+	DaemonPlanVersionText(ctx context.Context, artifactID, stored, token string, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask model.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)

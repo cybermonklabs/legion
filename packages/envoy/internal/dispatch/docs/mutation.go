@@ -1750,15 +1750,19 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 // documentReadMode says what heldDocument returns for a resident room.
 type documentReadMode uint8
 
+// readTreeOnly bypasses the resident rendering cache for socket admission.
+const readTreeOnly documentReadMode = 0
+
 const (
-	// readTreeOnly reads the live tree alone, bypassing the resident rendering cache.
-	readTreeOnly documentReadMode = iota
-	// readRendered returns the resident rendering cache entry.
-	readRendered
-	// readRenderedWithAsks is readRendered plus an owned tree alongside the entry when the
-	// document holds an ask block.
+	readRendered documentReadMode = 1 << iota
 	readRenderedWithAsks
+	readRenderedWithOwnerTasks
 )
+
+func (mode documentReadMode) wantsTree(read *documentRead) bool {
+	return mode&readRenderedWithAsks != 0 && read.holdsAsk ||
+		mode&readRenderedWithOwnerTasks != 0 && read.ownerTasks
+}
 
 // readDocument is the document the caller sees, without loading or writing a room. It takes
 // the resident room's rendering (residentRead) or the stored state's rendering (coldRead).
@@ -1785,9 +1789,8 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 
 // heldDocument reads a document this server holds, once a failed room's recovery is done. A
 // joined transaction's fork comes first (joinRead). Otherwise it reads the resident room according
-// to mode (readTreeOnly, readRendered or readRenderedWithAsks). held is false where neither holds
-// the document. A resident room that is stale - loaded before a delete the document has had since,
-// or one that holds an update the store never will - is not held: it is absent through the one
+// to mode. held is false where neither holds the document. A room loaded before a delete,
+// or holding an update the store never will, is stale: it is absent through the one
 // door to a room (residentRoomAt), and the stored document is what the read answers. The read is
 // older than neither the stored head, read after joinRead and before the room
 // (readStoredHeadAndDeletes), nor the resident room: a room behind that head - another process
@@ -1831,7 +1834,7 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, mode docu
 	}
 	if mode != readTreeOnly {
 		if rendering := s.renderingOf(live); rendering != nil {
-			read, tree, err := rendering.residentRead(ctx, live, mode == readRenderedWithAsks)
+			read, tree, err := rendering.residentRead(ctx, live, mode)
 			return read, tree, true, err
 		}
 	}
@@ -2124,6 +2127,10 @@ func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (mo
 	if err != nil {
 		return model.BlockPath{}, err
 	}
+	return blockPathFromRead(read, tree, blockID)
+}
+
+func blockPathFromRead(read *documentRead, tree *pmdoc.Node, blockID string) (model.BlockPath, error) {
 	if read != nil {
 		path, ok := read.paths[blockID]
 		if !ok {

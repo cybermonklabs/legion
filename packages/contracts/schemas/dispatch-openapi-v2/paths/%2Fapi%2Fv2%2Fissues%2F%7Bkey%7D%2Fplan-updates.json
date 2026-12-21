@@ -137,7 +137,7 @@
     }
   },
   "post": {
-    "description": "Write one quiet check-in with a note of at most 500 characters and one or more owner-item changes. Send an Idempotency-Key. Each change names the current revision and exactly one item_id or block_id. A refused change writes none. The event does not notify anyone or move the document version.",
+    "description": "Write one quiet check-in with a note of at most 500 characters and one or more owner-item changes. Send an Idempotency-Key. Each change names the current revision and exactly one item_id or block_id. A new ask or issue wait must name a target the caller can read. A pull request wait needs a repository for which Dispatch has recorded a pull request head. A refused change writes none. The event does not notify anyone or move the document version.",
     "operationId": "postApiV2IssuesByKeyPlanUpdates",
     "parameters": [
       {

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -31,13 +32,10 @@ const claimWorking = "working"
 // separate constants in separate Go modules that have to be changed together, not one shared
 // value. The close of stale pull requests reads it to find the Legion tree above an issue
 // (prclose).
-const Label = "legion"
+const Label = store.LegionLabel
 
-// LabelSQL is the match of one label, named label in the statement that splices it, with Label in
-// any ASCII case: lower(label) in the "C" collation, which folds only A-Z and so agrees with
-// strings.EqualFold for this label. Every SQL answer to "Legion runs" reads this one match (api's
-// walk up a chain and prclose's Legion ancestor), so no answer folds the case another way.
-const LabelSQL = `lower(label collate "C") = '` + Label + `'`
+// LabelSQL matches the label using the same predicate as the store's ancestor walk.
+const LabelSQL = store.LegionLabelSQL
 
 // IssueState is one issue's newest observations, each taken through Observe: its phase and when
 // Dispatch stored it, its slot, what it waits on, and every claim of its roles. The zero value is

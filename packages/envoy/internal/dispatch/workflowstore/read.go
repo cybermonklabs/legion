@@ -29,6 +29,30 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 	return reads[issue], nil
 }
 
+// IssueRunsInGeneration reads only the named generation, in compareRuns order.
+// Callers that need the attempt across generations use IssueSteps instead.
+func IssueRunsInGeneration(ctx context.Context, q store.Queryer, issue string, generation int64) ([]Step, error) {
+	rows, err := q.Query(ctx, `select n.id, n.attributes, n.made_by`+issueStepNodes+`
+		and t.to_id = $1 and n.attributes->'`+AttributeGeneration+`' = to_jsonb($2::bigint)
+	`, issue, generation)
+	if err != nil {
+		return nil, fmt.Errorf("read the steps of %s in generation %d: %w", issue, generation, err)
+	}
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Step, error) {
+		var id string
+		var attributes, madeBy []byte
+		if err := row.Scan(&id, &attributes, &madeBy); err != nil {
+			return Step{}, err
+		}
+		return stepFrom(id, attributes, madeBy)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the steps of %s in generation %d: %w", issue, generation, err)
+	}
+	slices.SortFunc(runs, compareRuns)
+	return runs, nil
+}
+
 // IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
 // never ran with an empty list. It reads every issue's runs in one statement, as IssuesSteps reads
 // them, and counts none of their tuples, which its readers do not read.
@@ -132,6 +156,12 @@ func StepWrittenSince(issueKey, since string) string {
 				and t.from_kind = '` + KindStep + `' and t.asserted)`
 }
 
+const issueStepNodes = `
+	from workflow_tuples t
+	join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+	where t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `'
+		and t.from_kind = '` + KindStep + `' and t.asserted`
+
 // readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
 // the count of the tuples of each run in the same statement, so the count sees the snapshot the
 // runs are read in: a run write that commits while the statement runs is in both or in neither.
@@ -144,11 +174,8 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, n.made_by, `+count+`
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
-			and t.from_kind = '`+KindStep+`' and t.asserted
+		select t.to_id, n.id, n.attributes, n.made_by, `+count+issueStepNodes+`
+		and t.to_id = any($1)
 	`, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)

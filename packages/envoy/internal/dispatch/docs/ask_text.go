@@ -242,7 +242,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	switch {
 	case read != nil:
 		text = &renderedDocument{markdown: read.markdown, token: read.token, blocks: read.blocks}
-		if tree == nil {
+		if tree == nil && read.holdsAsk {
 			tree = read.tree
 		}
 	case tree == nil:
@@ -360,8 +360,8 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown str
 // from, as the text routes serve it, from the tree the read serves (servedAskTree): where
 // withBlocks, that tree's rendering and its blocks; else its markdown as text holds it, rendered
 // from that tree again only where an ask block of it held an attribute the read takes off; and the
-// asks of that tree (textAsks). The token is text's, and its kept form is text's markdown as its
-// caller gave it, a version's stored text, line endings and all.
+// asks of that tree (textAsks). A daemon projection returns no edit tokens: writing the projected
+// text back would delete owner tasks. Its kept form is the original text, line endings and all.
 func (s *Service) servedText(ctx context.Context, artifactID string, text AskedText, tree *pmdoc.Node, withBlocks, kept, projected bool) (AskedText, error) {
 	// kept for one release: stored-ask-state
 	text.Kept = text.Markdown
@@ -375,6 +375,10 @@ func (s *Service) servedText(ctx context.Context, artifactID string, text AskedT
 	}
 	if err != nil {
 		return AskedText{}, err
+	}
+	if projected {
+		text.Token = ""
+		clearPlanBlockTokens(text.Blocks)
 	}
 	if text.Asks, err = s.textAsks(ctx, artifactID, served); err != nil {
 		return AskedText{}, err

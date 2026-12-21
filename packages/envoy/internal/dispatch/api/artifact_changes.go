@@ -163,9 +163,9 @@ func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 	if before != after && s.callerReadsDaemonPlan(r, artifact) {
 		// Comparing first would classify an owner-only edit as a change to the enclosing block
 		// or section even if the owner block were later dropped from the change list.
-		before, _, err = docs.DaemonPlanVersion(before, false, false)
+		before, _, _, err = docs.DaemonPlanVersion(before, false, false)
 		if err == nil {
-			after, _, err = docs.DaemonPlanVersion(after, false, false)
+			after, _, _, err = docs.DaemonPlanVersion(after, false, false)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)

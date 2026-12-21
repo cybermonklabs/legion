@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,9 +101,12 @@ func TestPlanDropUsesTheLinkedArtifactVersionAuthor(t *testing.T) {
 		{name: "dashboard version 2", link: dashboard + "?v=2", requester: "alice", decider: "alice"},
 		{name: "live text is not by Alice", link: ref, requester: "alice", decider: "alice"},
 		{name: "live text by Bob", link: ref, requester: "bob", decider: "bob", confirmed: true},
+		{name: "live block rewritten by Bob is not Alice's", link: block, requester: "alice", decider: "alice"},
+		{name: "live block by Bob", link: block, requester: "bob", decider: "bob", confirmed: true},
 		{name: "project dashboard hidden", link: privateAlias, requester: "alice", decider: "alice"},
 		{name: "project dashboard visible", link: privateAlias, requester: "alice", decider: "alice", browser: true, confirmed: true},
 		{name: "unsettled live text", link: ref, requester: "bob", decider: "bob"},
+		{name: "unsettled live block", link: block, requester: "bob", decider: "bob"},
 		{name: "version with two authors", link: ref + "@v3", requester: "alice", decider: "alice"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -226,6 +232,7 @@ func TestPlanCheckInIsAtomicAndDoesNotWriteThePlan(t *testing.T) {
 		return countRows(t, rig.database, "select count(*) from events where type = 'plan.updated'")
 	}
 	originalVersions := versions()
+	writeHead(t, rig.database, "acme/widget", 78, newHeadCommit, "open", "")
 	moves := []map[string]any{
 		change("review", map[string]any{"state": "waiting", "holder_session": cred.Session, "waits_on": map[string]string{"kind": "pull_request", "ref": "https://github.com/Acme/Widget/pull/78"}, "check_at": time.Now().UTC().Add(time.Hour)}),
 		change("ship", map[string]any{"state": "done", "evidence_url": "https://example.com/review"}),
@@ -412,6 +419,87 @@ func TestPlanCheckInCannotWriteLegionTaskState(t *testing.T) {
 	selectPlan(3)
 	if got := rig.asPerson(t, http.MethodGet, stepsPath, nil); got.Code != http.StatusOK || got.Body.String() == selectedBefore.Body.String() {
 		t.Fatalf("selected-plan probe missed a real selection change: %d %s", got.Code, got.Body)
+	}
+}
+
+func TestPlanItemsReadOnlyTheSelectedGeneration(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	issue := createPlainIssue(t, rig.handler, brokerTestProject)
+	v2 := "/api/v2/issues/" + issue
+	if got := rig.asPerson(t, http.MethodPatch, v2, map[string]any{"labels": []string{"legion"}}); got.Code != http.StatusOK {
+		t.Fatalf("label the issue: %d %s", got.Code, got.Body)
+	}
+	caller := newBrokerCaller(t)
+	rig.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	v1 := "/api/v1/issues/" + issue
+	write := func(path string, body map[string]any) string {
+		t.Helper()
+		id := uuid.NewString()
+		if got := rig.serve(caller.presenting(t, http.MethodPut, v1+path+id, "daemon", body)); got.Code != http.StatusOK {
+			t.Fatalf("write %s%s: %d %s", path, id, got.Code, got.Body)
+		}
+		return id
+	}
+	plan := func(generation int, steps ...string) string {
+		return write("/plans/", map[string]any{
+			"generation": generation, "source": "default",
+			"tasks": []map[string]any{{"id": "default", "steps": steps}},
+		})
+	}
+	selected := plan(2, "implementer:main", "reviewer+tester")
+	plan(1, "implementer", "reviewer")
+	run := func(generation, place, minute int, role, result string) string {
+		body := map[string]any{
+			"generation": generation, "task": "default", "step": place, "kind": "step", "role": role, "started_at": at(minute),
+		}
+		if result != "" {
+			body["result"], body["ended_at"] = result, at(minute+1)
+		}
+		if result == "failed" {
+			body["returned_to"] = 1
+		}
+		return write("/steps/", body)
+	}
+	older := run(1, 2, 0, "reviewer", "passed")
+	retry := run(2, 1, 4, "implementer", "")
+	first := run(2, 1, 2, "implementer", "failed")
+	newer := run(3, 3, 6, "tester", "passed")
+	want := []model.PlannedStep{
+		{Step: 1, Name: "implementer:main", State: "running"},
+		{Step: 2, Name: "reviewer", State: "not started"},
+		{Step: 3, Name: "tester", State: "not started"},
+	}
+	history := readSteps(t, rig.handler, issue).Tasks
+	if len(history) != 1 || !slices.Equal(history[0].Planned, want) {
+		t.Fatalf("historical reader's planned steps: %+v, want %v", history, want)
+	}
+	var ids []string
+	for _, step := range history[0].Steps {
+		ids = append(ids, step.ID)
+	}
+	if !slices.Equal(ids, []string{older, first, retry, newer}) || history[0].Steps[2].Attempt != 2 {
+		t.Fatalf("historical runs or retry attempt changed: %+v", history[0].Steps)
+	}
+
+	// Make decoding either unselected generation fail without changing its generation.
+	tag, err := rig.database.Pool.Exec(context.Background(), `
+		update workflow_nodes set made_by = '"not an actor"'::jsonb where kind = 'step' and id in ($1, $2)
+	`, older, newer)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("inject two unreadable runs: %v, %v", tag, err)
+	}
+	if got := dispatchRequest(t, rig.handler, http.MethodGet, v1+"/steps", nil, "alice"); got.Code != http.StatusInternalServerError {
+		t.Fatalf("historical reader did not detect the unreadable runs: %d %s", got.Code, got.Body)
+	}
+	got := rig.asPerson(t, http.MethodGet, v2+"/items", nil)
+	if got.Code != http.StatusOK {
+		t.Fatalf("read plan items without decoding unselected runs: %d %s", got.Code, got.Body)
+	}
+	items := decodeBody[issueItems](t, got).Items
+	if len(items) != 1 || items[0].ItemID != selected+"/default" || items[0].Kind != "legion" ||
+		items[0].BlockID != "" || items[0].Steps == nil || !slices.Equal(*items[0].Steps, want) {
+		t.Fatalf("selected plan's items: %+v, want %s/default with %v", items, selected, want)
 	}
 }
 

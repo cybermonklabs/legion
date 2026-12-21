@@ -99,11 +99,9 @@ var coldReadTimeout = 60 * time.Second
 // blocks (a caller writes References into its slice) and a copy of a path's entries. Table
 // metadata is shared with later reads of the same entry and must not be written through.
 //
-// tree is the tree the entry was rendered from, kept only by the cold reads' cache for a document
-// holding an ask block (TextWithAsks). Resident entries never keep a tree (holdsAsk records that
-// the document holds an ask block so askedText reads the tree under live.View). It is shared too:
-// the attributes are taken off a copy of the path to each block that holds one
-// (withoutAskServerAttributes).
+// Cold entries keep the tree only when a read can need to project ask attributes or owner tasks.
+// Resident entries keep no tree: the flags tell residentRead when to take a snapshot of the
+// same generation. A projection copies changed branches, never mutating the cached tree.
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -113,6 +111,7 @@ type documentRead struct {
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
 	holdsAsk   bool
+	ownerTasks bool
 	weight     int64
 }
 
@@ -315,7 +314,7 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 		return nil, err
 	}
 	read.artifactID, read.stamp = artifactID, stamp
-	if read.holdsAsk {
+	if read.holdsAsk || read.ownerTasks {
 		read.tree = tree.Node()
 	}
 	read.weight = read.measure()
@@ -324,8 +323,8 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 
 // assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
 // the blocks and their tokens. rendered may supply the markdown and offsets of that exact
-// tree; otherwise this renders it. The entry leaves tree nil; cold-cache callers retain tree
-// themselves when holdsAsk is true (buildDocumentRead). A refusal preserves each read's own error
+// tree; otherwise this renders it. The entry leaves tree nil; buildDocumentRead keeps it for
+// cold reads that can project asks or owner tasks. A refusal preserves each read's own error
 // from the tree.
 func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
@@ -339,8 +338,14 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 	if content.tokenErr != nil {
 		return nil, content.tokenErr
 	}
-	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
-	return &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}, nil
+	return &documentRead{
+		markdown:   content.markdown,
+		token:      content.token,
+		blocks:     content.blocks,
+		paths:      paths,
+		holdsAsk:   pmdoc.HoldsAskBlock(tree.Node()),
+		ownerTasks: holdsOwnerPlanTask(tree.Node()),
+	}, nil
 }
 
 // coldFold is a fold of a document's stored history: read, its rendering, which it stored; tree,

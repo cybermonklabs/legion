@@ -78,27 +78,28 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 	answer := issueItems{LegionManaged: managed, Items: make([]planItem, 0, len(owners))}
 	legion := legionItemIDs(selected)
 	if selected != nil {
-		runs, err := workflowstore.IssueSteps(ctx, tx, issue)
+		runs, err := workflowstore.IssueRunsInGeneration(ctx, tx, issue, selected.Generation)
 		if err != nil {
 			return issueItems{}, err
 		}
-		planned := issueStepTasks(issue, versions, runs).Tasks
-		for _, task := range planned {
-			id, current := legion[task.Task]
-			if !current {
-				continue
-			}
-			block := task.Task
+		states := plannedStepStates{}
+		for i := range runs {
+			states.record(&runs[i])
+		}
+		for i := range selected.Tasks {
+			task := &selected.Tasks[i]
+			block := task.ID
 			if selected.Document == nil && block == "default" {
 				block = ""
 			}
 			title := titles[block]
 			if title == "" {
-				title = task.Task
+				title = task.ID
 			}
+			planned := states.forTask(task)
 			answer.Items = append(answer.Items, planItem{
-				OwnerItem: docs.OwnerItem{ItemID: id, Issue: issue, BlockID: block, Title: title},
-				Kind:      "legion", Steps: &task.Planned,
+				OwnerItem: docs.OwnerItem{ItemID: legion[task.ID], Issue: issue, BlockID: block, Title: title},
+				Kind:      "legion", Steps: &planned,
 			})
 		}
 	}

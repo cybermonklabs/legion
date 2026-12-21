@@ -109,6 +109,9 @@ func TestDaemonPlanViewProjectsEveryDocumentRead(t *testing.T) {
 				if answer.Number != 1 || answer.Markdown != wantVersion || answer.Size == nil || *answer.Size != len(wantVersion) || answer.SHA256 == nil || *answer.SHA256 != wantSHA {
 					t.Fatalf("version representation on %s = %s, want version 1 with %q, %d bytes, sha256 %s", path, resp.Body, wantVersion, len(wantVersion), wantSHA)
 				}
+				if projected && decodeBody[artifactVersionText](t, resp).Token != nil {
+					t.Fatalf("version representation on %s returned an edit token", path)
+				}
 				if strings.Contains(path, "?") {
 					if answer.Blocks == nil || !slices.Equal(planViewTaskIDs(*answer.Blocks), wantIDs) {
 						t.Fatalf("version tasks on %s = %s, want %v", path, resp.Body, wantIDs)
@@ -134,6 +137,9 @@ func TestDaemonPlanViewProjectsEveryDocumentRead(t *testing.T) {
 				if answer.Markdown != wantLive || answer.Version == nil || *answer.Version != 2 || answer.Unsettled {
 					t.Fatalf("live text on %s = %s, want settled version 2 with %q", path, resp.Body, wantLive)
 				}
+				if projected && answer.Token != "" {
+					t.Fatalf("live text on %s returned an edit token", path)
+				}
 				if projected && strings.Contains(resp.Body.String(), "Owner note") {
 					t.Fatalf("live display tree on %s exposes owner text: %s", path, resp.Body)
 				}
@@ -142,6 +148,9 @@ func TestDaemonPlanViewProjectsEveryDocumentRead(t *testing.T) {
 						t.Fatalf("GET %s did not list tasks %v: %s", path, wantIDs, resp.Body)
 					}
 					checkProjectedPlanSpans(t, wantLive, *answer.Blocks)
+				}
+				if projected && answer.Blocks != nil {
+					checkProjectedPlanHasNoBlockTokens(t, *answer.Blocks)
 				}
 			}
 			for _, path := range []string{v1 + "/blocks", slug + "/blocks", v2 + "?include=blocks"} {
@@ -156,6 +165,9 @@ func TestDaemonPlanViewProjectsEveryDocumentRead(t *testing.T) {
 					t.Fatalf("blocks-only on %s lists tasks %v, want %v", path, got, wantIDs)
 				}
 				checkProjectedPlanSpans(t, wantLive, listed)
+				if projected {
+					checkProjectedPlanHasNoBlockTokens(t, listed)
+				}
 			}
 			for _, base := range []string{v1, v2} {
 				status, index := http.StatusOK, 6
@@ -176,6 +188,12 @@ func TestDaemonPlanViewProjectsEveryDocumentRead(t *testing.T) {
 						t.Fatalf("GET %s did not serve text and blocks for %s with %q: %+v", path, doc.id, doc.markdown, page.Items)
 					}
 					checkProjectedPlanSpans(t, doc.markdown, *page.Items[index].Blocks)
+					if projected && doc.id == id {
+						if token := page.Items[index].Token; token != nil && *token != "" {
+							t.Fatalf("live plan list on %s returned an edit token", path)
+						}
+						checkProjectedPlanHasNoBlockTokens(t, *page.Items[index].Blocks)
+					}
 				}
 			}
 			for _, path := range []string{v1 + "/changes?from=1&to=2", v2 + "/changes?version_from=1&version_to=2"} {
@@ -202,7 +220,58 @@ func TestDaemonPlanViewProjectsEveryDocumentRead(t *testing.T) {
 				t.Fatalf("historical blocks-only lists %v, want %v", got, wantIDs)
 			}
 			checkProjectedPlanSpans(t, wantLive, pastBlocks)
+			if projected {
+				if past.Token != "" {
+					t.Fatal("text at a cut returned an edit token for a projected plan")
+				}
+				checkProjectedPlanHasNoBlockTokens(t, *past.Blocks)
+				checkProjectedPlanHasNoBlockTokens(t, pastBlocks)
+			}
 		})
+	}
+}
+
+func TestDaemonProjectedPlanCannotBeWrittenBack(t *testing.T) {
+	// Not parallel: pmdoc.CreateStagedForTest changes the process-wide document schema.
+	defer pmdoc.CreateStagedForTest()()
+	rig := newBrokerTokenRig(t)
+	project := seedProject(t, rig, brokerTestProject, "Plan edits")
+	caller := newBrokerCaller(t)
+	rig.broker.Says("same-daemon", liveDaemonToken(caller.jkt))
+	original := planViewA + "\n" + planViewB
+	id := uploadVersionsTo(t, rig.handler, project.issue, "plan.md", original)
+	path := "/api/v1/artifacts/" + id + "/text"
+	response := rig.serve(caller.presenting(t, http.MethodGet, path, "same-daemon", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("read plan as daemon: %d %s", response.Code, response.Body)
+	}
+	read := decodeBody[artifactText](t, response)
+	if read.Markdown != planViewA {
+		t.Fatalf("the daemon read %q, want %q", read.Markdown, planViewA)
+	}
+	// Use the person's writer so the result tests the token, not the daemon's write scope.
+	upload := func(markdown, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		return postUpload(t, rig.handler, project.issue, map[string]any{
+			"name": "plan.md", "content": markdown, "precondition": map[string]string{"document": token},
+		})
+	}
+	assertRankRouteRefusal(t, upload(read.Markdown, read.Token), http.StatusBadRequest, "INVALID_PRECONDITION")
+	standing := readDocumentPrecondition(t, rig.handler, id)
+	if standing.Markdown != original {
+		t.Fatalf("refused upload changed the plan: %q, want %q", standing.Markdown, original)
+	}
+	if written := upload("# Next\n\n"+standing.Markdown, standing.Token); written.Code != http.StatusCreated {
+		t.Fatalf("upload from an unfiltered read: %d %s", written.Code, written.Body)
+	}
+}
+
+func checkProjectedPlanHasNoBlockTokens(t *testing.T, blocks []model.ArtifactBlock) {
+	t.Helper()
+	for _, block := range blocks {
+		if block.Token != "" {
+			t.Fatalf("projected plan returned an edit token for block %s", block.ID)
+		}
 	}
 }
 

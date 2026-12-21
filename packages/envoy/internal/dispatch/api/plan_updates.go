@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -152,6 +153,9 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 	if err != nil {
 		return model.Event{}, err
 	}
+	readProjects := sync.OnceValues(func() (model.Viewer, error) {
+		return access.Resolve(ctx, tx, viewer)
+	})
 	now := s.clock().Now().UTC().Truncate(time.Microsecond)
 	for _, change := range input.Changes {
 		if (change.ItemID == "") == (change.BlockID == "") || change.Revision < 1 {
@@ -182,7 +186,7 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 		if previous.Revision != change.Revision {
 			return model.Event{}, errorf(apicode.PlanItemRevision, "the item's revision changed; read its current revision and retry")
 		}
-		next, err := s.changedOwnerItem(ctx, tx, viewer, writer, previous, change, now)
+		next, err := s.changedOwnerItem(ctx, tx, viewer, writer, readProjects, previous, change, now)
 		if err != nil {
 			return model.Event{}, err
 		}
@@ -213,7 +217,7 @@ func hasLegionItemID(legion map[string]string, itemID string) bool {
 	return ok && legion[task] == itemID
 }
 
-func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.Actor, writer planItemWriter, previous docs.OwnerItem, change planItemChange, now time.Time) (docs.OwnerItem, error) {
+func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.Actor, writer planItemWriter, readProjects func() (model.Viewer, error), previous docs.OwnerItem, change planItemChange, now time.Time) (docs.OwnerItem, error) {
 	next := previous
 	if change.State != nil {
 		next.State = *change.State
@@ -232,7 +236,7 @@ func (s *server) changedOwnerItem(ctx context.Context, tx pgx.Tx, viewer model.A
 	}
 	if change.WaitsOn != nil {
 		wait := *change.WaitsOn
-		ref, err := s.planWaitRef(ctx, tx, viewer, wait.Kind, wait.Ref)
+		ref, err := s.planWaitRef(ctx, tx, viewer, readProjects, wait.Kind, wait.Ref)
 		if err != nil {
 			return docs.OwnerItem{}, err
 		}
@@ -319,7 +323,7 @@ func planItemLink(link string) bool {
 		(parsed.Scheme == "https" || parsed.Scheme == "http" || parsed.Scheme == "dispatch")
 }
 
-func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor, kind docs.OwnerItemWaitKind, raw string) (string, error) {
+func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor, readProjects func() (model.Viewer, error), kind docs.OwnerItemWaitKind, raw string) (string, error) {
 	value := strings.TrimSpace(raw)
 	switch kind {
 	case docs.OwnerItemWaitTime:
@@ -327,20 +331,59 @@ func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor,
 			return "", nil
 		}
 	case docs.OwnerItemWaitAsk:
-		if id, err := uuid.Parse(value); err == nil {
-			return id.String(), nil
-		}
-		if ref, ok := text.ParseRef(value, s.deps.Origins); ok && ref.Kind == "ask" {
-			id, err := s.planItemRecordID(ctx, tx, viewer, ref)
-			if err != nil || id != "" {
-				return id, err
+		var ref text.Ref
+		var id string
+		if parsed, err := uuid.Parse(value); err == nil {
+			id = parsed.String()
+		} else {
+			var ok bool
+			ref, ok = text.ParseRef(value, s.deps.Origins)
+			if !ok || ref.Kind != "ask" {
+				break
 			}
+		}
+		visibility, err := readProjects()
+		if err != nil {
+			return "", err
+		}
+		if id == "" {
+			id, err = s.planItemRecordID(ctx, tx, viewer, visibility, ref)
+			if err != nil {
+				return "", err
+			}
+			if id == "" {
+				break
+			}
+		}
+		var project *string
+		err = tx.QueryRow(ctx, askProjectRead+` and `+refs.VisibleKind("ask", "a.id::text", "$2"),
+			id, refs.VisibilityArg(viewer.Recorded())).Scan(&project)
+		if errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return "", fmt.Errorf("read the wait's ask: %w", err)
+		}
+		if project == nil || viewerReads(visibility, *project) {
+			return id, nil
 		}
 	case docs.OwnerItemWaitIssue:
 		if ref, ok := text.ParseRef(value, s.deps.Origins); ok && ref.Kind == "issue" {
 			value = ref.ID
 		}
-		if key := strings.ToUpper(value); text.IsIssueKey(key) {
+		key := strings.ToUpper(value)
+		if !text.IsIssueKey(key) {
+			break
+		}
+		visibility, err := readProjects()
+		if err != nil {
+			return "", err
+		}
+		project, _, err := issueProject(ctx, tx, key)
+		if err != nil {
+			return "", fmt.Errorf("read the wait's issue: %w", err)
+		}
+		if project != "" && viewerReads(visibility, project) {
 			return key, nil
 		}
 	case docs.OwnerItemWaitPullRequest:
@@ -350,15 +393,25 @@ func (s *server) planWaitRef(ctx context.Context, tx pgx.Tx, viewer model.Actor,
 				value = path[0] + "/" + path[1] + "#" + path[3]
 			}
 		}
-		if repo, number, ok := refs.ParseExternalRef(value); ok {
-			if owner, name, err := refs.SplitGitHubRepo(repo); err == nil {
-				if _, err := strconv.ParseInt(number, 10, 64); err == nil {
-					return owner + "/" + name + "#" + number, nil
-				}
-			}
+		repo, number, ok := refs.ParseExternalRef(value)
+		if !ok {
+			break
+		}
+		if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
+			break
+		}
+		if _, err := strconv.ParseInt(number, 10, 64); err != nil {
+			break
+		}
+		var tracked bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pull_request_heads where lower(repo) = $1)`, repo).Scan(&tracked); err != nil {
+			return "", fmt.Errorf("read the wait's pull request repository: %w", err)
+		}
+		if tracked {
+			return repo + "#" + number, nil
 		}
 	}
-	return "", errorf(apicode.PlanUpdateInput, "waits_on must name an ask, issue or pull request, or use check_at alone for a time wait")
+	return "", errorf(apicode.PlanUpdateInput, "waits_on must name an ask or issue you can read, a pull request from a repository whose heads Dispatch has received, or a time wait with no target")
 }
 
 func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer model.Actor, decision docs.OwnerItemDecision) (bool, error) {
@@ -371,7 +424,7 @@ func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer mod
 		return false, err
 	}
 	if ref.Kind == "ask" || ref.Kind == "comment" || ref.Kind == "message" {
-		id, err := s.planItemRecordID(ctx, tx, viewer, ref)
+		id, err := s.planItemRecordID(ctx, tx, viewer, visibility, ref)
 		if err != nil || id == "" {
 			return false, err
 		}
@@ -394,7 +447,7 @@ func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer mod
 		}
 		return yes, nil
 	}
-	authors := node.MadeBy
+	authors := node.ChangedBy
 	switch {
 	case ref.Kind == "artifact":
 		version, valid := ref.ArtifactVersion(decision.Link)
@@ -402,9 +455,16 @@ func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer mod
 			return false, nil
 		}
 		authors, err = s.planArtifactDecisionAuthors(ctx, tx, node.ID, version)
-	case ref.Kind == "block" && ref.Item == "" && ref.Pin != 0:
-		// The historical block read has text, not provenance for that text.
-		return false, nil
+	case ref.Kind == "block" && ref.Item == "":
+		if ref.Pin != 0 || node.Parent == nil || node.Parent.Kind != "artifact" {
+			// The historical block read has text, not provenance for that text.
+			return false, nil
+		}
+		// The block index describes settled content, not yet-settled live edits.
+		settledAuthors, err := s.planArtifactDecisionAuthors(ctx, tx, node.Parent.ID, 0)
+		if err != nil || len(settledAuthors) == 0 {
+			return false, err
+		}
 	}
 	if err != nil {
 		return false, err
@@ -457,13 +517,9 @@ func (s *server) planArtifactDecisionAuthors(ctx context.Context, tx pgx.Tx, id 
 	return authors, nil
 }
 
-func (s *server) planItemRecordID(ctx context.Context, tx pgx.Tx, viewer model.Actor, ref text.Ref) (string, error) {
+func (s *server) planItemRecordID(ctx context.Context, tx pgx.Tx, viewer model.Actor, visibility model.Viewer, ref text.Ref) (string, error) {
 	if id, err := uuid.Parse(ref.ID); err == nil {
 		return id.String(), nil
-	}
-	visibility, err := access.Resolve(ctx, tx, viewer)
-	if err != nil {
-		return "", err
 	}
 	scope := refs.Scope{IssueKey: ref.IssueKey}
 	if ref.Document != "" {

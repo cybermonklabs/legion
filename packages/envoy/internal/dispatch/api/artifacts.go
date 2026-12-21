@@ -1984,7 +1984,11 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			var listed []model.ArtifactBlock
 			var err error
 			if daemonView {
-				markdown, listed, err = docs.DaemonPlanVersion(markdown, withBlocks && !download, true)
+				var cut bool
+				markdown, listed, cut, err = docs.DaemonPlanVersion(markdown, withBlocks && !download, true)
+				if cut {
+					version.Token = nil
+				}
 			} else {
 				markdown, listed, err = docs.VersionBlocks(markdown)
 			}

@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/plan-updates", Auth: authAny, Versions: onlyV2,
 		Resource: "plan-updates", Kind: kindCollection, Key: "{seq}",
-		Description: "Write one quiet check-in with a note of at most 500 characters and one or more owner-item changes. Send an Idempotency-Key. Each change names the current revision and exactly one item_id or block_id. A refused change writes none. The event does not notify anyone or move the document version.",
+		Description: "Write one quiet check-in with a note of at most 500 characters and one or more owner-item changes. Send an Idempotency-Key. Each change names the current revision and exactly one item_id or block_id. A new ask or issue wait must name a target the caller can read. A pull request wait needs a repository for which Dispatch has recorded a pull request head. A refused change writes none. The event does not notify anyone or move the document version.",
 		Handler:     s.postPlanUpdate,
 		Body:        requestBody{Kind: bodyJSON, Type: planUpdateInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: planUpdateResult{}},
