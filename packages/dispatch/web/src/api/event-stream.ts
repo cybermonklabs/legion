@@ -77,8 +77,9 @@ export function eventStreamDecoder(
  * Reads the stream at `path` (`api.eventStream`, with the headers every read carries), from the
  * event after `lastEventId` where one is given, handing each event to `onEvent` as its blank line
  * arrives. Resolves `"end"` once the body ends, and `"gone"` where Dispatch no longer serves the
- * stream (404) or the body drops before its end; any other refusal is thrown, as is a throw of
- * `onEvent`. `signal` stops the read: it rejects with the abort, and no event after it is handed
+ * stream (404, unless `throwNotFound` is set) or the body drops before its end. `onOpen` runs
+ * after Dispatch answers successfully, before any events. Other refusals and callback errors
+ * are thrown. `signal` stops the read: it rejects with the abort, and no event after it is handed
  * on. A body left before its end - aborted, dropped or thrown out of - is cancelled, so its
  * connection closes rather than staying open behind the next.
  */
@@ -86,16 +87,21 @@ export async function readEventStream(
   path: string,
   onEvent: (event: StreamEvent) => void,
   signal: AbortSignal,
-  lastEventId?: string
+  lastEventId?: string,
+  options?: { readonly onOpen?: () => void; readonly throwNotFound?: boolean }
 ): Promise<"end" | "gone"> {
   let response: Response;
   try {
     response = await api.eventStream(path, signal, lastEventId);
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) return "gone";
+    if (error instanceof ApiError && error.status === 404 && !options?.throwNotFound) return "gone";
     throw error;
   }
-  if (response.body === null) return "end";
+  if (response.body === null) {
+    signal.throwIfAborted();
+    options?.onOpen?.();
+    return "end";
+  }
   const reader = response.body.getReader();
   const text = new TextDecoder();
   const decode = eventStreamDecoder((event) => {
@@ -107,6 +113,8 @@ export async function readEventStream(
   signal.addEventListener("abort", abort, { once: true });
   let ended = false;
   try {
+    signal.throwIfAborted();
+    options?.onOpen?.();
     for (;;) {
       const piece = await reader.read().catch((error: unknown) => {
         signal.throwIfAborted();

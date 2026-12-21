@@ -1,11 +1,12 @@
 import { sleep } from "@legion/contracts/dispatch-api-constants";
 
-import { api, NetworkError, type WriteBounds } from "../../api/client";
+import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
 import { readEventStream } from "../../api/event-stream";
 
 const RUNS_PATH = "/api/v2/going-runs";
-const STREAM_REOPEN_MS = 250;
-const STREAM_REOPENS_WITHOUT_PROGRESS = 3;
+const STREAM_REOPEN_MS = 500;
+const STREAM_REOPEN_MAX_MS = 5_000;
+const STREAM_PATIENCE_MS = 120_000;
 
 export interface GoingContextInput {
   readonly path?: string;
@@ -60,54 +61,90 @@ export function createGoingRun(body: RunInput, bounds: WriteBounds): Promise<Goi
 
 export function stopGoingRun(id: string, bounds: WriteBounds): Promise<GoingRun> {
   return api.send<GoingRun>(
-    { body: { state: "stopped" }, method: "PUT", path: `${RUNS_PATH}/${encodeURIComponent(id)}/state` },
+    {
+      body: { state: "stopped" },
+      method: "PUT",
+      path: `${RUNS_PATH}/${encodeURIComponent(id)}/state`,
+    },
     bounds
   );
 }
 
-/** Follow one run's saved events. An EOF, keepalive or transport failure is not a terminal
- *  event. Reopen after the last complete event accepted by the fold, including unknown events
- *  (a newer server can send them). Each run has its own cursor; a new turn begins at zero. */
+/** Reopen after the last complete saved event. A gateway or network failure is a drop; a clean
+ *  EOF after the server's keepalive is normal rollover, not time spent waiting out a drop. */
 export async function streamGoingRunEvents(
   id: string,
   signal: AbortSignal,
   cursor: string,
   accept: (name: string, data: unknown, eventId: string) => boolean,
-  reconnecting: () => void
+  reconnecting: (dropped: boolean) => void
 ): Promise<void> {
   const path = `${RUNS_PATH}/${encodeURIComponent(id)}/events`;
   let after = cursor;
-  let noProgress = 0;
-  let ended = false;
+  let waited = 0;
+  let backoff = STREAM_REOPEN_MS;
+  let dropped = false;
+  const options = {
+    onOpen: () => {
+      if (!dropped) return;
+      dropped = false;
+      reconnecting(false);
+    },
+    throwNotFound: true,
+  };
   for (;;) {
     signal.throwIfAborted();
     const before = after;
+    let ended = false;
+    let keepalive = false;
+    let idleClose = false;
+    let failure: unknown;
     try {
-      await readEventStream(
+      const result = await readEventStream(
         path,
         (event) => {
-          const next = event.id;
-          // S5's saved sequence is int64; Number would round distinct cursors together.
-          if (ended || event.name === "keepalive" || next === undefined || !/^\d+$/u.test(next)) {
+          if (ended) return;
+          if (event.name === "keepalive") {
+            keepalive = true;
             return;
           }
+          const next = event.id;
+          // S5's saved sequence is int64; Number would round distinct cursors together.
+          if (next === undefined || !/^\d+$/u.test(next)) return;
           if (BigInt(next) <= BigInt(after)) return;
           const data: unknown = JSON.parse(event.data);
           ended = accept(event.name, data, next);
           after = next;
         },
         signal,
-        after
+        after,
+        options
       );
+      idleClose = result === "end" && keepalive;
     } catch (error) {
-      if (!(error instanceof NetworkError)) throw error;
+      signal.throwIfAborted();
+      if (!(error instanceof NetworkError || (error instanceof ApiError && error.status >= 500))) {
+        throw error;
+      }
+      failure = error;
     }
     if (ended) return;
-    noProgress = after === before ? noProgress + 1 : 0;
-    if (noProgress >= STREAM_REOPENS_WITHOUT_PROGRESS) {
-      throw new Error("The run's stream kept closing before its end.");
+    const progress = idleClose || after !== before;
+    if (progress) {
+      waited = 0;
+      backoff = STREAM_REOPEN_MS;
+    } else if (waited >= STREAM_PATIENCE_MS) {
+      throw new NetworkError(path, failure ?? new Error("The run's stream closed before its end."));
     }
-    reconnecting();
-    await sleep(STREAM_REOPEN_MS, signal);
+    if (!idleClose && !dropped) {
+      dropped = true;
+      reconnecting(true);
+    }
+    const delay = Math.min(backoff, STREAM_PATIENCE_MS - waited);
+    if (!progress) {
+      waited += delay;
+      backoff = Math.min(backoff * 2, STREAM_REOPEN_MAX_MS);
+    }
+    await sleep(delay, signal);
   }
 }

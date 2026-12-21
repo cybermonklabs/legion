@@ -1,6 +1,6 @@
 import type { GoingBlockData } from "../../api/types";
 import type { GoingRun } from "./going-run";
-import { reasonCode, type RunState, waitUntil } from "./run-states";
+import { type RunState, reasonCode, waitUntil } from "./run-states";
 
 export interface RunStep {
   readonly id: number;
@@ -57,7 +57,9 @@ function textOf(value: unknown): string {
 }
 
 function textsOf(value: unknown): readonly string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
 }
 
 function numberOf(value: unknown): number | undefined {
@@ -166,7 +168,12 @@ export function withRunFrame(before: RunFrames, name: string, data: unknown): Ru
         step,
         tool: textOf(fields.tool),
       };
-      return { ...run, callsHeader: header, state: "working", steps: replaceStep(run, at, started) };
+      return {
+        ...run,
+        callsHeader: header,
+        state: "working",
+        steps: replaceStep(run, at, started),
+      };
     }
     case "reply": {
       const tools = textsOf(fields.tools);
@@ -188,7 +195,8 @@ export function withRunFrame(before: RunFrames, name: string, data: unknown): Ru
     case "tool": {
       const tool = textOf(fields.tool);
       const step = numberOf(fields.step);
-      const numbered = step === undefined ? -1 : run.steps.findIndex((known) => known.step === step);
+      const numbered =
+        step === undefined ? -1 : run.steps.findIndex((known) => known.step === step);
       const at =
         numbered !== -1
           ? numbered

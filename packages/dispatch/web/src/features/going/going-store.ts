@@ -15,9 +15,9 @@ import { type PanelEvent, type PanelKeys, type PanelPlace, panelNext } from "./p
 import { type RunFrames, STARTED_RUN, stateOfRecord, withRunFrame } from "./run-frames";
 import {
   endWords,
+  type RunState,
   reasonCode,
   runEnded,
-  type RunState,
   type Withdrawal,
   withdrawalOf,
 } from "./run-states";
@@ -93,6 +93,10 @@ const INITIAL: GoingState = {
 let state = INITIAL;
 const listeners = new Set<() => void>();
 const following = new Map<string, AbortController>();
+// S5 admits twenty readers per person. This page queues work above its share; readers in
+// another tab can still use the server's allowance.
+const PAGE_RUN_READERS = 20;
+const pendingReaders = new Set<string>();
 const pendingStarts = new Set<StartingRun>();
 let storeOwner = 0;
 
@@ -110,11 +114,17 @@ function set(next: GoingState): void {
   if (next.conversation !== state.conversation) {
     const kept = new Set<string>();
     for (const starting of pendingStarts) {
-      const predecessor = starting.follows === undefined ? undefined : next.runs.get(starting.follows);
+      const predecessor =
+        starting.follows === undefined ? undefined : next.runs.get(starting.follows);
       if (predecessor !== undefined) kept.add(predecessor.record.conversation);
     }
     for (const run of (runs ?? next.runs).values()) {
-      if (open?.includes(run.id) || !run.seen || following.has(run.id) || !runEnded(shownState(run))) {
+      if (
+        open?.includes(run.id) ||
+        !run.seen ||
+        following.has(run.id) ||
+        !runEnded(shownState(run))
+      ) {
         kept.add(run.record.conversation);
       }
     }
@@ -176,10 +186,7 @@ export function endReason(run: RunEntry): string {
 }
 
 export function offersContinue(run: RunEntry): boolean {
-  const shown = shownState(run);
-  if (shown !== "stopped_bound" && shown !== "stopped_person") return false;
-  if (runWithdrawal(run) !== undefined) return false;
-  return shown === "stopped_bound" || reasonCode(endReason(run)) === "STOPPED";
+  return endWords(shownState(run), endReason(run), run.record.level, "")?.action === "continue";
 }
 
 export function offersRetry(run: RunEntry): boolean {
@@ -208,13 +215,29 @@ export function conversationTitle(of: GoingState = state): string {
 
 export function asksPerson(of: GoingState = state): boolean {
   const run = newestRun(of);
-  return run?.frames.state === "done" && run.frames.waitsForPerson && runWithdrawal(run) === undefined;
+  return (
+    run?.frames.state === "done" && run.frames.waitsForPerson && runWithdrawal(run) === undefined
+  );
 }
 
-/** Closing or moving the panel does not cancel the server's run or this reader. */
+/** Closing or moving the panel does not cancel the server's run or its reader. */
 function follow(id: string): void {
-  const held = state.runs.get(id);
-  if (held === undefined || following.has(id)) return;
+  if (following.has(id)) return;
+  pendingReaders.add(id);
+  drainReaders();
+}
+
+function drainReaders(): void {
+  for (const id of pendingReaders) {
+    if (following.size >= PAGE_RUN_READERS) return;
+    pendingReaders.delete(id);
+    const held = state.runs.get(id);
+    if (held !== undefined && held.endedAt === undefined) readRun(held);
+  }
+}
+
+function readRun(held: RunEntry): void {
+  const { id } = held;
   const controller = new AbortController();
   following.set(id, controller);
   void streamGoingRunEvents(
@@ -229,7 +252,8 @@ function follow(id: string): void {
         const at = Date.now();
         return {
           ...run,
-          blocksAt: frames.blocks.length > run.blocksAt.length ? [...run.blocksAt, at] : run.blocksAt,
+          blocksAt:
+            frames.blocks.length > run.blocksAt.length ? [...run.blocksAt, at] : run.blocksAt,
           cursor,
           endedAt: run.endedAt ?? (terminal ? at : undefined),
           frames,
@@ -240,8 +264,8 @@ function follow(id: string): void {
       });
       return terminal;
     },
-    () => {
-      withRun(id, (run) => (run.reconnecting ? run : { ...run, reconnecting: true }));
+    (reconnecting) => {
+      withRun(id, (run) => (run.reconnecting === reconnecting ? run : { ...run, reconnecting }));
     }
   )
     .catch((error: unknown) => {
@@ -253,7 +277,9 @@ function follow(id: string): void {
       }));
     })
     .finally(() => {
-      if (following.get(id) === controller) following.delete(id);
+      if (following.get(id) !== controller) return;
+      following.delete(id);
+      drainReaders();
     });
 }
 
@@ -409,7 +435,11 @@ export async function startRun(
     return true;
   } catch (error) {
     if (state.starting === starting) {
-      set({ ...state, refusal: apiErrorMessage(error, "The run did not start."), starting: undefined });
+      set({
+        ...state,
+        refusal: apiErrorMessage(error, "The run did not start."),
+        starting: undefined,
+      });
     }
     return false;
   } finally {
@@ -505,6 +535,7 @@ export function resetGoingStore(): void {
   storeOwner += 1;
   for (const controller of following.values()) controller.abort();
   following.clear();
+  pendingReaders.clear();
   pendingStarts.clear();
   set(INITIAL);
 }

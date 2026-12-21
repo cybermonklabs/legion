@@ -5,8 +5,14 @@ import { STARTED_RUN, withRunFrame } from "./run-frames";
 type Frame = readonly [string, unknown];
 
 const call: Frame = ["call", { kind: "read", label: "Reading CORE-1", step: 2, tool: "read" }];
-const tool: Frame = ["tool", { items: ["CORE-1"], kind: "read", label: "Read CORE-1", step: 2, tool: "read" }];
-const heading: Frame = ["reply", { labels: ["Reading CORE-1"], step: 1, text: "Checking the issue.", tools: ["read"] }];
+const tool: Frame = [
+  "tool",
+  { items: ["CORE-1"], kind: "read", label: "Read CORE-1", step: 2, tool: "read" },
+];
+const heading: Frame = [
+  "reply",
+  { labels: ["Reading CORE-1"], step: 1, text: "Checking the issue.", tools: ["read"] },
+];
 const answer: Frame = ["reply", { labels: [], step: 3, text: "The issue is open.", tools: [] }];
 
 function framed(...frames: Frame[]) {
@@ -15,9 +21,9 @@ function framed(...frames: Frame[]) {
 
 test("a tool result and a late call or reply still name one step, not three", () => {
   const run = framed(tool, call, heading);
-  expect(run.steps.map(({ header, items, label, running }) => [header, items, label, running])).toEqual([
-    ["Checking the issue.", ["CORE-1"], "Read CORE-1", false],
-  ]);
+  expect(
+    run.steps.map(({ header, items, label, running }) => [header, items, label, running])
+  ).toEqual([["Checking the issue.", ["CORE-1"], "Read CORE-1", false]]);
   expect(run.replies).toEqual([]);
 });
 

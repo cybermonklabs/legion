@@ -178,7 +178,7 @@ test("idle keepalive closes do not exhaust retries or mark the run as reconnecti
       if (path !== `${RUNS}/first/events`) throw new Error(`Unexpected request ${path}`);
       const cursor = new Headers(init?.headers).get("Last-Event-ID");
       cursors.push(cursor);
-      const idle = 'event: keepalive\ndata: {}\n\n';
+      const idle = "event: keepalive\ndata: {}\n\n";
       if (cursors.length === 1) return stream(reply(1, "A saved reply") + idle);
       if (cursor !== "1") return new Response(null, { status: 409 });
       return stream(cursors.length <= 4 ? idle : done(2));
@@ -313,7 +313,13 @@ test("Stop writes the stopped state to the run, not to its event stream", async 
     if (path === `${RUNS}/first/state` && init?.method === "PUT" && typeof init.body === "string") {
       writes.push(JSON.parse(init.body));
       stopped.resolve(
-        stream(frame(1, "end", { offers: [], reason: "STOPPED: its person stopped it", state: "stopped" }))
+        stream(
+          frame(1, "end", {
+            offers: [],
+            reason: "STOPPED: its person stopped it",
+            state: "stopped",
+          })
+        )
       );
       return Response.json(record("first", "Watch the moons", { state: "stopped" }));
     }
