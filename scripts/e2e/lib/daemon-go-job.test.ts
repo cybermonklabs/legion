@@ -2846,97 +2846,94 @@ test.each([
   ["missing", [], ["example.test/Tools@v1.0.0"]],
   ["partially cached", ["info", "mod"], ["example.test/Tools@v1.0.0"]],
   ["cached", ["info", "mod", "zip"], []],
-] as const)(
-  "the runner reports module cache misses when a module is %s",
-  (_, cached, misses) => {
-    requireHostTools("go", "python3");
-    const dir = scratch();
-    const bin = join(dir, "bin");
-    const remote = join(dir, "remote");
-    const cache = join(dir, "gomod", "cache");
-    const modulePath = "example.test/Tools";
-    const escaped = "example.test/!tools/@v";
-    const version = "v1.0.0";
-    const proxy = join(dir, "proxy", escaped);
-    const staged = join(cache, "download", escaped);
-    mkdirSync(bin);
-    mkdirSync(remote);
-    mkdirSync(proxy, { recursive: true });
-    mkdirSync(staged, { recursive: true });
-    fakePostgres(bin);
-    writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2\ncp "$1" "$2"\n', { mode: 0o755 });
+] as const)("the runner reports module cache misses when a module is %s", (_, cached, misses) => {
+  requireHostTools("go", "python3");
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  const cache = join(dir, "gomod", "cache");
+  const modulePath = "example.test/Tools";
+  const escaped = "example.test/!tools/@v";
+  const version = "v1.0.0";
+  const proxy = join(dir, "proxy", escaped);
+  const staged = join(cache, "download", escaped);
+  mkdirSync(bin);
+  mkdirSync(remote);
+  mkdirSync(proxy, { recursive: true });
+  mkdirSync(staged, { recursive: true });
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2\ncp "$1" "$2"\n', { mode: 0o755 });
 
-    const depMod = `module ${modulePath}\n\ngo 1.24\n`;
-    writeFileSync(join(proxy, `${version}.mod`), depMod);
-    writeFileSync(join(proxy, `${version}.info`), JSON.stringify({ Version: version }));
-    const zip = Bun.spawnSync([
-      "python3",
-      "-c",
-      `import sys, zipfile
+  const depMod = `module ${modulePath}\n\ngo 1.24\n`;
+  writeFileSync(join(proxy, `${version}.mod`), depMod);
+  writeFileSync(join(proxy, `${version}.info`), JSON.stringify({ Version: version }));
+  const zip = Bun.spawnSync([
+    "python3",
+    "-c",
+    `import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr(sys.argv[2] + "/go.mod", sys.argv[3])
     z.writestr(sys.argv[2] + "/tools.go", "package tools\\n")`,
-      join(proxy, `${version}.zip`),
-      `${modulePath}@${version}`,
-      depMod,
-    ]);
-    expect(zip.exitCode).toBe(0);
-    for (const ext of cached) {
-      copyFileSync(join(proxy, `${version}.${ext}`), join(staged, `${version}.${ext}`));
-    }
-    writeFileSync(
-      join(dir, "go.mod"),
-      `module example.test/fixture\n\ngo 1.24\n\nrequire ${modulePath} ${version}\n`
-    );
-    writeFileSync(
-      join(dir, "fixture_test.go"),
-      `package fixture\nimport ("testing"; _ "${modulePath}")\nfunc TestModule(t *testing.T) {}\n`
-    );
-    const config = join(dir, "config.json");
-    writeFileSync(
-      config,
-      JSON.stringify({
-        nats: false,
-        race: false,
-        timeout: "1m",
-        steps: [{ dir: ".", packages: ["."], tests: ["TestModule"] }],
-      })
-    );
-    const result = Bun.spawnSync(
-      ["bash", stagedRunner(dir), config, join(dir, "out"), remote, join(dir, "work")],
-      {
-        cwd: dir,
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          GOENV: "off",
-          GOFLAGS: "-mod=mod",
-          GOMODCACHE: dirname(cache),
-          GONOPROXY: "",
-          GOPRIVATE: "",
-          GOPROXY: cached.length === 3 ? "off" : pathToFileURL(join(dir, "proxy")).href,
-          GOSUMDB: "off",
-          GOTOOLCHAIN: "local",
-          GOWORK: "off",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    expect(
-      readFileSync(join(remote, "verdict.tsv"), "utf8"),
-      readFileSync(join(remote, "step-1.stderr.log"), "utf8")
-    ).toBe("1\tTestModule\tPASS\t.\n");
-    expect(existsSync(join(cache, "download", escaped, `${version}.zip`))).toBe(true);
-    expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8"))).toMatchObject({
-      step_exit_codes: [0],
-      go_module_cache_miss_count: misses.length,
-      go_module_cache_misses: misses,
-    });
+    join(proxy, `${version}.zip`),
+    `${modulePath}@${version}`,
+    depMod,
+  ]);
+  expect(zip.exitCode).toBe(0);
+  for (const ext of cached) {
+    copyFileSync(join(proxy, `${version}.${ext}`), join(staged, `${version}.${ext}`));
   }
-);
+  writeFileSync(
+    join(dir, "go.mod"),
+    `module example.test/fixture\n\ngo 1.24\n\nrequire ${modulePath} ${version}\n`
+  );
+  writeFileSync(
+    join(dir, "fixture_test.go"),
+    `package fixture\nimport ("testing"; _ "${modulePath}")\nfunc TestModule(t *testing.T) {}\n`
+  );
+  const config = join(dir, "config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      nats: false,
+      race: false,
+      timeout: "1m",
+      steps: [{ dir: ".", packages: ["."], tests: ["TestModule"] }],
+    })
+  );
+  const result = Bun.spawnSync(
+    ["bash", stagedRunner(dir), config, join(dir, "out"), remote, join(dir, "work")],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        GOENV: "off",
+        GOFLAGS: "-mod=mod",
+        GOMODCACHE: dirname(cache),
+        GONOPROXY: "",
+        GOPRIVATE: "",
+        GOPROXY: cached.length === 3 ? "off" : pathToFileURL(join(dir, "proxy")).href,
+        GOSUMDB: "off",
+        GOTOOLCHAIN: "local",
+        GOWORK: "off",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(
+    readFileSync(join(remote, "verdict.tsv"), "utf8"),
+    readFileSync(join(remote, "step-1.stderr.log"), "utf8")
+  ).toBe("1\tTestModule\tPASS\t.\n");
+  expect(existsSync(join(cache, "download", escaped, `${version}.zip`))).toBe(true);
+  expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8"))).toMatchObject({
+    step_exit_codes: [0],
+    go_module_cache_miss_count: misses.length,
+    go_module_cache_misses: misses,
+  });
+});
 
 test.each(["before the step", "after the step", "at comparison"])(
   "the runner still publishes evidence when cache telemetry fails %s",
