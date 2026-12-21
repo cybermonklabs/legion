@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleAttest
+set_option maxErrors 100000
 
 /-!
 # FailReturns: wrong fails, refuted by clauses 8 and 22 of `valid_report_advances`
@@ -91,10 +92,11 @@ theorem no_inputs_defect_refuted : ¬ ValidReportAdvances defectsOnNoInputs := b
   intro h
   obtain ⟨hv, hf, hn, -⟩ := no_inputs_runs_its_step_again
   obtain ⟨ha, hnl, hrep, hplant, -⟩ := no_inputs_facts
+  have hG : grouped (Case.task noInputs noInputsTester) = false := by decide +kernel
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h22, _⟩ :=
-    h.at noInputs 200 noInputsTester
+    h.at noInputs 200 noInputsTester hG
   obtain ⟨pre, hS, hR⟩ := h22 hv ha hnl hf hn
-  obtain ⟨pre0, hS0, hR0⟩ := clause_normalReturnAttest hv ha hnl hf hn
+  obtain ⟨pre0, hS0, hR0⟩ := clause_normalReturnAttest hG hv ha hnl hf hn
   have hu := entry_unique hR hR0
   obtain ⟨x, xs, hx⟩ := List.exists_cons_of_ne_nil (returnsFrom_ne rfl hR)
   obtain ⟨m, hm⟩ := settle_grows pre

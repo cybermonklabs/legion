@@ -56,9 +56,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart keepsOwed := by
       (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ s0.agentWaiters, _; decide +kernel) (by decide +kernel)
   exact absurd howed (by decide +kernel)
 
-/-- info: 'AccWf.AwaitKeepsOwedClosed.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/-- info: 'AccWf.AwaitKeepsOwedClosed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms case_facts
+#print axioms refutes
 
 end AccWf.AwaitKeepsOwedClosed

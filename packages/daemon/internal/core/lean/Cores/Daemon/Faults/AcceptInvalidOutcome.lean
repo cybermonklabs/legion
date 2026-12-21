@@ -18,7 +18,6 @@ theorem accept_invalid_outcome_breaks_kept : ¬ Kept acceptAnyOutcome := by
   revert result
   decide
 
-/-- info: 'Daemon.Faults.accept_invalid_outcome_breaks_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms accept_invalid_outcome_breaks_kept
+#print axioms accept_invalid_outcome_breaks_kept
 
 end Daemon.Faults

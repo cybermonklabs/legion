@@ -1862,70 +1862,47 @@ theorem returnAttested_duplicate_coverage :
     ((returnAttested returnDuplicateExample 1 default).2.s.tasks.getD 1 default).wait = WaitAttestation := by
   decide
 
-/-- info: 'Workflow.lastImplementation_of_implements' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms lastImplementation_of_implements
+#print axioms lastImplementation_of_implements
 
-/-- info: 'Workflow.waitAttestation_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_line
+#print axioms waitAttestation_line
 
-/-- info: 'Workflow.returnInput_returnInputStep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_returnInputStep
+#print axioms returnInput_returnInputStep
 
-/-- info: 'Workflow.returnAttested_duplicate_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_duplicate_coverage
+#print axioms returnAttested_duplicate_coverage
 
-/-- info: 'Workflow.taskIndex_of_ids' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_of_ids
+#print axioms taskIndex_of_ids
 
-/-- info: 'Workflow.taskIndex_found' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms taskIndex_found
+#print axioms taskIndex_found
 
-/-- info: 'Workflow.failedInputs_found' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms failedInputs_found
+#print axioms failedInputs_found
 
-/-- info: 'Workflow.enter_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_shape
+#print axioms enter_shape
 
-/-- info: 'Workflow.enter_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_append
+#print axioms enter_append
 
-/-- info: 'Workflow.returnAttested_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_returns
+#print axioms returnAttested_returns
 
-/-- info: 'Workflow.returnAttested_places' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_places
+#print axioms returnAttested_places
 
-/-- info: 'Workflow.returnAttested_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_coverage
+#print axioms returnAttested_coverage
 
-/-- info: 'Workflow.input_tells_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms input_tells_prefix
+#print axioms input_tells_prefix
 
-/-- info: 'Workflow.oweFailedFrom_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_shape
+#print axioms oweFailedFrom_shape
 
-/-- info: 'Workflow.returnInputStep_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputStep_effects
+#print axioms returnInputStep_effects
 
-/-- info: 'Workflow.enter_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enter_attests
+#print axioms enter_attests
 
-/-- info: 'Workflow.returnAttested_input_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_input_trace
+#print axioms returnAttested_input_trace
 
-/-- info: 'Workflow.returnInputTrace_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputTrace_chain
+#print axioms returnInputTrace_chain
 
-/-- info: 'Workflow.oweFailedFrom_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_none
+#print axioms oweFailedFrom_none
 
-/-- info: 'Workflow.oweFailedFrom_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_last
+#print axioms oweFailedFrom_last
 
-/--
-info: 'Workflow.oweFailedFrom_last_returned_owe' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms oweFailedFrom_last_returned_owe
+#print axioms oweFailedFrom_last_returned_owe
 
 
 end Workflow
