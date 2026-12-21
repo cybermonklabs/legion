@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
@@ -361,6 +363,17 @@ func bootV87Candidate(t *testing.T, db earlyV87Databases, dsn, dispatchDSN strin
 		}
 	}
 	r.boot()
+	if !paused {
+		// The earlier release's agent processes ended with it. A claim it left in a turn keeps its
+		// recorded process, and this release waits for that turn to end before it relaunches the
+		// process onto its own plugin; the runtime's own sweep (probe_interval_seconds) reports
+		// the process gone, which the fake runtime reports only when told.
+		for _, token := range tokens {
+			if c := r.d.claim(token); c.State == string(supervise.StateWorking) && c.Locator != nil {
+				r.rt.Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()})
+			}
+		}
+	}
 	return r, board, plans
 }
 
