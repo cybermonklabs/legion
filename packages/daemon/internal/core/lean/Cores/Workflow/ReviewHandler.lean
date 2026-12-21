@@ -1643,12 +1643,17 @@ def mixedFail : State :=
 
 /-- **The case of a mixed fail** (10fb179c; the core's `returnAttested`, which returns only `revocable` inputs): the fail
 returns `b`, whose work is off main, and not `a`, whose work is on main. Before 10fb179c the engine returned every
-failed input that had passed, `a` too. The control is `handler_mixed_fail_off_main`. -/
+failed input that had passed, `a` too. The return writes the receipt of itself on `b`'s fail and on no other
+(`markReturned`, a4c2beb5, under the identity of the fail it answers since 8fcf4e27): `a`, which went back for
+nothing, keeps the record it had. The control is `handler_mixed_fail_off_main`. -/
 theorem handler_mixed_fail_on_main :
     ((reviewHandler mixedFail 200 comment).1.tasks.getD 0 default).state = TaskPassed ∧
     ((reviewHandler mixedFail 200 comment).1.tasks.getD 0 default).pass = 0 ∧
     ((reviewHandler mixedFail 200 comment).1.tasks.getD 1 default).state = TaskRunning ∧
-    ((reviewHandler mixedFail 200 comment).1.tasks.getD 1 default).pass = 1 := by
+    ((reviewHandler mixedFail 200 comment).1.tasks.getD 1 default).pass = 1 ∧
+    (evidenceOf (reviewHandler mixedFail 200 comment).1.evidence "b" "m" 1).1.returnedFor =
+      some (receiptKey 1 1 true) ∧
+    (evidenceOf (reviewHandler mixedFail 200 comment).1.evidence "a" "m" 1).1.returnedFor = failOfA.returnedFor := by
   decide +kernel
 
 /-- **The control.** `a` and `b` off main: the fail returns both. -/

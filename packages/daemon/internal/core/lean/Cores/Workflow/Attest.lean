@@ -232,12 +232,6 @@ def markReturned (evidence : List Attestation) (input attester : String) (place 
   let (a, ok) := evidenceOf evidence input attester place
   if ok then putAttestation evidence { a with returnedFor := some (receiptKey a.entry a.attempt true) } else evidence
 
-/-- `markReturned` of each input a return sent back. -/
-def markReturnedAll (evidence : List Attestation) (attester : String) (place : Int64) :
-    List String → List Attestation
-  | [] => evidence
-  | id :: rest => markReturnedAll (markReturned evidence id attester place) attester place rest
-
 def putTold (told : List Told) (m : Told) : List Told :=
   put told m fun x y => (compare x.kind y.kind).then (compare x.key y.key)
 
