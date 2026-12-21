@@ -320,6 +320,10 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       stop,
     };
   } catch (error) {
+    // The stop below sends the server SIGINT with STOP_GRACE_MS to end on it, then drops its
+    // database by force, which can outlast the margin that a wait given up at the guard leaves.
+    // So the start's own failure is written first, where the outer stop cannot take its place.
+    console.error("the Dispatch stack did not start:", error);
     await stop();
     throw error;
   }
