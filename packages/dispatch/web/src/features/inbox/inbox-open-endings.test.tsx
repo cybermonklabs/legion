@@ -6,6 +6,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
@@ -19,6 +20,7 @@ import type {
   Agent,
   Artifact,
   AskRead,
+  Comment,
   InboxRow,
   IssueDetails,
   Message,
@@ -42,7 +44,7 @@ import { AskAssignWritesProvider } from "./AssignToMe";
 import { answeredAsk as answeredCardAsk, thread } from "./ask-card-fixture";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { answerEntry, answeredAsk } from "./done-fixture";
+import { answerEntry, answeredAsk, dismissedAskThread } from "./done-fixture";
 import { installInboxApiMocks, issueAsk } from "./inbox-fixture";
 import type { InboxOpenTiming } from "./inbox-open-timing";
 import type { InboxListRow } from "./list-row";
@@ -269,48 +271,54 @@ function decisionColumn(
   );
 }
 
-// Done's answered ask is the ask's own card, read from the ask when the row is opened: the open
-// waits for that read, and ends at the paint of the card drawn from it.
-test("an open of an answered ask in Done ends at the paint of its card, drawn once the ask's read answers", async () => {
-  const ask = answeredCardAsk({ author: { id: "bob", kind: "user" } });
-  const read = Promise.withResolvers<AskRead>();
-  spies.push(spyOn(api, "getAsk").mockImplementation(() => read.promise));
-  const main = mainRegion();
-  laidOut(main);
-  const timed = timedOpen(main);
-  const queries = client();
-  const view = render(
-    readingColumn(
-      { answered: answeredAsk([answerEntry()]), kind: "answered" },
-      timed.open,
-      queries
-    ),
-    { container: main }
-  );
-  try {
-    await waitFor(() => expect(main.querySelector("#inbox-pane")).not.toBeNull());
-    await timed.paint();
-    expect(timed.marks(), "a mark before the ask's read answered").toEqual([]);
-    await act(async () => read.resolve(thread(ask)));
-    await waitFor(() => {
-      const card = main.querySelector(`[data-ask-card="ask-1"], [data-ask-record="ask-1"]`);
-      expect(card?.querySelector("[elementtiming]")).not.toBeNull();
-      expect(main.querySelector("[data-markdown-pending]")).toBeNull();
-    });
-    const paintedAt = await timed.paint();
-    expect(timed.marks()).toEqual([
-      expect.objectContaining({
-        duration_ms: paintedAt - timed.started,
-        render_source: "element",
-      }),
-    ]);
-  } finally {
-    view.unmount();
-    queries.clear();
-    timed.restore();
-    main.remove();
-  }
-});
+/** Whether `element` stands in the card of the ask `ask-1`. */
+const inAskCard = (element: Element) =>
+  element.closest(`[data-ask-card="ask-1"], [data-ask-record="ask-1"]`) !== null;
+
+// Done's answered ask is the ask's own card, read from the ask when the row is opened, with the
+// thread the reader dismissed where the row carries it (`AskThreadPane`): the open waits for that
+// read, and ends at the paint of the card drawn from it.
+for (const [shape, dismissed] of [
+  ["", undefined],
+  [" carrying its dismissed thread", dismissedAskThread("ask-1", "2026-10-09T00:00:00Z")],
+] as const) {
+  test(`an open of an answered ask in Done${shape} ends at the paint of its card, drawn once the ask's read answers`, async () => {
+    const ask = answeredCardAsk({ author: { id: "bob", kind: "user" } });
+    const read = Promise.withResolvers<AskRead>();
+    spies.push(spyOn(api, "getAsk").mockImplementation(() => read.promise));
+    const main = mainRegion();
+    laidOut(main);
+    const timed = timedOpen(main);
+    const queries = client();
+    const view = render(
+      readingColumn(
+        { answered: answeredAsk([answerEntry()], dismissed), kind: "answered" },
+        timed.open,
+        queries
+      ),
+      { container: main }
+    );
+    try {
+      await waitFor(() => expect(main.querySelector("#inbox-pane")).not.toBeNull());
+      await timed.paint();
+      expect(timed.marks(), "a mark before the ask's read answered").toEqual([]);
+      await act(async () => read.resolve(thread(ask)));
+      await waitFor(() => {
+        const card = main.querySelector(`[data-ask-card="ask-1"], [data-ask-record="ask-1"]`);
+        expect(card?.querySelector("[elementtiming]")).not.toBeNull();
+        expect(main.querySelector("[data-markdown-pending]")).toBeNull();
+      });
+      await timed.paint((element) => !inAskCard(element));
+      expect(timed.marks(), "a mark before the card painted").toEqual([]);
+      endedAt(timed, await timed.paint());
+    } finally {
+      view.unmount();
+      queries.clear();
+      timed.restore();
+      main.remove();
+    }
+  });
+}
 
 /** The decision block of `markdown`, as the engine parses it. */
 function askNode(markdown: string): ProseMirrorNode {
@@ -541,6 +549,73 @@ test("an open of an Agent conversation whose registry answers after its turns pa
     });
     await timed.paint((element) => sendButton()?.contains(element) !== true);
     expect(timed.marks(), "a mark before Send's words painted").toEqual([]);
+    endedAt(timed, await timed.paint());
+  } finally {
+    view.unmount();
+    queries.clear();
+    timed.restore();
+    main.remove();
+  }
+});
+
+/** A comment of alice's on CORE-1, as the comment read answers it. */
+function comment(id: string, body: string, overrides: Partial<Comment> = {}): Comment {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "alice", kind: "user" },
+    body,
+    created_at: "2026-10-12T00:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...overrides,
+  };
+}
+
+// A body that is one reference draws that reference's card under it, and the card of a deleted
+// target draws the deleted line in its title's place: the open waits for that line's paint.
+test("an open of a comment thread whose root is one reference to a deleted comment ends at the paint of its card's deleted line", async () => {
+  spies.push(
+    spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)
+  );
+  const queries = client();
+  queries.setQueryData(["comment", "comment-1"], {
+    comment: comment("comment-1", "dispatch://CORE-1/comment/comment-0"),
+    replies: [],
+  });
+  queries.setQueryData(["comment", "comment-0"], {
+    comment: comment("comment-0", "", {
+      created_at: "2026-10-11T00:00:00Z",
+      deleted_at: "2026-10-11T01:00:00Z",
+      deleted_by: { id: "bob", kind: "user" },
+    }),
+    replies: [],
+  });
+  const main = mainRegion();
+  laidOut(main);
+  const timed = timedOpen(main);
+  const view = render(
+    readingColumn({ kind: "thread", thread: replyRow("comment-1") }, timed.open, queries),
+    { container: main }
+  );
+  const inDeletedLine = (element: Element) => element.closest("a [data-post-deleted]") !== null;
+  try {
+    await waitFor(() => {
+      expect(
+        main.querySelector('[data-inbox-thread="comment-1"] a [data-post-deleted]')
+      ).toHaveTextContent("Deleted by bob");
+      expect(main.querySelector("[data-markdown-pending]")).toBeNull();
+    });
+    await timed.paint((element) => !inDeletedLine(element));
+    expect(timed.marks(), "a mark before the card's deleted line painted").toEqual([]);
     endedAt(timed, await timed.paint());
   } finally {
     view.unmount();

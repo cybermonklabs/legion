@@ -1214,6 +1214,34 @@ const BESIDE: Readonly<
       untimed: ["#outer"],
     },
   },
+  // A reference card's deleted line stands in its title's place, a block of its own in the
+  // card's link on `main`, so there the line itself is the counterpart, and never the link.
+  "a reference card's deleted line": {
+    base: {
+      html: `<a class="block rounded-lg border px-3 py-2 text-sm" href="/issues/CORE-1?comment=comment-0" id="card"><span class="italic text-ink-muted block font-medium" data-post-deleted="" id="line">Deleted by alice · <time>2 months ago</time></span></a>`,
+      timed: ["#line"],
+      untimed: ["#card"],
+    },
+    candidate: {
+      html: `<a class="block rounded-lg border px-3 py-2 text-sm" href="/issues/CORE-1?comment=comment-0" id="card"><div data-inbox-open-body="" id="outer"><div class="italic text-ink-muted block font-medium" data-inbox-open-text="" data-post-deleted="" id="words">Deleted by alice · <time>2 months ago</time></div></div></a>`,
+      timed: ["#words"],
+      untimed: ["#card", "#outer"],
+    },
+  },
+  // A deleted citing post's line stands in its row of Referenced by, after the row's time, a
+  // block of its own in the row on `main`, so there the line itself is the counterpart.
+  "a citing post's deleted line in Referenced by": {
+    base: {
+      html: `<section aria-label="Referenced by" class="space-y-2 mt-2"><ul class="space-y-2"><li><div class="text-xs font-medium"><span>OPS-1</span></div><ul class="space-y-2"><li id="row"><div class="flex flex-wrap items-center gap-x-1 text-xs" id="when"><time>2 months ago</time></div><span class="italic text-ink-muted mt-1 block text-sm" data-post-deleted="" id="line">Deleted by bob · <time>2 months ago</time></span></li></ul></li></ul></section>`,
+      timed: ["#line"],
+      untimed: ["#row", "#when"],
+    },
+    candidate: {
+      html: `<section aria-label="Referenced by" class="space-y-2 mt-2"><ul class="space-y-2"><li><div class="text-xs font-medium"><span>OPS-1</span></div><ul class="space-y-2"><li id="row"><div class="flex flex-wrap items-center gap-x-1 text-xs" id="when"><time>2 months ago</time></div><div data-inbox-open-body="" id="outer"><div class="italic text-ink-muted mt-1 block text-sm" data-inbox-open-text="" data-post-deleted="" id="words">Deleted by bob · <time>2 months ago</time></div></div></li></ul></li></ul></section>`,
+      timed: ["#words"],
+      untimed: ["#row", "#when", "#outer"],
+    },
+  },
 };
 
 test("on each build's markup the probe tags only the elements that build times, never the line, hint, button, row, link or box beside them", async () => {

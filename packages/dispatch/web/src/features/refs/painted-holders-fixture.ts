@@ -320,10 +320,10 @@ export function timedInboxOpens(main: HTMLElement) {
       stops.push(stop);
     },
     /** Has Chromium paint, at `renderTime`, every element of the main content that carries an
-     *  `elementtiming` and was not painted here before. */
-    paint(renderTime: number): void {
+     *  `elementtiming`, was not painted here before and `paints` takes. */
+    paint(renderTime: number, paints: (element: Element) => boolean = () => true): void {
       const fresh = [...main.querySelectorAll("[elementtiming]")].filter(
-        (element) => !painted.has(element)
+        (element) => !painted.has(element) && paints(element)
       );
       for (const element of fresh) painted.add(element);
       timing.emit(fresh.map((element) => elementPaint(element, renderTime)));

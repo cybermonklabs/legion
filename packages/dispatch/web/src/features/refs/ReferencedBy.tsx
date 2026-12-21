@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -22,7 +23,7 @@ import { type BlockItemKind, blockFragment, isBlockItemKind } from "./block-refe
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
-import { postDeletion } from "./post-marks";
+import { type PostDeletion, postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
 import type { DispatchReferenceRoute } from "./routes";
@@ -416,6 +417,19 @@ function Excerpt({
   );
 }
 
+/** A deleted citing post's line in its row; inside an Inbox result it is timed as a post's deleted
+ *  line is there (`PostBody`). */
+function DeletedCitation({ deleted }: { deleted: PostDeletion }): ReactNode {
+  const inboxOpenTiming = useInboxOpenElementTiming();
+  return (
+    <DeletedBody
+      className="mt-1 block text-sm"
+      deleted={deleted}
+      inboxOpenTiming={inboxOpenTiming}
+    />
+  );
+}
+
 /** The control every host uses: the count comes from the list response the page already read,
  *  so a card or a header costs no graph request until the reader opens its panel. A count of
  *  zero is a fact, not an affordance: it renders as plain text, since opening it would only say
@@ -660,7 +674,7 @@ export function ReferencedBy({
                           has an empty excerpt that still names the block it links to: the row
                           then draws no excerpt rather than an empty paragraph. */}
                       {deleted !== null ? (
-                        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
+                        <DeletedCitation deleted={deleted} />
                       ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}

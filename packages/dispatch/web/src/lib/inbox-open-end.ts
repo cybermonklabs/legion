@@ -106,13 +106,18 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
     part: "picture",
   },
   {
-    base: "div:has(> [data-post-deleted])",
+    // The base draws a post's deleted line inline in its body's box, a reference card's as a block
+    // of its own in the card's link, where its title stands, and a citing post's as a block of its
+    // own in its row of Referenced by; the candidate draws each in a box of its own.
+    base:
+      "div:has(> [data-post-deleted]), a > span.block.font-medium[data-post-deleted], " +
+      'section[aria-label="Referenced by"] li > [data-post-deleted]',
     candidate: "[data-post-deleted][data-inbox-open-text]",
     part: "deletion",
   },
   {
     // A reference card's title is a block of its own in the card's link on both builds, which
-    // the candidate tags; a deleted post's card draws its deleted line there instead, untimed.
+    // the candidate tags; a deleted post's card draws its deleted line there instead, a deletion.
     base: "a > span.block.font-medium:not([data-post-deleted])",
     candidate: "a > [data-inbox-open-text].font-medium",
     part: "card-title",

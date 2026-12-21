@@ -22,6 +22,7 @@ import type {
   Agent,
   Artifact,
   Ask,
+  GraphEdge,
   InboxRow,
   IssueReferenceSummary,
   Message,
@@ -705,21 +706,23 @@ test("a picture in an option's label that fails to load ends the open at the pai
   });
 });
 
-/**
- * Draws `owner` as the selected result's on a shown page, with every element of it laid out in
- * view and the text of its preview (`preview`) parsing in the faked worker, times an open of it
- * from before it is drawn (`timedInboxOpens`), and holds that the open waits through the parse,
- * though the rest of the result painted, and ends no earlier than the paint of the preview's
- * element built again around its formatted words. `reveal` is the reader's act on the drawn
- * result that draws the preview, where one does.
- */
-async function endsAtItsPreviewsPaint(
+/** An open's view of the result `withTimedResult` draws: its page, each paint the row gives the
+ *  stand-in observer, of the tagged elements `paints` takes, the marks sent, and when the open was
+ *  pressed, at the latest. */
+interface TimedResult {
+  readonly main: HTMLElement;
+  readonly marks: () => unknown[];
+  readonly opened: number;
+  readonly paint: (renderTime: number, paints?: (element: Element) => boolean) => void;
+}
+
+/** Draws `owner` as the selected result's on a shown page, with every element of it laid out in
+ *  view, times an open of it from before it is drawn (`timedInboxOpens`), and runs `row`. */
+async function withTimedResult(
   owner: ReactNode,
   client: QueryClient,
-  preview: string,
-  reveal?: (main: HTMLElement) => void
+  row: (result: TimedResult) => Promise<void>
 ) {
-  const worker = installFakeParseWorker();
   const main = document.createElement("main");
   main.id = "main-content";
   document.body.append(main);
@@ -746,6 +749,43 @@ async function endsAtItsPreviewsPaint(
       { container: main }
     );
     await act(async () => {});
+    await row({
+      main,
+      marks: () => opens.marks(),
+      opened,
+      paint: (renderTime, paints) => opens.paint(renderTime, paints),
+    });
+  } finally {
+    view?.unmount();
+    client.clear();
+    opens.restore();
+    main.remove();
+  }
+}
+
+/** That the open's one mark ends no earlier than the paint at `painted`. */
+async function endsNoEarlierThan({ marks, opened }: TimedResult, painted: number): Promise<void> {
+  await waitFor(() => expect(marks()).toHaveLength(1));
+  const [mark] = marks() as { duration_ms: number }[];
+  expect(mark.duration_ms).toBeGreaterThanOrEqual(painted - opened);
+}
+
+/**
+ * Draws `owner` as the selected result's (`withTimedResult`) with the text of its preview
+ * (`preview`) parsing in the faked worker, and holds that the open waits through the parse, though
+ * the rest of the result painted, and ends no earlier than the paint of the preview's element
+ * built again around its formatted words. `reveal` is the reader's act on the drawn result that
+ * draws the preview, where one does.
+ */
+async function endsAtItsPreviewsPaint(
+  owner: ReactNode,
+  client: QueryClient,
+  preview: string,
+  reveal?: (main: HTMLElement) => void
+) {
+  const worker = installFakeParseWorker();
+  await withTimedResult(owner, client, async (result) => {
+    const { main, marks, paint } = result;
     if (reveal !== undefined) act(() => reveal(main));
     const parsing = await waitFor(() => {
       const found = main.querySelector(preview);
@@ -756,31 +796,24 @@ async function endsAtItsPreviewsPaint(
       parsing.hasAttribute("data-markdown-pending"),
       "cannot decide: the preview is not parsing"
     ).toBe(true);
-    act(() => opens.paint(performance.now()));
+    act(() => paint(performance.now()));
     await afterFrameAndTasks();
-    expect(opens.marks(), "a mark while the preview parses").toEqual([]);
+    expect(marks(), "a mark while the preview parses").toEqual([]);
     await act(() => worker.answer(0));
     await waitFor(() =>
       expect(main.querySelector("[data-markdown-pending], [data-markdown-source]")).toBeNull()
     );
     await afterFrameAndTasks();
-    expect(opens.marks(), "a mark before the formatted preview is painted").toEqual([]);
+    expect(marks(), "a mark before the formatted preview is painted").toEqual([]);
     const formatted = main.querySelector(preview);
     expect(formatted === parsing, "the formatted words kept the element painted before").toBe(
       false
     );
     expect(formatted?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", THREAD));
     const painted = performance.now();
-    act(() => opens.paint(painted));
-    await waitFor(() => expect(opens.marks()).toHaveLength(1));
-    const [mark] = opens.marks() as { duration_ms: number }[];
-    expect(mark.duration_ms).toBeGreaterThanOrEqual(painted - opened);
-  } finally {
-    view?.unmount();
-    client.clear();
-    opens.restore();
-    main.remove();
-  }
+    act(() => paint(painted));
+    await endsNoEarlierThan(result, painted);
+  });
 }
 
 /** A GitHub issue's body, long enough to parse in the worker, which GitHub's read answers. */
@@ -816,8 +849,12 @@ test("a reply quote, as a composer draws one, ends the open at the paint of its 
   );
 });
 
-test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a citing comment's excerpt, built again once the excerpt parses", async () => {
-  const ask = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
+/** The references read of the ask `ask-1`: one comment of OPS-1 cites it, with the excerpt
+ *  `excerpt` where it has one, and its post's marks `marks`. */
+function citedByOneComment(
+  excerpt: string | undefined,
+  marks: Partial<GraphEdge["node"]> = {}
+): void {
   spies.push(
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "getReferences").mockResolvedValue({
@@ -825,9 +862,7 @@ test("an ask card's Referenced by, opened in its Inbox result, ends the open at 
         {
           created_at: "2026-10-20T10:00:00Z",
           direction: "in",
-          // Past the clamp's length, so the row draws it as a preview, and long enough to parse
-          // in the worker.
-          excerpt: { text: `The rollout plan cites this ask${" again".repeat(400)}` },
+          ...(excerpt === undefined ? {} : { excerpt: { text: excerpt } }),
           kind: "mentions",
           node: {
             ...graphNodeFields(),
@@ -836,6 +871,7 @@ test("an ask card's Referenced by, opened in its Inbox result, ends the open at 
             kind: "comment",
             project: "OPS",
             ref: "dispatch://OPS-1/comment/comment-9",
+            ...marks,
           },
           source_seq: 9,
         },
@@ -843,16 +879,53 @@ test("an ask card's Referenced by, opened in its Inbox result, ends the open at 
       node: graphNode({ id: "ask-1", kind: "ask" }),
     })
   );
+}
+
+/** The reader's press of Referenced by on the ask card drawn in `main`. */
+function openReferencedBy(main: HTMLElement): void {
+  const toggle = [...main.querySelectorAll("button")].find(
+    ({ textContent }) => textContent === "Referenced by (1)"
+  );
+  if (toggle === undefined) throw new Error("The card draws no Referenced by.");
+  toggle.click();
+}
+
+test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a citing comment's excerpt, built again once the excerpt parses", async () => {
+  // Past the clamp's length, so the row draws it as a preview, and long enough to parse in the
+  // worker.
+  citedByOneComment(`The rollout plan cites this ask${" again".repeat(400)}`);
+  const ask = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
   await endsAtItsPreviewsPaint(
     <AskCard ask={ask} initialThread={thread(ask)} />,
     heldClient(),
     'section[aria-label="Referenced by"] [data-markdown-preview]',
-    (main) => {
-      const toggle = [...main.querySelectorAll("button")].find(
-        ({ textContent }) => textContent === "Referenced by (1)"
-      );
-      if (toggle === undefined) throw new Error("The card draws no Referenced by.");
-      toggle.click();
+    openReferencedBy
+  );
+});
+
+test("an ask card's Referenced by, opened in its Inbox result, ends the open at the paint of a deleted citing comment's line", async () => {
+  citedByOneComment(undefined, {
+    deleted_at: "2026-10-20T11:00:00Z",
+    deleted_by: { id: "bob", kind: "user" },
+  });
+  const ask = answeredAsk({ author: { id: "alice", kind: "user" }, referenced_by_count: 1 });
+  const line = 'section[aria-label="Referenced by"] [data-post-deleted]';
+  await withTimedResult(
+    <AskCard ask={ask} initialThread={thread(ask)} />,
+    heldClient(),
+    async (result) => {
+      const { main, marks, paint } = result;
+      act(() => openReferencedBy(main));
+      await waitFor(() => {
+        expect(main.querySelector(line)).toHaveTextContent("Deleted by bob");
+        expect(main.querySelector("[data-markdown-pending]")).toBeNull();
+      });
+      act(() => paint(performance.now(), (element) => element.closest(line) === null));
+      await afterFrameAndTasks();
+      expect(marks(), "a mark before the deleted line painted").toEqual([]);
+      const painted = performance.now();
+      act(() => paint(painted));
+      await endsNoEarlierThan(result, painted);
     }
   );
 });
