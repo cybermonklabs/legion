@@ -733,4 +733,19 @@ func TestIssueCIWaitClassifiesNonRunningAndInvalid(t *testing.T) {
 	if got, want := timelineRows(t, store, skippedOnly), "0\t0\t1\t0"; got != want {
 		t.Errorf("only skipped jobs = %q, want %q", got, want)
 	}
+	const missing = "SELECT isNull(observed_queue_seconds), queue_missing_count, run_missing_count FROM events.issue_ci_waits(project = 'TL', issue_key = 'TL-101') WHERE number = 102"
+	if got := timelineRows(t, store, missing); got != "0\t0\t0" {
+		t.Errorf("skipped-only queue = %q, want zero queue and no missing intervals", got)
+	}
+	const incomplete = `INSERT INTO events.ci_jobs_by_head (repository,head_sha,job_id,run_id,run_attempt,action_rank,status,conclusion,name,runner_name,created_at,started_at,completed_at,received_at) VALUES
+('a/target','1111111111111111111111111111111111111111',12,12,1,4,'completed','failure','no creation','',NULL,NULL,'2026-12-10 09:00:10','2026-12-10 09:00:20'),
+('a/target','1111111111111111111111111111111111111111',13,13,1,4,'completed','cancelled','no end','','2026-12-10 09:00:00',NULL,NULL,'2026-12-10 09:00:20'),
+('a/target','1111111111111111111111111111111111111111',14,14,1,4,'completed','cancelled','end before creation','','2026-12-10 09:00:20',NULL,'2026-12-10 09:00:10','2026-12-10 09:00:20'),
+('a/target','1111111111111111111111111111111111111111',15,15,1,4,'completed','skipped','skipped without end','','2026-12-10 09:00:00',NULL,NULL,'2026-12-10 09:00:20')`
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), incomplete); err != nil {
+		t.Fatal(err)
+	}
+	if got := timelineRows(t, store, missing); got != "1\t3\t0" {
+		t.Errorf("incomplete non-skipped jobs = %q, want unknown queue, 3 missing queues and 0 missing runs", got)
+	}
 }

@@ -966,9 +966,9 @@ WHERE source_rank = 0 AND event_id IN (SELECT event_id FROM events.dispatch_even
 
 `events.issue_ci_waits` gives each pull request's observed job queue and execution seconds, unsplit workflow seconds, and counts of observations whose intervals cannot be determined. A credited pull request with no captured job or run has no row; no observation is not zero time. `events.issue_ci_totals` unions those intervals across the issue's pull requests. Only jobs with a completion time and completed workflows contribute durations: an open job or jobless workflow contributes no duration, even when its start is known.
 
-A completed job that was skipped, cancelled or failed before a runner took it, or cancelled with no start or an end before its start, is `did_not_run` and contributes zero run time, even without a completion time. For such a job other than a skipped job, a valid interval from creation to completion counts as queue time. GitHub gives a job cancelled in the queue, or failed before a runner took it, a start equal to its creation time and no runner. For another completed job, an end before its start is `invalid_run`, not a missing run interval. A completed workflow attempt without a captured job contributes unsplit elapsed time because its timestamps do not establish the queue/execution split.
+A completed job that was skipped, cancelled or failed before a runner took it, or cancelled with no start or an end before its start, is `did_not_run` and contributes zero run time, even without a completion time. GitHub gives a job cancelled in the queue, or failed before a runner took it, a start equal to its creation time and no runner. For a non-skipped job that did not run, the time from creation to completion is queue time when those timestamps form a valid interval; otherwise the queue interval is missing. For another completed job, an end before its start is `invalid_run`, not a missing run interval. A completed workflow attempt without a captured job contributes unsplit elapsed time because its timestamps do not establish the queue/execution split.
 
-Each second is counted once: known job execution takes precedence over unsplit time, which takes precedence over a simultaneous job queue. `unsplit_share` is the unsplit share of the observed union, or NULL if a closed unsplit interval is missing or the union is empty. When no closed job ran and either a job was captured or no jobless attempt closed, an absent queue or run interval gives zero. In particular, an issue with only an open jobless run has zero queue and execution seconds.
+Each second is counted once: known job execution takes precedence over unsplit time, which takes precedence over a simultaneous job queue. `unsplit_share` is the unsplit share of the observed union, or NULL if a closed unsplit interval is missing or the union is empty. When no closed job ran and either a job was captured or no jobless attempt closed, an absent queue or run interval gives zero. The queue total is NULL instead when no queue interval is known and a non-skipped job that did not run has a missing queue interval. In particular, an issue with only an open jobless run has zero queue and execution seconds.
 
 The CI lane supplies job and run timestamps. A first-attempt workflow's creation time is not an attempt-specific queue end, and a rerun keeps the first attempt's creation time. For a workflow with captured jobs, the time from the run's creation to its first job's creation is not counted. A jobless run's queue and execution split is unknown.
 
@@ -1190,7 +1190,7 @@ Per-pull-request and per-issue CI figures; a row with empty `repo` is the issue 
 | `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
 | `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
 | `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
-| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus closed jobless workflow attempts. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding skipped jobs, plus closed jobless workflow attempts. |
 | `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus closed jobless workflow attempts. |
 | `unsplit_missing_count` | `UInt64` | Closed jobless attempts whose elapsed interval is unknown. |
 
@@ -1217,7 +1217,7 @@ The pull-request rows of `events.issue_ci_summary`.
 | `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
 | `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
 | `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
-| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus closed jobless workflow attempts. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding skipped jobs, plus closed jobless workflow attempts. |
 | `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus closed jobless workflow attempts. |
 | `unsplit_missing_count` | `UInt64` | Closed jobless attempts whose elapsed interval is unknown. |
 
@@ -1244,7 +1244,7 @@ The public rows of `events.issue_ci_waits`.
 | `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
 | `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
 | `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
-| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus closed jobless workflow attempts. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding skipped jobs, plus closed jobless workflow attempts. |
 | `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus closed jobless workflow attempts. |
 | `unsplit_missing_count` | `UInt64` | Closed jobless attempts whose elapsed interval is unknown. |
 
@@ -1269,7 +1269,7 @@ The issue-total rows of `events.issue_ci_summary`.
 | `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
 | `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
 | `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
-| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus closed jobless workflow attempts. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding skipped jobs, plus closed jobless workflow attempts. |
 | `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus closed jobless workflow attempts. |
 | `unsplit_missing_count` | `UInt64` | Closed jobless attempts whose elapsed interval is unknown. |
 
@@ -1294,7 +1294,7 @@ The public rows of `events.issue_ci_totals`.
 | `observed_run_seconds` | `Nullable(Float64)` | Observed closed execution time. |
 | `observed_unsplit_seconds` | `Nullable(Float64)` | Observed closed workflow elapsed time not overlapping a running job. |
 | `unsplit_share` | `Nullable(Float64)` | Its share of the observed union, or NULL when unknown. |
-| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding jobs that did not run, plus closed jobless workflow attempts. |
+| `queue_missing_count` | `UInt64` | Closed jobs with no known queue interval, excluding skipped jobs, plus closed jobless workflow attempts. |
 | `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus closed jobless workflow attempts. |
 | `unsplit_missing_count` | `UInt64` | Closed jobless attempts whose elapsed interval is unknown. |
 
