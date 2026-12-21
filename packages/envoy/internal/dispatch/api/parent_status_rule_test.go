@@ -284,6 +284,7 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 		if read.Code != http.StatusOK || decodeBody[model.Issue](t, read).Status != "in_progress" {
 			t.Fatalf("reopened ancestor: %d %s, want in_progress", read.Code, read.Body.String())
 		}
+		parent = seed(t, "Controller reopen parent", "in_progress", "")
 		child = seed(t, "Controller reopen child", "done", parent)
 		closed = rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"status": "done"})
 		requireTaken(t, "close controller's parent", closed, http.StatusOK)
