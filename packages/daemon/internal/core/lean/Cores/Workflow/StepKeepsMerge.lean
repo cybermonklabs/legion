@@ -720,12 +720,18 @@ theorem HoldsOf.drop {t : Task} (h : HoldsOf id t) : HoldsOf id { t with reruns 
     rw [hr]
     rfl
 
-/-- S3 (point 2): a stale step's pass keeps the task's place and drops its own place from the reruns. -/
+/-- S3 (point 2): a stale step's pass keeps the task's place and drops its own place from the reruns; where it passes
+the last rerun of a task whose own pull request merged to main it takes that merge, the task owing no rerun
+(CoreDeletions-2's bc1627a4). -/
 theorem Stays.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Stays id x) :
     Stays id (rerunPassed x ti place w) := by
-  rcases C5Reach.rerunPassed_tasks x ti place w with e | e
+  rcases Rows.rerunPassed_tasks x ti place w with e | e | ⟨ht, -, e⟩
   · exact Stays.tasks h e
   · exact Stays.ofList (StaysIn.set h (HoldsOf.drop (h.getD ti))) e
+  · have h1 : StaysIn id (putTask x.s.tasks ti (Rows.passedRerun x ti)) := StaysIn.set h (HoldsOf.drop (h.getD ti))
+    show StaysIn id _
+    rw [e]
+    exact StaysIn.set h1 (HoldsOf.free (Rows.rerunTakes_reruns ht))
 
 set_option maxHeartbeats 2000000 in
 theorem Stays.enter {x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
@@ -1586,8 +1592,9 @@ theorem stays_step (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) (h
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact Stays.returnLacking (Stays.joinCarried (Stays.releaseHeldRetro (Stays.endOverRuns
-      (Stays.settleAttestations (x := { s, effects := [], «at» := e.«at» }) hS hN))))
+    exact Stays.returnLacking (Rows.oweCarriedReruns_induct _ (Stays.joinCarried (Stays.releaseHeldRetro
+      (Stays.endOverRuns (Stays.settleAttestations (x := { s, effects := [], «at» := e.«at» }) hS hN))))
+      (fun _ _ _ hx => Stays.oweRerun hx))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

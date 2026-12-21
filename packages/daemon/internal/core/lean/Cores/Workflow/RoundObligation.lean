@@ -1,6 +1,7 @@
 import Lean.Meta.Tactic.Simp.Simproc
 import Lean.Elab.Tactic.ElabTerm
 import Cores.Workflow.Step
+import Cores.Workflow.Rows.Frame
 
 /-!
 # The review round's obligation is open only while the round runs unanswered
@@ -2203,8 +2204,10 @@ theorem KK.clearReruns {x : Stepping} {ti : Nat} (h : KK A x) : KK A (clearRerun
   ro_unfold [Workflow.clearReruns]
   repeat' ro_step
 
-theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KK A x) :
-    KK A (rerunPassed x ti place w) := by
+/-- A stale step's pass at the merge; past the last rerun of a task whose own pull request merged to main it takes that
+merge (bc1627a4), which writes the task, of `A`'s key at its index where the ids are distinct. -/
+theorem KK.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KK A x)
+    (hN : (A.map (·.id)).Nodup) (hti : ti < A.length) : KK A (rerunPassed x ti place w) := by
   ro_unfold [Workflow.rerunPassed]
   repeat' ro_step
 
@@ -3759,11 +3762,16 @@ theorem settle_round (s : State) (at_ : Core.Time) (hN : (s.tasks.map (·.id)).N
   have n3 := NR.releaseHeldRetro n2
   have h4 := RM.step h3 (KK.joinCarried (KeysKept.refl _)) (NR.joinCarried ⟨rfl, [], by simp, by simp⟩)
   have n4 := NR.joinCarried n3
-  obtain ⟨h5, n5⟩ := RM.returnLacking h4 n4.1
-  have n5' : NR [] s.issue
-      (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations x0) none)))) := by
+  -- ee7c1f79: the start of the carried reruns keeps every task and adds no round effect (`oweRerun`).
+  have h4' := RM.step h4
+    (show KeysKept _ _ by rw [Rows.oweCarriedReruns_tasks]; exact KeysKept.refl _)
+    (Rows.oweCarriedReruns_induct _ ⟨rfl, [], by simp, by simp⟩ (fun _ _ _ hx => NR.oweRerun hx))
+  have n4' := Rows.oweCarriedReruns_induct _ n4 (fun _ _ _ hx => NR.oweRerun hx)
+  obtain ⟨h5, n5⟩ := RM.returnLacking h4' n4'.1
+  have n5' : NR [] s.issue (returnLacking (oweCarriedReruns
+      (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations x0) none))))) := by
     obtain ⟨hi, ks, he, hk⟩ := n5
-    obtain ⟨-, ks', he', hk'⟩ := n4
+    obtain ⟨-, ks', he', hk'⟩ := n4'
     refine ⟨hi, ks' ++ ks, ?_, fun k hk'' => (List.mem_append.mp hk'').elim (hk' k) (hk k)⟩
     rw [he, he']
     simp only [List.nil_append]

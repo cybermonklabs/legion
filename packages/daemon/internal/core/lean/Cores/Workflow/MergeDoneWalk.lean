@@ -966,18 +966,27 @@ theorem KeepsMain.afterEntry {a x : Stepping} {t : Task} {step : LineStep} (h : 
 theorem KeepsMain.clearReruns {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (clearReruns x ti) :=
   KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
 
-/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts. -/
+/-- S3 (point 2): a stale step's pass at the merge writes only the task's reruns, then the next rerun starts, or, past
+the last rerun of a task whose own pull request merged to main, the merge already made is taken (bc1627a4), which its
+own work on main allows. -/
 theorem KeepsMain.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : KeepsMain a x) :
     KeepsMain a (rerunPassed x ti place w) := by
-  unfold Workflow.rerunPassed
-  simp only [Id.run_pure, Id.run_bind]
+  rw [Rows.rerunPassed_eq]
   split
   · exact h
-  · have hp : KeepsMain a
-        { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
-          reruns := (x.s.tasks.getD ti default).reruns.drop 1 } } :=
+  · rename_i hh
+    have hp : KeepsMain a { x with s.tasks := putTask x.s.tasks ti (Rows.passedRerun x ti) } :=
       KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
-    exact KeepsMain.tellMerger (KeepsMain.oweRerun (KeepsMain.emit (KeepsMain.forgetRunningAgent hp)))
+    have hE : KeepsMain a (Rows.rerunEnded x ti w) := KeepsMain.emit (KeepsMain.forgetRunningAgent hp)
+    split
+    · rename_i ht
+      have hk : (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 = ti := by
+        rw [← h.index]; exact Rows.taskIndex_nodup h.nodup (Rows.rerunPassed_lt hh)
+      refine KeepsMain.takeMerge hE ?_ (Rows.rerunTakes_onMain ht)
+      show TaskMain a.s (taskIndex a.s.tasks (Rows.passedRerun x ti).id).1 _
+      rw [hk]
+      exact TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl
+    · exact KeepsMain.tellMerger (KeepsMain.oweRerun hE)
 
 theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsMain a x) :
     KeepsMain a (roundOpens x ti by_ w) := by

@@ -851,8 +851,8 @@ theorem awaitAgent_approvalKept (s : State) (t : Core.Time) (start : Owe) : Appr
   · exact approvalKept_of (Ak.waitAgent (Ak.forgetRunningAgent (Ak.mootOwed h0)))
 
 theorem settle_approvalKept (s : State) (t : Core.Time) : ApprovalKept s (settle s t) :=
-  approvalKept_of (Ak.returnLacking (Ak.joinCarried (Ak.releaseHeldRetro (Ak.endOverRuns
-    (Ak.settleAttestations (ak_init s t))))))
+  approvalKept_of (Ak.returnLacking (Rows.oweCarriedReruns_induct _ (Ak.joinCarried (Ak.releaseHeldRetro
+    (Ak.endOverRuns (Ak.settleAttestations (ak_init s t))))) (fun _ _ _ hx => Ak.oweRerun hx)))
 
 theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : ApprovalKept s (settleStart s t p) :=
   approvalKept_of (Ak.endOverRuns (ak_init s t))

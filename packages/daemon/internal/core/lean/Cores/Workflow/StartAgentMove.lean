@@ -865,40 +865,70 @@ theorem clearReruns_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : Agent
   keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
     (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
 
+/-- bc1627a4: the take of a merge already made is calm: the task it writes, of an id the tasks hold, verifies, so it is
+no live start, and it changes nothing else the invariant reads. -/
+theorem takeMerge_calm (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (hid : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id) :
+    StartAgentStep.Calm st.s (takeMerge st t step claim default).s := by
+  have hd : ((default : Notice).kind != "") = false := by decide
+  have ht := Rows.takeMerge_tasks st t step claim default
+  have hf : (takeMerge st t step claim default).s.runningAgentsKnown = st.s.runningAgentsKnown ∧
+      (takeMerge st t step claim default).s.ownArchitect = st.s.ownArchitect ∧
+      (takeMerge st t step claim default).s.runningAgents = st.s.runningAgents ∧
+      (takeMerge st t step claim default).s.owed = st.s.owed := by
+    unfold takeMerge tellEnded emit
+    simp only [Id.run_bind, Id.run_pure, hd, Bool.false_eq_true, ↓reduceIte]
+    refine ⟨?_, ?_, ?_, ?_⟩ <;> first | trivial | rfl
+  refine ⟨hf.1, hf.2.1, hf.2.2.1, ?_, ?_⟩
+  · rw [ht, putTask, C5Frames.map_id_set (x := { t with state := TaskVerifying }) hid]
+  · intro u hu hl _
+    rw [ht, putTask] at hu
+    rcases List.mem_or_eq_of_mem_set hu with hu | hu
+    · refine ⟨u, hu, rfl, rfl, rfl, rfl, ?_⟩
+      obtain ⟨h1, h2, h3⟩ := hl
+      refine ⟨h1, h2, ?_⟩
+      rcases h3 with h3 | ⟨o, ho, h4⟩
+      · exact Or.inl h3
+      · exact Or.inr ⟨o, by rw [← hf.2.2.2]; exact ho, h4⟩
+    · rw [hu] at hl
+      exact absurd hl.1 verifying_ne_running
+
 /-- S3: a stale step that passed again at the merge (`rerunPassed`) keeps the invariant where its task stands at its
 merge: the task leaves that rerun (alike), its running agent is forgotten (fa84a527; its merge reserves no agent, so
-the snapshot needs no occupant of it), the run ends passed, the next stale step runs (`oweRerun_keeps`), and the merger
-is told. -/
+the snapshot needs no occupant of it), the run ends passed, and then the next stale step runs (`oweRerun_keeps`) and
+the merger is told, or, past the last rerun of a task whose own pull request merged to main, the merge already made is
+taken (bc1627a4), which is calm (`takeMerge_calm`). -/
 theorem rerunPassed_keeps (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord) (h : AgentInv st.s)
     (hm : (standing (st.s.tasks.getD ti default) == Merging) = true) :
     AgentInv (rerunPassed st ti place worked).s := by
-  unfold rerunPassed
-  dsimp only [Id.run, pure, bind]
+  rw [Rows.rerunPassed_eq]
   split
   · exact h
   · rename_i hhead
-    have hti : ti < st.s.tasks.length := by
-      refine Classical.byContradiction fun hge => ?_
-      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega), Option.getD_none] at hhead
-      have hd0 : (default : Task).reruns = [] := rfl
-      simp [hd0] at hhead
-    have hput : AgentInv ({ st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with
-        reruns := (st.s.tasks.getD ti default).reruns.drop 1 } } : Stepping).s :=
+    have hti : ti < st.s.tasks.length := Rows.rerunPassed_lt hhead
+    have hput : AgentInv ({ st with s.tasks := putTask st.s.tasks ti (Rows.passedRerun st ti) } : Stepping).s :=
       keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
         (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
-    refine tellMerger_keeps _ _ (oweRerun_keeps _ _ _ (keeps_emit _ ?_))
-    have hk : st.s.runningAgentsKnown = true := h.1.1
-    refine keeps_of_entry (by rw [forget_s]) (by rw [forget_s]) (by rw [forget_s])
-      (Or.inl (forget_runningAgents _ _ hk)) (by rw [forget_s]; exact OwedBut.refl _ _) ?_ hput
-    intro u hu hux hr
-    have hget : (putTask st.s.tasks ti { st.s.tasks.getD ti default with
-        reruns := (st.s.tasks.getD ti default).reruns.drop 1 }).getD ti default =
-        { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 } := by
+    have hget : (putTask st.s.tasks ti (Rows.passedRerun st ti)).getD ti default = Rows.passedRerun st ti := by
       simp only [putTask]
       exact Workflow.getD_set_self hti
-    have hu' := same_task hput.2.2 (by simp only [putTask, List.length_set]; exact hti) hu (by rw [hget]; exact hux)
-    rw [hu', hget] at hr
-    exact hr.2.2.2.2.1 (merging_of_standing (t := st.s.tasks.getD ti default) hm)
+    have hk : st.s.runningAgentsKnown = true := h.1.1
+    have hF : AgentInv (forgetRunningAgent { st with s.tasks := putTask st.s.tasks ti (Rows.passedRerun st ti) }
+        (Rows.passedRerun st ti).id).s := by
+      refine keeps_of_entry (by rw [forget_s]) (by rw [forget_s]) (by rw [forget_s])
+        (Or.inl (forget_runningAgents _ _ hk)) (by rw [forget_s]; exact OwedBut.refl _ _) ?_ hput
+      intro u hu hux hr
+      have hu' := same_task hput.2.2 (by simp only [putTask, List.length_set]; exact hti) hu (by rw [hget]; exact hux)
+      rw [hu', hget] at hr
+      exact hr.2.2.2.2.1 (merging_of_standing (t := st.s.tasks.getD ti default) hm)
+    have hE : AgentInv (Rows.rerunEnded st ti worked).s := keeps_emit _ hF
+    split
+    · have hl : ti < (Rows.rerunEnded st ti worked).s.tasks.length := by
+        rw [Rows.rerunEnded_tasks]; simp only [putTask, List.length_set]; exact hti
+      obtain ⟨-, hid⟩ := Rows.taskIndex_found_id hl
+      rw [Rows.rerunEnded_tasks, hget] at hid
+      exact StartAgentStep.calm_keeps (takeMerge_calm _ _ _ _ (by rw [Rows.rerunEnded_tasks]; exact hid)) hE
+    · exact tellMerger_keeps _ _ (oweRerun_keeps _ _ _ hE)
 
 /-- A rerun of the review step stands at its merge. -/
 theorem merging_of_reviewRerun {t : Task} (h : reviewRerun t = true) : (standing t == Merging) = true := by
