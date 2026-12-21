@@ -71,6 +71,7 @@
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
       "Cores.Workflow.SupersedingRules",
       "Cores.Workflow.Faults.OweLeavesPlace",
+      "Cores.Workflow.Faults.OtherPlaceReport",
       "Cores.Workflow.RejoinRound",
       "Cores.Workflow.Faults.ApprovalAfterRejoin",
       "Cores.Workflow.MergedNeverBackStep",
@@ -5126,6 +5127,21 @@
       "test": "TestLean_report_superseded"
     },
     {
+      "name": "Workflow.clause3a",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_clause3a"
+    },
+    {
+      "name": "Workflow.ReportRule.valid_placed",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_ReportRule_valid_placed"
+    },
+    {
+      "name": "Workflow.report_stalePlace",
+      "module": "Cores.Workflow.ProofsBase",
+      "test": "TestLean_report_stalePlace"
+    },
+    {
       "name": "Workflow.supersedingEntry_eq_iff",
       "module": "Cores.Workflow.SupersedingRules",
       "test": "TestLean_supersedingEntry_eq_iff"
@@ -5151,9 +5167,14 @@
       "test": "TestLean_CaseRules_runsAt_before"
     },
     {
-      "name": "Workflow.CaseRules.current_needs_run",
+      "name": "Workflow.CaseRules.placed_runs_its_step",
       "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_current_needs_run"
+      "test": "TestLean_CaseRules_placed_runs_its_step"
+    },
+    {
+      "name": "Workflow.CaseRules.reportPlaced_rule",
+      "module": "Cores.Workflow.CaseRules",
+      "test": "TestLean_CaseRules_reportPlaced_rule"
     },
     {
       "name": "Workflow.Faults.OweLeavesPlace.fires_a",
@@ -5189,6 +5210,76 @@
       "name": "Workflow.Faults.OweLeavesPlace.control_current_b",
       "module": "Cores.Workflow.Faults.OweLeavesPlace",
       "test": "TestLean_Faults_OweLeavesPlace_control_current_b"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.other_place_report_cleared",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_other_place_report_cleared"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.refutes_other_place",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_other_place"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.other_place_control",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_other_place_control"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.custom_place_report_cleared",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_custom_place_report_cleared"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.refutes_custom_place",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_custom_place"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.custom_place_control",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_custom_place_control"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.waiting_report_cleared",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_waiting_report_cleared"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.refutes_waiting",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_waiting"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.same_phase_report_cleared",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_same_phase_report_cleared"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.refutes_same_phase",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_same_phase"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.same_phase_control",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_same_phase_control"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.no_run_role_cleared",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_no_run_role_cleared"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.refutes_no_run_role",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_no_run_role"
+    },
+    {
+      "name": "Workflow.Faults.OtherPlaceReport.no_run_role_control",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "test": "TestLean_Faults_OtherPlaceReport_no_run_role_control"
     },
     {
       "name": "Workflow.RejoinRound.rowOf_map",
@@ -9887,7 +9978,7 @@
       "valid_test": "TestLean_Faults_OweLeavesPlace_control_current_a"
     },
     {
-      "id": "lost-role-refused-start-counts",
+      "id": "lost-role-any-task-counts",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.OweLeavesPlace",
       "refutes": "Workflow.valid_report_advances",
@@ -9895,6 +9986,56 @@
       "test": "TestLean_Faults_OweLeavesPlace_refutes_b",
       "valid": "Workflow.Faults.OweLeavesPlace.control_current_b",
       "valid_test": "TestLean_Faults_OweLeavesPlace_control_current_b"
+    },
+    {
+      "id": "other-place-report-current",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.OtherPlaceReport.refutes_other_place",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_other_place",
+      "valid": "Workflow.Faults.OtherPlaceReport.other_place_control",
+      "valid_test": "TestLean_Faults_OtherPlaceReport_other_place_control"
+    },
+    {
+      "id": "custom-place-report-current",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.OtherPlaceReport.refutes_custom_place",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_custom_place",
+      "valid": "Workflow.Faults.OtherPlaceReport.custom_place_control",
+      "valid_test": "TestLean_Faults_OtherPlaceReport_custom_place_control"
+    },
+    {
+      "id": "waiting-task-report-current",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.OtherPlaceReport.refutes_waiting",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_waiting",
+      "valid": "Workflow.Faults.OtherPlaceReport.custom_place_control",
+      "valid_test": "TestLean_Faults_OtherPlaceReport_custom_place_control"
+    },
+    {
+      "id": "same-phase-report-current",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.OtherPlaceReport.refutes_same_phase",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_same_phase",
+      "valid": "Workflow.Faults.OtherPlaceReport.same_phase_control",
+      "valid_test": "TestLean_Faults_OtherPlaceReport_same_phase_control"
+    },
+    {
+      "id": "no-run-role-report-current",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OtherPlaceReport",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.OtherPlaceReport.refutes_no_run_role",
+      "test": "TestLean_Faults_OtherPlaceReport_refutes_no_run_role",
+      "valid": "Workflow.Faults.OtherPlaceReport.no_run_role_control",
+      "valid_test": "TestLean_Faults_OtherPlaceReport_no_run_role_control"
     },
     {
       "id": "rejoin-approval-on-kept-report",

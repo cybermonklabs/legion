@@ -107,7 +107,7 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.start_point_coverage", "Workflow.stale_reads_the_first_task", "Workflow.inputReturn_step",
 	"Workflow.inputReturns_trace",
 	"Workflow.Leaves_owed", "Workflow.moveOn_leaves_place", "Workflow.returnWork_leaves_place",
-	"Workflow.returnInput_leaves_place", "Workflow.clause4a",
+	"Workflow.returnInput_leaves_place", "Workflow.clause4a", "Workflow.clause3a", "Workflow.ReportRule.valid_placed",
 )
 
 // The lost-role fixes of LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): a task that leaves a place
@@ -115,7 +115,18 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 var supersedingRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.SupersedingRules",
 	"Workflow.supersedingEntry_eq_iff", "Workflow.supersedingEntry_gt_iff", "Workflow.runsStep_iff")
 
-var proofsBase = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsBase", "Workflow.report_superseded")
+var proofsBase = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsBase", "Workflow.report_superseded",
+	"Workflow.report_stalePlace")
+
+// Rule 9a: another place's report, which phase alone reads as current, is refused unspent.
+var otherPlaceReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OtherPlaceReport",
+	"Workflow.Faults.OtherPlaceReport.other_place_report_cleared", "Workflow.Faults.OtherPlaceReport.refutes_other_place",
+	"Workflow.Faults.OtherPlaceReport.other_place_control", "Workflow.Faults.OtherPlaceReport.custom_place_report_cleared",
+	"Workflow.Faults.OtherPlaceReport.refutes_custom_place", "Workflow.Faults.OtherPlaceReport.custom_place_control",
+	"Workflow.Faults.OtherPlaceReport.waiting_report_cleared", "Workflow.Faults.OtherPlaceReport.refutes_waiting",
+	"Workflow.Faults.OtherPlaceReport.same_phase_report_cleared", "Workflow.Faults.OtherPlaceReport.refutes_same_phase",
+	"Workflow.Faults.OtherPlaceReport.same_phase_control", "Workflow.Faults.OtherPlaceReport.no_run_role_cleared",
+	"Workflow.Faults.OtherPlaceReport.refutes_no_run_role", "Workflow.Faults.OtherPlaceReport.no_run_role_control")
 
 var oweLeavesPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OweLeavesPlace",
 	"Workflow.Faults.OweLeavesPlace.fires_a", "Workflow.Faults.OweLeavesPlace.refutes_a",
@@ -133,8 +144,55 @@ func TestLean_returnWork_leaves_place(t *testing.T) {
 func TestLean_returnInput_leaves_place(t *testing.T) {
 	proofs.Check(t, "Workflow.returnInput_leaves_place")
 }
-func TestLean_clause4a(t *testing.T)          { proofs.Check(t, "Workflow.clause4a") }
+func TestLean_clause4a(t *testing.T) { proofs.Check(t, "Workflow.clause4a") }
+func TestLean_clause3a(t *testing.T) { proofs.Check(t, "Workflow.clause3a") }
+func TestLean_ReportRule_valid_placed(t *testing.T) {
+	proofs.Check(t, "Workflow.ReportRule.valid_placed")
+}
 func TestLean_report_superseded(t *testing.T) { proofsBase.Check(t, "Workflow.report_superseded") }
+func TestLean_report_stalePlace(t *testing.T) { proofsBase.Check(t, "Workflow.report_stalePlace") }
+func TestLean_Faults_OtherPlaceReport_other_place_report_cleared(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.other_place_report_cleared")
+}
+func TestLean_Faults_OtherPlaceReport_refutes_other_place(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.refutes_other_place")
+}
+func TestLean_Faults_OtherPlaceReport_other_place_control(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.other_place_control")
+}
+func TestLean_Faults_OtherPlaceReport_custom_place_report_cleared(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.custom_place_report_cleared")
+}
+func TestLean_Faults_OtherPlaceReport_refutes_custom_place(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.refutes_custom_place")
+}
+func TestLean_Faults_OtherPlaceReport_custom_place_control(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.custom_place_control")
+}
+func TestLean_Faults_OtherPlaceReport_waiting_report_cleared(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.waiting_report_cleared")
+}
+func TestLean_Faults_OtherPlaceReport_refutes_waiting(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.refutes_waiting")
+}
+func TestLean_Faults_OtherPlaceReport_same_phase_report_cleared(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.same_phase_report_cleared")
+}
+func TestLean_Faults_OtherPlaceReport_refutes_same_phase(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.refutes_same_phase")
+}
+func TestLean_Faults_OtherPlaceReport_same_phase_control(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.same_phase_control")
+}
+func TestLean_Faults_OtherPlaceReport_no_run_role_cleared(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.no_run_role_cleared")
+}
+func TestLean_Faults_OtherPlaceReport_refutes_no_run_role(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.refutes_no_run_role")
+}
+func TestLean_Faults_OtherPlaceReport_no_run_role_control(t *testing.T) {
+	otherPlaceReport.Check(t, "Workflow.Faults.OtherPlaceReport.no_run_role_control")
+}
 func TestLean_supersedingEntry_eq_iff(t *testing.T) {
 	supersedingRules.Check(t, "Workflow.supersedingEntry_eq_iff")
 }
