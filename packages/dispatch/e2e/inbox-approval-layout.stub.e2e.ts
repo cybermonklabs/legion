@@ -158,7 +158,7 @@ const PHASES = [
   { open: 1440, resized: [1920, 1440] },
 ] as const;
 
-test("an opened approval's pane never grows shorter from its skeleton to its document's text, and a resize of it raises no window error, at 360 and 1440 px @pr", async ({
+test("an opened approval's pane never grows shorter from its skeleton to its document's text, and a resize of it raises no window error, at 360 and 1440 px", async ({
   page,
   scene,
 }, testInfo) => {
