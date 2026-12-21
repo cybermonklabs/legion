@@ -16,11 +16,14 @@
 # with the same golangci-lint (`prove`). The script records each command's status and fails at its
 # end when any failed; the build and the mode script fail it at once.
 #
-# The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
-# the trees of the commit the run checked out and of its first parent from the checkout, which the
-# leg's step "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
+# The target runs this script through .github/scripts/with-legion-base.sh, which sets
+# DISPATCH_MODULES_BASE to the run's change base (LEGION_BASE_SHA, which the target inherits) once
+# the checkout holds it, or passes the no-base fact CI_COMPARISON_KIND=none through. The mode
+# script reads the trees of that base and of HEAD from the checkout, which the leg's step "Fetch
+# HEAD's and main's history, without their files" filled; it reads no event and fetches nothing.
 #
-# Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
+# Run from anywhere in the checkout, with the base:
+#   DISPATCH_MODULES_BASE=<commit> .github/scripts/dispatch-boundary.sh
 set -euo pipefail
 
 cd "$(dirname "$0")/../../packages/envoy"
