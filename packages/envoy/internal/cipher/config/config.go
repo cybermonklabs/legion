@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/netip"
@@ -1004,7 +1005,7 @@ type Config struct {
 	// (internal/cipher/identity/boot's Load): BROKER_K8S_OIDC_ISSUER, BROKER_K8S_OIDC_AUDIENCE,
 	// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes
+	// BROKER_EXCHANGE_ISSUE_CREATE_PODS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes
 	// provider);
 	// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_VM_SERVICES,
 	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
@@ -1369,6 +1370,15 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
 	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
+}
+
+// ignoredVars are environment variables the broker no longer reads and still starts with, logging
+// a WARN line that names each one set. A setting is here, not in removedVars, while a deployment
+// may still set it: its release and the deployment change that takes it out land in either order,
+// and a broker of either release must start under either configuration. The change after that
+// deployment change moves the setting to removedVars.
+var ignoredVars = []struct{ name, reason string }{
+	{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "replaced by BROKER_EXCHANGE_ISSUE_CREATE_PODS, <account>=<pod name> pairs: an account listed in the old setting holds no issue-create"},
 }
 
 // NATSCallout is the NATS auth service's settings: Config.NATS documents each.
@@ -2431,8 +2441,8 @@ func natsEntriesNaming(quoted []string) string {
 // It refuses the account where BROKER_API_ACCOUNTS names it as a caller; where an identity
 // provider's exchange settings name it (boot.Settings.Mentions: BROKER_EXCHANGE_ACCOUNTS,
 // BROKER_EXCHANGE_READ_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS, so a setting a provider adds is
-// refused here with no change to this function; a BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS entry
-// marks a BROKER_EXCHANGE_ACCOUNTS entry, whose refusal is its); where a BROKER_NATS_SERVICES
+// refused here with no change to this function; BROKER_EXCHANGE_ISSUE_CREATE_PODS names a pod of
+// a BROKER_EXCHANGE_ACCOUNTS entry, whose refusal is its); where a BROKER_NATS_SERVICES
 // entry names it; where a BROKER_POD_REGISTRARS entry names it as the registrar or as the pod
 // account; where either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names it; and where a
 // BROKER_SESSION_HANDOVERS entry names it as its to or its from. It refuses each whatever issuer
@@ -3261,6 +3271,11 @@ func Load(getenv func(string) string) (Config, error) {
 	for _, removed := range removedVars {
 		if getenv(removed.name) != "" {
 			return Config{}, fmt.Errorf("%s is removed; %s", removed.name, removed.reason)
+		}
+	}
+	for _, ignored := range ignoredVars {
+		if getenv(ignored.name) != "" {
+			slog.Warn("broker: a removed setting is set, and the broker ignores it", "setting", ignored.name, "reason", ignored.reason)
 		}
 	}
 	if err := databasePlaceholderNamed(getenv("BROKER_DATABASE_URL")); err != nil {
