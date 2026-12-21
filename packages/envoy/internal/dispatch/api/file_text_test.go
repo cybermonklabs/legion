@@ -441,23 +441,27 @@ func TestTheBacklogLaneStartsOnceTheRollEnds(t *testing.T) {
 	})
 	// For 3 s, twelve of the lanes' quarter seconds and three of the worker's seconds, the backlog
 	// stays as it is: a backlog lane that did not wait would claim the backlog row, take the turn,
-	// and owe the taken upload's item, which the worker would then write.
-	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
-		row, _ := readFileTextState(t, database, backlog)
-		var owed int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from file_text_search_owed`).Scan(&owed); err != nil {
-			t.Fatal(err)
-		}
-		switch {
-		case row.state != "pending":
-			t.Fatalf("during the roll the backlog row is %+v, want version 2 pending", row)
-		case owed != 0:
-			t.Fatalf("during the roll the extractor owed %d items, want none", owed)
-		case turnVersion() != turnBefore:
-			t.Fatal("during the roll a backlog lane wrote the backlog's turn, want no write")
-		case hasItem(taken):
-			t.Fatal("during the roll the taken upload's item came back, want it back only once the roll ends")
-		}
+	// and owe the taken upload's item, which the worker would then write. Each of those leaves a
+	// mark that stays (the row's state, the turn row's xmin, the item), so one read after the span
+	// sees any of them.
+	testwait.Span(t, 3*time.Second, "a backlog lane that waits for the roll writes nothing, so no row, turn or item of "+
+		"the test's state changes to wait on; synctest.Wait does not reach lanes that read Postgres; and the "+
+		"test's later action, the end of the roll, is the event the lane waits for, so it cannot show the "+
+		"lane wrote nothing before it")
+	row, _ := readFileTextState(t, database, backlog)
+	var owed int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from file_text_search_owed`).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case row.state != "pending":
+		t.Fatalf("during the roll the backlog row is %+v, want version 2 pending", row)
+	case owed != 0:
+		t.Fatalf("during the roll the extractor owed %d items, want none", owed)
+	case turnVersion() != turnBefore:
+		t.Fatal("during the roll a backlog lane wrote the backlog's turn, want no write")
+	case hasItem(taken):
+		t.Fatal("during the roll the taken upload's item came back, want it back only once the roll ends")
 	}
 	// The release before's worker deletes another file's item while it still serves.
 	if _, err := database.Pool.Exec(ctx, `delete from search_items where kind = 'document' and id = $1`, deleted); err != nil {
