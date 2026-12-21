@@ -3,8 +3,7 @@
  * type, the wider content rules a node of that type may hold beside its own, from which schema
  * version a build reads such a node and from which, if any, it may create one, and the one rule
  * by which a node holds a shape the page may not create (`heldContentShape`). It loads no
- * ProseMirror, so the transport's chunk reads it too (`./held-blocks.ts`); `./content-shapes.ts`
- * is its ProseMirror half.
+ * ProseMirror; `./content-shapes.ts` is its ProseMirror half.
  */
 
 import type { BlockContentRule, BlockSchema } from "@legion/contracts";
@@ -73,15 +72,6 @@ export function shapeCreatable(version: number, shape: ContentShape): boolean {
   return shape.createFrom !== null && shape.createFrom <= version;
 }
 
-/** Whether `blockSchema` declares a content shape an editor of its version may not create: only
- *  then can a block hold one (`heldContentShape`), and only then is there a block to keep. */
-export function hasUncreatableShape(blockSchema: BlockSchema): boolean {
-  for (const shapes of contentShapes(blockSchema).values()) {
-    if (shapes.some((shape) => !shapeCreatable(blockSchema.version, shape))) return true;
-  }
-  return false;
-}
-
 /**
  * The typed blocks `schema` declares that a block of `parent` admits after its own content: each
  * type whose `parents` name it, in the schema's order (pmdoc's TypedContent). A type naming
@@ -125,27 +115,18 @@ export function followsContentRule(
   return at === children.length;
 }
 
-const anyBlock = (): boolean => true;
-
 /**
- * The content shape a node of type `node`, its children named `children()` in order, holds and
- * an editor of `blockSchema` may not create: where the children break the type's own rule, the
- * narrowest shape of the type whose wider rule they keep, when its `createFrom` is above the
- * manifest's version or null; undefined for every other node. The editor declines the removal of
- * a node holding one, its writes refuse to make one, and the restore of unsent edits keeps one,
- * all by this rule (`./content-shapes.ts`, `./held-blocks.ts`). `children` is called only for a
- * type that has a shape.
- *
- * Every child counts as a block of the `block` group, which the restore cannot ask the editor's
- * schema about. A node the editor builds, or the document service stores, keeps its own rule or
- * a wider one by the true group, and there the count changes no answer. One a concurrent merge
- * leaves outside every rule is read as holding its type's `block+` shape where the type declares
- * one and the node keeps at least one child, so the restore keeps it.
+ * The content shape a node of type `node`, its children named `children()` in order, holds: where
+ * the children break the type's own rule in the manifest (its `content`, which no build widens), the
+ * narrowest shape of the type whose wider rule they keep, as pmdoc's `contentElement` judges;
+ * undefined for every other node. `inBlock` answers by name whether a child is of the `block`
+ * group. `children` is called only for a type that has a shape.
  */
-export function heldContentShape(
+export function keptContentShape(
   blockSchema: BlockSchema,
   node: string,
-  children: () => readonly string[]
+  children: () => readonly string[],
+  inBlock: (name: string) => boolean
 ): ContentShape | undefined {
   const shapes = contentShapes(blockSchema).get(node);
   if (shapes === undefined) return undefined;
@@ -156,7 +137,22 @@ export function heldContentShape(
   if (own === undefined) return undefined;
   const names = children();
   const admitted = admittedAfterContent(blockSchema, node);
-  if (followsContentRule(own, names, admitted, anyBlock)) return undefined;
-  const kept = shapes.find((shape) => followsContentRule(shape.rule, names, admitted, anyBlock));
+  if (followsContentRule(own, names, admitted, inBlock)) return undefined;
+  return shapes.find((shape) => followsContentRule(shape.rule, names, admitted, inBlock));
+}
+
+/**
+ * The content shape a node holds (`keptContentShape`) that an editor of `blockSchema` may not
+ * create: one whose `createFrom` is above the manifest's version or null; undefined for every
+ * other node. The editor's writes refuse to make a node holding one by this rule
+ * (`./content-shapes.ts`).
+ */
+export function heldContentShape(
+  blockSchema: BlockSchema,
+  node: string,
+  children: () => readonly string[],
+  inBlock: (name: string) => boolean
+): ContentShape | undefined {
+  const kept = keptContentShape(blockSchema, node, children, inBlock);
   return kept !== undefined && !shapeCreatable(blockSchema.version, kept) ? kept : undefined;
 }

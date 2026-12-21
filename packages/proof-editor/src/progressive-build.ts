@@ -772,11 +772,10 @@ export async function buildTheDocumentInBatches({
    *
    * `replace` fits that slice to each type's own content rule, which a node off its rule breaks
    * (`breaksBaseRule`): it would put a list another person adds to a requirement after the
-   * requirement, and the editor would hold a block unlike the Y.Doc's, one the editor's judge of
-   * a held block (`./declined-edits.ts`) cannot see. Where a node around either end of the range
-   * is off its rule, the range goes in as a raw step, checked against the relaxed rule the block
-   * was drawn by (`relaxContentChecks`), and `replace` fits it only where that rule refuses it
-   * too.
+   * requirement, and the editor would hold a block unlike the Y.Doc's. Where a node around either
+   * end of the range is off its rule, the range goes in as a raw step, checked against the relaxed
+   * rule the block was drawn by (`relaxContentChecks`), and `replace` fits it only where that rule
+   * refuses it too.
    */
   const redraw = (index: number): number => {
     const block = fragment.get(index) as Block | undefined;

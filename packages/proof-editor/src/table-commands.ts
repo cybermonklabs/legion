@@ -50,7 +50,8 @@ export function slashQuery({ parent, parentOffset }: ResolvedPos): string | unde
 }
 
 /** The caret's empty paragraph or slash query where a table can stand in its place: not inside a
- *  node off its own content rule (`offRuleAncestor`), where a table made would be declined. */
+ *  node off its own content rule (`offRuleAncestor`), whose broken rule the table's insertion
+ *  reads. */
 function paragraphForTable(state: EditorState) {
   const $head = caretParagraph(state);
   const table = state.schema.nodes.table;

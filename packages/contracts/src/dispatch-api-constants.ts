@@ -829,12 +829,8 @@ export const DOCUMENT_SCHEMA_CLOSE_CODE = 4409;
  * receives a tree it would write back without that element. The pinned `@hocuspocus/provider`
  * (2.15) stops reconnecting only on 4401 and 1009 (`HocuspocusProviderWebsocket.ts` `onClose`), so
  * it reconnects on this code with its backoff, and a later attempt can reach a build that reads the
- * document. It refuses with the same code and reason a page whose `schema_version` is below the
- * document's read version: the higher of the highest `since` among the content shapes the document
- * holds (a typed block's `content_versions` entry) and the document's stored read floor, which is
- * stored before a write that introduces a shape commits and never falls, so every process refuses
- * such a page, also one whose room does not hold the shape yet and once the document has lost it.
- * 425 is HTTP's "Too Early". Generated into Go as `contracts.DocumentNewerContentCloseCode`.
+ * document. 425 is HTTP's "Too Early". Generated into Go as
+ * `contracts.DocumentNewerContentCloseCode`.
  */
 export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 
@@ -857,11 +853,7 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
  * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
- * is judged again. A commit that raises a room's required version above what a socket's page reads
- * (a writable page below that version, or any page below a content shape the room holds) ends that
- * socket with it before any peer hears the commit, as the code ends a writable page whose frame
- * reached the room after such a commit; the reconnect is admitted against the document as it then
- * stands. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 

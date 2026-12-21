@@ -8,21 +8,28 @@
  * the connection's `doc` and `awareness`.
  */
 
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
 import type { BlockSchema } from "@legion/contracts";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
+  type CreationHoldShown,
+  DOCUMENT_CREATION_MESSAGE_PREFIX,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
+import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
-import { hasUncreatableShape } from "./content-shape-entries";
-import { heldBlockIds } from "./held-blocks";
+import {
+  type CreationHold,
+  createCreationHold,
+  creationHoldOf,
+  creationWordOf,
+} from "./creation-hold";
 import { openPendingEdits, type RowWriter } from "./pending-edits";
 import {
   NOTHING_DROPPED,
@@ -30,8 +37,13 @@ import {
   type PendingSync,
   type RefusalOutcome,
   startPendingSync,
-  type TripOutcome,
 } from "./pending-sync";
+
+export {
+  type CreationHold,
+  type CreationState,
+  HELD_BY_THE_ROLL,
+} from "./creation-hold";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
 export {
@@ -47,7 +59,6 @@ export {
   type PendingSyncOptions,
   type RefusalOutcome,
   startPendingSync,
-  type TripOutcome,
 } from "./pending-sync";
 
 /** What the connection reports of its socket: the provider's status, with its `disconnected`
@@ -56,6 +67,10 @@ export type ConnectionStatus = "connecting" | "connected" | "offline";
 
 export interface DocumentConnection {
   readonly awareness: Awareness;
+  /** What the page learned of creation from this connection's admissions and refusals
+   *  (`./creation-hold.ts`), kept while its socket is closed: the editor drawn over the connection
+   *  reads it. */
+  readonly creation: CreationHold;
   readonly doc: Doc;
   destroy(): void;
   /**
@@ -70,11 +85,17 @@ export interface DocumentConnection {
    * into a new connection.
    */
   readmit(): void;
+  /**
+   * Opens a socket again for a connection a `DOCUMENT_SCHEMA_CLOSE_CODE` close other than the
+   * rebuild stopped (`onOutsideSchemaClose`), on the same document and pending sync, so the new
+   * socket's admission restores and sends what the person typed while it was closed. It does
+   * nothing for a connection no such close stopped.
+   */
+  reconnect(): void;
 }
 
 export interface ConnectionCallbacks {
-  /** The manifest of the editor this connection serves, whose `version` is V and whose content
-   *  shapes the restore of unsent edits holds to (`heldBlockIds`). */
+  /** The manifest of the editor this connection serves, whose `version` is V. */
   blockSchema: BlockSchema;
   /** R, the highest `since` among the elements that editor may create (`schemaCreatable`). */
   schemaCreatable: number;
@@ -89,11 +110,21 @@ export interface ConnectionCallbacks {
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
   /**
-   * Fires when the server refuses the socket because the stored document is outside the Proof
-   * schema, or because the page sent history a rebuild of the document replaced. The connection
-   * has stopped reconnecting; a fresh read decides what comes next.
+   * Fires when the server refuses the socket because the page sent history a rebuild of the
+   * document replaced (`DOCUMENT_REBUILT_CLOSE_REASON`), once the pending sync has kept the row it
+   * refused; and for any other `DOCUMENT_SCHEMA_CLOSE_CODE` close where the host gives no
+   * `onOutsideSchemaClose`. The connection has stopped reconnecting; a fresh read decides what
+   * comes next.
    */
   onOutsideSchema(): void;
+  /**
+   * Fires when the server closes the socket with `DOCUMENT_SCHEMA_CLOSE_CODE` for any reason but
+   * the rebuild: the process that answered reads the stored document as outside its schema, which
+   * may be another build's, or a schema switch closed the socket. The connection has stopped
+   * reconnecting and keeps its document and its pending sync, which stores what the person types
+   * as rows, as it does offline; `reconnect` opens a socket again once a read admits the page.
+   */
+  onOutsideSchemaClose?(): void;
   /**
    * Fires when the server refuses an update this page sent and closes the socket for it. The
    * connection has stopped reconnecting and records no local edit from now on, so the host stops
@@ -102,19 +133,6 @@ export interface ConnectionCallbacks {
    * and whether the store changed at all; the host then reads the document again.
    */
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
-  /**
-   * Fires when the backstop keeps a frame off the socket because the room would lose by it a
-   * block holding a content shape this page may not create (`PendingSync.filterOutgoing`). The
-   * connection has stopped reconnecting, and the host stops its editor taking edits. `outcome`
-   * settles once the unanswered edits that carry the deletion are parked, with how many
-   * (`TripOutcome.parked`), and always after the provider's handler that tripped has returned, so
-   * the host waits for nothing else before it reads the store. Where something parked, the host
-   * reads the document again at once; where nothing did, the frame carried no edit of the person's,
-   * such as the editor's own repair, which the next load would make again, so it backs off as it
-   * does after a refusal that changed nothing.
-   * Optional: a manifest whose every content shape the page may create gets no backstop.
-   */
-  onBackstopTripped?(outcome: Promise<TripOutcome>): void;
   /**
    * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
    * deleted after this connection's read of it, or the socket joined a room that did not hold the
@@ -146,23 +164,44 @@ export interface DocumentConnectionOptions {
   callbacks: ConnectionCallbacks;
 }
 
+/** What the server's refusal message names: each refused Yjs client at its smallest refused clock,
+ *  and, for a refusal because creation is held, what holds it. */
+export interface RefusalSeed {
+  items: Map<number, number>;
+  held: CreationHoldShown | undefined;
+}
+
 /**
  * The seed of the server's refusal message, the payload after
- * `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`: a JSON array of `[client, clock]` pairs, each refused
- * Yjs client at its smallest refused clock. A payload that is no such array, or names no pair, is
- * no seed. `tests/refusal-trace.test.ts` reads the payloads the server wrote with it.
+ * `DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`: a JSON array of `[client, clock]` pairs, or, for a
+ * refusal because creation is held, an object holding those pairs as `items` and the hold's tagged
+ * form as `held`. A payload that is neither, or names no pair, is no seed.
+ * `tests/refusal-trace.test.ts` reads the payloads the server wrote with it.
  */
-export function refusalSeed(payload: string): Map<number, number> | undefined {
-  let pairs: unknown;
+export function refusalSeed(payload: string): RefusalSeed | undefined {
+  let parsed: unknown;
   try {
-    pairs = JSON.parse(payload);
+    parsed = JSON.parse(payload);
   } catch {
     return undefined;
+  }
+  let pairs = parsed;
+  let held: CreationHoldShown | undefined;
+  if (!Array.isArray(parsed)) {
+    if (typeof parsed !== "object" || parsed === null) {
+      return undefined;
+    }
+    const object = parsed as Record<string, unknown>;
+    held = creationHoldOf(object.held);
+    if (held === undefined) {
+      return undefined;
+    }
+    pairs = object.items;
   }
   if (!Array.isArray(pairs) || pairs.length === 0) {
     return undefined;
   }
-  const seed = new Map<number, number>();
+  const items = new Map<number, number>();
   for (const pair of pairs) {
     if (
       !Array.isArray(pair) ||
@@ -172,9 +211,9 @@ export function refusalSeed(payload: string): Map<number, number> | undefined {
       return undefined;
     }
     const [client, clock] = pair as [number, number];
-    seed.set(client, Math.min(clock, seed.get(client) ?? clock));
+    items.set(client, Math.min(clock, items.get(client) ?? clock));
   }
-  return seed;
+  return { held, items };
 }
 
 /** Whether the server closed the socket for an update this page sent. */
@@ -183,6 +222,24 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
     event.code === DOCUMENT_TOO_LARGE_CLOSE_CODE &&
     event.reason === DOCUMENT_UPDATE_REFUSED_CLOSE_REASON
   );
+}
+
+/** The creation word `frame` carries, a frame the server sent, where it is a Stateless message
+ *  with the creation prefix; undefined for every other frame. */
+function creationWordIn(frame: Uint8Array): CreationHoldShown | undefined {
+  try {
+    const decoder = createDecoder(frame);
+    readVarString(decoder); // the document name
+    if (readVarUint(decoder) !== MessageType.Stateless) {
+      return undefined;
+    }
+    const payload = readVarString(decoder);
+    return payload.startsWith(DOCUMENT_CREATION_MESSAGE_PREFIX)
+      ? creationWordOf(payload.slice(DOCUMENT_CREATION_MESSAGE_PREFIX.length))
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -214,6 +271,14 @@ export function createDocumentConnection({
   // a socket that closed before it answered; no later socket can equal that one, so each later
   // socket is judged by its own admission, as if no readmit had found it.
   let readmitOnAnswer: WebSocket | undefined;
+  const creation = createCreationHold();
+  // Whether the next frame the socket receives is the one right after its Authenticated, which
+  // holds this release's creation word, and whether that socket's admission held one: undefined
+  // until that frame arrives.
+  let wordDue = false;
+  let wordOnSocket: boolean | undefined;
+  // Whether a `DOCUMENT_SCHEMA_CLOSE_CODE` close other than the rebuild stopped the connection.
+  let stoppedOutsideSchema = false;
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
@@ -226,9 +291,12 @@ export function createDocumentConnection({
         // the spread. The provider refuses a fractional delay. Tries that fail inside one
         // `connect()` keep the provider's own jittered backoff.
         websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
+        wordDue = false;
+        wordOnSocket = undefined;
         sync?.socketOpened();
       });
       this.addEventListener("close", (event) => {
+        wordDue = false;
         if (isUpdateRefusedClose(event)) {
           // The websocket's own close listener runs before the provider's onClose and may open
           // its retry synchronously. Stop it before it can send this document a second time.
@@ -242,21 +310,14 @@ export function createDocumentConnection({
         super.send(data);
         return;
       }
-      // The pending sync keeps the editor's repair off the socket while an edit is unanswered,
-      // and its backstop holds a frame or keeps one off (`PendingSync.filterOutgoing`); a frame it
-      // drops is never written, and never answered.
+      // The pending sync keeps the editor's repair off the socket while an edit is unanswered
+      // (`PendingSync.filterOutgoing`); a frame it drops is never written, and never answered.
       const outgoing = sync === undefined ? data : sync.filterOutgoing(data);
       if (outgoing === undefined) {
         return;
       }
       super.send(outgoing);
       sync?.frameWritten(outgoing);
-    }
-
-    /** Writes a frame the pending sync's backstop held, past `filterOutgoing` and uncounted: the
-     *  sync counts its release itself. */
-    writeHeld(frame: Uint8Array): void {
-      super.send(frame);
     }
   };
   // The server decides admission from these when it accepts the socket. A server that predates
@@ -319,6 +380,7 @@ export function createDocumentConnection({
       if (socket !== null) {
         admitted = { readOnly, socket };
       }
+      wordDue = true;
       // Whether the admission is read-only decides from here on whether the editor takes typing
       // and whether the pending sync stores a local update as a person's edit.
       sync?.authenticated(readOnly);
@@ -336,12 +398,13 @@ export function createDocumentConnection({
         callbacks.onUpdateRefused(sync?.refused() ?? Promise.resolve(NOTHING_DROPPED));
         return;
       }
-      // These two are the server's decisions, so the provider stops here and the host reads the
-      // document again: the stored document is outside the Proof schema
-      // (`DOCUMENT_SCHEMA_CLOSE_CODE`), or it was deleted after this connection's read of it
-      // (`DOCUMENT_DELETED_CLOSE_CODE`), whose count a reconnect would send again. A page that
-      // sent history a rebuild replaced keeps the restored row the server refused for it, saved
-      // before that rebuild, as one that parks.
+      // These two are the server's decisions, so the provider stops here: the stored document is
+      // outside the schema of the process that answered (`DOCUMENT_SCHEMA_CLOSE_CODE`), or it was
+      // deleted after this connection's read of it (`DOCUMENT_DELETED_CLOSE_CODE`), whose count a
+      // reconnect would send again. A page that sent history a rebuild replaced keeps the restored
+      // row the server refused for it, saved before that rebuild, as one that parks, and the host
+      // reads the document again. Any other schema close keeps the document and its pending sync
+      // for `reconnect`, where the host takes it (`onOutsideSchemaClose`).
       if (event.code === DOCUMENT_SCHEMA_CLOSE_CODE) {
         provider.disconnect();
         if (event.reason === DOCUMENT_REBUILT_CLOSE_REASON) {
@@ -352,18 +415,36 @@ export function createDocumentConnection({
           });
           return;
         }
-        callbacks.onOutsideSchema();
+        stoppedOutsideSchema = true;
+        if (callbacks.onOutsideSchemaClose === undefined) {
+          callbacks.onOutsideSchema();
+        } else {
+          callbacks.onOutsideSchemaClose();
+        }
       } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
         provider.disconnect();
         callbacks.onDeletedSinceOpened();
       }
     },
     onMessage: ({ event }) => {
-      if (event.data instanceof ArrayBuffer) {
-        void sync?.frameReceived(new Uint8Array(event.data));
+      if (!(event.data instanceof ArrayBuffer)) {
+        return;
       }
+      const frame = new Uint8Array(event.data);
+      // The provider reports a frame before it applies it, so the frame after Authenticated is
+      // read here, and any later word, which only another peer's broadcast can be, is not.
+      if (wordDue) {
+        wordDue = false;
+        const word = creationWordIn(frame);
+        wordOnSocket = word !== undefined;
+        creation.learn(word);
+      }
+      void sync?.frameReceived(frame);
     },
-    // The server sends its refusal message before its SyncStatus(0) and its close.
+    // The server sends its refusal message before its SyncStatus(0) and its close. A hold
+    // refusal names what holds creation, which the page holds to from then on; on a socket whose
+    // admission held no word, the previous release's, a refusal that names no hold may still be
+    // one (`RefusalSeen.noWord`).
     onStateless: ({ payload }) => {
       if (!payload.startsWith(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)) {
         return;
@@ -371,8 +452,12 @@ export function createDocumentConnection({
       const seed = refusalSeed(payload.slice(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX.length));
       if (seed === undefined) {
         console.error("The document server's refusal message names no update", payload);
+      } else if (seed.held !== undefined) {
+        creation.learn(seed.held);
       }
-      sync?.refusalSeen(seed);
+      sync?.refusalSeen(
+        seed === undefined ? undefined : { ...seed, noWord: wordOnSocket === false }
+      );
     },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
     // The provider sets `isSynced` before it reports a change: `true` once the socket's
@@ -397,6 +482,7 @@ export function createDocumentConnection({
   }
   sync = startPendingSync({
     artifactId,
+    blockSchema: callbacks.blockSchema,
     doc,
     onChange: callbacks.onPending,
     remoteOrigin: provider,
@@ -410,33 +496,11 @@ export function createDocumentConnection({
     deleteCount: callbacks.deleteCount,
     writer: callbacks.writer,
     store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
-    // A row whose restore would erase a block holding a content shape this page may not create
-    // parks (`heldBlockIds` of the manifest the page was built with).
-    heldBlocks: (restoring) => heldBlockIds(callbacks.blockSchema, restoring),
-    // The backstop keeps off the socket a frame that would lose such a block on the server,
-    // which takes every deletion: only while the manifest has a shape the page may not create.
-    ...(hasUncreatableShape(callbacks.blockSchema)
-      ? {
-          backstop: {
-            writeHeld: (frame: Uint8Array) => {
-              const socket = websocket.webSocket;
-              if (!(socket instanceof WebSocketPolyfill)) {
-                return false;
-              }
-              socket.writeHeld(frame);
-              return true;
-            },
-            tripped: (outcome) => {
-              provider.disconnect();
-              callbacks.onBackstopTripped?.(outcome);
-            },
-          },
-        }
-      : {}),
   });
   void websocket.connect();
   return {
     awareness,
+    creation,
     destroy() {
       if (destroyed) {
         return;
@@ -448,6 +512,13 @@ export function createDocumentConnection({
       doc.destroy();
     },
     doc,
+    reconnect() {
+      if (destroyed || !stoppedOutsideSchema) {
+        return;
+      }
+      stoppedOutsideSchema = false;
+      void provider.connect();
+    },
     readmit() {
       const socket = websocket.webSocket;
       // With no socket, the provider's next one connects after this call. A connection the

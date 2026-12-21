@@ -6,6 +6,7 @@
  * test setup there).
  */
 
+import type { BlockSchema } from "@legion/contracts";
 import * as Y from "yjs";
 
 import {
@@ -129,22 +130,16 @@ export interface Scripted {
   type(text: string): Uint8Array;
 }
 
-/** A document's held blocks where it holds none, or the page's manifest creates every content
- *  shape it reads: the `heldBlocks` of a pending sync whose restore parks nothing for them. */
-export function noHeldBlocks(): ReadonlySet<string> {
-  return new Set();
-}
-
 /**
  * A `startPendingSync` over a fresh document and its store. `wrapStore` stands in for the store
  * with one that changes how it behaves, given the real store of the document's client, and
- * `heldBlocks` answers the blocks a restored row may not erase (`noHeldBlocks` by default).
+ * `blockSchema` is the manifest of the editor the sync serves.
  */
 export async function scripted(
   artifact = artifactId(),
   seed?: Uint8Array,
   wrapStore: (store: PendingEdits) => PendingEdits = (store) => store,
-  heldBlocks: (doc: Y.Doc) => ReadonlySet<string> = noHeldBlocks
+  blockSchema?: BlockSchema
 ): Promise<Scripted> {
   const doc = new Y.Doc();
   if (seed !== undefined) {
@@ -155,8 +150,8 @@ export async function scripted(
   const states: PendingState[] = [];
   const sync = startPendingSync({
     artifactId: artifact,
+    blockSchema,
     doc,
-    heldBlocks,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
     send: (update) => sent.push(update),
@@ -357,14 +352,14 @@ export function browserDoc(clientId: number, base: Y.Doc): Y.Doc {
   return doc;
 }
 
-/** The update `change` makes to `doc` as one local transaction of `origin`. */
-export function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void, origin?: unknown): Uint8Array {
+/** The update `change` makes to `doc` as one local transaction. */
+export function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
   let update: Uint8Array | undefined;
   const capture = (emitted: Uint8Array) => {
     update = emitted;
   };
   doc.on("update", capture);
-  doc.transact(() => change(doc), origin);
+  doc.transact(() => change(doc));
   doc.off("update", capture);
   if (update === undefined) {
     throw new Error("a local change emits an update");
@@ -378,17 +373,6 @@ export function appendParagraph(doc: Y.Doc, text: string): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText(text)]);
   fragment.insert(fragment.length, [paragraph]);
-}
-
-/** Appends a block of type `type` whose id is `id`, holding one paragraph of `text`. */
-export function appendBlock(doc: Y.Doc, type: string, id: string, text: string): void {
-  const paragraph = new Y.XmlElement("paragraph");
-  paragraph.insert(0, [new Y.XmlText(text)]);
-  const block = new Y.XmlElement(type);
-  block.setAttribute("blockId", id);
-  block.insert(0, [paragraph]);
-  const fragment = doc.getXmlFragment("prosemirror");
-  fragment.insert(fragment.length, [block]);
 }
 
 /** Whether `update` carries a struct of `client` at `clock` or past it. */

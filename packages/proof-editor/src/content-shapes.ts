@@ -2,7 +2,7 @@
  * The ProseMirror half of the content capability (`./content-shape-entries.ts`): which off-rule
  * content the editor's schema builds, which it refuses to create, and which blocks hold it. The
  * display entry loads it through `./proof-schema.ts` and `./block-schema.ts`, so it loads no
- * collaboration module; the editor's declined edits are `./declined-edits.ts`.
+ * collaboration module.
  */
 
 import type { BlockSchema } from "@legion/contracts";
@@ -19,6 +19,7 @@ import {
   contentShapes,
   followsContentRule,
   heldContentShape,
+  keptContentShape,
 } from "./content-shape-entries";
 
 /** What `relaxContentChecks` keeps in `schema.cached`: the types it relaxed, the content shapes
@@ -51,6 +52,11 @@ function parentsOf(type: NodeType): readonly string[] {
   return (type.spec.parents as readonly string[] | undefined) ?? [];
 }
 
+/** Whether the node type named `name` is of `schema`'s `block` group. */
+function inBlockGroup(schema: Schema): (name: string) => boolean {
+  return (name) => schema.nodes[name]?.isInGroup("block") ?? false;
+}
+
 /** Whether `content`, the children of a node of `type`, follows `shape`'s rule, with the types
  *  `type` admits after its content, and holds no mark `type` disallows. */
 function followsShape(type: NodeType, shape: ContentShape, content: Fragment): boolean {
@@ -64,9 +70,7 @@ function followsShape(type: NodeType, shape: ContentShape, content: Fragment): b
     if (!type.allowsMarks(child.marks)) return false;
     names.push(child.type.name);
   }
-  return followsContentRule(shape.rule, names, admitted, (name) =>
-    nodes[name] === undefined ? false : nodes[name].isInGroup("block")
-  );
+  return followsContentRule(shape.rule, names, admitted, inBlockGroup(type.schema));
 }
 
 /**
@@ -84,10 +88,12 @@ function followsShape(type: NodeType, shape: ContentShape, content: Fragment): b
  *   that wider rule, with the types it admits after its content.
  *
  * Only `validContent` changes, which is what `createChecked`, a step's own check and `Node.check`
- * read. `contentMatch` keeps the type's own rule, so every command, input rule, paste, drop from
- * outside the view and Markdown build (`createAndFill`) still refuses to make the wider content;
- * a drag that copies inside the view drops the view's own slice unparsed, which can copy a block
- * that holds it. The descriptor goes in `schema.cached`, where the rest of this module reads it.
+ * read. `contentMatch` keeps the type's own rule (`typedBlockContent`), which is a wider rule only
+ * where the editor creates it, so every command, input rule, paste, drop from outside the view and
+ * Markdown build (`createAndFill`) still refuses to make a wider content the editor does not
+ * create; a drag that copies inside the view drops the view's own slice unparsed, which can copy a
+ * block that holds it. The descriptor goes in `schema.cached`, where the rest of this module reads
+ * it.
  */
 export function relaxContentChecks(schema: Schema, blockSchema?: BlockSchema): void {
   const relaxed = new Set(Object.values(schema.nodes).flatMap(parentsOf));
@@ -166,7 +172,45 @@ export function heldShape(node: ProseMirrorNode): ContentShape | undefined {
   const blockSchema = blockSchemaOf(node.type.schema);
   return blockSchema === undefined
     ? undefined
-    : heldContentShape(blockSchema, node.type.name, () => childNames(node));
+    : heldContentShape(
+        blockSchema,
+        node.type.name,
+        () => childNames(node),
+        inBlockGroup(node.type.schema)
+      );
+}
+
+/**
+ * Whether `node` itself holds a content shape `blockSchema` declares (`keptContentShape`): its
+ * children break its type's own rule in the manifest, as pmdoc's `contentElement` reads it,
+ * whatever rule the editor's schema gives the type.
+ */
+export function keepsContentShape(blockSchema: BlockSchema, node: ProseMirrorNode): boolean {
+  return (
+    contentShapes(blockSchema).has(node.type.name) &&
+    keptContentShape(
+      blockSchema,
+      node.type.name,
+      () => childNames(node),
+      inBlockGroup(node.type.schema)
+    ) !== undefined
+  );
+}
+
+/**
+ * Whether `node`, or a node inside it, holds a content shape `blockSchema` declares
+ * (`keepsContentShape`): what pmdoc's `ContentSince` counts above 0.
+ */
+export function holdsWidenedContent(blockSchema: BlockSchema, node: ProseMirrorNode): boolean {
+  if (contentShapes(blockSchema).size === 0) return false;
+  if (keepsContentShape(blockSchema, node)) return true;
+  let found = false;
+  node.descendants((child) => {
+    if (found) return false;
+    found = keepsContentShape(blockSchema, child);
+    return !found && !child.isTextblock;
+  });
+  return found;
 }
 
 /**
@@ -191,7 +235,12 @@ export function uncreatableShape(
   blockSchema: BlockSchema,
   node: ProseMirrorNode
 ): string | undefined {
-  const held = heldContentShape(blockSchema, node.type.name, () => childNames(node));
+  const held = heldContentShape(
+    blockSchema,
+    node.type.name,
+    () => childNames(node),
+    inBlockGroup(node.type.schema)
+  );
   if (held === undefined) return undefined;
   return `this editor cannot create ${JSON.stringify(node.type.name)} content outside its rule ${JSON.stringify(node.type.spec.content ?? "")} yet (${JSON.stringify(held.rule)} is read from version ${held.readFrom} and created from ${held.createFrom === null ? "no version" : `version ${held.createFrom}`})`;
 }

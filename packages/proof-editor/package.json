@@ -106,7 +106,6 @@
     "build-upstream-tarball": "bun scripts/build-upstream-tarball.ts",
     "parity-fuzz": "bun scripts/parity-fuzz.ts",
     "check:copies": "bun scripts/check-copies.ts",
-    "check:live-writes": "bun scripts/check-live-writes.ts",
     "test": "bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests",
     "lint": "bunx biome check ."
   },

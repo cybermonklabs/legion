@@ -1,0 +1,19 @@
+{
+  "writer": "pending-edits.ts of legion commit 8e79a10179f1c7ecc5bdb72e02010c3f33810ec3, the deployed release, through openPendingEdits(...).record(update)",
+  "artifactId": "previous-release-document",
+  "base": "AQO9NwAHAQtwcm9zZW1pcnJvcgMJcGFyYWdyYXBoBwC9NwAGBAC9NwELU2F2ZWQgdGV4dC4A",
+  "row": {
+    "artifactId": "\u0001previous-release-document",
+    "at": 1797886373849,
+    "clientId": 7201,
+    "seq": 1,
+    "update": "AQGhOACEvTcMHyBUeXBlZCBvbiB0aGUgcHJldmlvdXMgcmVsZWFzZS4A",
+    "deletes": 2,
+    "login": "alice",
+    "document": {
+      "issue": "LINUX-1",
+      "name": "Notes",
+      "slug": "notes-md"
+    }
+  }
+}

@@ -347,11 +347,16 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
 
-94. Content shapes, the manifest's `content_versions`, through legion's own `./content-shapes`, `./declined-edits` and `./uncreatable-shape-error`.
+94. Content shapes, the manifest's `content_versions`, through legion's own `./content-shapes` and `./uncreatable-shape-error`.
     In `src/block-schema.ts`: `uncreatableNode` answers an `Error` in place of a message, and refuses too a node that holds a content shape the schema's version does not create (`uncreatableShape`), as an `UncreatableShapeError`; `assertCreatable` throws the error it answers; the `typedBlockSpec` parse runner builds, with `state.close()` and `state.push`, a block whose content follows a content shape's wider rule where `createAndFill` cannot (`readContentShapeNode`), with a comment saying why; and the spec's comment names `relaxContentChecks`.
-    In `src/lib.ts`: the options `onEditDeclined` and `onLocalEdit`, which it hands to `setEditReporter` for its view, and clears in `destroy`; `reportingDispatch` installed as the view's `dispatchTransaction` through `editorViewOptionsCtx`, with a comment; `relaxContentChecks(schema, opts.blockSchema)` in place of the ask's relax (21); and the type exports of `EditDeclined` and `UncreatableShapeError`.
+    In `src/lib.ts`: `relaxContentChecks(schema, opts.blockSchema)` in place of the ask's relax (21), and the type export of `UncreatableShapeError`.
     `src/lib-headless.ts`'s `readOnly` comment says that both modes are reads that keep a block holding a content shape typed, and names `relaxContentChecks`.
     `src/tests/block-schema.test.ts` builds the four typed blocks holding a list through `createChecked`, and `src/tests/typed-block-commands.test.ts` holds that `retypeBlock` makes no requirement around a list, both over the release's manifest from `tests/content-shapes-fixture.ts`; the latter's comment names `relaxContentChecks`.
+
+95. Lists in typed blocks, and the creation hold.
+    `src/block-schema.ts`'s `typedBlockContent` takes the editor's schema version and gives a type whose `block+` entry is creatable at it the rule `block+` in place of its own, so commands, input rules, paste and `createAndFill` follow it; `typedBlockSpec` passes its `version` to it, and its comment says so.
+    `src/lib.ts` takes the `creationHold` option (`EditorCreationHold`, from legion's own `./creation-hold-editor`) and uses `creationHoldPlugin(opts.blockSchema, opts.creationHold)` from that module right before `clipboardPastePlugin`, with a comment saying why: its paste handler answers before the clipboard's.
+    It re-exports the types `CreationHold` and `CreationState` from `./creation-hold` and `EditorCreationHold` from `./creation-hold-editor`.
 
 ## The two micromark copies
 

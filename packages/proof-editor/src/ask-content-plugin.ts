@@ -2,20 +2,13 @@ import { isPendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
 import { editorViewOptionsCtx } from "@milkdown/core";
 import { $prose } from "@milkdown/kit/utils";
 import { isHistoryTransaction } from "@milkdown/prose/history";
-import { type ResolvedPos, Slice } from "@milkdown/prose/model";
+import { type Fragment, type ResolvedPos, Slice } from "@milkdown/prose/model";
 import { type EditorState, Plugin, TextSelection, type Transaction } from "@milkdown/prose/state";
 import { dropPoint } from "@milkdown/prose/transform";
 import type { EditorProps, EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 import { heldShape, offRuleAncestor } from "./content-shapes";
-import {
-  declinedEditOf,
-  declinesWidenedBlockEdit,
-  inlineContentOf,
-  reportDeclinedEdit,
-} from "./declined-edits";
 import { PENDING_PICTURE_SETTLE_META } from "./file-insertion";
-import { isADocumentLoad } from "./table-editing";
 
 /** Whether `$from` or `$to` lies inside a node off its own content rule (`offRuleAncestor`). */
 function offRule($from: ResolvedPos, $to: ResolvedPos): boolean {
@@ -95,16 +88,13 @@ function guardBrokenAskTextInput(
   return true;
 }
 
-/** Whether the deletion of the selection would not apply: it throws, or the editor declines it
- *  (`declinesWidenedBlockEdit`). */
-function deletionFails(view: EditorView): boolean {
-  const trial = view.state.tr;
+function deletionThrows(view: EditorView): boolean {
   try {
-    view.state.apply(trial.deleteSelection());
+    view.state.apply(view.state.tr.deleteSelection());
+    return false;
   } catch {
     return true;
   }
-  return declinedEditOf(trial) !== undefined;
 }
 
 /**
@@ -119,11 +109,8 @@ function deletionFails(view: EditorView): boolean {
  * `handleDOMEvents`, so none is replaced. The paste guard is `keepHeldAndAskBlocks`' below.
  *
  * - `cut`: ProseMirror's cut handler fills the clipboard, then dispatches the selection's
- *   deletion. Wherever the selection's ends lie, the deletion is tried on the state first; when
- *   the editor declines it (`declinesWidenedBlockEdit`), the cut is cancelled before that handler
- *   runs, so the clipboard is untouched and no later paste adds a changed copy beside the kept
- *   block, and a declined deletion of a whole block is reported (`reportDeclinedEdit`). A cut
- *   inside an off-rule node whose deletion throws is cancelled too.
+ *   deletion, which across blocks of such a node throws; when it would, the cut is cancelled
+ *   (nothing copied, nothing deleted) before that handler runs.
  * - `beforeinput`: input that comes with no keypress (an input method's commit, dictation, mobile
  *   keyboards) is the browser's own edit, which ProseMirror reads back from the DOM; over a
  *   selection across blocks of such a node that read-back replace drops the blocks after the
@@ -132,9 +119,8 @@ function deletionFails(view: EditorView): boolean {
  *   ProseMirror's own is dispatched instead (typed text through `handleTextInput`, a deletion as
  *   `deleteSelection`), or declined when it throws; any other insertion is declined.
  * - `compositionstart`: ProseMirror deletes a selection across blocks when an input method starts
- *   composing over it, and that deletion throws in such a node or is declined; when it would not
- *   apply, the selection is collapsed to its start first, so the composed text lands there and
- *   nothing is deleted.
+ *   composing over it, and that deletion throws in such a node; when it would, the selection is
+ *   collapsed to its start first, so the composed text lands there and nothing is deleted.
  * - `handleDrop`: ProseMirror's drop handler prevents the browser's drop, then finds the drop
  *   point (`dropPoint` reads each ancestor's content rule) and deletes a moved selection, either
  *   of which throws in such a node; when its edit would, the drop is declined.
@@ -162,21 +148,8 @@ export const brokenAskInputGuards: EditorProps = {
   },
   handleDOMEvents: {
     cut(view, event) {
-      const trial = view.state.tr;
-      let throws = false;
-      try {
-        view.state.apply(trial.deleteSelection());
-      } catch {
-        throws = true;
-      }
-      const declined = declinedEditOf(trial);
-      if (declined !== undefined) {
-        event.preventDefault();
-        if (declined.kind === "deletion") reportDeclinedEdit(view, declined);
-        return true;
-      }
       const { $from, $to } = view.state.selection;
-      if (!throws || !offRule($from, $to)) return false;
+      if (!offRule($from, $to) || !deletionThrows(view)) return false;
       event.preventDefault();
       return true;
     },
@@ -212,12 +185,32 @@ export const brokenAskInputGuards: EditorProps = {
     compositionstart(view) {
       const { $from, $to } = view.state.selection;
       if ($from.sameParent($to) || !offRule($from, $to)) return false;
-      if (!deletionFails(view)) return false;
+      if (!deletionThrows(view)) return false;
       view.dispatch(view.state.tr.setSelection(TextSelection.between($from, $from)));
       return false;
     },
   },
 };
+
+/**
+ * The inline content `slice` adds when put between two points of one text block, or undefined
+ * where it adds more: it is opened as deep at both ends, along one node at each open depth, around
+ * inline content. Such is the slice of typed or pasted text; a slice of two paragraphs or of a
+ * list's two items is not.
+ */
+function inlineContentOf(slice: Slice): Fragment | undefined {
+  if (slice.openStart !== slice.openEnd) return undefined;
+  let content = slice.content;
+  for (let depth = 0; depth < slice.openStart; depth++) {
+    if (content.childCount !== 1) return undefined;
+    content = content.child(0).content;
+  }
+  let inline = true;
+  content.forEach((child) => {
+    inline &&= child.isInline;
+  });
+  return inline ? content : undefined;
+}
 
 /**
  * A `handlePaste` view prop for a paste inside a node off its own content rule whose insertion
@@ -226,8 +219,6 @@ export const brokenAskInputGuards: EditorProps = {
  * ancestor's content rule, the broken one among them, so it throws even for text pasted inside one
  * text block. Such a paste of inline content alone, inside one text block of a block holding a
  * content shape (`heldShape`), goes in as that content, as typed text does; any other is declined.
- * An insertion the editor declines (`declinesWidenedBlockEdit`) throws nothing and is left to the
- * filter.
  */
 function guardBrokenPaste(view: EditorView, slice: Slice): boolean {
   const { $from, $to } = view.state.selection;
@@ -310,12 +301,10 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
 }
 
 /**
- * Refuses a local edit the editor declines in a block holding a content shape it may not create
- * (`declinesWidenedBlockEdit` in `./declined-edits.ts`), and one that drops a block of an ask its
- * content rule refuses (see `relaxContentChecks` in `./content-shapes.ts`) which the selection
- * does not touch; and declines a paste whose insertion throws inside a node off its own rule
- * (`guardBrokenPaste`), as a direct view prop that answers before every paste handler of a
- * plugin.
+ * Refuses a local edit that drops a block of an ask its content rule refuses (see
+ * `relaxContentChecks` in `./content-shapes.ts`) which the selection does not touch; and declines
+ * a paste whose insertion throws inside a node off its own rule (`guardBrokenPaste`), as a direct
+ * view prop that answers before every paste handler of a plugin.
  *
  * An edit the browser makes itself, with no `beforeinput` for `brokenAskInputGuards` to prevent
  * (`document.execCommand`, which grammar and writing extensions use to replace selected text),
@@ -326,15 +315,14 @@ function dropsUnselectedAskBlock(tr: Transaction, state: EditorState, askPos: nu
  * the state's document does not change, the DOM observer's flush redraws those nodes from the
  * kept state (`view.updateState(view.state)` when `docView.dirty`), writing nothing to Yjs.
  *
- * The shared document's own changes (y-prosemirror's sync, undo and redo among them) and a
- * document load are not read. prosemirror-history's undo and redo are read for a held block, since
- * the step they take back may now cover another writer's content, and not for the ask, since they
- * revert or redo the person's own edit wherever the caret now is. For the ask, only transactions
- * every step of which replaces a range inside one such ask's content are read: edits elsewhere and
- * whole-document replacements are not. Whether a block is kept is read from the transaction's
- * steps, not from the text it leaves, so a block whose text another block also holds is still
- * seen as dropped. An edit that deletes none of an unselected block's leaves (typing, inserting
- * text into an unselected option, Backspace joining the lists, a block id set on a node) applies.
+ * Only transactions every step of which replaces a range inside one such ask's content are read:
+ * edits elsewhere, whole-document replacements, the shared document's own changes (y-prosemirror's
+ * sync, undo and redo among them) and prosemirror-history's undo and redo, which revert or redo
+ * the person's own edit wherever the caret now is, are not. Whether a block is kept is read from
+ * the transaction's steps, not from the text it leaves, so a block whose text another block also
+ * holds is still seen as dropped. An edit that deletes none of an unselected block's leaves
+ * (typing, inserting text into an unselected option, Backspace joining the lists, a block id set
+ * on a node) applies.
  */
 export const keepHeldAndAskBlocks = $prose((ctx) => {
   ctx.update(editorViewOptionsCtx, (prev) => ({
@@ -344,11 +332,8 @@ export const keepHeldAndAskBlocks = $prose((ctx) => {
   }));
   return new Plugin({
     filterTransaction(tr, state) {
-      if (!tr.docChanged) return true;
+      if (!tr.docChanged || isHistoryTransaction(tr)) return true;
       if (tr.getMeta(ySyncPluginKey)?.isChangeOrigin) return true;
-      if (isADocumentLoad(tr)) return true;
-      if (declinesWidenedBlockEdit(tr, state) !== undefined) return false;
-      if (isHistoryTransaction(tr)) return true;
       let refused = false;
       state.doc.descendants((node, pos) => {
         if (refused) return false;

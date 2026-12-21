@@ -107,9 +107,9 @@ function dividerAt(tr: Transaction, at: number): boolean {
  * would, without building its transaction: the preset command's own answer when run with no
  * dispatch, for a task list also whether the manifest lets the editor make a task, as typing its
  * box reads it (`mayMakeTask`), and for a divider whether the rule and the line after it fit where
- * the line is. Inside a node off its own content rule (`offRuleAncestor`), where a block made would
- * be declined or the command reads the broken rule, it makes none; a command or `canReplace` that
- * throws makes none either, as the table's check does (`./table-commands.ts`).
+ * the line is. Inside a node off its own content rule (`offRuleAncestor`), where the command reads
+ * the broken rule, it makes none; a command or `canReplace` that throws makes none either, as the
+ * table's check does (`./table-commands.ts`).
  */
 export function insertBlockFits(ctx: Ctx, state: EditorState, block: InsertBlock): boolean {
   const $head = caretParagraph(state);

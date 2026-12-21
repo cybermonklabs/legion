@@ -324,8 +324,10 @@ test("A13: a table cell offers Image and Link, and no block", async () => {
   });
 });
 
+// The release's manifest creates the requirement's `block+` entry, so the requirement takes every
+// block a callout does (`typedBlockContent`).
 for (const [kind, items] of [
-  ["requirement", ["Image", "Link"]],
+  ["requirement", INSERT_ITEMS],
   ["callout", INSERT_ITEMS],
 ] as const) {
   test(`${kind === "requirement" ? "A13" : "A14"}: slash in a ${kind} respects its schema`, async () => {

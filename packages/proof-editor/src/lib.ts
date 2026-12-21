@@ -25,7 +25,6 @@ import {
   defaultValueCtx,
   Editor,
   editorViewCtx,
-  editorViewOptionsCtx,
   parserCtx,
   prosePluginsCtx,
   remarkCtx,
@@ -117,7 +116,7 @@ import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { relaxContentChecks } from "./content-shapes";
 import { copySelectionPlugin } from "./copy-selection";
-import { type EditDeclined, reportingDispatch, setEditReporter } from "./declined-edits";
+import { creationHoldPlugin, type EditorCreationHold } from "./creation-hold-editor";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -241,7 +240,8 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
-export type { EditDeclined } from "./declined-edits";
+export type { CreationHold, CreationState } from "./creation-hold";
+export type { EditorCreationHold } from "./creation-hold-editor";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type {
   MarkAction,
@@ -356,15 +356,6 @@ export interface CreateProofEditorOptions {
    *  is called when the reader presses it (or `defineSelection`). It writes nothing: the host
    *  reads the selected words and their place on screen from the selection itself. */
   onDefine?: () => void;
-  /** Called once for each edit the person asked for that the editor declines because it would
-   *  delete, or move through a cut, a block holding content this version reads and may not create
-   *  (./declined-edits.ts), naming that block's type; the host says why. A structural edit
-   *  inside such a block is declined without a call. */
-  onEditDeclined?: (edit: EditDeclined) => void;
-  /** Called for each local edit that applied and changed the document: no Undo or Redo, no
-   *  change of another writer's, no load, no selection alone, so a host lets go of a decline it
-   *  showed at the person's next edit. */
-  onLocalEdit?: () => void;
   /** Margin mode: report clicks and hover on mark spans and register neither
    *  the mark popover nor the arrow-comment plugin; the host renders threads
    *  itself. */
@@ -374,6 +365,10 @@ export interface CreateProofEditorOptions {
   heatMapMode?: HeatMapMode;
   /** Typed block schema fetched from the document service before editor construction. */
   blockSchema?: BlockSchema;
+  /** The creation hold of the document's connection: while it is not `allowed`, the editor gives
+   *  a document that holds no widened content none of its own and tells the host of each decline
+   *  (./creation-hold-editor.ts). Without it, the editor creates what its schema creates. */
+  creationHold?: EditorCreationHold;
   /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
   renderBlock?: HostBlockRenderer;
   /** The open document's unversioned Dispatch reference (`dispatch://<ISSUE>/spec`, or
@@ -865,6 +860,9 @@ async function theConstruction(
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
     .use(commonmarkPreset)
+    // Before the clipboard's own paste handler, so a paste the creation hold keeps as text answers
+    // first (./creation-hold-editor.ts).
+    .use(creationHoldPlugin(opts.blockSchema, opts.creationHold))
     // Before gfm's table plugins and Milkdown's clipboard, so its paste handler answers first.
     .use(clipboardPastePlugin)
     .use(gfmPreset)
@@ -985,9 +983,7 @@ async function theConstruction(
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
     .use(placeholderPlugin)
-    // No edit the editor declines changes a block holding a content shape it may not create, and
-    // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
-    .use(keepHeldAndAskBlocks)
+    .use(keepHeldAndAskBlocks) // no read-back edit drops an unselected block of an off-rule ask (./ask-content-plugin.ts)
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
     // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
@@ -1017,11 +1013,6 @@ async function theConstruction(
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
-      // The view's dispatch reports each declined edit and each local edit (./declined-edits.ts).
-      ctx.update(editorViewOptionsCtx, (prev) => ({
-        ...prev,
-        dispatchTransaction: reportingDispatch(prev.dispatchTransaction),
-      }));
     })
     .create();
 
@@ -1033,12 +1024,6 @@ async function theConstruction(
 
   const view = editor.ctx.get(editorViewCtx);
   keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
-  // The edits the editor declines in a block holding a content shape it may not create, and the
-  // local edits after which the host lets go of one (./declined-edits.ts).
-  setEditReporter(view, {
-    declined: (edit) => opts.onEditDeclined?.(edit),
-    localEdit: () => opts.onLocalEdit?.(),
-  });
 
   // No input throws in an off-rule ask (./ask-content-plugin.ts), the menus take their keys before
   // the ask guard (./editor-menu.ts), and an Undo or Redo key, shared or local, goes before both
@@ -1300,7 +1285,6 @@ async function theConstruction(
         delete root.dataset.writePath;
       }
       unregisterPopoverHook();
-      setEditReporter(view, undefined);
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
         collabService.disconnect();

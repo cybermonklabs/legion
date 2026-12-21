@@ -280,12 +280,22 @@ export function validateBlockSchema(schema: BlockSchema): void {
 }
 
 /**
- * The ProseMirror content expression of `type`: its own content rule, then any number of each
- * type it admits after that content (`admittedAfterContent`), so `ask`'s `paragraph+ bullet_list?`
- * reads `paragraph+ bullet_list? reading*`.
+ * The ProseMirror content expression of `type` in an editor of schema version `version`: its own
+ * content rule, or `block+` where its `block+` entry is creatable at `version`, then any number of
+ * each type it admits after that content (`admittedAfterContent`), so `ask`'s
+ * `paragraph+ bullet_list?` reads `paragraph+ bullet_list? reading*`. Commands, input rules, paste
+ * and `createAndFill` follow it; an entry the editor may not create yet stays out of it, and
+ * `relaxContentChecks` lets the editor read a block holding one.
  */
-export function typedBlockContent(type: BlockTypeSchema, admitted: readonly string[]): string {
-  return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
+export function typedBlockContent(
+  type: BlockTypeSchema,
+  admitted: readonly string[],
+  version = Number.POSITIVE_INFINITY
+): string {
+  const widened = type.content_versions?.["block+"]?.creatable_since;
+  const rule =
+    widened !== undefined && widened !== null && widened <= version ? "block+" : type.content;
+  return [rule, ...admitted.map((name) => `${name}*`)].join(" ");
 }
 
 function parseAttribute(
@@ -522,9 +532,10 @@ export interface TypedBlockSpecContext {
 /**
  * The ProseMirror node spec of the typed block `type`, drawn by `renderBlock` when given, for an
  * editor of schema version `version`: a block it makes holds no attribute it may not create yet.
- * Its content is its own rule and then the types it admits after it (`typedBlockContent`), and a
- * type that names parents (`type.parents`) is in no node group, so it stands only there; the spec
- * carries those parents for the editor's other readers of content (`relaxContentChecks`).
+ * Its content is its own rule, or its creatable `block+` entry's, and then the types it admits
+ * after it (`typedBlockContent`), and a type that names parents (`type.parents`) is in no node
+ * group, so it stands only there; the spec carries those parents for the editor's other readers of
+ * content (`relaxContentChecks`).
  */
 export function typedBlockSpec(
   type: BlockTypeSchema,
@@ -535,7 +546,7 @@ export function typedBlockSpec(
   const placed = (type.parents?.length ?? 0) > 0;
   return withBlockIdSpec({
     attrs: schemaAttrs(type, version),
-    content: typedBlockContent(type, context.admitted ?? []),
+    content: typedBlockContent(type, context.admitted ?? [], version),
     ...(placed ? { parents: type.parents } : { group: "block" }),
     defining: true,
     isolating: true,

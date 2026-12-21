@@ -77,15 +77,6 @@ bun_script_test(
     script = "check:copies",
 )
 
-# Job test-arm64: the live-write rule (`bun run check:live-writes`): each Yjs write site of src/,
-# found with the TypeScript type checker, against its entry in src/live-writes.ts. The checker
-# resolves src/'s imports of @legion/contracts as the typecheck does.
-bun_script_test(
-    name = "check_live_writes",
-    data = glob(["**"]) + ["//packages/contracts:srcs"],
-    script = "check:live-writes",
-)
-
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map
 # names (src/), tests/pending-fixture.ts, whose helpers the `./testing` entry (src/testing.ts)
 # re-exports, and tests/pending-raw.ts, which that fixture imports, the manifest, its

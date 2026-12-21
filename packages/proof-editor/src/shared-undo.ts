@@ -20,16 +20,7 @@ import {
   yUndoPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
-import { hasUncreatableShape } from "./content-shape-entries";
-import { blockSchemaOf } from "./content-shapes";
-import {
-  declinedEditOf,
-  type EditDeclined,
-  HISTORY_REPLAY_META,
-  reportDeclinedEdit,
-} from "./declined-edits";
-import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
-import { heldBlockIds, lostHeldBlock } from "./held-blocks";
+import { blockIdOf } from "./editor/schema/block-ids";
 import { captureFolds, restoreFolds } from "./outliner-folds";
 import {
   moveOutlineRange,
@@ -89,18 +80,15 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
   };
 }
 
-/** Step `index` of the move `tr` as a transaction of its own on `state`; `replay` marks a part
- *  of an Undo or Redo, which is no new local edit (`HISTORY_REPLAY_META`). */
+/** Step `index` of the move `tr` as a transaction of its own on `state`. */
 function movePart(
   state: EditorState,
   tr: Transaction,
   index: number,
   localHistory: boolean,
-  first: Transaction | undefined,
-  replay: boolean
+  first: Transaction | undefined
 ): Transaction {
   const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
-  if (replay) part.setMeta(HISTORY_REPLAY_META, true);
   if (first) part.setMeta("appendedTransaction", first);
   else closeHistory(part);
   if (index === tr.steps.length - 1) {
@@ -118,21 +106,18 @@ function movePart(
  * not follow it. Undo/Redo instead read the moved blocks' current, post-delivery content.
  * A host's filter, such as the issue page's row hold, may refuse any part. A refused cut makes
  * the paste throw, and a refused paste loses the moved blocks, so every part first goes through
- * a probe state; where one is refused, nothing is dispatched and the result is that part, which
- * the editor's own filter may have answered for (`declinedEditOf`). `replay` marks the parts of
- * an Undo or Redo. */
+ * a probe state; where one is refused, nothing is dispatched and the result is undefined. */
 function dispatchMove(
   view: EditorView,
   tr: Transaction,
-  localHistory: boolean,
-  replay = false
-): { readonly inverse: MoveBack[] } | { readonly refused: Transaction } {
+  localHistory: boolean
+): MoveBack[] | undefined {
   let probe = view.state;
   let probeFirst: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(probe, tr, index, localHistory, probeFirst, replay);
+    const part = movePart(probe, tr, index, localHistory, probeFirst);
     const applied = probe.applyTransaction(part);
-    if (applied.transactions.length === 0) return { refused: part };
+    if (applied.transactions.length === 0) return undefined;
     probe = applied.state;
     probeFirst ??= part;
   }
@@ -145,13 +130,13 @@ function dispatchMove(
   // heading IDs, can dispatch between the cut and the paste.
   let first: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
-    const part = movePart(view.state, tr, index, localHistory, first, replay);
+    const part = movePart(view.state, tr, index, localHistory, first);
     view.dispatch(part);
     first ??= part;
   }
   // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
   restoreFolds(view, folds);
-  return { inverse };
+  return inverse;
 }
 
 /** Add the inverse to `tr`, resolved against its current blocks, not saved paragraph contents.
@@ -379,43 +364,10 @@ const { destroy: destroyUndoListeners } = Object.getPrototypeOf(Y.UndoManager.pr
   destroy(this: Y.UndoManager): void;
 };
 
-/** The type of the block of `parent`, at any depth, whose id is `id`. */
-function blockTypeOf(parent: Y.XmlFragment | Y.XmlElement, id: string): string | undefined {
-  for (const child of parent.toArray()) {
-    if (!(child instanceof Y.XmlElement)) continue;
-    if (child.getAttribute(BLOCK_ID_ATTR) === id) return child.nodeName;
-    const found = blockTypeOf(child, id);
-    if (found !== undefined) return found;
-  }
-  return undefined;
-}
-
-/**
- * Puts on `copy`, which holds `live`'s state, every `redone` link of `live`'s items, which no
- * update carries: an Undo or Redo follows the link from an item its step inserted to the one an
- * earlier Undo or Redo made again (`popStackItem`), and from an item it brings back, that item's
- * parent and its neighbours (`redoItem`). A copy item that merged neighbours the live store keeps
- * apart is split at the live item's edges first, so the link covers what it covers live.
- */
-function carryRedoneLinks(live: Y.Doc, copy: Y.Doc): void {
-  copy.transact((transaction) => {
-    for (const [client, structs] of live.store.clients) {
-      const end = Y.getState(copy.store, client);
-      for (const struct of structs) {
-        if (!(struct instanceof Y.Item) || struct.redone === null) continue;
-        const item = Y.getItemCleanStart(transaction, struct.id);
-        const next = struct.id.clock + struct.length;
-        if (next < end) Y.getItemCleanStart(transaction, Y.createID(client, next));
-        item.redone = struct.redone;
-      }
-    }
-  });
-}
-
 export class EditorUndoManager extends Y.UndoManager {
   constructor(
     private readonly view: EditorView,
-    private readonly fragment: Y.XmlFragment
+    fragment: Y.XmlFragment
   ) {
     super(fragment, {
       trackedOrigins: new Set([ySyncPluginKey]),
@@ -456,11 +408,6 @@ export class EditorUndoManager extends Y.UndoManager {
       const item = stack[stack.length - 1];
       const moves = item.meta.get(moveHistory) as readonly MoveBack[] | undefined;
       if (!moves) {
-        const declined = this.heldTrial(item, action);
-        if (declined !== undefined) {
-          reportDeclinedEdit(this.view, declined);
-          break;
-        }
         // Native UndoManager skips empty entries internally. Isolate one entry so an earlier
         // text edit invalidated by a cut cannot also skip our next operational move entry.
         stack.pop();
@@ -499,19 +446,12 @@ export class EditorUndoManager extends Y.UndoManager {
       this.undoing = action === "undo";
       this.redoing = action === "redo";
       try {
-        const moved = dispatchMove(this.view, tr, false, true);
-        // A host's filter, or the editor's own, refused the replay. That is the host's policy or
-        // a held block's cut, not a stale entry: the entry stays on its stack, and this Undo or
-        // Redo does nothing.
-        if ("refused" in moved) {
-          const declined = declinedEditOf(moved.refused);
-          if (declined?.kind === "deletion") {
-            reportDeclinedEdit(this.view, { kind: action, node: declined.node });
-          }
-          break;
-        }
+        const inverse = dispatchMove(this.view, tr, false);
+        // A host's filter refused the replay. That is the host's policy, not a stale entry:
+        // the entry stays on its stack, and this Undo or Redo does nothing.
+        if (!inverse) break;
         stack.pop();
-        const stackItem = moveItem(moved.inverse);
+        const stackItem = moveItem(inverse);
         opposite.push(stackItem);
         this.emit("stack-item-added", [
           {
@@ -540,58 +480,6 @@ export class EditorUndoManager extends Y.UndoManager {
     }
     publishStacks(this.view);
     return null;
-  }
-
-  /**
-   * The Undo or Redo (`action`) of `item` declined, tried on a copy of the document first: the
-   * removal of a block holding a content shape the page may not create (`lostHeldBlock`). Yjs
-   * deletes every child of an element it deletes, another writer's list in a block the page made
-   * among them, and no deletion can be taken back once the room has it. Undefined where the item
-   * loses no such block, or the page's manifest has no shape it may not create, or the document
-   * holds no such block.
-   *
-   * The trial runs Yjs's own Undo over the copy, so it removes what the live one would: the copy
-   * collects nothing, as the live manager keeps what its stacks name, and holds the live
-   * `redone` links (`carryRedoneLinks`). Its own stack holds the item alone, as `pop` isolates it,
-   * and its other stack a copy of the live one, which `redoItem` reads; its push reaches neither
-   * live stack, and nothing is written to the live document.
-   */
-  private heldTrial(item: UndoItem, action: "undo" | "redo"): EditDeclined | undefined {
-    const blockSchema = blockSchemaOf(this.view.state.schema);
-    if (blockSchema === undefined || !hasUncreatableShape(blockSchema)) return undefined;
-    const before = heldBlockIds(blockSchema, this.doc);
-    if (before.size === 0) return undefined;
-    const copy = new Y.Doc({ gc: false });
-    try {
-      Y.applyUpdate(copy, Y.encodeStateAsUpdate(this.doc));
-      carryRedoneLinks(this.doc, copy);
-      const trial = new Y.UndoManager(copy.getXmlFragment(Y.findRootTypeKey(this.fragment)), {
-        deleteFilter: this.deleteFilter,
-        trackedOrigins: new Set(),
-      });
-      const tried: UndoItem = {
-        deletions: item.deletions,
-        insertions: item.insertions,
-        meta: new Map(),
-      };
-      if (action === "undo") {
-        trial.undoStack = [tried];
-        trial.redoStack = [...this.redoStack];
-        trial.undo();
-      } else {
-        trial.redoStack = [tried];
-        trial.undoStack = [...this.undoStack];
-        trial.redo();
-      }
-      trial.destroy();
-      const lost = lostHeldBlock(before, heldBlockIds(blockSchema, copy));
-      if (lost === undefined) return undefined;
-      const node = blockTypeOf(this.fragment, lost);
-      if (node === undefined) throw new Error(`the shared document holds no block ${lost}`);
-      return { kind: action, node };
-    } finally {
-      copy.destroy();
-    }
   }
 
   override undo(): UndoItem | null {
@@ -692,24 +580,14 @@ function publishStacks(view: EditorView): void {
 }
 
 /** Record the action apart from typing on either side in both histories. A move a host's
- * filter refuses changes nothing: no document, no undo entry, no redo stack, no history step. A
- * move whose cut the editor declines as the deletion of a block holding a content shape it may
- * not create (`declinedEditOf`), which no Undo could take back, is reported as a declined move of
- * that block (`reportDeclinedEdit`), whichever gesture asked for it: the outline keys, the
- * handle's buttons or its drag. */
+ * filter refuses changes nothing: no document, no undo entry, no redo stack, no history step. */
 export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   if (view.isDestroyed || !view.editable) return;
   if (tr.getMeta(outlineMoveKey)) {
     const manager = liveUndoManagers.get(view);
-    const moved = dispatchMove(view, tr, !manager);
-    if ("refused" in moved) {
-      const declined = declinedEditOf(moved.refused);
-      if (declined?.kind === "deletion") {
-        reportDeclinedEdit(view, { kind: "move", node: declined.node });
-      }
-      return;
-    }
-    manager?.recordMove(moved.inverse);
+    const inverse = dispatchMove(view, tr, !manager);
+    if (!inverse) return;
+    manager?.recordMove(inverse);
   } else {
     closeSharedUndoStep(view);
     view.dispatch(closeHistory(tr));

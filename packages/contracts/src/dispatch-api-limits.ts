@@ -530,9 +530,53 @@ export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
 /** The start of the Hocuspocus stateless message the server sends after earlier answers and before
  *  `SyncStatus(0)` and the close with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON`. The payload after
  *  this prefix is a JSON array of numeric `[client, clock]` pairs. Each Yjs client with a refused
- *  item appears once, at its smallest refused clock. Pages from older builds ignore the message.
- *  Generated into Go as `contracts.DocumentUpdateRefusedMessagePrefix`. */
+ *  item appears once, at its smallest refused clock. A refusal because creation of the document's
+ *  first widened content is held carries an object instead, `{"items": <those pairs>, "held":
+ *  <CreationHoldShown>}`, so the page keeps the refused edit with what holds creation; every other
+ *  refusal keeps the array, which pages of every build read. Pages from older builds ignore the
+ *  message. proof-editor's `transport.ts` (`refusalSeed`) reads both forms. Generated into Go as
+ *  `contracts.DocumentUpdateRefusedMessagePrefix`. */
 export const DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX = "dispatch.update_refused:";
+
+/** The start of the Hocuspocus stateless message the server sends right after Authenticated, in
+ *  one write series with it, on each document socket it admits. The payload after this prefix is
+ *  the JSON of `CreationHoldShown`: whether creation of a document's first widened content is held
+ *  for this page at its admission, and why. A process of the release before sends no such message,
+ *  so a page that reads any other frame right after Authenticated takes creation as held by the
+ *  roll; a later stateless message with this prefix is another peer's broadcast and decides
+ *  nothing. proof-editor's `transport.ts` reads it into the connection's creation state
+ *  (`creation-hold.ts`). Generated into Go as `contracts.DocumentCreationMessagePrefix`. */
+export const DOCUMENT_CREATION_MESSAGE_PREFIX = "dispatch.creation:";
+
+/** Why a named Legion daemon holds creation: `none` for no declaration on record or a request with
+ *  no contract header, `below` for a declared contract below the one widened content needs, and
+ *  `lapsed` for a declaration of that contract or above that no request renewed in time. */
+export type CreationHoldCause = "none" | "below" | "lapsed";
+
+/** A holding daemon as a caller that sees its project is shown it. */
+export interface CreationHoldDaemon {
+  readonly project: string;
+  readonly cause: CreationHoldCause;
+  /** The contract the daemon declared, present only for `below`. */
+  readonly declared?: number;
+}
+
+/** The creation hold's one tagged form, wherever it travels: the admission's message
+ *  (`DOCUMENT_CREATION_MESSAGE_PREFIX`), a hold refusal's payload
+ *  (`DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX`), the `CREATION_HELD` conflict and the hold's read
+ *  route. `unread` is a hold that could not be read, which holds creation as `held` does. In
+ *  `held`, `roll` says a live server process reads below this release, `daemons` names each
+ *  holding daemon of a project the caller sees, and `hidden` says a daemon of a project the caller
+ *  does not see holds creation too. Go's `creationhold.Shown` writes it. */
+export type CreationHoldShown =
+  | { readonly state: "allowed" }
+  | { readonly state: "unread" }
+  | {
+      readonly state: "held";
+      readonly roll: boolean;
+      readonly daemons: readonly CreationHoldDaemon[];
+      readonly hidden: boolean;
+    };
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) closes a page with, with

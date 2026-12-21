@@ -758,14 +758,21 @@ const DocumentClientIdMessagePrefix = "dispatch.client_id:"
 // DocumentUpdateRefusedMessagePrefix starts the Hocuspocus stateless message the server sends
 // after earlier answers and before SyncStatus(0) and the update-refused close. Its payload is a
 // JSON array of numeric [client, clock] pairs, each Yjs client with a refused item once at its
-// smallest refused clock. Older pages ignore it. Generated from
+// smallest refused clock; a refusal because creation is held carries {"items": <those pairs>,
+// "held": <creationhold.Shown>} instead. Older pages ignore it. Generated from
 // DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX in packages/contracts.
 const DocumentUpdateRefusedMessagePrefix = "dispatch.update_refused:"
 
+// DocumentCreationMessagePrefix starts the Hocuspocus stateless message the server sends right
+// after Authenticated, in one write series with it: its payload is the JSON of creationhold.Shown
+// for the admitted page. A page that reads any other frame there was admitted by a process of the
+// release before, which holds creation by the roll. Generated from
+// DOCUMENT_CREATION_MESSAGE_PREFIX in packages/contracts.
+const DocumentCreationMessagePrefix = "dispatch.creation:"
+
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
-// whose room holds an element this build cannot read, or whose page reads below the document's
-// read version (a content shape it holds, or its stored read floor), before any sync. The
-// Hocuspocus provider reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
+// whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
+// reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and
 // DOCUMENT_NEWER_CONTENT_CLOSE_REASON in packages/contracts so the server's close and the
 // dashboard's reading of it cannot drift apart.
 const DocumentNewerContentCloseCode = 4425
@@ -773,10 +780,8 @@ const DocumentNewerContentCloseReason = "DOC_NEWER_CONTENT"
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired, and, before any peer hears the commit, a socket whose page reads below the required
-// version a room's commit raised, or whose frame reached the room after it. The Hocuspocus
-// provider reconnects on the code, and the reconnect is admitted again.
+// on it is out, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
+// expired. The Hocuspocus provider reconnects on the code, and the reconnect is admitted again.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.
