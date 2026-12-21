@@ -502,6 +502,11 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // predecessor's delete did after. A replace that failed before its publish reports nothing, since
 // the predecessor is still the current, and a round the record's conflict sends back counts again
 // from the info that round reads, so one restart reports once.
+//
+// A replacement reports Redeliver where its predecessor, as the restart read it before the
+// replace, had delivered messages awaiting an acknowledgement, which the replacement delivers
+// again, as the fixed mode's recreate reports it. A current Step 0 published for an open operation
+// is the fixed mode's create at the start a failed restart left pending: no Redeliver.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -544,7 +549,12 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		s.reportNarrowed(sessionID, passedOver)
-		return s.published(ctx, replaced, result, filters)
+		start, err := s.published(ctx, replaced, result, filters)
+		if err != nil {
+			return start, err
+		}
+		start.Redeliver = info.NumAckPending > 0
+		return start, nil
 	}
 }
 

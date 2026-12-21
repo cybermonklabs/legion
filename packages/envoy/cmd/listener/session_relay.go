@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -1597,6 +1598,7 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 			delete(m.relays, sessionID)
 			m.endReturnedRefusals(run, why)
 		}
+		m.consumerCounts().left(sessionID)
 		m.forgetRepositoryGap(sessionID)
 		// A run of give-backs of a session that leaves ends unlogged: no mark write of it lands here.
 		m.repositoryGapsMu.Lock()
@@ -1642,6 +1644,7 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 		run.cancel(reason)
 		delete(m.relays, sessionID)
 		m.endReturnedRefusals(run, reason)
+		m.consumerCounts().left(sessionID)
 	}
 }
 
@@ -1981,6 +1984,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 		unlock()
 		if err == nil && kept {
+			m.consumerCounts().started(sessionID, start)
 			observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true))
 			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 			var pull *bus.SessionPull
@@ -2095,6 +2099,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
 	if err == nil {
+		m.consumerCounts().started(sessionID, start)
 		observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false))
 		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
 		var pull *bus.SessionPull
@@ -2260,6 +2265,11 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 	case ctx.Err() != nil:
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
+		// A session id that names no consumer is no consumer lost: no registration of it is
+		// taken (refusedInvalidSessionID), so it counts in neither series.
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			m.consumerCounts().foundNone(ctx, sessionID)
+		}
 		m.logger.Info("session relay paused: the session has no consumer; its next registration creates one", slog.String("session_id", sessionID))
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrRequestLostWithConnection):
@@ -2271,6 +2281,145 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 		m.logger.Warn("session relay could not restart the session's consumer; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
+}
+
+// The reasons envoy_session_consumer_restarts_total counts a recreation of a session's consumer
+// by, beside metrics.Other for a recreation of none of them: a restart that created a consumer at
+// the start a failed restart left pending, one that created again a consumer whose next sequence
+// was past the stream's end, or one that created again a consumer with nothing awaiting an
+// acknowledgement for which the server still held a waiting pull request
+// (bus.SessionConsumers.RestartAtFloorDroppingRequests).
+const (
+	// consumerRestartRedeliver: a relay's restart deleted and created the consumer because messages
+	// it delivered awaited an acknowledgement (bus.SessionConsumerStart.Redeliver): a restart after
+	// a failed pull or publish, or after a paused relay's probe ended in the full restart for a cause
+	// other than the session's answer (probeNATS). The probe's own resend makes no consumer call.
+	consumerRestartRedeliver = "redeliver"
+	// consumerRestartLost: a session whose relay found no consumer had it made again by its next
+	// registration (sessionConsumerCounts.registered).
+	consumerRestartLost = "lost"
+	// consumerRestartRepair: the repair after a registration's entry or a consumer delete made a
+	// consumer the session's entry promised and the stream lacked (repairRegistered).
+	consumerRestartRepair = "repair"
+)
+
+// Every series sessionConsumerCounts writes.
+const (
+	sessionsWithoutConsumerMetric = "envoy_sessions_without_consumer"
+	consumerMissingMetric         = "envoy_session_consumer_missing_total"
+	consumerRestartsMetric        = "envoy_session_consumer_restarts_total"
+)
+
+// sessionConsumerCounts counts the session consumers this listener's relays found missing, and
+// each recreation of a session's consumer, which is no relay start. A session is without its
+// consumer from its relay's restart that found none (restartFailed's
+// bus.ErrSessionConsumerNotFound) until something gives it one again or its relay leaves this
+// listener: its next registration's consumer call (registered), a repair (repaired), a later
+// restart of its relay that finds or makes one (started), or the relay's end here (left). A
+// start that keeps its consumer (the keep of RestartAtFloor, KeepListed) counts no restart. A nil
+// sessionConsumerCounts counts nothing: a test's delivery that reads no count.
+type sessionConsumerCounts struct {
+	without  *metrics.FixedGauge
+	missing  *metrics.FixedCounter
+	restarts *metrics.FixedCounter
+
+	// mu guards lacking: the sessions this listener holds without a consumer, which without
+	// reads as its value.
+	mu      sync.Mutex
+	lacking map[string]struct{}
+}
+
+// newSessionConsumerCounts registers the three series on met, each written at 0 from the start.
+func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
+	return &sessionConsumerCounts{
+		without: met.NewFixedGauge(sessionsWithoutConsumerMetric,
+			"Sessions whose relay on this listener found no consumer and that have not had one since: no registration, repair or relay start has given them one, and their relay has not left this listener"),
+		missing: met.NewFixedCounter(consumerMissingMetric,
+			"Restarts of a session's relay on this listener that found no consumer for the session"),
+		restarts: met.NewFixedCounter(consumerRestartsMetric,
+			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
+			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
+		lacking: map[string]struct{}{},
+	}
+}
+
+// foundNone counts a restart of sessionID's relay that found no consumer, and holds the session
+// as one without its consumer unless the run ended before the count could be recorded.
+func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.missing.Inc()
+	c.lacking[sessionID] = struct{}{}
+	c.without.Set(float64(len(c.lacking)))
+	c.mu.Unlock()
+}
+
+// clear ends sessionID's time without its consumer, and reports whether it was without one.
+func (c *sessionConsumerCounts) clear(sessionID string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, lacked := c.lacking[sessionID]; !lacked {
+		return false
+	}
+	delete(c.lacking, sessionID)
+	c.without.Set(float64(len(c.lacking)))
+	return true
+}
+
+// registered is a registration's consumer call for sessionID that left the session a consumer,
+// created reporting whether the call created it: one it created for a session whose relay found
+// none is the lost consumer made again.
+func (c *sessionConsumerCounts) registered(sessionID string, created bool) {
+	if c.clear(sessionID) && created {
+		c.restarts.Inc(consumerRestartLost)
+	}
+}
+
+// repaired is a repair that created sessionID's consumer (repairRegistered).
+func (c *sessionConsumerCounts) repaired(sessionID string) {
+	if c == nil {
+		return
+	}
+	c.clear(sessionID)
+	c.restarts.Inc(consumerRestartRepair)
+}
+
+// started is a restart of sessionID's relay that answered start: the session has a consumer, and
+// one the restart created is a recreation, redeliver when it created the consumer again for the
+// messages awaiting an acknowledgement, other otherwise.
+func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsumerStart) {
+	if c == nil {
+		return
+	}
+	c.clear(sessionID)
+	switch {
+	case start.Redeliver:
+		c.restarts.Inc(consumerRestartRedeliver)
+	case start.Created:
+		c.restarts.Inc(metrics.Other)
+	}
+}
+
+// left is the end of sessionID's relay on this listener: a session it no longer relays is none of
+// its sessions without a consumer.
+func (c *sessionConsumerCounts) left(sessionID string) { c.clear(sessionID) }
+
+// consumerCounts is the delivery's sessionConsumerCounts, nil for a relay a test built without a
+// delivery.
+func (m *sessionRelays) consumerCounts() *sessionConsumerCounts {
+	if m.delivery == nil {
+		return nil
+	}
+	return m.delivery.consumerCounts
 }
 
 // rememberProbe orders the pause transition with replies. A reply that already answered the

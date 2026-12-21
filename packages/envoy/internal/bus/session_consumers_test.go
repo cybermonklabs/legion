@@ -883,8 +883,8 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), LastSeq: held}) {
-		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d", start, held)
+	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), LastSeq: held, Redeliver: true}) {
+		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d, reported as a recreation for the message awaiting an ack", start, held)
 	}
 	var after *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {

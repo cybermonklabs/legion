@@ -2025,3 +2025,140 @@ The listener logs `legion wake report published` for a new report and `legion wa
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
 On the last delivery, or when there is no delivery count, it logs WARN `listener followed-topic wake not stored` for each failed report and settles the original message as usual.
 
+## Delivery and traffic series
+
+These series count the registrations the listener refused, the session consumers its relays found missing or made again, and the delivery probe's sends and receipts.
+The listener (`cmd/listener`) serves its series on `/metrics`, and `cmd/listener/testdata/served-series.txt` lists every series a listener process serves (`TestTheListenerServesEverySeriesOfItsList`), which the alert rules' check reads (`alerts/`).
+The delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names, and `cmd/envoy-probe/testdata/served-series.txt` lists them.
+No label holds a session id: each label below takes its values from a fixed list in code, which holds `other` for a value outside it, and serves each value of its list at 0 from the program's start.
+A fleet reading adds the listeners' counters and gauges and takes the largest of each gauge the table reads by "maximum".
+
+| Series | Program | Type | Labels and values | What it counts | Fleet reading |
+| --- | --- | --- | --- | --- | --- |
+| `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
+| `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
+| `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
+| `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
+| `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
+| `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
+| `envoy_probe_overdue_messages_total` | probe | counter | `path` | each message with no receipt the receipt bound (60 s by default) after its send, by the probe's own clock, once | sum |
+| `envoy_probe_overdue_messages` | probe | gauge | `path` | the messages overdue now: a late receipt lowers it, and not the counter | sum |
+| `envoy_probe_send_to_receipt_seconds` | probe | histogram | `path` | the time from a message's send to its receipt | sum of the buckets |
+| `envoy_probe_send_to_receipt_seconds_max` | probe | gauge | `path` | the largest send-to-receipt time of the last 2 minutes, 0 for a window with none | maximum |
+| `envoy_probe_sends_total` | probe | counter | `path`; `result`: `accepted`, `refused`, `failed` | each send of the probe, by what the listener answered | sum |
+| `envoy_probe_duplicate_receipts_total` | probe | counter | `path` | each later copy of a message the probe already received, which records no second receipt | sum |
+
+### Consumers and restarts
+
+`envoy_sessions_without_consumer` counts the sessions whose relay on this listener found no consumer (`restartFailed`'s `ErrSessionConsumerNotFound`) and that have not registered since, and `envoy_session_consumer_missing_total` counts each such find.
+A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
+`envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
+
+- `redeliver`: `RestartAtFloor` or `RestartAtFloorDroppingRequests` deleted and created the consumer of a relay that restarted with frames awaiting an acknowledgement: a restart after a failed pull or publish, or after a paused relay's probe ended in the full restart for a cause other than the session's answer, such as a filter that changed since the relay's restart (`probeNATS`).
+  The probe itself sends the stored message again with no consumer call and counts nothing.
+  No alert reads this reason.
+
+- `lost`: a session whose relay found no consumer, and whose next registration made it again.
+
+- `repair`: `repairRegistered` made a consumer the session's entry lacked.
+
+- `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after the relay's pull itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
+
+A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
+
+## Registration refusals
+
+`envoy_registrations_refused_total{cause}` counts each refused `POST /v1/interests/subscribe` once, where its answer is written.
+Each refusal site of the route passes its cause to the writer it calls (`cmd/listener/registration_refusals.go`), so the route writes no refusal without one.
+The route runs through the request record, the startup gate, the API auth middleware (`apiAuth`), `subscribeHandler`, `registerSession`, `registerPass`, `sessionDelivery.consumerFor` and `answerRegistration`, and the auth middleware's refusals count for this route alone.
+Each item below names a cause, the function that writes its refusal, and how it arises.
+A cause marked fault-only is one no listener process makes without a fault: a test makes it on the listener's own handler chain in its own process, with the store or the connection the fault needs failing.
+`other` is the value of a refusal whose cause is outside this list, and no site names it.
+
+<!-- registration-refusal-causes:begin -->
+
+- `not_ready` (`startingGate.ahead`): the `/v1` gate is still closed, before NATS is connected and the caches are warm, answered 503 `service starting`.
+
+- `host_not_allowed` (`apiAuth`): a listener with no bearer configured gets a `Host` it does not serve, answered 421.
+
+- `content_type_not_json` (`apiAuth`): a body whose `Content-Type` is not `application/json`, answered 415.
+
+- `caller_address_missing` (`listenerAPIAuth.readForwardedCaller`): a request from a forwarding proxy (`ENVOY_TRUSTED_PROXY_RANGES`, and Google's front ends at an edge listener) names no forwarded caller address, answered 400.
+
+- `proxied_without_broker_token` (`refuseProxiedWithoutBrokerToken`): a request through a trusted proxy (`ENVOY_TRUSTED_PROXY_RANGES`) presents no broker token the listener verifies, answered 401.
+
+- `tokens_opening` (`refuseBrokerToken`): a broker token presented while the listener's broker token check is still opening, answered 503 `service starting`; fault-only
+
+- `broker_unreachable` (`refuseBrokerToken`): the secrets broker gave no answer to the token's introspection, answered 503.
+
+- `rate_limited` (`refuseBrokerToken`): the caller's address has no token check left in its bucket, answered 429.
+
+- `token_check_failed` (`refuseBrokerToken`): the spent-proof store did not answer, answered 503.
+
+- `token_not_active` (`refuseBrokerToken`): the broker says the token is not live, answered 401 with the not-active code.
+
+- `token_refused` (`refuseBrokerToken`): any other broker token the listener did not admit, a bad proof among them, answered 401.
+
+- `membership_held` (`refuseHeldBrokerToken`): the broker answers the token's person held, answered 401 `MEMBERSHIP_HELD`.
+
+- `membership_lapsed` (`refuseLapsedBrokerToken`): the broker's deadline for the person not being held has passed, answered 503 `BROKER_UNAVAILABLE`.
+
+- `delegation_only` (`apiAuth`): a delegated broker token, which a Legion daemon holds for one registered session of its project and which permits only that session's `POST /v1/messages/send`, answered 403 `DELEGATION_ONLY_TOKEN`.
+
+- `token_not_admitted` (`apiAuth`): an edge listener gets a broker token of no project it serves (`EdgeAdmits`), answered 403.
+
+- `edge_credential_refused` (`apiAuth`): an edge listener gets a credential that is not a broker token, answered 401.
+
+- `identity_issuer_unavailable` (`refuseIdentityToken`): an identity token the listener could not check, because its issuer's discovery or key set could not be read, answered 503.
+
+- `identity_token_refused` (`refuseIdentityToken`): an identity token the verifier did not admit, answered 401.
+
+- `unauthorized` (`apiAuth`): no credential the listener admits, a wrong bearer among them, answered 401.
+
+- `method` (`subscribeHandler`): a method other than `POST`, answered 405.
+
+- `body_too_large` (`readAPIBody`): a body past the 4 MiB `/v1` limit, answered 413.
+
+- `invalid_json` (`readAPIBody`): a body that is not JSON, answered 400.
+
+- `session_id_missing` (`subscribeHandler`): a body with no `session_id`, answered 400.
+
+- `session_not_bound` (`subscribeHandler`): a broker token that acts as another session (`sessionNotBound`), answered 403.
+
+- `port` (`subscribeHandler`): a `port` above 0, answered 400.
+
+- `topic_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a topic of no project the token lists, answered 403.
+
+- `repository_not_in_project` (`edgeTopicHold.refusal`): an edge listener gets a GitHub topic of a repository of no project the token lists, answered 403.
+
+- `repositories_unknown` (`edgeTopicHold.answerRepositoryOutage`): an edge listener's read of the projects' repositories gave no whole answer, answered 503.
+
+- `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), answered 503.
+
+- `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): an edge listener's release of the session's claim of another project's role met a bus that did not answer, answered 503; fault-only
+
+- `edge_release_failed` (`writeEdgeReleaseRefusal`): the bus answered an edge listener's release of the session's claim of another project's role with a failure, such as a claim record no read decodes, answered 503.
+
+- `not_requested` (`sessionDelivery.consumerFor`): a registration that asks for no session consumer, answered 409.
+
+- `invalid_session_id` (`sessionDelivery.consumerFor`): a session id that can name no session consumer, holding a dot, a star, an angle bracket, a slash, a backslash or whitespace, answered 409.
+
+- `consumer_error` (`sessionDelivery.consumerFor`): the listener holds no session-consumer connection, or the consumer call failed for a reason no other cause names, answered 503; fault-only
+
+- `no_grant` (`sessionDelivery.consumerFor`): the listener's NATS grant may not manage session consumers, answered 503.
+
+- `too_large` (`sessionDelivery.consumerFor`): the consumer's filter is too large for the bus, answered 413.
+
+- `consumer_limit` (`sessionDelivery.consumerFor`): the stream holds as many consumers as its `max_consumers` allows, answered 503; fault-only
+
+- `registry_unavailable` (`subscribeHandler`): the write of the session's entry failed, answered 503; fault-only
+
+- `store_unavailable` (`subscribeHandler`): another store or consumer call of the registration failed, a NATS reconnect among them, answered with the store's error; fault-only
+
+- `interest_plan_conflict` (`registerSession`): another writer stored the session's interest row under each of the registration's three plans, answered 503; fault-only
+
+- `answer_unrecorded` (`answerRegistration`): the known-session record's write lost to a record written since the admission, or the bucket's leader names another principal (`session.ErrPrincipalUnrecorded`), answered 503; fault-only
+
+- `answer_store_error` (`answerRegistration`): the known-session record's write failed otherwise, answered with the store's error; fault-only
+<!-- registration-refusal-causes:end -->
+

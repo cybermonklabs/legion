@@ -118,6 +118,9 @@ type listenerDeps struct {
 	// share of its traffic is going to sessions that have stopped answering, before any of them
 	// reaches the gone horizon.
 	sendsToUnresponsive *metrics.Counter
+	// registrationRefusals counts each registration subscribeHandler refuses, by cause
+	// (registrationRefusals); nil, which counts nothing, in a test that builds the deps without it.
+	registrationRefusals *registrationRefusals
 	// wakesWithoutProject counts the wake reports the routes decide that name no project the
 	// listener knows (wakesWithoutProjectMetric): a role wake of a role that is no Legion role
 	// token, and an agent wake of a session whose registry entry is missing or unread. It is the
@@ -1715,6 +1718,10 @@ func main() {
 	sessionsReaped := met.NewCounter("envoy_sessions_reaped_total", "Session records deleted at the gone horizon with no clean stop")
 	sessionStoredAfterLastSeen := met.NewCounter("envoy_session_messages_stored_after_last_seen_total", "Messages the stream held for a reaped session, stored after its last registration; not a count of unread messages, since the listener keeps no read receipt")
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
+	// Each refused registration by its cause, written at 0 for every cause from the start, and the
+	// sessions a relay found without their consumer with each recreation of one, by reason.
+	registrationRefusals := newRegistrationRefusals(met)
+	consumerCounts := newSessionConsumerCounts(met)
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	// The bucket writes the interest reaper and the known-session sweep send, each counted as it is
 	// sent: store.Open and session.OpenKnownSessions below count them (productionCheckCounters).
@@ -1792,6 +1799,9 @@ func main() {
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
 	apiAuthConfig.route = v1Gate.route
+	// The /v1 gate and the auth middleware count the registrations they refuse, as the
+	// registration route counts its own (listenerDeps.registrationRefusals, below).
+	v1Gate.refusals, apiAuthConfig.refusals = registrationRefusals, registrationRefusals
 	v1Handler := v1API(apiAuthConfig, v1Gate)
 	mux.Handle("/v1", v1Handler)
 	mux.Handle("/v1/", v1Handler)
@@ -2355,6 +2365,7 @@ func main() {
 	// A test build's registration consumer call bound (storeRequestWait); 0 in every deployed build,
 	// which keeps sessionConsumerCallTimeout.
 	delivery.registrationCallBudget = storeRequestWait()
+	delivery.consumerCounts = consumerCounts
 	// The answer to whether a takeover pass may run here, and whether the durable holds a copy
 	// for a session's consumer, is the session delivery's, which remembers a refusal for its
 	// episode (sessionDelivery.holdsConsumerGrant); its refusal episode tells the server's
@@ -2467,13 +2478,14 @@ func main() {
 		delivery:     &deliveryConfig,
 		confirmed:    dedupe.New(10 * time.Minute),
 
-		sendsToUnresponsive: sendsToUnresponsive,
-		wakesWithoutProject: wakesWithoutProject,
-		senderLimit:         senderMessageLimit,
-		dispatchPrincipal:   dispatchPrincipal,
-		relaySockets:        sockets,
-		repositories:        repositories,
-		repositoryWarnings:  &repositoryWarningCache{},
+		sendsToUnresponsive:  sendsToUnresponsive,
+		registrationRefusals: registrationRefusals,
+		wakesWithoutProject:  wakesWithoutProject,
+		senderLimit:          senderMessageLimit,
+		dispatchPrincipal:    dispatchPrincipal,
+		relaySockets:         sockets,
+		repositories:         repositories,
+		repositoryWarnings:   &repositoryWarningCache{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
 		registrationBudget: storeRequestWait(),
