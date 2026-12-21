@@ -794,14 +794,19 @@ export function isRequestLine(line: LogFields): boolean {
  *  written (docs/results-many-heads.md, "Diagnostics"). A results read's request line and each
  *  cause line it writes (api's resultsCauseMessage) carry the request's id as `log_id`. A cause
  *  line names the checks it served as `checks`, and a cause that rests on an earlier read names
- *  that read's id, moment and error. Delivery's line of a failed read names that read as
- *  `read_id`: an intake's GitHub delivery id, or a reconcile pass's own id. */
+ *  that read's id, moment and error. Delivery's line of a failed history read (its two
+ *  `failedReadMessages`) names that read as `read_id`: an intake's GitHub delivery id, a
+ *  reconcile pass's own id, or a results read's log_id, which that line also carries. */
 export const diagnosticFields = {
   causeMessage: "dispatch: a results read answers not known for a read that failed",
   checks: "checks",
   earlierAt: "earlier_at",
   earlierError: "earlier_error",
   earlierLogId: "earlier_log_id",
+  failedReadMessages: [
+    "dispatch delivery: a pull request head is attributed without its commit messages",
+    "dispatch delivery: a pull request's history read met a rate limit",
+  ],
   logId: "log_id",
   readId: "read_id",
 } as const;
@@ -842,13 +847,48 @@ export function notKnownChecks(answer: JsonValue): string[] {
     .map((check) => textOf(check.block_id));
 }
 
-/** What a cause line names of a planted read: its repository (`repo`), and the key that names
- *  what it read there (`commit`, `number` or `branch`) with its value, or, for a read of the
- *  repository itself, which names no other key, its `dependency`. */
+/** What the diagnostic of a planted read names: its repository (`repo`), the keys that name what
+ *  it read there with their values (`commit`, `number`, `branch`, `merge`, or, for a read of the
+ *  repository itself, which names no other key, its `dependency`), and the status the planted
+ *  fault answered, which the line's error names (`status 502`). */
 export interface DiagnosedTarget {
   readonly repo: string;
-  readonly key: "branch" | "commit" | "dependency" | "number";
-  readonly at: string;
+  readonly names: Readonly<
+    Partial<Record<"branch" | "commit" | "dependency" | "merge" | "number", string>>
+  >;
+  readonly status?: number;
+}
+
+/** The lines of the request `logId` that can name a read it failed, each with its error: its
+ *  cause lines, and Delivery's line of a history read of its own that failed. Where GitHub's rate
+ *  limit is answered up, the cause line names the commit's pull-request read the limit failed,
+ *  and Delivery's line names the pull request (`repo`, `number`) whose history read met it. */
+function diagnosticLinesOf(lines: readonly LogFields[], logId: string): LogFields[] {
+  if (logId === "") return [];
+  const { causeMessage, failedReadMessages } = diagnosticFields;
+  return lines.filter(
+    (line) =>
+      (line.msg === causeMessage || failedReadMessages.some((message) => line.msg === message)) &&
+      atInfoOrAbove(line) &&
+      textOf(line[diagnosticFields.logId]) === logId &&
+      textOf(line.error) !== ""
+  );
+}
+
+/** Whether a line names `target`: its repository, each of its keys, and the planted status in the
+ *  line's error. */
+function namesTarget(line: LogFields, target: DiagnosedTarget): boolean {
+  return (
+    textOf(line.repo) === target.repo &&
+    Object.entries(target.names).every(([key, value]) => textOf(line[key]) === value) &&
+    (target.status === undefined || textOf(line.error).includes(`status ${target.status}`))
+  );
+}
+
+function targetText(target: DiagnosedTarget): string {
+  const names = Object.entries(target.names).map(([key, value]) => `${key}=${value}`);
+  const status = target.status === undefined ? "" : ` and status ${target.status}`;
+  return `${target.repo} with ${names.join(", ")}${status}`;
 }
 
 /** One read a diagnostics judge holds to its causes: its name in the cell, its request line's
@@ -883,10 +923,10 @@ function earlierReadProblems(line: LogFields): string[] {
 }
 
 /** What each not-known answer of the reads must have written on its own request: a cause line
- *  whose checks hold each check it reads not known; a cause line naming the planted failure's
- *  repository and its commit, number, branch or dependency; and, for a read whose causes rest on
- *  an earlier read, a cause line carrying that read's id, moment and error, and a line of the
- *  earlier read naming the same id as its log_id or read_id. No cause line of one read names
+ *  whose checks hold each check it reads not known; a diagnostic line (diagnosticLinesOf) naming
+ *  the planted failure's repository, keys and status; and, for a read whose causes rest on an
+ *  earlier read, a cause line carrying that read's id, moment and error, and a line of the
+ *  earlier read naming the same id as its log_id or read_id. No diagnostic line of one read names
  *  another read's failure, so two overlapping reads of two issues never cross. `lines` is the
  *  server's whole log. */
 export function diagnosticsProblems(
@@ -916,13 +956,9 @@ export function diagnosticsProblems(
     const target = read.target;
     if (
       target !== undefined &&
-      !causes.some(
-        (line) => textOf(line.repo) === target.repo && textOf(line[target.key]) === target.at
-      )
+      !diagnosticLinesOf(lines, read.log_id).some((line) => namesTarget(line, target))
     ) {
-      problems.push(
-        `${read.name}: no cause line of its request names ${target.repo} with ${target.key}=${target.at}`
-      );
+      problems.push(`${read.name}: no diagnostic line of its request names ${targetText(target)}`);
     }
     const earlier = read.earlier;
     if (earlier === undefined) continue;
@@ -952,15 +988,11 @@ export function diagnosticsProblems(
   for (const read of reads) {
     for (const other of reads) {
       const theirs = other.target;
-      const ours = read.target;
       if (read === other || theirs === undefined) continue;
-      if (ours?.repo === theirs.repo && ours.key === theirs.key && ours.at === theirs.at) continue;
-      const crossed = causeLinesOf(lines, read.log_id).some(
-        (line) => textOf(line.repo) === theirs.repo && textOf(line[theirs.key]) === theirs.at
-      );
-      if (crossed) {
+      if (JSON.stringify(read.target) === JSON.stringify(theirs)) continue;
+      if (diagnosticLinesOf(lines, read.log_id).some((line) => namesTarget(line, theirs))) {
         problems.push(
-          `${read.name}: a cause line of its request names ${other.name}'s failure, ${theirs.repo} with ${theirs.key}=${theirs.at}`
+          `${read.name}: a diagnostic line of its request names ${other.name}'s failure, ${targetText(theirs)}`
         );
       }
     }

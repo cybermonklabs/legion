@@ -238,7 +238,7 @@ type HistoryCaseName =
   | "diagnosis";
 
 /** A dependency a diagnostics cell plants a failure on, and the status it answers. */
-type Dependency = "commit-pulls" | "history" | "pull" | "branch" | "check-runs" | "repository";
+type Dependency = "commit-pulls" | "history" | "pull" | "merge" | "check-runs" | "repository";
 interface Diagnosis {
   readonly dependency: Dependency;
   readonly status: 502 | 429;
@@ -592,7 +592,7 @@ function historyCellsOf(): Cell[] {
     "commit-pulls",
     "history",
     "pull",
-    "branch",
+    "merge",
     "check-runs",
     "repository",
   ] as const) {
@@ -1343,52 +1343,62 @@ const secondaryLimit = {
 };
 
 /** A diagnostics cell's planted fault, three answers for each key it matches, so a 502's three
- *  tries are spent, and what a cause line of its read must name: the repository, and the commit,
- *  pull request number or branch the failed read was of, or for the repository's own read, which
- *  names nothing else, its dependency. The history and pull-request reads are #12003's, the
- *  read-through of y3's result at its head. */
+ *  tries are spent, and what a diagnostic line of its read must name: the repository, the keys of
+ *  the read the fault failed, and the fault's status. The history and pull-request reads are
+ *  #12003's, the read-through of y3's result at its head; a rate limit there is answered up, so
+ *  Delivery's line of the failed history read names #12003. */
 function diagnosisOf(
   diagnosis: Diagnosis,
   manifest: Manifest
 ): { readonly fault: Record<string, unknown>; readonly target: DiagnosedTarget } {
   const t = manifest.targets;
   const a3 = manifest.history.pulls.a3;
+  const { status } = diagnosis;
   const fault = (fields: Record<string, unknown>) => ({
     count: 3,
-    status: diagnosis.status,
-    ...(diagnosis.status === 429 ? secondaryLimit : {}),
+    status,
+    ...(status === 429 ? secondaryLimit : {}),
     ...fields,
   });
   switch (diagnosis.dependency) {
     case "commit-pulls":
       return {
         fault: fault({ key: t.unannounced_head, route: "commit_pulls" }),
-        target: { at: commitOf(t.unannounced_head), key: "commit", repo: manifest.own },
+        target: { names: { commit: commitOf(t.unannounced_head) }, repo: manifest.own, status },
       };
     case "history":
       return {
         fault: fault({ key: a3.compare_key, route: "compare_history" }),
-        target: { at: String(a3.number), key: "number", repo: manifest.history.repo },
+        target: { names: { number: String(a3.number) }, repo: manifest.history.repo, status },
       };
     case "pull":
       return {
         fault: fault({ key: a3.key, route: "pull" }),
-        target: { at: String(a3.number), key: "number", repo: manifest.history.repo },
+        target: { names: { number: String(a3.number) }, repo: manifest.history.repo, status },
       };
-    case "branch":
+    case "merge": {
+      // The one compare the read makes of the own repository asks whether the issue's last merge,
+      // #1196's merge commit, where c-after's result is, holds #1100's, where c-default's is.
+      const commit = manifest.recorded.find((each) => each.check === "c-default")?.commit ?? "";
+      const merge = manifest.recorded.find((each) => each.check === "c-after")?.commit ?? "";
       return {
         fault: fault({ repo: manifest.own, route: "compare" }),
-        target: { at: "main", key: "branch", repo: manifest.own },
+        target: { names: { commit, merge }, repo: manifest.own, status },
       };
+    }
     case "check-runs":
       return {
         fault: fault({ key: t.ci_head, route: "check_runs" }),
-        target: { at: commitOf(t.ci_head), key: "commit", repo: manifest.own },
+        target: { names: { commit: commitOf(t.ci_head) }, repo: manifest.own, status },
       };
     case "repository":
       return {
         fault: fault({ key: manifest.own, route: "repository" }),
-        target: { at: "the repository's default branch", key: "dependency", repo: manifest.own },
+        target: {
+          names: { dependency: "the repository's default branch" },
+          repo: manifest.own,
+          status,
+        },
       };
   }
 }
@@ -2441,7 +2451,7 @@ function historyVerdict(
         );
       }
       diagnosed.push(
-        diagnosedOf(first, "read", { at: String(a10.number), key: "number", repo: h.repo })
+        diagnosedOf(first, "read", { names: { number: String(a10.number) }, repo: h.repo })
       );
       break;
     }
@@ -2529,8 +2539,7 @@ function historyVerdict(
       const unannounced = manifest.targets.unannounced_head;
       // Read 2's cause is the claim read 1 failed, of the same commit's pull requests.
       const claimed: DiagnosedTarget = {
-        at: commitOf(unannounced),
-        key: "commit",
+        names: { commit: commitOf(unannounced) },
         repo: manifest.own,
       };
       const claimer = diagnosedOf(a, "read 1", claimed);
@@ -2549,8 +2558,7 @@ function historyVerdict(
       for (const [index, read] of loaded.entries()) {
         diagnosed.push(
           diagnosedOf(read, `read ${index + 1}`, {
-            at: commitOf(targets[index] ?? ""),
-            key: "commit",
+            names: { commit: commitOf(targets[index] ?? "") },
             repo: manifest.own,
           })
         );
@@ -2569,7 +2577,7 @@ function historyVerdict(
       }
       const delivery = evidence?.envelopes.find((each) => each.name === "a15")?.event_id ?? "";
       if (first !== undefined) {
-        const target: DiagnosedTarget = { at: String(a15.number), key: "number", repo: h.repo };
+        const target: DiagnosedTarget = { names: { number: String(a15.number) }, repo: h.repo };
         diagnosed.push(diagnosedOf(first, "read", target, delivery));
       }
       break;
@@ -3155,7 +3163,7 @@ function negativeControls(
           return line;
         }),
     (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(overlapped)),
-    (problem) => problem.includes("a cause line of its request names")
+    (problem) => problem.includes("a diagnostic line of its request names")
   );
   const earlierTaken = "c9i-a15-head";
   plant(

@@ -347,9 +347,11 @@ A prior cell is a control: it must show the defect the head repairs, and one tha
   the intake leaves #12015's head row incomplete; the read, held off GitHub at that commit by the record, believes the row, and its not-known answer names the stored head on its own request with the intake's delivery id, the envelope's event id, as `earlier_log_id`, and the intake's line of its failed history read names that id as `read_id`.
   A read that read #12015's history again would meet the 502 and name its own failed read instead, which the judge rejects
 
-- 9j, a planted 502 and 429 on each dependency the comparison reads (`c9j-<dependency>-<status>-head`) — 3 answers of the status for each key the fault matches (a 429 with GitHub's secondary-limit body and `retry-after: 60`), on the commit pulls of the unannounced #404's head, #12003's history compare and its read (each read through `y3`), every compare of the own repository, the check runs of #401's head, and the own repository's read
+- 9j, a planted 502 and 429 on each dependency the comparison reads (`c9j-<dependency>-<status>-head`) — 3 answers of the status for each key the fault matches (a 429 with GitHub's secondary-limit body and `retry-after: 60`), on the commit pulls of the unannounced #404's head (`commit-pulls`), #12003's history compare and its read (`history`, `pull`, each read through `y3`), every compare of the own repository (`merge`), the check runs of #401's head (`check-runs`), and the own repository's read (`repository`)
 
-  some check reads not known, and each not-known check's cause names the planted read's repository and its commit, number or branch on its own request, or, for the repository's own read, its dependency (["Diagnostics"](#diagnostics)).
+  some check reads not known, and each not-known check's cause names it on its own request; a diagnostic line of that request names the planted read's repository, its keys and the planted status in its error (["Diagnostics"](#diagnostics)).
+  The one compare the main issue's read makes of the own repository is the merge read of `c-default`'s result, whether the issue's last merge (#1196's merge commit) holds #1100's, so the `merge` cells' line names that `commit` and `merge`; the read makes no branch compare, since the branch's commits it reads are stored.
+  A 429 on #12003's history or pull read is a rate limit, which the read answers up as the failure of the commit's pull-request read: the cause line names that commit, and Delivery's line of the failed history read names #12003.
   A failed read of the stored heads and a timeout of the reading request itself (three 20 s tries pass the client's 60 s) cannot be planted in the real process; the rows of `packages/envoy/internal/dispatch/api/results_diagnostics_test.go` prove them, and each 9j cell's notes say so
 
 ## Diagnostics
@@ -360,12 +362,15 @@ It reads the server's lines by the names in `diagnosticFields`, the one place th
 - the read's request line, the access log's `msg="dispatch: request"` of its route and path, carries the request's id as `log_id`;
 
 - a cause line is `msg="dispatch: a results read answers not known for a read that failed"` at Info with that `log_id`, the `dependency` it read, the keys that name the read (`issue`, `repo`, `commit`, `branch`, `merge`, `number`), the `checks` it served, a list of block ids the text handler writes as `[a b c]`, and the `error`.
-  Each check the read answers not known is among some cause line's `checks`, and a cause line names the planted read's `repo` and its `commit`, `number` or `branch`, or, for the repository's own read, its `dependency`, `the repository's default branch`;
+  Each check the read answers not known is among some cause line's `checks`;
+
+- a diagnostic line of the request is one of its cause lines, or Delivery's line of a history read of its own that failed (`msg="dispatch delivery: a pull request head is attributed without its commit messages"`, or `msg="dispatch delivery: a pull request's history read met a rate limit"`), which carries the same `log_id`, the `repo`, the `number` and the `error`.
+  A diagnostic line names the planted read's `repo`, each key of the read (`commit`, `number`, `merge`, or, for the repository's own read, its `dependency`, `the repository's default branch`) and the planted status in its `error` (`status 502`, `status 429`);
 
 - a cause that rests on an earlier read carries that read's id as `earlier_log_id`, its moment, no later than the cause line, as `earlier_at`, and its error as `earlier_error`.
   A line at Info or above of the earlier read names the same id: the earlier request's `log_id`, or `read_id` on Delivery's line of the read that failed, which an intake's line gives its GitHub delivery id (the envelope's `source_event_id`) and a reconcile pass's its own id.
 
-No cause line of one read names the other read's planted `repo` and key, so two overlapping reads of two issues never cross.
+No diagnostic line of one read names the other read's planted `repo` and keys, so two overlapping reads of two issues never cross.
 The claim cell's second read names the first read's commit, since its cause is the first read's failed claim of it.
 
 A not-known check is one whose pass reads `unknown`, one with a result that does, or one whose CI the read left unread.
