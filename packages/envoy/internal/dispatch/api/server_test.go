@@ -105,7 +105,7 @@ func TestMain(m *testing.M) {
 }
 
 // sendDefaultLoggerToFile points the log package's output, which slog.Default() writes through, at
-// a file of the run's own, kept after the run and named on standard output before any test runs:
+// a file of the run's own, kept after the run and named on standard error before any test runs:
 // dispatch-api-default-logger-*.log in the directory where Bazel keeps a test's undeclared outputs
 // ($TEST_UNDECLARED_OUTPUTS_DIR), or in the system's temporary directory under a plain go test.
 // Code the servers run that logs to the default itself, and a server built with no logger, would
@@ -125,7 +125,7 @@ func sendDefaultLoggerToFile() {
 		panic("make the default logger's file: " + err.Error())
 	}
 	log.SetOutput(file)
-	fmt.Printf("dispatch api tests: the default logger writes to %s\n", file.Name())
+	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
