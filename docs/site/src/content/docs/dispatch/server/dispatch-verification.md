@@ -10,9 +10,9 @@ Dispatch compares repository names without regard to case and keeps the first en
 An unset or blank list enables no repository.
 An empty entry, invalid repository or project key, or repository outside the window refuses startup.
 
-With any entry set, Dispatch requires `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK=Dispatch verification` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` to equal `DISPATCH_APP_ID`.
-The Dispatch component inputs `verificationRepos`, `mergeWindowApprovalCheck` and `mergeWindowApprovalAppId` render these settings.
-These settings alone do not publish a check run.
+The Dispatch component renders this setting from its `verificationRepos` input.
+`Dispatch verification` uses the GitHub App named by `DISPATCH_APP_ID`.
+Configuring an entry does not change the merge window's approval settings.
 
 ## Verification documents
 

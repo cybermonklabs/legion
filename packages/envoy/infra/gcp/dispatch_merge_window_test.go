@@ -163,22 +163,16 @@ func TestMergeWindowRepositoriesRender(t *testing.T) {
 
 func TestDispatchRendersTheVerificationSettings(t *testing.T) {
 	t.Parallel()
-	const (
-		reposEnv = "DISPATCH_VERIFICATION_REPOS"
-		checkEnv = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
-		appEnvID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
-	)
+	const variable = "DISPATCH_VERIFICATION_REPOS"
 	for _, row := range []struct {
 		name        string
 		repos       []string
-		check, app  string
 		renderRepos string
 	}{
 		{name: "unset"},
 		{name: "explicitly empty", repos: []string{}},
 		{name: "configured in input order", repos: []string{"Owner-B/Repo-B=SECOND", "owner-a/repo-a=FIRST"},
-			check: "Dispatch verification", app: "5341305", renderRepos: "Owner-B/Repo-B=SECOND,owner-a/repo-a=FIRST"},
-		{name: "legacy approval check without a writer entry", check: "dispatch-approval", app: "123"},
+			renderRepos: "Owner-B/Repo-B=SECOND,owner-a/repo-a=FIRST"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
@@ -187,21 +181,13 @@ func TestDispatchRendersTheVerificationSettings(t *testing.T) {
 			if row.repos != nil {
 				inputs["verificationRepos"] = stringArray(row.repos...)
 			}
-			if row.check != "" {
-				inputs["mergeWindowApprovalCheck"] = property.New(row.check)
-			}
-			if row.app != "" {
-				inputs["mergeWindowApprovalAppId"] = property.New(row.app)
-			}
 			m, _, err := constructDispatch(t, inputs, false)
 			require.NoError(t, err)
 			env := appEnv(t, m)
-			for variable, want := range map[string]string{reposEnv: row.renderRepos, checkEnv: row.check, appEnvID: row.app} {
-				if want == "" {
-					require.NotContains(t, env, variable)
-				} else {
-					require.Equal(t, want, env[variable], variable)
-				}
+			if row.renderRepos == "" {
+				require.NotContains(t, env, variable)
+			} else {
+				require.Equal(t, row.renderRepos, env[variable])
 			}
 		})
 	}

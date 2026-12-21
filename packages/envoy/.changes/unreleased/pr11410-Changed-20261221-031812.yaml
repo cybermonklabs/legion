@@ -1,5 +1,5 @@
 kind: Changed
-body: Dispatch validates the repositories and GitHub App for Dispatch verification, rejects merge decisions as CI evidence, and checks the ruleset before it may replace an approving review with the verification check.
+body: Dispatch validates the repositories for Dispatch verification, rejects merge decisions as CI evidence, and checks the ruleset before it may replace an approving review with the verification check.
 time: 2026-12-21T03:18:12.06106359Z
 custom:
     Issue: pr11410

@@ -244,10 +244,8 @@ type DispatchArgs struct {
 	// The component joins them with commas as DISPATCH_MERGE_WINDOW_REPOS. Empty by default,
 	// it renders no variable and leaves the window off. A non-empty list needs mergeWindowImage
 	// and is refused with clusterOnly.
-	MergeWindowRepos         []string `pulumi:"mergeWindowRepos,optional"`
-	VerificationRepos        []string `pulumi:"verificationRepos,optional"`
-	MergeWindowApprovalCheck *string  `pulumi:"mergeWindowApprovalCheck,optional"`
-	MergeWindowApprovalAppId *string  `pulumi:"mergeWindowApprovalAppId,optional"`
+	MergeWindowRepos  []string `pulumi:"mergeWindowRepos,optional"`
+	VerificationRepos []string `pulumi:"verificationRepos,optional"`
 	// MergeWindowQueueCaps is each repository's configured merge queue cap, by its owner/name.
 	// A cap applies only while the recorded base-branch required checks include the exact name
 	// merge-window; otherwise the effective cap is 0 and the window plans no tail removal.
@@ -1107,12 +1105,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
 		}
 	}
-	if args.MergeWindowApprovalCheck != nil && bus.HoldsSeed(*args.MergeWindowApprovalCheck) {
-		return "mergeWindowApprovalCheck", true
-	}
-	if args.MergeWindowApprovalAppId != nil && bus.HoldsSeed(*args.MergeWindowApprovalAppId) {
-		return "mergeWindowApprovalAppId", true
-	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
 	}
@@ -1730,8 +1722,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeWindowImage", args.MergeWindowImage != ""},
 		{"mergeWindowRepos", len(args.MergeWindowRepos) > 0},
 		{"verificationRepos", len(args.VerificationRepos) > 0},
-		{"mergeWindowApprovalCheck", args.MergeWindowApprovalCheck != nil},
-		{"mergeWindowApprovalAppId", args.MergeWindowApprovalAppId != nil},
 		{"mergeWindowQueueCaps", len(args.MergeWindowQueueCaps) > 0},
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},

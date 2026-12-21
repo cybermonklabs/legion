@@ -1,6 +1,6 @@
 # Guards: TestRequiredSetFromFile/today and pre-cutover-capture preserve the old rollout state and old production refusal.
 # The no-review-no-check, wrong-App, and code-owner cases below exercise refusals beside those guards.
-# Unset and legacy settings keep their old behavior, covered alongside new boot and Pulumi rows.
+# Unset and empty Pulumi inputs keep their old behavior, covered alongside the new render row.
 go packages/envoy/internal/contracts ^TestSelfDependentCheckNamesEveryCheckDispatchPosts$ packages/envoy/internal/contracts/self_dependent_check_test.go
 go packages/envoy/internal/dispatch/docs ^TestACheckCannotTakeDispatchVerificationAsItsProof$ packages/envoy/internal/dispatch/docs/ci_check_test.go
 go packages/envoy/internal/dispatch/mergewindow ^TestRequiredHeadChecksLeavesOutDispatchVerification$ packages/envoy/internal/dispatch/mergewindow/head_checks_test.go
@@ -16,8 +16,7 @@ go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnI
 go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesKeepsTheFirstEntryOfARepositoryNamedTwice$ packages/envoy/internal/dispatch/verification/repos_test.go
 go packages/envoy/internal/dispatch/verification ^TestParseRepoEntriesRefusesAnEmptyEntry$ packages/envoy/internal/dispatch/verification/repos_test.go
 go packages/envoy/internal/dispatch/verification ^TestBlankVerificationReposIsOff$ packages/envoy/internal/dispatch/verification/repos_test.go
-go packages/envoy/cmd/dispatch ^TestTheVerificationWriterRefusesToStartWithoutItsCheckAndApp$ packages/envoy/cmd/dispatch/window_settings_test.go
-go packages/envoy/cmd/dispatch ^TestTheVerificationWriterRefusesAnAppOtherThanDispatchs$ packages/envoy/cmd/dispatch/window_settings_test.go
+go packages/envoy/cmd/dispatch ^TestVerificationRepositoriesSetting$ packages/envoy/cmd/dispatch/window_settings_test.go
 go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationSettings$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
 go packages/envoy/infra/gcp ^TestDispatchRefusesAVerificationRepoOutsideTheWindow$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
 go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go
