@@ -113,6 +113,21 @@ go_binary(
     x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault": "off"},
 )
 
+# The broker under the twobuild tag, which no file of its packages carries: the forward-repair
+# broker of //packages/envoy/cmd/dispatch's cacheable two-build scenarios, built in the
+# configuration their inner test compiles in, so the packages it shares with the server compile once
+# there.
+# keep
+go_binary(
+    name = "cipherd_twobuild",
+    embed = [":cipherd_lib"],
+    gotags = ["twobuild"],
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
 # The binaries cipherd_test runs in place of the builds cmdtest would make with the host go: each
 # command its tests name (cmdtest.Command's Name), with the flags they build it with.
 _CIPHERD_BINARIES = [
