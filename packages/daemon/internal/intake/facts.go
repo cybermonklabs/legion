@@ -1681,6 +1681,65 @@ func (PullRequestDequeued) namedIssue() (string, bool) { return "", false }
 // (PullRequestDequeued.Reason).
 const DequeuedByMerge = "MERGE"
 
+// PullRequestConflictSeen is GitHub Event Streams' `merge_conflict` event of pull request Number of
+// Repo, as cipher's Event Streams subscriber publishes it on
+// notifications.github.<owner>.<name>.stream.<number>.merge_conflict (decodeStream): GitHub found
+// that the pull request has a merge conflict. GitHub's event names the pull request by its API URL
+// alone, and names no head and no base, so the subject names the pull request and the fact is of no
+// head. EventID is the event's id in GitHub's stream, the envelope's source_event_id, and At the
+// time its CloudEvent gives, zero where the payload gives none that reads. The workflow applies
+// none of it yet (workflow's Engine.Apply passes it by): the daemon decodes it so that it gives up
+// no message cipher publishes.
+type PullRequestConflictSeen struct {
+	Repo    string
+	Number  int
+	EventID string
+	At      time.Time
+}
+
+func (PullRequestConflictSeen) namedIssue() (string, bool) { return "", false }
+
+// PullRequestUnwatched is cipher's notice, on notifications.github.<owner>.<name>.stream.<number>.unwatched
+// (decodeStream), that it no longer watches pull request Number of Repo in GitHub Event Streams:
+// Reason is cipher's word for why, as it gives it (until_reached, subscription_ended, no_access,
+// not_enabled or cap_reached), and At the time it gives, zero where it gives none. The workflow
+// applies none of it yet.
+type PullRequestUnwatched struct {
+	Repo   string
+	Number int
+	Reason string
+	At     time.Time
+}
+
+func (PullRequestUnwatched) namedIssue() (string, bool) { return "", false }
+
+// PullRequestStreamRead is cipher's read of pull request Number of Repo, on
+// notifications.github.<owner>.<name>.stream.<number>.read (decodeStream): GitHub's answer to the
+// GET of the pull request cipher made at ReadAt, by cipher's clock, and Why, cipher's word for why
+// it read (`subscribed` once it subscribed to the pull request's events, `resubscribed` after a
+// dropped stream, `head_changed` after GitHub's event of a new head). Each other field is the
+// answer's own: the head and base it names, its state, whether the pull request is merged and
+// whether it is a draft, GitHub's nullable `mergeable` (nil for null), its `mergeable_state`, and
+// the count of review requests it holds open, nil where the read names none.
+//
+// It is a fact of its own, never a PullRequestMergeability: the engine applies a mergeability fact
+// as the whole of the record's evidence of its head (workflow's mergeability), and this read
+// carries no HeadChecks, so it would replace a fuller read's with none. The workflow applies none of
+// it yet.
+type PullRequestStreamRead struct {
+	Repo                             string
+	Number                           int
+	Why                              string
+	ReadAt                           time.Time
+	HeadSHA, BaseRef, BaseSHA, State string
+	Merged, Draft                    bool
+	Mergeable                        *bool
+	MergeableState                   string
+	ReviewsRequested                 *int
+}
+
+func (PullRequestStreamRead) namedIssue() (string, bool) { return "", false }
+
 // MergeQueueReadDone is the outbox's merge-queue read (record.MergeQueueRead) finishing with no
 // merge: never decoded from an event. GitHub answered that pull request Number of Repo, a pull
 // request of Issue, is open, or closed unmerged, or, with Unread, no read of it succeeded, so the
@@ -2273,8 +2332,20 @@ type GateRegistered struct {
 	RequestAsk              string
 	RequestWaitsOnAgent     bool
 	ReviewedBy              dispatch.Actor
-	Basis                   *record.GateBasis
-	ViewOf                  string
+	// OlderApproval is the person's approval of a version below the latest that a version-mode
+	// read found as the document's newest review (api's olderReview), or nil. Only a version-mode
+	// registration of a deployment that gates a step carries one, on a basis or with none,
+	// including a basis the workflow drops for a root out of the workflow; a hash-mode read
+	// carries its approval through ApprovedVersion (ReadApproval) instead. It is what the read
+	// found, not what the step keeps, which classify.KeptOlderApproval decides, also before the
+	// approval's live event arrives.
+	OlderApproval *record.PersonApproval
+	// OlderChanges is the mark of a person's changes request on a version below the latest,
+	// found as the newest review by that same read, or nil. A stored approval placed before it
+	// was answered by that request, so the step keeps none of it (classify.KeptOlderApproval).
+	OlderChanges *record.EventMark
+	Basis        *record.GateBasis
+	ViewOf       string
 	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
 	// hash-gate verdict, as DispatchArtifact's fields of the same names say: each nil or zero where
 	// the read found none.

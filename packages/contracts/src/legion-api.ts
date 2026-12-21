@@ -2847,9 +2847,8 @@ export const LegionControllerSecretResponse = z.object({
 });
 
 /** `api.ControllerCredentialResponse`, the answer of `POST /legion/v1/controller/github-credential`:
- * the review App's read-only token for every GitHub owner that App is installed on that a
- * repository of the project's live issues is of, each naming those repositories, and for each
- * owner a configured rename moved such a repository away from, each rendered as the two
+ * the review App's read-only installation token for each installed owner, and any configured
+ * rename alias. Each token reaches every repository its installation holds, rendered as the two
  * files gh reads (`ghconfig.Rendered`) and keyed by lowercased owner, the owner whose directory
  * `GH_CONFIG_DIR` names, the soonest of the tokens' expiries, `renames`, the configured pairs the
  * bundle routes a moved repository by, each `<owner>/<name>` as GitHub spells it, which a project
@@ -3005,10 +3004,13 @@ export const LegionPodUpdateResponse = z.object({
 });
 
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
- * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
- * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
- * `INVALID_KEY`, and one under which the daemon published no notice to this project's controller,
- * or no longer keeps one past its retention, is `NOTICE_NOT_FOUND` (404). */
+ * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>:<created_at>`,
+ * the row's id and its created_at in microseconds since the epoch, entry 20261219111956
+ * (controller-notice-key); a release before published `legion-outbox:<id>`, which the route still
+ * reads as the row of that id). It takes a controller grant alone (`CONTROLLER_REQUIRED`); a key
+ * that is no outbox key is `INVALID_KEY`, and one under which the daemon published no notice to
+ * this project's controller, one that names the row's id with another created_at, or one it no
+ * longer keeps past its retention, is `NOTICE_NOT_FOUND` (404). */
 export const LegionControllerNoticeRequest = z.strictObject({
   grantId: nonEmptyString,
   key: nonEmptyString,

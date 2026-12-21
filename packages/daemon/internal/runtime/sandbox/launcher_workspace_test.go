@@ -94,7 +94,7 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 // says it reads a workspace (Runtime.launcherWorkspaceWork), the launcher answering answer under
 // the request's id. It returns the runtime's answer, the budget the request asked the launcher to
 // read within, and the runtime's error.
-func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, allHeads bool) (runtime.WorkspaceWork, time.Duration, error) {
+func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, allHeads bool, budget ...time.Duration) (runtime.WorkspaceWork, time.Duration, error) {
 	t.Helper()
 	launchers := testLaunchers()
 	session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
@@ -135,7 +135,11 @@ func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, all
 		result.ID = request.ID
 		answered <- shimwire.NewWriter(peer).WriteFrame(result)
 	}()
-	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).launcherWorkspaceWork(testwait.Context(t), testTree, "pod-a", allHeads, nil)
+	ctx := testwait.Context(t)
+	if len(budget) != 0 {
+		ctx = runtime.WithWorkspaceReadBudget(ctx, budget[0])
+	}
+	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).launcherWorkspaceWork(ctx, testTree, "pod-a", allHeads, nil)
 	if err != nil {
 		_ = peer.Close()
 	}
@@ -316,6 +320,17 @@ func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 				t.Fatalf("the launcher did not affirm its all-head read, but answered %+v, %v; want an ordinary failed read", work, err)
 			}
 		})
+	}
+}
+
+func TestRoundReadBudgetReachesTheLauncher(t *testing.T) {
+	t.Parallel()
+	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
+	for _, allHeads := range []bool{false, true} {
+		work, budget, err := readThroughALauncher(t, shimwire.WorkspaceWorkResult{OK: true, Head: commit, AllHeads: allHeads, Changed: true}, allHeads, 2*testSlowCommandTimeout)
+		if err != nil || !work.HoldsWork() || budget != 2*testSlowCommandTimeout {
+			t.Fatalf("allHeads=%t: work=%+v, budget=%v, error=%v", allHeads, work, budget, err)
+		}
 	}
 }
 

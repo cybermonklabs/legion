@@ -1058,11 +1058,17 @@ func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue
 	defer delete(runs.ends, at)
 	// A retro can outlive the plan's standing. The run supplies its own typed task identity.
 	s := TaskScope{issue: issue, taskID: run.Ref.Task(), run: run.Ref}
-	step := standing{place: run.Ref.Place(), role: stepRole(run.Kept.Role), typ: plan.Type(run.Kept.Type)}
+	step := runStanding(run)
 	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull)); err != nil {
 		return record.StepRef{}, err
 	}
 	return s.run, nil
+}
+
+// runStanding is the step run is a run of, as the run itself names it: its place, which holds its
+// task, its role and its type, whatever the plan in force says of that task.
+func runStanding(run record.Run) standing {
+	return standing{place: run.Ref.Place(), role: stepRole(run.Kept.Role), typ: plan.Type(run.Kept.Type)}
 }
 
 // profileRoles is the roles a launch whose row names profile ran: legacy for a row that names
