@@ -187,7 +187,10 @@ func (g *codecGen) lineStep() workflow.LineStep {
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num()}
+		BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num(),
+		LinkedPulls: codecList(g, func(g *codecGen) workflow.PullRead {
+			return workflow.PullRead{Repo: g.text(), Number: g.num(), Head: g.text()}
+		})}
 }
 
 func (g *codecGen) row() workflow.Row {

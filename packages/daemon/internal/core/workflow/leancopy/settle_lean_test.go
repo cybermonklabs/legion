@@ -505,6 +505,8 @@ var reviewReturnControls = [...]string{
 	"review_rerun_off_merge_refuted", "saved_vote_refutes_no_reruns",
 	"return_queues_only_at_merge", "return_to_merge_refutes_empty", "return_wrong_role_refuted",
 	"return_second_rerun_refuted", "return_rerun_off_merge_refuted",
+	"linked_completion_uses_launch", "missing_snapshot_plant_refuted", "moved_link_plant_refuted",
+	"rerun_records_evidence_at_review", "rerun_evidence_at_merge_refuted",
 }
 
 var reviewReturnProofs = func() *leanlink.Theorems {

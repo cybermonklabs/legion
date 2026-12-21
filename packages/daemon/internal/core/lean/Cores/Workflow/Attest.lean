@@ -409,12 +409,12 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
 else `pass`. -/
-def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
-  let inputs := attestedInputs s t t.«at»
+def attestationsKeptAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64) : List Attestation := Id.run do
+  let inputs := attestedInputs s t place
   let fails := r.verdict == VerdictFail ||
     r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
   let failed := (attestationReport t.id inputs r.failedTasks fails).1
-  let expected := (completionInputs s t t.«at»).1
+  let expected := (completionInputs s t place).1
   let mut kept : List Attestation := []
   for id in inputs do
     let mut verdict := VerdictPass
@@ -422,9 +422,12 @@ def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry, attempt := t.joinAttempt,
+    kept := kept ++ [{ task := id, attester := t.id, position := place, entry := entry.entry, attempt := t.joinAttempt,
                        sourceHead := headOf expected id, readHead := r.commit, verdict, report := r.record }]
   return kept
+
+def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation :=
+  attestationsKeptAt s t row entry r t.«at»
 
 /-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
 tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
@@ -485,17 +488,17 @@ def mergedAtAnotherHeadWords (task commit : String) (pr : PullRequest) : String 
 def settledPullRequestWords (task commit : String) (pr : PullRequest) : String :=
   if pr.state == PullRequestClosed then closedPullRequestWords task pr else mergedAtAnotherHeadWords task commit pr
 
-def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
+def attestationOfAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64) (current late : Bool) :
     List Attestation × String × String := Id.run do
   if current && ownOnMainFailure t row r then
     return ([], "FAILED_INPUTS_ON_MAIN", ownOnMainWords t.id)
   if current && implementsOnSettledPullRequest s t r then
     return ([], "HANDOFF_NO_PULL_REQUEST", settledPullRequestWords t.id r.commit s.pullRequest)
-  if !current || !s.attests || !isStepPlace t t.«at» then
+  if !current || !s.attests || !isStepPlace t place then
     if r.failedTasks.length > 0 then
       return ([], "FAILED_TASKS_UNEXPECTED", failedTasksUnexpectedWords)
     return ([], "", "")
-  let inputs := attestedInputs s t t.«at»
+  let inputs := attestedInputs s t place
   let fails := r.verdict == VerdictFail ||
     r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
   let (failed, code, words) := attestationReport t.id inputs r.failedTasks fails
@@ -507,11 +510,11 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], "", "")
   else if !late && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
-  else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
+  else if inputs.length == 0 && !(stepAt t place).1.implements || late then
     return ([], "", "")
   else if t.wait != "" then
     return ([], "ATTESTATION_WAITING", attestationWaitingWords)
-  let (expected, ready) := completionInputs s t t.«at»
+  let (expected, ready) := completionInputs s t place
   if !ready then
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
@@ -519,14 +522,17 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
   -- The read names the entry of the run the completion is of, as the route read it, not the entry the claim serves
   -- (`r.entry`): a claim still on the entry before completes (Go `attestationOf`, `core/workflow/attest.go:631-635` at
   -- CoreDeletions-2's 20f9ea3c; cf729ac2, INFRA-9239).
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
+  if proved && (read.task != t.id || read.position != place || read.entry != entry.entry ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords)
   for «in» in expected do
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKept s t row entry r, "", "")
+  return (attestationsKeptAt s t row entry r place, "", "")
+
+def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
+    List Attestation × String × String := attestationOfAt s t row entry r t.«at» current late
 
 /-- doc.go rule 14b: the late review is judged on "the reviewer's run of T's place" and T's row of that place, so the
 run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first: LEGION chose this reading on

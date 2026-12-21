@@ -533,6 +533,63 @@ theorem all_failures_rejoin_refuted : ¬ OnMainRejoinNeedsRevocation allFailures
   unfold OnMainRejoinNeedsRevocation
   decide +kernel
 
+def linkedFixture (current read : String) (draft : Bool) : State :=
+  let base := at_ 2 1 MergeStateClean
+  let pr := { pull current MergeStateClean with repo := "acme/lib", number := 9, draft }
+  { base with linked := [pr], runs := base.runs.map fun run =>
+      if run.role == Reviewer && read != "" then
+        { run with linkedPulls := [⟨pr.repo, pr.number, read⟩] }
+      else run }
+
+def LinkedCompletionUsesLaunch (next : State → Event → State × List Effect) : Prop :=
+  let e := NewReport 200 (completion VerdictPass)
+  let noSnapshot := (next (linkedFixture "l1" "" false) e).1
+  let same := (next (linkedFixture "l1" "l1" false) e).1
+  let moved := (next (linkedFixture "l2" "l1" false) e).1
+  let draft := (next (linkedFixture "l1" "" true) e).1
+  (noSnapshot.tasks.getD 0 default).«at» = 2 ∧
+    (noSnapshot.linked.getD 0 default).decision.state = "" ∧
+    (same.tasks.getD 0 default).«at» = 3 ∧ (same.linked.getD 0 default).decision.head = "l1" ∧
+    (moved.tasks.getD 0 default).«at» = 2 ∧ (moved.linked.getD 0 default).decision.head = "l1" ∧
+    (draft.tasks.getD 0 default).«at» = 3
+
+theorem linked_completion_uses_launch : LinkedCompletionUsesLaunch step := by
+  unfold LinkedCompletionUsesLaunch
+  decide +kernel
+
+def inferLinkedHeads (fill : Bool) (s : State) (e : Event) : State × List Effect :=
+  let reads := s.linked.filterMap fun pr =>
+    if linkedInRound pr then some ({ repo := pr.repo, number := pr.number, head := pr.head } : PullRead) else none
+  step { s with runs := s.runs.map fun r =>
+    if r.role == Reviewer && r.linkedPulls.isEmpty == fill then { r with linkedPulls := reads } else r } e
+
+theorem missing_snapshot_plant_refuted : ¬ LinkedCompletionUsesLaunch (inferLinkedHeads true) := by
+  unfold LinkedCompletionUsesLaunch
+  decide +kernel
+
+theorem moved_link_plant_refuted : ¬ LinkedCompletionUsesLaunch (inferLinkedHeads false) := by
+  unfold LinkedCompletionUsesLaunch
+  decide +kernel
+
+def RerunEvidencePosition (keep : State → Task → Row → Run → Report → List Attestation) : Prop :=
+  let base := at_ 3 2 MergeStateClean
+  let line := (base.tasks.getD 0 default).line.map fun step =>
+    if step.role == Reviewer then { step with attests := true } else step
+  let t := { base.tasks.getD 0 default with line, passedHead := "h1", reruns := [2] }
+  let s := { base with tasks := [t], attests := true }
+  let entry := { run "a" 2 Reviewer 2 with given := true }
+  let r := { completion VerdictPass with entry := 2, commit := "h2" }
+  (keep s t (priorReview VerdictPass) entry r).map (·.position) = [2]
+
+theorem rerun_records_evidence_at_review :
+    RerunEvidencePosition (fun s t row entry r => attestationsKeptAt s t row entry r entry.place) := by
+  unfold RerunEvidencePosition
+  decide +kernel
+
+theorem rerun_evidence_at_merge_refuted : ¬ RerunEvidencePosition attestationsKept := by
+  unfold RerunEvidencePosition
+  decide +kernel
+
 #print axioms github_review_inert
 #print axioms github_approval_refuted
 #print axioms github_dismissal_refuted

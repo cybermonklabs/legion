@@ -638,6 +638,21 @@ func MarkLineStep(at int64, l workflow.LineStep) workflow.LineStep {
 		ClaimAgent: leancodec.MarkString(at+9, l.ClaimAgent)}
 }
 
+func PutPullRead(w *leancodec.Writer, p workflow.PullRead) {
+	w.String(p.Repo)
+	w.Int64(p.Number)
+	w.String(p.Head)
+}
+
+func GetPullRead(r *leancodec.Reader) workflow.PullRead {
+	return workflow.PullRead{Repo: r.String(), Number: r.Int64(), Head: r.String()}
+}
+
+func MarkPullRead(at int64, p workflow.PullRead) workflow.PullRead {
+	return workflow.PullRead{Repo: leancodec.MarkString(at+1, p.Repo), Number: leancodec.MarkInt64(at+2, p.Number),
+		Head: leancodec.MarkString(at+3, p.Head)}
+}
+
 func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.String(u.Task)
 	w.Int64(u.Place)
@@ -652,12 +667,14 @@ func PutRun(w *leancodec.Writer, u workflow.Run) {
 	w.Bool(u.BeforeWait)
 	w.Int64(int64(u.RaisedAt))
 	w.Int64(u.PullRequest)
+	leancodec.List(w, u.LinkedPulls, PutPullRead)
 }
 
 func GetRun(r *leancodec.Reader) workflow.Run {
 	return workflow.Run{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(), Entry: r.Int64(),
 		MovedBack: r.Bool(), Given: r.Bool(), Reviewed: r.String(), Phase: workflow.Phase(r.String()), ReviewType: r.Bool(),
-		BeforeWait: r.Bool(), RaisedAt: core.Time(r.Int64()), PullRequest: r.Int64()}
+		BeforeWait: r.Bool(), RaisedAt: core.Time(r.Int64()), PullRequest: r.Int64(),
+		LinkedPulls: leancodec.ReadList(r, GetPullRead)}
 }
 
 func MarkRun(at int64, u workflow.Run) workflow.Run {
@@ -667,7 +684,8 @@ func MarkRun(at int64, u workflow.Run) workflow.Run {
 		Given: leancodec.MarkBool(at+7, u.Given), Reviewed: leancodec.MarkString(at+8, u.Reviewed),
 		Phase:      workflow.Phase(leancodec.MarkString(at+9, string(u.Phase))),
 		ReviewType: leancodec.MarkBool(at+10, u.ReviewType), BeforeWait: leancodec.MarkBool(at+11, u.BeforeWait),
-		RaisedAt: core.Time(leancodec.MarkInt64(at+12, int64(u.RaisedAt))), PullRequest: leancodec.MarkInt64(at+13, u.PullRequest)}
+		RaisedAt: core.Time(leancodec.MarkInt64(at+12, int64(u.RaisedAt))), PullRequest: leancodec.MarkInt64(at+13, u.PullRequest),
+		LinkedPulls: leancodec.MarkList(at+14, u.LinkedPulls, MarkPullRead)}
 }
 
 func PutRow(w *leancodec.Writer, o workflow.Row) {

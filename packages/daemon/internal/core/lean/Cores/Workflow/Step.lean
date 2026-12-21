@@ -686,12 +686,8 @@ it back (the engine's `reviewersAnswer`). -/
 def stuckRound (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
   let mut st := st
   let answered := by_ == byAnswer
-  let mut stuck := st.s.pullRequest
-  let mut has := st.s.pullRequest.state != ""
-  if r.other > 0 then
-    stuck := st.s.linked.getD (r.other - 1) default
-    has := true
-  if r.cause == .stuckUndecided && has && !answered then
+  let stuck := st.s.pullRequest
+  if r.other == 0 && r.cause == .stuckUndecided && stuck.state != "" && !answered then
     if row.decision.deferred != default then
       if deferredFor row stuck then
         return st
@@ -767,12 +763,12 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
       st := clearReruns st ti
     return returnWork st ti returnTo carried r.body ended worked
   else if r.outcome == .roundApproved then
-    if reviewRerun t then
-      return rerunPassed st ti (rolePlace t Reviewer) worked
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
       return roundOpens st ti by_ worked
+    if reviewRerun t then
+      return rerunPassed st ti row.place worked
     return moveOnWithApproval st ti carried ended worked row.decision.head st.s.pullRequest.number
   else if r.outcome == .roundStuck then
     if r.cause == .stuckMergeState then
@@ -1396,6 +1392,18 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
 def effectiveReview (t : Task) (place : Int64) (entry : Run) (r : Report) : Bool :=
   r.role == Reviewer || (stepAt t place).1.type == TypeReview || entry.reviewType
 
+def recordLinkedReview (st : Stepping) (t : Task) (entry : Run) (decision : ReviewDecision) : Stepping := Id.run do
+  if !roundStands t || entry.role != Reviewer || !worksLinks t then return st
+  let mut linked := st.s.linked
+  for read in entry.linkedPulls do
+    let (i, found) := linkedIndex linked read.repo read.number
+    if found && read.head != "" then
+      let pr := linked.getD i default
+      let d := { takenBack pr.decision with state := decision.state, head := read.head,
+        body := decision.body, entry := entry.entry }
+      linked := linked.set i { pr with decision := d }
+  return { st with s.linked := linked }
+
 /-- A completion replaces the decision but preserves the round's notification deduplication marks. -/
 def reviewDecision (old : ReviewDecision) (entry : Run) (r : Report) : ReviewDecision :=
   { takenBack old with
@@ -1555,7 +1563,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if let some (code, words) := reviewBasisRefusal decides s.pullRequest entry r then
     return refuse st 409 code words
   row := reviewRow decides row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
+  let attestingPlace := if rerun then place else t.«at»
+  let (kept, code, words) := attestationOfAt s t row entry r attestingPlace current lateReview
   if code != "" then
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
@@ -1577,6 +1586,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
   row := if decides then reviewedHead s row entry r else row
+  if decides then
+    st := recordLinkedReview st t entry row.decision
   st := { st with s.pullRequest := completionPull decides s.pullRequest r }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }

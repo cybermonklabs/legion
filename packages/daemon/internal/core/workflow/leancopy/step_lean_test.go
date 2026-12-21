@@ -5409,6 +5409,73 @@ func TestOnMainReviewFailureNoticeAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestLinkedReviewReadsAndRerunAttestationAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	own := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: genRepo, Number: 42, Head: "h2", MergeState: workflow.MergeStateClean}
+	link := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/lib", Number: 9, Head: "l1", MergeState: workflow.MergeStateClean}
+	for _, c := range []struct {
+		name          string
+		current, read string
+		draft         bool
+		wantPlace     int64
+	}{
+		{"missing snapshot holds the round", "l1", "", false, 4},
+		{"completion at launch head passes", "l1", "l1", false, 5},
+		{"head moved after launch holds the round", "l2", "l1", false, 4},
+		{"draft without snapshot does not hold", "l1", "", true, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start := caseReviewing(workflow.ReviewDecision{}, own, false)
+			pr := link
+			pr.Head, pr.Draft = c.current, c.draft
+			start.Linked = []workflow.PullRequest{pr}
+			if c.read != "" {
+				start.Runs[3].LinkedPulls = []workflow.PullRead{{Repo: link.Repo, Number: link.Number, Head: c.read}}
+			}
+			events := []workflow.Event{workflow.NewReport(200, caseReviewer())}
+			states, _ := goAnswers(start, events)
+			if got := states[0]; got.Tasks[0].At != c.wantPlace || got.Linked[0].Decision.Head != c.read {
+				t.Fatalf("linked completion: task=%+v decision=%+v", got.Tasks[0], got.Linked[0].Decision)
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
+				t.Fatalf("compare linked completion: %v %v", d, err)
+			}
+		})
+	}
+	for _, pos := range []int64{4, 6} {
+		t.Run(fmt.Sprintf("rerun proof names position %d", pos), func(t *testing.T) {
+			start := rerunAtMerge(func(s *workflow.State) {
+				s.Attests, s.Tasks[0].Line[3].Attests = true, true
+				s.Tasks[0].Reruns, s.Tasks[0].PassedHead = []int64{4}, "h1"
+				s.Runs = append(s.Runs, caseRun("a", 4, workflow.Reviewer, 2))
+				s.Evidence = []workflow.Attestation{{Task: "a", Attester: "a", Position: 4, Entry: 1,
+					SourceHead: "h1", ReadHead: "h1", Verdict: workflow.VerdictPass, Report: "old-review"}}
+			})
+			rep := caseReviewer()
+			rep.Entry, rep.Record = 2, "new-review"
+			rep.Read = workflow.AttestationRead{Task: "a", Position: pos, Entry: 2, Head: "h2", Inputs: []workflow.Input{{Key: "a", Head: "h1"}}}
+			events := []workflow.Event{workflow.NewReport(200, rep)}
+			states, effects := goAnswers(start, events)
+			got := states[0]
+			if pos == 6 {
+				if len(effects[0]) != 1 || effects[0][0].Refuse.Code != "ATTESTATION_STALE_READ" ||
+					!reflect.DeepEqual(got.Evidence, start.Evidence) {
+					t.Fatalf("merge proof did not fail closed: %+v", effects[0])
+				}
+			} else if got.Tasks[0].At != 6 || len(got.Tasks[0].Reruns) != 0 ||
+				!slices.ContainsFunc(got.Evidence, func(a workflow.Attestation) bool {
+					return a.Position == 4 && a.Entry == 2 && a.Verdict == workflow.VerdictPass
+				}) {
+				t.Fatalf("review did not attest at its own place: task=%+v evidence=%+v", got.Tasks[0], got.Evidence)
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil || d != nil {
+				t.Fatalf("compare rerun evidence: %v %v", d, err)
+			}
+		})
+	}
+}
+
 func TestFailedReviewRerunDefaultReturnAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

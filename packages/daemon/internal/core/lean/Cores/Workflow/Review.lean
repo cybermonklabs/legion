@@ -219,9 +219,12 @@ def reviewAttestationApproved (phase : Phase) (row : Row) (entry : Run) (ran : B
 def settledApprovalHead (approved : Bool) (row : Row) (entry : Run) : String :=
   if approved && entry.pullRequest > 0 then row.decision.head else ""
 
+def linkedReadWords (pr : PullRequest) : String :=
+  s!"the completed review did not decide head {pr.head} of linked pull request {prName pr.repo pr.number}: start a new review run to read that head"
+
 def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option PullRequest) (own : Bool) : Round := Id.run do
   let completed := row.completed != 0 && row.commit != ""
-  let decided := completionDecided row d
+  let decided := if own then completionDecided row d else d.state != ""
   if decided && d.state == DecisionChangesRequested then
     return { (default : Round) with outcome := .roundRejected, body := d.body }
   let some pr := pr | return default
@@ -243,10 +246,10 @@ def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option
     return default
   else if !decided then
     return { (default : Round) with outcome := .roundStuck, cause := .stuckUndecided, head := pr.head,
-                                    reason := undecidedWords pr }
+                                    reason := if own then undecidedWords pr else linkedReadWords pr }
   else if approvalSetAside pr own d.head then
     return { (default : Round) with outcome := .roundStuck, cause := .stuckApprovedOtherCode, head := pr.head,
-                                    reason := setAsideWords d.head pr }
+                                    reason := if own then setAsideWords d.head pr else linkedReadWords pr }
   return default
 
 /-- `workflow.mergesInRound`, the engine's rule (`workflow/review.go`, `mergesInRound`): a linked draft merges in no
@@ -272,10 +275,38 @@ def reviewRerunDecisionCurrent (s : State) (t : Task) (row : Row) : Bool :=
     let (run, ok) := entryRun s.runs t.id row.place row.role
     ok && row.decision.entry == run.entry
 
-def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round :=
-  if roundStands t && reviewRerunDecisionCurrent s t row then
-    pullRound «at» row row.decision (if s.pullRequest.state != "" then some s.pullRequest else none) true
+def linkedInRound (pr : PullRequest) : Bool := pr.state == PullRequestOpen && !pr.draft
+
+/-- Stored link decisions count only when the current completion read that exact link head. -/
+def linkedRoundDecision (row : Row) (entry : Run) (pr : PullRequest) : ReviewDecision :=
+  let d := pr.decision
+  if completionDecided row row.decision && d.entry == row.decision.entry && d.entry == entry.entry &&
+      d.state == row.decision.state && d.review == 0 && !d.person && d.head != "" &&
+      entry.linkedPulls.contains { repo := pr.repo, number := pr.number, head := d.head } then d
   else default
+
+def chooseLinkedRound (current next : Round) : Round :=
+  if next.outcome == .roundStuck && current.outcome != .roundStuck ||
+      next.outcome == .roundOpen && current.outcome == .roundApproved then next else current
+
+def linkedRounds («at» : Core.Time) (row : Row) (entry : Run) : List PullRequest → Nat → Round → Round
+  | [], _, current => current
+  | pr :: rest, index, current =>
+    if linkedInRound pr then
+      let next := { pullRound «at» row (linkedRoundDecision row entry pr) (some pr) false with other := index }
+      if next.outcome == .roundRejected then next
+      else linkedRounds «at» row entry rest (index + 1) (chooseLinkedRound current next)
+    else linkedRounds «at» row entry rest (index + 1) current
+
+def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
+  if !roundStands t || !reviewRerunDecisionCurrent s t row then
+    return default
+  let own := if s.pullRequest.state != "" then some s.pullRequest else none
+  let r := pullRound «at» row row.decision own true
+  if r.outcome == .roundRejected || !worksLinks t then
+    return r
+  let (entry, _) := entryRun s.runs t.id row.place row.role
+  return linkedRounds «at» row entry s.linked 1 r
 
 def openMergeForHead (pr : PullRequest) : Bool :=
   let mf := pr.mergeForward
@@ -401,12 +432,15 @@ def withoutDeferred (row : Row) : Row := Id.run do
     d := { (default : ReviewDecision) with stuck := d.stuck }
   return { row with decision := d }
 
-/-- The round is waiting for merge-state evidence on the task's own pull request. -/
+/-- The round waits only on merge-state evidence for a verdict that still stands. -/
 def roundWaits (s : State) (t : Task) : Bool :=
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  roundStands t && s.pullRequest.state != "" && reviewRerunDecisionCurrent s t row &&
-    (deferredFor row s.pullRequest ||
-      completionDecided row row.decision && roundWaitsOnMergeState row.decision s.pullRequest true)
+  roundStands t && reviewRerunDecisionCurrent s t row &&
+    (s.pullRequest.state != "" && (deferredFor row s.pullRequest ||
+      completionDecided row row.decision && roundWaitsOnMergeState row.decision s.pullRequest true) ||
+    worksLinks t &&
+      let (entry, _) := entryRun s.runs t.id row.place row.role
+      s.linked.any fun pr => linkedInRound pr && roundWaitsOnMergeState (linkedRoundDecision row entry pr) pr false)
 
 def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   if d.toldHead != head then []
@@ -446,7 +480,8 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ 
 /-! ## What a round attests -/
 
 def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.run do
-  let inputs := attestedInputs st.s t t.«at»
+  let place := if reviewRerun t then row.place else t.«at»
+  let inputs := attestedInputs st.s t place
   if inputs.length == 0 then
     return (true, st)
   let head := row.decision.head
@@ -456,7 +491,7 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
   let mut approvals : List Attestation := []
   for id in inputs do
     let (input, _) := taskOf st.s.tasks id
-    let (a, read) := evidenceOf st.s.evidence id t.id t.«at»
+    let (a, read) := evidenceOf st.s.evidence id t.id place
     let «of» := a.entry == entry.entry && a.attempt == t.joinAttempt
     if read && «of» && a.verdict == VerdictFail then
       return (false, st)
@@ -464,7 +499,7 @@ def approveAttestation (st : Stepping) (t : Task) (row : Row) : Bool × Stepping
     let constructed := head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs id == input.passedHead
     if input.passedHead == "" || id != t.id && !stepsPassed input || !constructed && !read then
       return (false, st)
-    approvals := approvals ++ [{ task := id, attester := t.id, position := t.«at», entry := entry.entry,
+    approvals := approvals ++ [{ task := id, attester := t.id, position := place, entry := entry.entry,
                                  attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
                                  verdict := VerdictPass, report := row.record }]
   let mut st := st
