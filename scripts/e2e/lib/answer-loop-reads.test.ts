@@ -5590,6 +5590,8 @@ a7_loop_posted_nothing "$reply" && echo quiet || echo "loop answered: $read_said
     expect(check("2026-01-01T00:04:01.000Z").code).toBe(1);
     expect(check("2026-01-01T00:04:00.000Z", "unrelated-reply").code).toBe(1);
     expect(check("2026-01-01T00:04:00.000Z").text).toBe(answer.body);
+    expect(check("2025-12-31T19:04:00.000-05:00").text).toBe(answer.body);
+    expect(check("2025-12-31T19:04:00.000000001-05:00").code).toBe(1);
   });
 
   for (const criterion of ["A1", "A5"] as const) {
@@ -5681,6 +5683,7 @@ a4_audit_missing_input ${shq(reply)}`
       const wrong = "TestQuartzLantern failed 3 times because of a shared temporary directory.";
       const check = (threadAnswer: string, pageAnswer: string) =>
         run(`${rig("a3_read")}
+${rig("said_text")}
 ${rig("message_reply_by")}
 ${rig("message_record")}
 questions_file=${shq(liveQuestions)}
