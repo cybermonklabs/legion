@@ -177,12 +177,13 @@ func commentAnchorArtifact(comment model.Comment) (string, bool) {
 
 // commentAnchorDocument reads on q the name, the project key and the slug of the document
 // comment's anchor names (commentAnchorArtifact), and "" for each where comment has no anchor.
-func commentAnchorDocument(ctx context.Context, q queryer, comment model.Comment) (name, project, slug string, err error) {
+func commentAnchorDocument(ctx context.Context, q queryer, comment model.Comment) (string, string, string, error) {
 	artifactID, anchored := commentAnchorArtifact(comment)
 	if !anchored {
 		return "", "", "", nil
 	}
-	err = q.QueryRow(ctx, `
+	var name, project, slug string
+	err := q.QueryRow(ctx, `
 		select name, coalesce(project_key, ''), slug
 		from artifacts where id = $1
 	`, artifactID).Scan(&name, &project, &slug)

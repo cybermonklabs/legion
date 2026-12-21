@@ -3040,10 +3040,12 @@ func (s *server) documentOfPath(
 	default:
 		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", pattern)
 	}
-	return resolveDocumentReferenceMatch(ctx, s, q, target, path.PathValue("slug"),
-		func(slug string) (model.Artifact, error) { return bySlug(ctx, q, target, slug) },
-		onMatch,
-	)
+	slug := path.PathValue("slug")
+	found, err := bySlug(ctx, q, target, slug)
+	if err == nil || !isArtifactNotFound(err) {
+		return found, err
+	}
+	return matchDocumentReference(ctx, s, q, target, slug, onMatch)
 }
 
 const documentHintLimit = 8
@@ -3083,6 +3085,19 @@ func resolveDocumentReferenceMatch[T any](
 	if err == nil || !isArtifactNotFound(err) {
 		return found, err
 	}
+	return matchDocumentReference(ctx, s, q, target, reference, onMatch)
+}
+
+// matchDocumentReference is resolveDocumentReferenceMatch past a slug no document of target
+// holds: the one document whose filename reference is, handed to onMatch.
+func matchDocumentReference[T any](
+	ctx context.Context,
+	s *server,
+	q queryer,
+	target artifactTarget,
+	reference string,
+	onMatch func(matched model.Artifact) (T, error),
+) (T, error) {
 	var none T
 	documents, listErr := s.loadDocumentReferences(ctx, q, target)
 	if listErr != nil {
@@ -3988,10 +4003,10 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 // removal, which refuses a closed issue's document itself. It answers whether the issue is open.
 func issueArtifactWriteOpen(ctx context.Context, issueKey string, read ownerRead, markWrite bool) (bool, error) {
 	_, open, err := ownerStatus(ctx, issueOwner(issueKey), read, readsDeleted)
-	if err == nil && !markWrite {
-		err = refuseClosed(open, refusedWhenClosed)
+	if err != nil || markWrite {
+		return open, err
 	}
-	return open, err
+	return open, refuseClosed(open, refusedWhenClosed)
 }
 
 // artifactWriteRow is openArtifactWrite's read of the artifact id names, on q: the row, refused
@@ -3999,10 +4014,10 @@ func issueArtifactWriteOpen(ctx context.Context, issueKey string, read ownerRead
 // markWrite, the removal, which answers such a document itself.
 func artifactWriteRow(ctx context.Context, q queryer, id string, markWrite bool) (model.Artifact, error) {
 	locked, err := loadArtifactRowByID(ctx, q, id)
-	if err == nil && !markWrite {
-		err = artifactDeletedError(locked)
+	if err != nil || markWrite {
+		return locked, err
 	}
-	return locked, err
+	return locked, artifactDeletedError(locked)
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {

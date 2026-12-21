@@ -115,19 +115,27 @@ func (s *server) judgeA(input string) (*ruleAtCall, error) {
 	if input == "five" {
 		return ruleAtCallOf(apicode.ProjectScope, "named at-call", refuseFive), nil
 	}
-	for _, err := range []error{refuseOne(input), refuseTwo(input), refuseThree(input), refuseSix(input)} {
-		if err != nil {
-			return nil, err
-		}
+	if err := refuseOne(input); err != nil {
+		return nil, err
+	}
+	if err := refuseTwo(input); err != nil {
+		return nil, err
+	}
+	if err := refuseThree(input); err != nil {
+		return nil, err
+	}
+	if err := refuseSix(input); err != nil {
+		return nil, err
 	}
 	return nil, nil
 }
 
 func (s *server) judgeB(input string) (*ruleAtCall, error) {
-	for _, err := range []error{refuseThree(input), refuseFour(input)} {
-		if err != nil {
-			return nil, err
-		}
+	if err := refuseThree(input); err != nil {
+		return nil, err
+	}
+	if err := refuseFour(input); err != nil {
+		return nil, err
 	}
 	return nil, nil
 }

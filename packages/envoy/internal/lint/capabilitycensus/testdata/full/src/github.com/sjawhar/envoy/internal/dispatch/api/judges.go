@@ -26,28 +26,56 @@ func (s *server) judgeA(ctx context.Context, q queryer, step ruleStep) (*ruleAtC
 	requirePerson(nil, nil)
 	requireP0Scope(nil, nil)
 	requireOwnSession(nil, nil, false, apicode.ActorSessionMismatch)
-	for _, err := range []error{
-		refuseWithoutProject(step.input),
-		refuseSpecForm(step.input),
-		refuseHeldClaim(step.input),
-		refuseUncoveredProject(access.Credential{}, step.input),
-		refuseClosedIssue(false),
-		refuseP0WithoutScope(step.input),
-		refuseStateChange(step.input),
-		s.refuseUnknownParent(ctx, q, step.input),
-		s.parseAssignee(ctx, step.input),
-		refuseHiddenMention(model.Viewer{}, step.input),
-		refuseSharedRule(step.input),
-		s.store.Apply(step.input),
-		refuseStoredState(step.input),
-		refuseClosedRow(model.Issue{}),
-		refuseLinkedDocument(model.Artifact{}),
-		mergeLabels(nil),
-		limitLabels(""),
-	} {
-		if err != nil {
-			return nil, err
-		}
+	if err := refuseWithoutProject(step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseSpecForm(step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseHeldClaim(step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseUncoveredProject(access.Credential{}, step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseClosedIssue(false); err != nil {
+		return nil, err
+	}
+	if err := refuseP0WithoutScope(step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseStateChange(step.input); err != nil {
+		return nil, err
+	}
+	if err := s.refuseUnknownParent(ctx, q, step.input); err != nil {
+		return nil, err
+	}
+	if err := s.parseAssignee(ctx, step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseHiddenMention(model.Viewer{}, step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseSharedRule(step.input); err != nil {
+		return nil, err
+	}
+	if err := s.store.Apply(step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseStoredState(step.input); err != nil {
+		return nil, err
+	}
+	if err := refuseClosedRow(model.Issue{}); err != nil {
+		return nil, err
+	}
+	if err := refuseLinkedDocument(model.Artifact{}); err != nil {
+		return nil, err
+	}
+	if err := mergeLabels(nil); err != nil {
+		return nil, err
+	}
+	if err := limitLabels(""); err != nil {
+		return nil, err
 	}
 	if _, err := s.requireDocument(ctx, q, step.input); err != nil {
 		return nil, err
