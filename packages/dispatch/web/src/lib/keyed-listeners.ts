@@ -1,5 +1,5 @@
-/** Who to tell when the value a store holds under a key changes, for a component that reads that
- *  key through `useSyncExternalStore` (`draft-store.ts`, `form-refusals.ts`). */
+/** Who to tell when the value a store holds under a key changes, for each component that reads
+ *  that key. */
 export interface KeyedListeners {
   /** Tells `listener` of each change of `key`'s value until the function it answers is called;
    *  a key goes with its last listener. */

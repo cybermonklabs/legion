@@ -51,12 +51,17 @@ function Part({ text }: { text: string }): ReactNode {
   return useContext(Open) ? <ReasoningBody text={text} /> : null;
 }
 
-/** What the held part's block holds in the commit that first draws the thread. */
-const firstDraw: (string | null)[] = [];
+/** What the held part's block and the near part's body hold in the commit that first draws the
+ *  thread. */
+const firstDraw: { held: string | null; near: string | null }[] = [];
 
 function FirstDraw(): null {
   useLayoutEffect(() => {
-    firstDraw.push(document.querySelector("[data-markdown-held]")?.textContent ?? null);
+    firstDraw.push({
+      held: document.querySelector("[data-markdown-held]")?.textContent ?? null,
+      near:
+        document.querySelector(".dispatch-markdown:not([data-markdown-held])")?.textContent ?? null,
+    });
   }, []);
   return null;
 }
@@ -206,10 +211,8 @@ test("a held part draws its words after the commit that mounts it, and a near on
   try {
     await act(() => worker.waitForRequests(1));
     // The thread's first commit holds the held part's block with none of its words, so a page of
-    // earlier turns paints with no text of theirs to lay out; the near part's body is already
-    // with the worker.
-    expect(firstDraw).toEqual([""]);
-    expect(worker.requests[0].markdown).toBe(long("Newest."));
+    // earlier turns paints with no text of theirs to lay out, while the near part shows its own.
+    expect(firstDraw).toEqual([{ held: "", near: long("Newest.") }]);
     await waitFor(() =>
       expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(long("Held."))
     );

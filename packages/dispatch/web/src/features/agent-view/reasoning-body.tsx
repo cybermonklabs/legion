@@ -46,6 +46,13 @@ export const ReasoningTurn = createContext<ReasoningTurnFacts>({
   turn: "",
 });
 
+/** A held part's words, drawn in a render deferred after the commit that mounts them, so the
+ *  commit that draws a page of earlier turns carries none of their text to lay out. A near part
+ *  draws none of these, so its frames during a stream run no deferred render. */
+function DeferredWords({ text }: { text: string }): string {
+  return useDeferredValue(text, "");
+}
+
 /**
  * The words of an open reasoning part, which every reasoning element of the thread draws.
  *
@@ -53,16 +60,15 @@ export const ReasoningTurn = createContext<ReasoningTurnFacts>({
  * as plain text, line breaks kept, in a block that says its formatting is owed
  * (`data-markdown-pending`, `data-markdown-held`), until its turn comes near the reader
  * (`useCardNear`) or is one of the newest screenful, where the view places a reader who follows;
- * only then does it mount its Markdown body. A part that mounts held draws its words in a render
- * deferred after the commit that mounts it (`useDeferredValue`), so a page of earlier turns paints
- * with none of their text to lay out; a held part on the screen at its first draw shows its toggle
- * over an empty block for that frame, and the newest turns are never held. A landing puts many
- * held parts on screen at once, and their bodies grow or shrink as they format, so the reader's
- * place across that has one keeper: the part takes a hold on the reader's line as its turn comes
- * near, in the nearness report's own call, before the body replaces the text, and lets go at the
- * body's first formatted paint or as it leaves the page, a fold included (`ReadersLine`). The
- * follow hook keeps what is under the middle of the viewport where it stood meanwhile, and a body
- * that formats under the hold keeps no place of its own (`keepsPlace`).
+ * only then does it mount its Markdown body. A part that mounts held draws its words after its
+ * mounting commit (`DeferredWords`): a held part on the screen at its first draw shows its toggle
+ * over an empty block until that render commits, and the newest turns are never held. A landing
+ * puts many held parts on screen at once, and their bodies grow or shrink as they format, so the
+ * reader's place across that has one keeper: the part takes a hold on the reader's line as its
+ * turn comes near, in the nearness report's own call, before the body replaces the text, and lets
+ * go at the body's first formatted paint or as it leaves the page, a fold included
+ * (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where it stood
+ * meanwhile, and a body that formats under the hold keeps no place of its own (`keepsPlace`).
  */
 export function ReasoningBody({ text }: { text: string }): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
@@ -84,7 +90,6 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   useLayoutEffect(() => () => holding.current?.(), []);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
-  const held = useDeferredValue(markdown, near ? markdown : "");
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   if (!near) {
     return (
@@ -94,7 +99,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
         data-markdown-pending="true"
         {...{ elementtiming: elementTiming }}
       >
-        {held}
+        <DeferredWords text={markdown} />
       </div>
     );
   }

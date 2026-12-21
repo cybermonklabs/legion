@@ -499,9 +499,8 @@ function AssistantMessage(): ReactNode {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
-  // Whether the turn is one of the newest screenful, whose reasoning is never held: with the key
-  // and the running mark above, what each reasoning part reads of its turn (`ReasoningTurn`), one
-  // reading per turn rather than selectors of every part's own.
+  // Whether the turn is one of the newest screenful, whose reasoning is never held; with the key
+  // and the running mark above, what its reasoning parts read of it (`ReasoningTurn`).
   const newest = useAuiState(
     (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
   );

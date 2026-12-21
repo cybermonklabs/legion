@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
-import { memo, type ReactNode, useContext, useState } from "react";
+import { memo, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
-import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
+import { FIRST_CARDS, type NearCards, useNearCards } from "../../lib/near-cards";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { HeldUntilNear } from "./held-until-near";
 
@@ -103,5 +103,41 @@ test("where the browser has no IntersectionObserver, no card holds its reference
   } finally {
     view.unmount();
     globalThis.IntersectionObserver = original;
+  }
+});
+
+/** Runs `run` in the layout phase of the commit it is drawn in, before the siblings after it. */
+function InTheCommit({ run }: { run: () => void }): null {
+  useLayoutEffect(run, []);
+  return null;
+}
+
+// A report can land after a card's render and before its commit's effects, as a sibling's layout
+// effect does here: the card reads its nearness again then, rather than waiting for a report that
+// has already been given.
+test("a card the screen reports near between its render and its commit stops holding its reads", () => {
+  const near = new Set<string>();
+  const cards: NearCards = {
+    keep: (id) => near.add(id),
+    near: (id) => near.has(id),
+    subscribe: () => () => {},
+    watches: true,
+  };
+  const view = render(
+    <>
+      <InTheCommit
+        run={() => {
+          near.add("late");
+        }}
+      />
+      <HeldUntilNear cards={cards} first={false} id="late">
+        <Hold id="late" />
+      </HeldUntilNear>
+    </>
+  );
+  try {
+    expect(holds("late")).toBe("false");
+  } finally {
+    view.unmount();
   }
 });

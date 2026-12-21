@@ -127,11 +127,11 @@ export function useNearCards(
 /**
  * Whether the card `id` has come near the screen, or is one of the cards where the reader starts
  * (`kept`, `FIRST_CARDS`), which never hold; always where the browser reports no intersections.
- * A card that comes near draws again the component that reads it, and nothing else. Its one
- * subscription is taken in the commit that draws the card, so no report of the card coming near
- * is missed between that commit and a later effect, and `comingNear` is called in the report's
- * own call, before the component draws again: what must happen before the card's work changes
- * the page, such as a hold on the reader's line.
+ * A card that comes near draws again the component that reads it, and nothing else. The
+ * subscription is taken in the commit that draws the card, and a report that came between that
+ * render and its commit draws the card again too, so none is missed. `comingNear` is called in
+ * the report's own call, before the component draws again: what must happen before the card's
+ * work changes the page, such as a hold on the reader's line.
  */
 export function useCardNear(
   cards: NearCards,
@@ -142,6 +142,7 @@ export function useCardNear(
   const coming = useRef(comingNear);
   coming.current = comingNear;
   const [, drawAgain] = useReducer((count: number) => count + 1, 0);
+  const near = kept || cards.near(id) || !cards.watches;
   // A kept card stays near once cards drawn beside it move it out of the kept screenful: its
   // work ran as it was drawn, and no hold comes back.
   useLayoutEffect(() => {
@@ -149,11 +150,16 @@ export function useCardNear(
       cards.keep(id);
       return;
     }
-    if (cards.near(id)) return;
-    return cards.subscribe(id, () => {
+    if (near) return;
+    const cameNear = () => {
       coming.current?.();
       drawAgain();
-    });
-  }, [cards, id, kept]);
-  return kept || cards.near(id) || !cards.watches;
+    };
+    if (cards.near(id)) {
+      cameNear();
+      return;
+    }
+    return cards.subscribe(id, cameNear);
+  }, [cards, id, kept, near]);
+  return near;
 }
