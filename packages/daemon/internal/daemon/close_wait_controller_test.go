@@ -171,11 +171,10 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		t.Fatal("the project controller never registered")
 	}
 	points := outboxWrites(t, pool, m, record.OutboxKindCorePoint)
-	const idlePass = "unowned release: decided every pod of the project no claim owns"
 
 	for day := 1; day <= 3; day++ {
-		beforeIdle := len(loggedMessages(t, r.logs.String(), idlePass))
-		clock.pass(mAt.Add(time.Duration(day) * 24 * time.Hour).Sub(clock.Now()))
+		at := mAt.Add(time.Duration(day) * 24 * time.Hour)
+		clock.pass(at.Sub(clock.Now()))
 		reportListener()
 		before := controllerTicks(t, pool)
 		publishMark := len(r.notices.acceptedOn(controllerTopic))
@@ -205,10 +204,7 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 		if err != nil || !slices.Contains(candidates, m) {
 			t.Errorf("day %d: unowned release candidates = %v, %v; want %s", day, candidates, err, m)
 		}
-		testwait.Eventually(t, fmt.Sprintf("the day %d unowned idle pass to decide the waiting pod", day), func() bool {
-			return len(loggedMessages(t, r.logs.String(), idlePass)) > beforeIdle
-		})
-		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), mAt.Add(time.Duration(day)*24*time.Hour), noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
+		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), at, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
 		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
 			t.Errorf("day %d: Dispatch status of %s = %q, %v; want testing", day, m, status, err)
 		}
@@ -262,6 +258,13 @@ func TestAMergedIssueWaitsForItsCheckWithoutWakingItsOwner(t *testing.T) {
 				t.Errorf("day %d: the runtime was asked to %s %s while its check waited", day, call.Method, call.Spec.Claim)
 			}
 		}
+		if t.Failed() {
+			return
+		}
+		testwait.Eventually(t, fmt.Sprintf("the day %d unowned pass to record %s held in verifying", day, m), func() bool {
+			hold := r.d.state().Issues[m].PodHold
+			return hold != nil && hold.Reason == "verifying" && !hold.At.Before(at)
+		})
 		t.Logf("day %d: %s status, held row, pod %q, launches, notices and obligations read", day, m, pod)
 
 		if day == 1 {

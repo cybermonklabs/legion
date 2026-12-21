@@ -1566,6 +1566,10 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if err != nil {
 			return err
 		}
+		terms := architectStandingTerms(stored)
+		if len(terms) == 0 {
+			continue
+		}
 		view, err := e.closeWaitFrom(ctx, tx, *issue, stored)
 		if err != nil {
 			return err
@@ -1573,13 +1577,14 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if view.wait.Done() {
 			continue
 		}
-		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
-		if err != nil {
-			return err
-		}
-		terms := architectStandingTerms(*issue, stored, lingers)
-		if len(terms) == 0 {
-			continue
+		if len(stored.Defects) > 0 {
+			lingers, err := record.TreeLingers(ctx, tx, e.store, issue.Tree)
+			if err != nil {
+				return err
+			}
+			if lingers {
+				terms = append(terms, fmt.Sprintf("The tree of %s does not run while its root lingers, so no next change starts.", issue.Key))
+			}
 		}
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,
 			Reason: fmt.Sprintf("%s still waits in verifying for its close. Other terms that hold it:", issue.Key) + bulleted(terms) + "\nRead the whole wait in close-wait.md."}); err != nil {
@@ -1594,7 +1599,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 	return nil
 }
 
-func architectStandingTerms(issue record.Issue, stored record.StoredWait, lingers bool) []string {
+func architectStandingTerms(stored record.StoredWait) []string {
 	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var terms []string
 	if unread := stored.Unread; unread != nil {
@@ -1628,9 +1633,6 @@ func architectStandingTerms(issue record.Issue, stored record.StoredWait, linger
 	}
 	for _, defect := range stored.Defects {
 		terms = append(terms, fmt.Sprintf("Reason %d waits since %s: %s.", defect.ID, since(defect.Since), defect.Text))
-	}
-	if lingers && len(stored.Defects) > 0 {
-		terms = append(terms, fmt.Sprintf("The tree of %s does not run while its root lingers, so no next change starts.", issue.Key))
 	}
 	return terms
 }
