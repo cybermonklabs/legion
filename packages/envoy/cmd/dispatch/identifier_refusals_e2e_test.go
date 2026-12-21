@@ -201,7 +201,12 @@ type identifierBuiltRequest struct {
 	HeadVolatileTimestamps []string
 	R4Permissions          []identifierR4Permission
 	DeriveETag             func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
-	AfterWarningWrite      func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
+	// RecipientSeeds is what the builder's seeds give B's recipient selection for this request: the
+	// events B's answer names and each stored value the selection reads (identifierRecipientSeeds),
+	// from which refusal-build predicts WB-1's value for a route whose class has items. Nil where
+	// the builder fills none.
+	RecipientSeeds    *identifierRecipientSeeds
+	AfterWarningWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
 	// AfterBaseWrite runs on B's answer to a control or answered-by form in refusal-build, as
 	// AfterWarningWrite runs on W's answer in warning-build.
 	AfterBaseWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
@@ -8096,7 +8101,10 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
-	fixture := identifierRefusalBuildFixture(mode, right.Sent, identifierInboxCountsFixture(t, right, rightStack))
+	fixture, err := identifierRefusalBuildFixture(mode, right.Sent, req.RecipientSeeds, identifierInboxCountsFixture(t, right, rightStack))
+	if err != nil {
+		t.Errorf("%s (%s): WB-1's prediction: %v", id, form, err)
+	}
 	res := identifierWarningComparison(mode, id+"/"+form, wObs, right, req, built, identifierRequestLoneCRValues(req, h.ByID), fixture, binder, stored, h.effectConfig(t, req))
 	if failure := identifierWarningComparisonFailure(res, collect); failure != "" {
 		t.Errorf("%s (%s) %s", id, form, failure)
