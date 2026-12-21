@@ -10,7 +10,7 @@ The objects were then trimmed to the fields the reads use and the fields beside 
 The tests fill three tokens before they decode it:
 
 - `AUTH_CONF`: the auth.conf text the hub's ConfigMap holds, from `infra/core`'s renderer on the test's input;
-- `DENY_RENDER_OF_AUTH_CONF`: the deny digest (`core.DenyRenderDigestOf`) of the render the hub's pods rolled onto, on the update revision's template and the StatefulSet's own;
+- `DENY_RENDER_OF_AUTH_CONF`: the deny digest (`core.DenyRenderDigestOf`, which holds each static user's name and nonempty deny set alone) of the render the hub's pods rolled onto, on the update revision's template and the StatefulSet's own;
 - `DENY_RENDER_OF_EARLIER_RENDER`: the deny digest of the render before it, on the older revision's template.
 
 ## registry/ and github/

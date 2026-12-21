@@ -5448,6 +5448,8 @@ envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> -
 
 `step-read` passes only on a stack with a callout, since a layout step places every client the callout admits, when the auth service passes the same floor rule, the release tag of `--render-release` names `--auth-floor` or a commit GitHub compares as ahead of it, and `--expected-render` holds an authorization block with an `auth_callout` and at least one user, each of which refuses the same four subjects.
 An earlier auth service reads no step tag and would place every client in one account, and the step's render, with its static users' denies, comes from that plugin release.
+The read takes the release's commit from its tag, as GitHub resolves `envoy-infra-v<version>` when the read runs, so a moved tag could misname the release that the step's apply runs.
+That residual is accepted: the writer hold's post-apply read-back, which proves what the servers enforce, bounds it.
 
 A pass prints one line on standard output and exits 0:
 
@@ -7080,8 +7082,10 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room
+messages and their replies under the same prefix; and the control store's two reads at its leader,
+`$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get
+there. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI

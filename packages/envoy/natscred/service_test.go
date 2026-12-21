@@ -428,11 +428,8 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 // among them, so a client naming another user never reaches the service entries. Which entry and
 // which account admit a user is the auth service's to decide: a well-formed operator user that no
 // step declares is refused there.
-func TestTheConnectUserCheckAdmitsTheNewUsers(t *testing.T) {
+func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "hold-census", natscred.HoldCensusUser)
-	require.Equal(t, "capture-read", natscred.CaptureReadUser)
-	require.Equal(t, "operator-", natscred.OperatorUserPrefix)
 	for user, want := range map[string]bool{
 		"service":                 true,
 		"stepdown":                true,

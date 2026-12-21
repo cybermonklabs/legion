@@ -100,13 +100,14 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 // The lines are part of CalloutLines, so the clustered hub rolls its pods when the tag comes or
 // goes (CalloutLines says why). nats-server also reloads server_tags (server/reload.go:381-391,
 // :2343-2344), so a change of the tag alone reaches a running server whose file is reloaded, as
-// the clustered hub's reloader does, before any restart. A reload that changes the tags, the
-// static users' keys or accounts, or no_auth_user closes every connection the callout admitted
-// (calloutInputsChanged, reload.go:2702-2704, :3228-3265; closed at :3058-3068, :3118-3121), and
-// each reconnects through the callout. Any other reload keeps a callout connection with the grant
-// it was given: it skips that connection's authorization, and closes it only when its account is
-// gone (reload.go:3124-3145, :3192-3199), so a reload never shows that a callout connection holds
-// the grant the auth service answers now.
+// the clustered hub's reloader does, before any restart. A reload that changes a callout input,
+// the tags among them, closes every connection the callout admitted, and each reconnects through
+// the callout. Any other reload keeps a callout connection with the grant it was given: it skips
+// that connection's authorization, and closes it only when its account is gone, so a reload never
+// shows that a callout connection holds the grant the auth service answers now.
+// packages/envoy/infra/docs/nats-hub.md, "A reload, not a replacement", lists every callout input
+// that calloutInputsChanged compares at nats-server v2.15.4
+// (https://github.com/nats-io/nats-server/blob/v2.15.4/server/reload.go).
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
 // privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step

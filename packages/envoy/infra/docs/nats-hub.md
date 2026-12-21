@@ -1097,6 +1097,10 @@ Take the auth service's release first, then the hub's pin: the hub's roll then r
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
 `envoy-infra barrier-read` refuses the hub until one of the two has happened, and names that restart (the module README's [`envoy-infra barrier-read` and `step-read`](../README.md#envoy-infra-barrier-read-and-step-read)).
 
+The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
+They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
+A `gcp:NatsHub` with such a user takes them in the replacement above, and a Dispatch connection that the auth service admitted takes them when it next connects through the auth service, as the roll above makes it do.
+
 The way back.
 Rolling a clustered hub's pin back below this release, before any stack's `ENVOY_NOTIFICATIONS` captures a barrier subject, restores the earlier render with one more roll, since the pod template loses the annotation.
 End such a rollback with a rollout restart of the hub's pods; the instruction is no proof that a restart occurred.
@@ -1366,8 +1370,18 @@ reloaded users: it closes one whose entry is gone or now names another account, 
 other to its entry's new grant (`server/reload.go:3058-3068`, `:3118-3145`, `:3181-3224`).
 
 A callout connection keeps the grant the auth service gave it across a reload.
-nats-server 2.15.4 skips its authorization check on a reload and closes it only when its account is gone from the new configuration (`server/reload.go:3124-3145`, `:3192-3199`), or when the reload changes what decides which clients go to the callout: the server tags, a static user's or nkey's key or account, or `no_auth_user` (`calloutInputsChanged`, `server/reload.go:2702-2704`, `:3228-3265`; closed at `:3058-3068`, `:3118-3121`).
-A connection it closes reconnects through the callout, which decides it again.
+nats-server 2.15.4 skips its authorization check on a reload and closes it only when its account is gone from the new configuration (`server/reload.go:3124-3145`, `:3192-3199`), or when the reload changes a callout input, one that decides which clients go to the callout (`calloutInputsChanged`, `server/reload.go:2702-2704`, `:3228-3266`; closed at `:3058-3068`, `:3118-3121`).
+On a server with an `auth_callout` and no trusted operator, the callout inputs are:
+
+- the server tags;
+- the top-level authorization settings: the `user`, `password`, `token` and `proxy_required` of the authorization block itself, `no_auth_user`, the client TLS block's `verify_and_map`, and the `--tlsverify` flag;
+- the number of `user` entries and the number of `nkey` entries;
+- a `user` entry's name, password, account, connection deadline, `proxy_required` or `allowed_connection_types`;
+- an `nkey` entry's key, account, `proxy_required` or `allowed_connection_types`.
+
+A change of a user's permissions, or of the users' order, is none of them.
+A change of the `auth_callout` block itself is no reload: nats-server refuses it, and only a roll applies it (the third exception, below).
+A callout connection that a reload closes reconnects through the callout, which decides it again.
 So a change of the grant the auth service answers reaches no callout connection that is already open, and no reload, even one every server took, shows the grant a callout connection holds.
 Static users, the auth service's own among them, keep their connections while their entries stay.
 The chart's own checksum annotation, which would restart the pods on any change to the ConfigMap, is off.
@@ -1606,13 +1620,14 @@ written every 20 ms throughout, the `routes` reloads and then the `authorization
 server at a time 20 s apart, split no mesh and lost no acknowledged write.
 
 On a hub that also runs an `authCallout`, the `routes` and `authorization` reloads keep every
-connection the auth service admitted. They change only `nats.conf`'s `cluster` block, and
-nats-server 2.15.4 closes a callout connection on a reload only when its account is gone, or when
-the reload changes the server tags, a static user's or nkey's key or account, or `no_auth_user`
-(`server/reload.go:2702-2704`, `:3192-3199`, `:3228-3265`); every other callout connection keeps
-the grant it was given, and every static user whose entry is unchanged keeps its connection
-([A reload, not a replacement](#a-reload-not-a-replacement)). A reload that changes the
-`auth_callout` block itself is refused instead (`config reload not supported for AuthCallout`).
+connection the auth service admitted. They change only `nats.conf`'s `cluster` block, which holds
+no callout input, and nats-server 2.15.4 closes a callout connection on a reload only when its
+account is gone, or when the reload changes a callout input (`server/reload.go:2702-2704`,
+`:3192-3199`, `:3228-3266`); every other callout connection keeps the grant it was given, and every
+static user whose entry is unchanged keeps its connection
+([A reload, not a replacement](#a-reload-not-a-replacement) lists the callout inputs). A reload
+that changes the `auth_callout` block itself is refused instead
+(`config reload not supported for AuthCallout`).
 
 So of the three stages only `env` reconnects clients: it rolls the pods one at a time, which drops
 each pod's clients as it restarts it, and each callout client reconnects through the auth service.
