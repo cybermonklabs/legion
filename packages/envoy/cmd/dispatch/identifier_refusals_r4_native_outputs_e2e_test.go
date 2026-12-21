@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -516,20 +517,6 @@ func r4OutputsLogControls(t *testing.T, caseID string, bLogs, hLogs map[string]r
 	}
 }
 
-func r4NativeScrapeMetricLine(t *testing.T, s *identifierRoleStack, prefix string) string {
-	t.Helper()
-	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url("/metrics"), "", http.Header{}, "")
-	if ans.status != http.StatusOK {
-		t.Fatalf("%s GET /metrics status=%d", s.Role, ans.status)
-	}
-	for _, line := range strings.Split(string(ans.body), "\n") {
-		if strings.HasPrefix(line, prefix) {
-			return strings.TrimSpace(line)
-		}
-	}
-	return ""
-}
-
 // r4NativeCreateIssueForced files an issue past the near-copy gate: a form loop files the same
 // title on one stack once per form, which the gate refuses as POSSIBLE_DUPLICATE.
 func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title string) string {
@@ -551,6 +538,54 @@ func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title s
 		t.Fatalf("%s forced create issue: status=%d body_sha256=%s", stack.Role, ans.status, sha256HexString(string(ans.body))[:12])
 	}
 	return out.Key
+}
+
+// r4OutputsSetupSend sends req, a step a case takes before what it compares, inside an R4 window
+// of its own (r4NativeSendObserved), and fails t, naming the step, where the answer's status is
+// not want: the case goes on only from the state it set up. The case compares the answer whole
+// beside its others, as setup:<name>, and its window binds the ids the step drew.
+func r4OutputsSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
+	t.Helper()
+	ans, observed, _ := r4NativeSendObserved(t, s, req)
+	if err := r4OutputsSetupStatus(s.Role, name, ans.status, want); err != nil {
+		t.Fatal(err)
+	}
+	return ans, observed
+}
+
+// r4OutputsSetupStatus is the failure of role's setup step name, whose answer's status got is not
+// want, nil where it is.
+func r4OutputsSetupStatus(role, name string, got, want int) error {
+	if got != want {
+		return fmt.Errorf("%s setup %s answered status %d, want %d", role, name, got, want)
+	}
+	return nil
+}
+
+// r4OutputsSetupID is the id member of a setup step's JSON answer, failing t, naming the step,
+// where the answer holds none.
+func r4OutputsSetupID(t *testing.T, role, name string, ans httpAnswer) string {
+	t.Helper()
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(ans.body, &out); err != nil || out.ID == "" {
+		t.Fatalf("%s setup %s answered no id: %v", role, name, err)
+	}
+	return out.ID
+}
+
+// TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName holds a case's setup step to the status
+// the case expects of it: a step that answers another status fails, naming the step and status.
+func TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName(t *testing.T) {
+	t.Parallel()
+	if err := r4OutputsSetupStatus("H", "create ask", http.StatusCreated, http.StatusCreated); err != nil {
+		t.Fatalf("a setup step of the expected status failed: %v", err)
+	}
+	err := r4OutputsSetupStatus("H", "create ask", http.StatusServiceUnavailable, http.StatusCreated)
+	if err == nil || !strings.Contains(err.Error(), "create ask") || !strings.Contains(err.Error(), "503") {
+		t.Errorf("a setup step of another status did not fail by its name and status: %v", err)
+	}
 }
 
 // r4NativeStartProbeStack starts an ephemeral stack of input's build for one probe, with the
@@ -3491,8 +3526,9 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 }
 
 // r4OutputsBackground is one side of a case whose outputs a background pass writes: its
-// observation, whose lines keep every attribute their producer wrote (r4OutputsLine), and the
-// generated IDs those lines and rows name, by source, listed in the same order on each side.
+// observation, whose lines keep every attribute their producer wrote (r4OutputsLine) and whose
+// rows keep every column (r4OutputsRows), and the generated IDs those lines and rows name, by
+// source, listed in the same order on each side.
 type r4OutputsBackground struct {
 	obs r4Observation
 	ids map[string][]string
@@ -3503,14 +3539,127 @@ func r4OutputsLine(line string, win identifierTimeWindow) r4LogEntry {
 	return parseR4LogEntries([]string{line}, win)[0]
 }
 
+// r4OutputsRows is each row of table that where selects on s's database, every column kept
+// (row_to_json), in the order where gives: the first keyed label, each after it label and its
+// place.
+func r4OutputsRows(t *testing.T, s *identifierRoleStack, table, label, where string, args ...any) []r4TableRow {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	if !isSafeSQLIdent(table) {
+		t.Fatalf("r4OutputsRows: invalid table %q", table)
+	}
+	rows, err := s.Pool.Query(context.Background(), `SELECT row_to_json(r)::text FROM "`+table+`" r WHERE `+where, args...)
+	if err != nil {
+		t.Fatalf("%s read %s: %v", s.Role, table, err)
+	}
+	defer rows.Close()
+	var out []r4TableRow
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("%s read %s: %v", s.Role, table, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		columns, ok := decoded.(map[string]any)
+		if err != nil || !ok {
+			t.Fatalf("%s read %s: row %s is no object: %v", s.Role, table, raw, err)
+		}
+		key := label
+		if len(out) > 0 {
+			key = fmt.Sprintf("%s,row=%d", label, len(out))
+		}
+		out = append(out, r4TableRow{Key: key, Columns: columns})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s read %s: %v", s.Role, table, err)
+	}
+	return out
+}
+
+// r4OutputsRowsBind binds, in cfg, each column of each row left and right hold under one key as a
+// column of a row a window changed binds (identifierEffectContext.bind): a value cfg's binder
+// pairs, a string carrying only such pairs, and a time inside its own side's window; an envelope
+// the stream stored binds as a notification a window's request sent, epoch milliseconds included.
+// A column cfg.TableIDPaths names keeps that binding.
+func r4OutputsRowsBind(cfg *r4ComparisonConfig, left, right r4Observation) {
+	ctx := &identifierEffectContext{
+		binder: cfg.IDBinder,
+		left:   &identifierRequestEffectDelta{Window: left.Window},
+		right:  &identifierRequestEffectDelta{Window: right.Window},
+	}
+	for _, table := range sortedMapKeys(left.Tables, right.Tables) {
+		place := identifierEffectAfter
+		if table == r4OutputsEnvelopesTable {
+			place = identifierEffectSent
+		}
+		rRows, _ := indexR4TableRows(right.Tables[table])
+		for _, row := range left.Tables[table] {
+			key, ok := resolveR4RightRowKey(table, row.Key, rRows, cfg.IDBinder)
+			if !ok {
+				continue
+			}
+			root := fmt.Sprintf("table:%s[%s]", table, row.Key)
+			for col, lv := range row.Columns {
+				rv, has := rRows[key].Columns[col]
+				if _, named := cfg.TableIDPaths[table+"."+col]; !has || named {
+					continue
+				}
+				ctx.bind(root+"."+col, col, table+"."+col, lv, rv, nil, nil, place, cfg.TableIDPaths, cfg.TableTimestamps)
+			}
+		}
+	}
+}
+
+// r4OutputsRowTime binds, in cfg, col of each row of table that left and right hold under one key
+// by holds, which judges one side's value, given its row and its side's window: a time held null
+// on both sides is equal. It takes the place of the window's own binding of that time
+// (r4OutputsRowsBind), for a time the case wrote or a worker set beyond the window.
+func r4OutputsRowTime(cfg *r4ComparisonConfig, left, right r4Observation, table, col, source string, holds func(at time.Time, row map[string]any, win identifierTimeWindow) error) {
+	rRows, _ := indexR4TableRows(right.Tables[table])
+	for _, row := range left.Tables[table] {
+		key, ok := resolveR4RightRowKey(table, row.Key, rRows, cfg.IDBinder)
+		if !ok {
+			continue
+		}
+		lRow, rRow := row.Columns, rRows[key].Columns
+		cfg.TableTimestamps[fmt.Sprintf("table:%s[%s].%s", table, row.Key, col)] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+			if l == nil && r == nil {
+				return
+			}
+			var errs []string
+			for _, side := range []struct {
+				name  string
+				value any
+				row   map[string]any
+				win   identifierTimeWindow
+			}{{"left", l, lRow, left.Window}, {"right", r, rRow, right.Window}} {
+				text, _ := side.value.(string)
+				at, err := time.Parse(time.RFC3339Nano, text)
+				if err == nil {
+					err = holds(at, side.row, side.win)
+				}
+				if err != nil {
+					errs = append(errs, fmt.Sprintf("%s %v: %v", side.name, side.value, err))
+				}
+			}
+			if len(errs) > 0 {
+				res.differ(fmt.Sprintf("%s is not %s: %s", path, source, strings.Join(errs, "; ")), identifierGeneratedFact("timestamp", path, "time is not "+source, l, r))
+				return
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: source})
+		}}
+	}
+}
+
 // r4OutputsBackgroundConfig binds, in cfg, which compares left with right, what a background
 // case's lines and rows hold beyond exact bytes. Each generated ID of left binds to the one right
 // lists at its place under the same source, through cfg's binder; each line's time binds to its
 // side's window; each attribute logIDs names, and each column tableIDs names (<table>.<column>),
-// holds one of those IDs, by its source; each held_for lies within its side's window
-// (r4OutputsHeldFor); each window both sides' answers of one name hold takes its own bindings
-// (r4BindWindows); and the metrics entry's timings bind to each side's run
-// (r4OutputsMetricsConfig). Every other attribute and column is exact.
+// holds one of those IDs, by its source; every other column binds as a window's rows bind
+// (r4OutputsRowsBind); each held_for lies within its side's window (r4OutputsHeldFor); each
+// window both sides' answers of one name hold takes its own bindings (r4BindWindows); and the
+// metrics entry's timings bind to each side's run (r4OutputsMetricsConfig). Every other attribute
+// and column is exact.
 func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, right r4OutputsBackground, logIDs, tableIDs map[string]string) {
 	t.Helper()
 	if cfg.IDBinder == nil {
@@ -3545,10 +3694,14 @@ func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, righ
 			cfg.LogIDAttrs[stream+"."+attr] = source
 		}
 	}
-	if len(tableIDs) > 0 && cfg.TableIDPaths == nil {
+	if cfg.TableIDPaths == nil {
 		cfg.TableIDPaths = map[string]string{}
 	}
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
 	maps.Copy(cfg.TableIDPaths, tableIDs)
+	r4OutputsRowsBind(cfg, left.obs, right.obs)
 	r4BindWindows(cfg, left.obs, right.obs)
 	r4OutputsMetricsConfig(cfg, left.obs, right.obs)
 }
@@ -3570,6 +3723,31 @@ func r4OutputsBackgroundConfigs(t *testing.T, w, b *r4OutputsBackground, h r4Out
 	}
 	r4OutputsBackgroundConfig(t, &bh, left, h, logIDs, tableIDs)
 	return wb, bh
+}
+
+// r4OutputsConfigsBind applies bind to each configuration r4OutputsBackgroundConfigs made of w, b
+// and h, with the two sides it compares.
+func r4OutputsConfigsBind(wb, bh *r4ComparisonConfig, w, b *r4OutputsBackground, h r4OutputsBackground, bind func(cfg *r4ComparisonConfig, left, right r4Observation)) {
+	if w != nil && b != nil {
+		bind(wb, w.obs, b.obs)
+	}
+	left := w
+	if b != nil {
+		left = b
+	}
+	if left != nil {
+		bind(bh, left.obs, h.obs)
+	}
+}
+
+// r4OutputsBackedOff binds, in cfg, the next_attempt_at of each row of table that left and right
+// hold under one key as a window binds a backed-off row's (identifierBackoffOwn): a write time
+// inside its own side's window plus its build's back-off of the row's own attempt.
+func r4OutputsBackedOff(cfg *r4ComparisonConfig, left, right r4Observation, table string) {
+	r4OutputsRowTime(cfg, left, right, table, "next_attempt_at", "its own write time inside its window plus its build's back-off of its own attempt",
+		func(_ time.Time, row map[string]any, win identifierTimeWindow) error {
+			return identifierBackoffOwn(row, win)
+		})
 }
 
 // r4OutputsHeldFor checks the held_for of a line on each side: how long the producer held what the
@@ -3872,25 +4050,124 @@ func TestIdentifierR4OutputsBackgroundLinesBindEachSide(t *testing.T) {
 	}
 }
 
-// TestIdentifierR4OutputsMetricSeriesCountsEachReason holds the outbox's publish failure counts as
-// an exposition serves them (r4OutputsMetricSeries): each series of the family by its labels, no
-// other family's and no comment line; a sample that is no count is refused.
-func TestIdentifierR4OutputsMetricSeriesCountsEachReason(t *testing.T) {
+// TestIdentifierR4OutputsMetricSamplesReadDispatchFamilies holds the scrape's reading
+// (r4OutputsMetricSamples): each sample of a family named under the prefix, by its name and labels
+// as written, a label value holding a comma or a brace included, and no other family's sample or
+// comment line; a value that is no number and a series written twice are refused.
+func TestIdentifierR4OutputsMetricSamplesReadDispatchFamilies(t *testing.T) {
 	t.Parallel()
 	body := strings.Join([]string{
 		"# HELP " + r4OutputsPublishFailures + " Sends that did not reach NATS.",
 		"# TYPE " + r4OutputsPublishFailures + " counter",
 		r4OutputsPublishFailures + `{reason="refused"} 1`,
 		r4OutputsPublishFailures + `{reason="failed"} 3`,
-		r4OutputsPublishFailures + `s{reason="refused"} 9`,
-		"envoy_dispatch_outbox_fallback_copies_held 2",
+		`envoy_dispatch_http_request_duration_seconds_count{method="GET",route="/api/v1/{a,b}",code="2xx"} 2`,
+		"envoy_dispatch_outbox_fallback_copies_held 2 1766318400000",
+		"go_goroutines 40",
+		`process_cpu_seconds_total 0.3`,
 	}, "\n")
-	want := map[string]int64{r4OutputsPublishFailures + `{reason="refused"}`: 1, r4OutputsPublishFailures + `{reason="failed"}`: 3}
-	if got, err := r4OutputsMetricSeries([]byte(body), r4OutputsPublishFailures); err != nil || !maps.Equal(got, want) {
-		t.Fatalf("series=%v err=%v, want %v", got, err, want)
+	want := map[string]string{
+		r4OutputsPublishFailures + `{reason="refused"}`:                                                     "1",
+		r4OutputsPublishFailures + `{reason="failed"}`:                                                      "3",
+		`envoy_dispatch_http_request_duration_seconds_count{method="GET",route="/api/v1/{a,b}",code="2xx"}`: "2",
+		"envoy_dispatch_outbox_fallback_copies_held":                                                        "2",
 	}
-	if _, err := r4OutputsMetricSeries([]byte(r4OutputsPublishFailures+`{reason="refused"} one`), r4OutputsPublishFailures); err == nil {
-		t.Error("a sample that is no count was read as one")
+	if got, err := r4OutputsMetricSamples([]byte(body), r4OutputsMetricPrefix); err != nil || !maps.Equal(got, want) {
+		t.Fatalf("samples=%v err=%v, want %v", got, err, want)
+	}
+	for name, body := range map[string]string{
+		"a-value-that-is-no-number": r4OutputsPublishFailures + `{reason="refused"} one`,
+		"a-series-written-twice":    r4OutputsPublishFailures + `{reason="refused"} 1` + "\n" + r4OutputsPublishFailures + `{reason="refused"} 2`,
+		"an-unclosed-label-set":     r4OutputsPublishFailures + `{reason="refused" 1`,
+	} {
+		if _, err := r4OutputsMetricSamples([]byte(body), r4OutputsMetricPrefix); err == nil {
+			t.Errorf("%s was read", name)
+		}
+	}
+}
+
+// TestIdentifierR4OutputsMetricsBindTimingsAndCompareCounts holds the metrics entries of two sides
+// to their bindings (r4OutputsMetricsConfig): each side's own timings of its run, a histogram's
+// buckets and sum and a gauge in seconds, bind as non-negative numbers whose buckets hold their
+// histogram, and every count, label set and series is exact. Two sides whose timings differ and
+// whose counts match compare equal; each near miss fails, naming its series.
+func TestIdentifierR4OutputsMetricsBindTimingsAndCompareCounts(t *testing.T) {
+	t.Parallel()
+	const (
+		labels  = `method="GET",route="/api/v1/issues/{key}",code="2xx"`
+		hist    = "envoy_dispatch_http_request_duration_seconds"
+		counter = r4OutputsPublishFailures + `{reason="refused"}`
+		gauge   = "envoy_dispatch_outbox_fallback_copies_held"
+		oldest  = "envoy_dispatch_mention_send_held_oldest_seconds"
+	)
+	bucket := func(le string) string { return hist + `_bucket{` + labels + `,le="` + le + `"}` }
+	sum, count := hist+"_sum{"+labels+"}", hist+"_count{"+labels+"}"
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	side := func(role string, samples map[string]string) r4Observation {
+		var lines []string
+		for series, value := range samples {
+			lines = append(lines, series+" "+value)
+		}
+		read, err := r4OutputsMetricSamples([]byte(strings.Join(lines, "\n")), r4OutputsMetricPrefix)
+		if err != nil {
+			t.Fatalf("%s samples: %v", role, err)
+		}
+		attrs := map[string]any{}
+		for series, value := range read {
+			attrs[series] = value
+		}
+		win := identifierTimeWindow{Start: start, End: start.Add(time.Minute)}
+		return r4Observation{Role: role, Window: win, Logs: map[string][]r4LogEntry{r4OutputsMetricsStream: {{Attrs: attrs, Window: win}}}}
+	}
+	b := map[string]string{
+		bucket("0.05"): "2", bucket("0.5"): "3", bucket("+Inf"): "3", sum: "0.12", count: "3",
+		counter: "1", gauge: "2", oldest: "1.5",
+	}
+	h := map[string]string{
+		bucket("0.05"): "1", bucket("0.5"): "3", bucket("+Inf"): "3", sum: "0.3", count: "3",
+		counter: "1", gauge: "2", oldest: "2.5",
+	}
+	compare := func(h map[string]string) identifierComparisonResult {
+		left, right := side("B", b), side("H", h)
+		var cfg r4ComparisonConfig
+		r4OutputsMetricsConfig(&cfg, left, right)
+		return compareR4BToH(left, right, cfg)
+	}
+	if res := compare(h); !res.Equal {
+		t.Fatalf("timings that differ with counts that match must compare equal: %v", res.Differences)
+	}
+	with := func(series, value string) map[string]string {
+		out := maps.Clone(h)
+		if value == "" {
+			delete(out, series)
+		} else {
+			out[series] = value
+		}
+		return out
+	}
+	plus := maps.Clone(h)
+	plus[r4OutputsPublishFailures+`{reason="failed"}`] = "1"
+	for _, tc := range []struct {
+		name, series string
+		h            map[string]string
+	}{
+		{"a-counter-differing", counter, with(counter, "2")},
+		{"a-plain-gauge-differing", gauge, with(gauge, "3")},
+		{"a-histogram-count-differing", count, with(count, "4")},
+		{"a-bucket-that-decreases-as-its-bound-rises", bucket("0.5"), with(bucket("0.5"), "0")},
+		{"an-infinite-bucket-not-equal-to-its-count", bucket("+Inf"), with(bucket("+Inf"), "2")},
+		{"a-negative-sum", sum, with(sum, "-0.1")},
+		{"a-negative-gauge-in-seconds", oldest, with(oldest, "-1")},
+		{"a-series-on-one-side-only", r4OutputsPublishFailures + `{reason="failed"}`, plus},
+		{"a-series-the-other-side-lacks", gauge, with(gauge, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := compare(tc.h)
+			at := "log:" + r4OutputsMetricsStream + "[0]." + tc.series
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, at+" ") }) {
+				t.Fatalf("must fail at %s: %v", at, res.Differences)
+			}
+		})
 	}
 }
 
@@ -4717,10 +4994,10 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				obs: r4Observation{
 					Role: role,
 					Logs: map[string][]r4LogEntry{
-						"held_warn": {r4OutputsLine(res.apiLines[tc.name], res.window), r4OutputsLine(res.outboxLines[tc.name], res.window)},
+						"held_warn":            {r4OutputsLine(res.apiLines[tc.name], res.window), r4OutputsLine(res.outboxLines[tc.name], res.window)},
+						r4OutputsMetricsStream: {res.metrics},
 					},
-					Tables: map[string][]r4TableRow{"held_state": {{Key: "control=" + tc.name, Columns: res.state[tc.name]}}},
-					Probes: res.probes,
+					Tables: res.rows[tc.name],
 					Window: res.window,
 				},
 				ids: res.ids,
@@ -4749,6 +5026,24 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hSide,
 			map[string]string{"comment": "comments.id", "comment_id": "comments.id", "event_id": "events.id", "owner": "issues.key"}, nil)
+		r4OutputsConfigsBind(&wb, &bh, wSide, bSide, hSide, func(cfg *r4ComparisonConfig, left, right r4Observation) {
+			r4OutputsRowTime(cfg, left, right, "events", "next_attempt_at", "the hour past its own write the case staged it at",
+				func(at time.Time, _ map[string]any, win identifierTimeWindow) error {
+					if !win.contains(at.Add(-time.Hour)) {
+						return errors.New("an hour before it is outside its window")
+					}
+					return nil
+				})
+			r4OutputsRowTime(cfg, left, right, "comment_fallback_copies", "next_attempt_at", "a wait past its own row's creation",
+				func(at time.Time, row map[string]any, _ identifierTimeWindow) error {
+					text, _ := row["created_at"].(string)
+					created, err := time.Parse(time.RFC3339Nano, text)
+					if err != nil || !at.After(created) {
+						return fmt.Errorf("not after its row's created_at %q", text)
+					}
+					return nil
+				})
+		})
 		bh.Permitted = perms
 		r4NativeAssertHead(t, raw, "r4/outputs/held/"+tc.name, wObs, bObs, hSide.obs, wb, bh)
 	}
@@ -4809,11 +5104,14 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		start := time.Now().UTC()
 		beforeLen := len(s.Process.Output.String())
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D32 outbox event on role-routed issue"})
-		cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
+		cAns, cWin, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/comments", Body: string(cmtBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d32-cmt-" + s.Role),
 		})
-		if cAns.status != http.StatusCreated {
+		var comment struct {
+			ID string `json:"id"`
+		}
+		if cAns.status != http.StatusCreated || json.Unmarshal(cAns.body, &comment) != nil || comment.ID == "" {
 			t.Fatalf("%s D32 create comment status=%d", s.Role, cAns.status)
 		}
 
@@ -4842,11 +5140,10 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		})
 		var latestID int64
 		var unpublished, retryScheduled bool
-		var destinations string
 		if err := s.Pool.QueryRow(context.Background(), `
-			SELECT id, published_at IS NULL, next_attempt_at > clock_timestamp(), to_json(published_destinations)::text
+			SELECT id, published_at IS NULL, next_attempt_at > clock_timestamp()
 			FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`,
-			issueKey).Scan(&latestID, &unpublished, &retryScheduled, &destinations); err != nil {
+			issueKey).Scan(&latestID, &unpublished, &retryScheduled); err != nil {
 			t.Fatalf("%s read outbox retry classification: %v", s.Role, err)
 		}
 		if latestID != eventID {
@@ -4855,7 +5152,8 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		if !unpublished || !retryScheduled || attemptCount < 1 {
 			t.Errorf("%s holder refusal did not retain its unpublished retry", s.Role)
 		}
-		sends := r4NativeOutputStoredEventCount(t, s, eventID, 0)
+		event := r4OutputsRows(t, s, "events", "event=comment.created", `id = $1`, eventID)
+		envelopes := r4NativeOutputStoredEvents(t, s, eventID, 0)
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		var lapsedLine, waitsLine string
@@ -4874,22 +5172,13 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		return obxObs{
 			r4OutputsBackground: r4OutputsBackground{
 				obs: r4Observation{
-					Role: role,
-					Logs: map[string][]r4LogEntry{"holder": {r4OutputsLine(lapsedLine, win), r4OutputsLine(waitsLine, win)}},
-					Tables: map[string][]r4TableRow{
-						"events": {{
-							Key: "event=comment.created",
-							Columns: map[string]any{
-								"publish_error": publishErr,
-								"attempt_count": float64(attemptCount), "unpublished": unpublished,
-								"retry_scheduled": retryScheduled, "published_destinations": strings.ReplaceAll(destinations, issueKey, "<issue>"),
-							},
-						}},
-					},
-					Probes: map[string]int64{"stored_event_copies": sends},
-					Window: win,
+					Role:    role,
+					Answers: map[string]identifierObservedAnswer{"comment": r4NativeObservedFromAnswer(http.MethodPost, cAns, nil, cWin, "")},
+					Logs:    map[string][]r4LogEntry{"holder": {r4OutputsLine(lapsedLine, win), r4OutputsLine(waitsLine, win)}},
+					Tables:  map[string][]r4TableRow{"events": event, r4OutputsEnvelopesTable: envelopes},
+					Window:  win,
 				},
-				ids: map[string][]string{"events.id": {strconv.FormatInt(eventID, 10)}},
+				ids: map[string][]string{"events.id": {strconv.FormatInt(eventID, 10)}, "issues.key": {issueKey}, "comments.id": {comment.ID}},
 			},
 			publishErr: publishErr,
 			lapsedLine: lapsedLine,
@@ -4946,6 +5235,9 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 		}
 	}
 	wb, bh := r4OutputsBackgroundConfigs(t, wSide, bSide, hOut.r4OutputsBackground, map[string]string{"event_id": "events.id"}, nil)
+	r4OutputsConfigsBind(&wb, &bh, wSide, bSide, hOut.r4OutputsBackground, func(cfg *r4ComparisonConfig, left, right r4Observation) {
+		r4OutputsBackedOff(cfg, left, right, "events")
+	})
 	bh.Permitted = perms
 	r4NativeAssertHead(t, raw, "r4/outputs/outbox-holder/"+form.name, wObs, bObs, hOut.obs, wb, bh)
 	if form.hasLoneCR {
@@ -4954,17 +5246,22 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 	}
 }
 
-// r4NativeOutputStoredEventCount is how many Dispatch envelopes of event eventID s's notification
-// stream stores past sequence after.
-func r4NativeOutputStoredEventCount(t *testing.T, s *identifierRoleStack, eventID int64, after uint64) int64 {
+// r4OutputsEnvelopesTable is the rows of an observation that hold the Dispatch envelopes of the
+// case's event its stack's notification stream stored (r4NativeOutputStoredEvents).
+const r4OutputsEnvelopesTable = "stored_envelopes"
+
+// r4NativeOutputStoredEvents is each Dispatch envelope of event eventID that s's notification
+// stream stores past sequence after, whole as a window records a notification it sent (its
+// subject, headers and data), keyed by its place among them.
+func r4NativeOutputStoredEvents(t *testing.T, s *identifierRoleStack, eventID int64, after uint64) []r4TableRow {
 	t.Helper()
-	info, err := s.Probes.NATSJetStream.StreamInfo("ENVOY_NOTIFICATIONS")
+	info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("%s read notification stream: %v", s.Role, err)
 	}
-	var count int64
+	var out []r4TableRow
 	for seq := max(info.State.FirstSeq, after+1); seq <= info.State.LastSeq; seq++ {
-		msg, err := s.Probes.NATSJetStream.GetMsg("ENVOY_NOTIFICATIONS", seq)
+		msg, err := s.Probes.NATSJetStream.GetMsg(bus.Stream, seq)
 		if err != nil {
 			continue
 		}
@@ -4976,10 +5273,12 @@ func r4NativeOutputStoredEventCount(t *testing.T, s *identifierRoleStack, eventI
 			t.Fatalf("%s decode native stored envelope: %v", s.Role, err)
 		}
 		if envelope.Source == "dispatch" && envelope.SourceEventID == strconv.FormatInt(eventID, 10) {
-			count++
+			out = append(out, r4TableRow{Key: fmt.Sprintf("envelope=%d", len(out)), Columns: map[string]any{
+				"subject": msg.Subject, "headers": identifierEffectHeaders(msg.Header), "data": identifierEffectPayload(msg.Data),
+			}})
 		}
 	}
-	return count
+	return out
 }
 
 // What the expiry-role case's line and cursor row name of each side's own run: the stream sequence
@@ -5000,8 +5299,9 @@ var (
 // r4OutputsExpiryRead is what the expiry-role case reads of one side's run once its notice was
 // passed over: the notice's line; the stream sequence the notice was stored at and the stream's
 // identity; the cursor row the pass moved; the outbox_role_copy_expiries rows naming the notice's
-// event, which a notice passed over writes none of (outbox/role_expiry_notices.go
-// recordKeptExpiry); and the Dispatch envelopes of that event the stream stored past the notice.
+// event, whole, which a notice passed over writes none of (outbox/role_expiry_notices.go
+// recordKeptExpiry); and the Dispatch envelopes of that event the stream stored past the notice,
+// whole.
 type r4OutputsExpiryRead struct {
 	line         string
 	notice       uint64
@@ -5009,7 +5309,7 @@ type r4OutputsExpiryRead struct {
 	cursor       int64
 	cursorStream string
 	copies       []r4TableRow
-	stored       int64
+	envelopes    []r4TableRow
 }
 
 // side is r observed within win, with the IDs its line and cursor name of the side's own run.
@@ -5023,8 +5323,8 @@ func (r r4OutputsExpiryRead) side(role string, win identifierTimeWindow) r4Outpu
 					"sequence": json.Number(strconv.FormatInt(r.cursor, 10)), "stream_id": r.cursorStream,
 				}}},
 				"outbox_role_copy_expiries": r.copies,
+				r4OutputsEnvelopesTable:     r.envelopes,
 			},
-			Probes: map[string]int64{"stored_event_copies": r.stored},
 			Window: win,
 		},
 		ids: map[string][]string{
@@ -5104,29 +5404,8 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 			t.Fatalf("%s read notification stream: %v", s.Role, err)
 		}
 		read.stream = info.Config.Metadata[bus.StreamIDMetadataKey]
-		rows, err := s.Pool.Query(context.Background(),
-			`SELECT role, keep_attempt, copy_sequence, dedupe_key FROM outbox_role_copy_expiries WHERE event_id = 999999 ORDER BY role, keep_attempt`)
-		if err != nil {
-			t.Fatalf("%s read D35 copy expiries: %v", s.Role, err)
-		}
-		for rows.Next() {
-			var role, dedupeKey string
-			var keepAttempt int
-			var copySequence int64
-			if err := rows.Scan(&role, &keepAttempt, &copySequence, &dedupeKey); err != nil {
-				rows.Close()
-				t.Fatalf("%s scan D35 copy expiry: %v", s.Role, err)
-			}
-			read.copies = append(read.copies, r4TableRow{
-				Key:     fmt.Sprintf("role=%s,keep_attempt=%d", role, keepAttempt),
-				Columns: map[string]any{"copy_sequence": float64(copySequence), "dedupe_key": dedupeKey},
-			})
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("%s read D35 copy expiries: %v", s.Role, err)
-		}
-		read.stored = r4NativeOutputStoredEventCount(t, s, 999999, ack.Sequence)
+		read.copies = r4OutputsRows(t, s, "outbox_role_copy_expiries", "event=999999", `event_id = 999999 ORDER BY role, keep_attempt`)
+		read.envelopes = r4NativeOutputStoredEvents(t, s, 999999, ack.Sequence)
 
 		lines := strings.Split(s.Process.Output.String()[beforeLen:], "\n")
 		for _, line := range lines {
