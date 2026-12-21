@@ -50,6 +50,9 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
 # data hold only files the build reads.
+# resources:memory: omp's 588 MB and the image build's buildkitd's 485 MB, 1,073 MB at once, while
+# the progress line named this test (run 50601219288's test-x86_64 (11), its leg's
+# `ci-leg: machine` line at 08:33:39Z), with a tenth more (INFRA-6469).
 # keep
 step_test(
     name = "worker_image",
@@ -128,6 +131,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:1200",
         "x86_64",
     ],
     deps = [":worker_image_build"],
@@ -195,6 +199,8 @@ bun_script_test(
 # no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
 # job. The host go reads this module, the envoy module it imports through go.work, the workspace
 # files and the module cache, so its data are both modules' trees and the workspace files.
+# resources:memory: its processes held 1,795 MB at once (run 50592398535's test-arm64 (4), its
+# leg's `ci-leg: machine` line at 06:50:32Z), with a tenth more (INFRA-6469).
 # keep
 step_test(
     name = "go_vet_e2e",
@@ -216,6 +222,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2000",
     ],
 )
 
@@ -452,6 +459,7 @@ filegroup(
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
         "//packages/daemon/internal/memoryguard:all_files",
+        "//packages/daemon/internal/modelfake:all_files",
         "//packages/daemon/internal/modeltoken:all_files",
         "//packages/daemon/internal/natsauth:all_files",
         "//packages/daemon/internal/notify:all_files",
@@ -619,6 +627,7 @@ filegroup(
         "//packages/daemon/internal/leakguard/leakguardtest:context_files",
         "//packages/daemon/internal/lookpath:context_files",
         "//packages/daemon/internal/memoryguard:context_files",
+        "//packages/daemon/internal/modelfake:context_files",
         "//packages/daemon/internal/modeltoken:context_files",
         "//packages/daemon/internal/natsauth:context_files",
         "//packages/daemon/internal/notify:context_files",

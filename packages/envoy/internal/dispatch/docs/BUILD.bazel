@@ -26,6 +26,7 @@ go_library(
         "ask_authors.go",
         "ask_block_text.go",
         "ask_blocks.go",
+        "ask_inline_code.go",
         "ask_lifecycle.go",
         "ask_option_keep.go",
         "ask_option_merge.go",
@@ -234,6 +235,7 @@ go_test(
         "ask_lifecycle_retry_test.go",
         "ask_lifecycle_test.go",
         "ask_node_reads_test.go",
+        "ask_options_keep_code_test.go",
         "ask_readings_test.go",
         "ask_roll_window_test.go",
         "ask_row_line_feeds_test.go",
@@ -447,7 +449,6 @@ go_test(
         "review_order_plan_test.go",
         "room_appends_test.go",
         "room_behind_head_test.go",
-        "room_catch_up_cause_test.go",
         "room_catch_up_plan_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
@@ -501,7 +502,6 @@ go_test(
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_read_test.go",
-        "stored_version_seed_test.go",
         "storedorder_equivalence_test.go",
         "storedorder_format_test.go",
         "storedorder_pending_test.go",
@@ -509,6 +509,7 @@ go_test(
         "storedorder_test.go",
         "suppress_slot_test.go",
         "swept_preload_test.go",
+        "table_row_insert_test.go",
         "task_progress_backoff_test.go",
         "task_progress_bounds_test.go",
         "task_progress_test.go",
@@ -519,6 +520,7 @@ go_test(
         "token_step_test.go",
         "tokens_test.go",
         "touched_blocks_test.go",
+        "typed_block_anchor_test.go",
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "unobserved_commit_test.go",
@@ -556,6 +558,9 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # edits_test.go's R19 rows read these two made-up documents.
+        "testdata/trailing-space/alternating-lists.md",  # keep
+        "testdata/trailing-space/one-list.md",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":docs"],
@@ -579,8 +584,11 @@ go_test(
     # infra-legion-envoygo-proof-xksg8): docs_test 2,223,272 kB (2,277 MB), docs_group1_test
     # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_block_path_test
     # 1,973,140 kB (2,020 MB). The reservation schedules the target; it does not cap it.
+    # In a CI leg docs_test's processes held more, 2,714 MB at once (run 50592398535's
+    # test-arm64 (5), its leg's `ci-leg: machine` line at 07:01:51Z), so its tag is that with a
+    # tenth more (INFRA-6469); docs_group2_test's comment gives its own.
     tags = [
-        "resources:memory:2600",
+        "resources:memory:3000",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -687,6 +695,9 @@ go_test_part(
     ],
 )
 
+# resources:memory: its processes held 3,490 MB at once in a CI leg (run 50592398535's
+# test-arm64 (3), its leg's `ci-leg: machine` line at 06:58:59Z), more than docs_test's comment
+# gives for it, with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "docs_group2_test",
@@ -698,7 +709,7 @@ go_test_part(
     race = "on",
     race_memory_limit_kb = 8388608,
     tags = [
-        "resources:memory:3700",
+        "resources:memory:3900",
     ],
 )
 
@@ -767,7 +778,12 @@ go_test_part(
     # (the upload rebuild alone takes 127 s of a run) keep four CPUs busy. Scheduled as one CPU, it
     # ran past its deadline beside eight race runs of docs_test on 16 CPUs (Job
     # infra-legion-envoygo-proof-d6bg8).
-    tags = ["cpu:4"],
+    # resources:memory: its processes held 2,240 MB at once (run 50601219288's test-arm64 (5), its
+    # leg's `ci-leg: machine` line at 08:34:46Z), with a tenth more (INFRA-6469).
+    tags = [
+        "cpu:4",
+        "resources:memory:2500",
+    ],
 )
 
 # Each benchmark of the package, run once and no test (BENCH_ONCE). BenchmarkTokenCorpusLargest

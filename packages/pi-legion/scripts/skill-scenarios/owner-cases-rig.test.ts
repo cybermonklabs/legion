@@ -685,12 +685,12 @@ describe("owner_cases_session", () => {
 
   // Catches: an owner's stand-in that holds more than the catch-up record's issues, a planned issue
   // the record lacks among them, so that it decides that issue's register_plan by its --issues
-  // file, where the daemon's planOwner reads the issue from Dispatch at the call
-  // (daemon-standin-plan.test.ts holds the rows of that rule); or one that records such an issue in
-  // its state or its record route, where the daemon at the moment recorded nothing of it. The
-  // probe's register_plan of the planned issue reads it from the replay's Dispatch, which the
-  // harness names on a port nothing serves, so that read's failure is the answer. Control:
-  // owner_cases_issues adding each planned issue the record lacks to the owner's tree.
+  // file, where the daemon's planOwner reads the issue from Dispatch at the call; or one that
+  // records such an issue in its state or its record route, where the daemon at the moment
+  // recorded nothing of it. The probe's register_plan of the planned issue reads it from the
+  // replay's Dispatch, which the harness names on a port nothing serves, so that read's failure is
+  // the answer. Control: owner_cases_issues adding each planned issue the record lacks to the
+  // owner's tree.
   test("the owner's stand-in holds the catch-up record's issues alone, and reads a planned issue the record lacks from the replay's Dispatch at its register_plan", () => {
     const guidance = path.join(fresh("guidance"), "guidance.md");
     writeFileSync(guidance, "# Plan guidance\n");
