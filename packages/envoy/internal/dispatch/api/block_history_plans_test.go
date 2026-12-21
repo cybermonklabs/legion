@@ -30,7 +30,8 @@ const blockHistoryPlanModel = "block-history-plans"
 
 // The two items of a seeded document (refstest.SeedBlockHistory) the seeded window covers, in
 // its order, and the word the meaning search asks for, which is in the current text of the second
-// alone: the item's own number.
+// alone: the item's own number. The test writes the word into the document's latest version too
+// (TestEachBlockHistoryStatementReadsThroughItsKeys), so the document is a keyword hit for it.
 var (
 	blockHistoryCovered = []string{refstest.SeededItem(1), refstest.SeededItem(3)}
 	blockHistoryWord    = "3"
@@ -51,8 +52,7 @@ type blockHistoryStatement struct {
 //   - blockIndexAtTheCutStatement, bound by asof.Bind, reads the blocks of a document at a cut;
 //   - the keyword and meaning statements of a search of the present (searchKinds(0).statements(),
 //     keyword and meaningEvery), bound to the bm25 read's answer as the search binds them
-//     (presentKeywordArguments, presentMeaningArguments), and searchAsOfMeaningQuery, the meaning
-//     statement of a search at a cut, bound by asof.Bind, read the covered block of a hit
+//     (presentKeywordArguments, presentMeaningArguments), read the covered block of a hit
 //     (searchPageAndTailReading);
 //   - decisionEntriesRead reads the latest text of a reading under a decision entry.
 //
@@ -61,14 +61,16 @@ type blockHistoryStatement struct {
 // document_block_texts through its primary key, and after them (refstest.ApplyContract), where it
 // reads document_block_spans through its own (refstest.RequireReadThroughItsKey).
 //
-// Each statement but the two of the present also runs over rows of that history and answers the
-// same in both phases: the blocks of a seeded document at the cut; the covered block of a meaning
-// hit, a window of that document whose second block alone holds the word asked for, so the block
-// picked is the one its text decides; and the latest text of a seeded reading. The meaning hit is
-// read by a search at a cut after the seed, since the meaning statements of the present leave the
-// document arm out (searchMeaningUnindexedKinds) and a search at a cut keeps it. A keyword hit
-// carries no window, and the meaning statement of the present reads no document window, so the
-// lateral of neither reads a row of the history, and their plans alone are held.
+// Each statement but the keyword statement of the present also runs over rows of that history and
+// answers the same in both phases: the blocks of a seeded document at the cut; the covered block of
+// a meaning hit, a window of that document whose second block alone holds the word asked for, so
+// the block picked is the one its text decides; and the latest text of a seeded reading. The
+// meaning hit is the present's: its meaning statement ranks a document its keyword arm keeps by
+// that document's own windows (searchOwnWindowLegs), so the test writes the word into the seeded
+// document's latest version, which makes the document a keyword hit and the window its meaning row.
+// A search at a cut has no document meaning arm (searchAsOfMeaningBody), so no hit of it carries a
+// document window. A keyword hit carries no window, so the lateral of the keyword statement reads no
+// row of the history, and its plan alone is held.
 //
 // The control is refs' own, a read of the history by its text.
 func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
@@ -89,6 +91,18 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	`, document.ID, blockHistoryPlanModel, embed.Literal(queryVector()), blockHistoryCovered); err != nil {
 		t.Fatalf("seed a window over two items of %s: %v", document.RefKey, err)
 	}
+	// The seeded markdown names no item, and the present's meaning statement reads a document's
+	// windows only where its keyword arm keeps the document (searchOwnWindowLegs).
+	written, err := database.Pool.Exec(ctx, `
+		update artifact_versions set markdown = 'Version 6 of history-001, whose item 3 the seeded window covers.'
+		where artifact_id = $1::uuid and number = $2
+	`, document.ID, refstest.SeededVersions)
+	if err != nil {
+		t.Fatalf("write the word %q into the latest version of %s: %v", blockHistoryWord, document.RefKey, err)
+	}
+	if written.RowsAffected() != 1 {
+		t.Fatalf("writing the word %q into the latest version of %s wrote %d rows, want 1", blockHistoryWord, document.RefKey, written.RowsAffected())
+	}
 	var now time.Time
 	if err := database.Pool.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 		t.Fatalf("read the database's time for the cut: %v", err)
@@ -104,18 +118,6 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
 	search := searchParameters{text: blockHistoryWord, limit: searchDefaultLimit, who: caller.Recorded(), viewer: viewer}
-	// A search at the cut carries the keyword table at the cut (searchParameters.versions), as the
-	// search handler sets it, and runs the statement meaningStatementAtACut picks for it, which the
-	// store binds to the cut. It names no project, so the fill of embeddings.project_key does not
-	// change its statement.
-	versions := store.TextVersions{Cut: cut.Time()}
-	searchAtTheCut := search
-	searchAtTheCut.versions = &versions
-	meaning, _ := meaningStatementAtACut(searchAtTheCut, false)
-	meaningAtTheCut, err := asof.Bind(meaning, cut)
-	if err != nil {
-		t.Fatalf("bind the meaning statement of a search at the cut: %v", err)
-	}
 	seedBlockHistoryReading(t, database, document)
 	present := searchKinds(0).statements()
 	statements := []blockHistoryStatement{
@@ -125,9 +127,6 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 		}, nil},
 		{"the meaning statement of the present's covered block", explaintest.Statement{
 			SQL: present.meaningEvery, Args: presentMeaningArguments(t, ctx, database, search, queryVector(), blockHistoryPlanModel),
-		}, nil},
-		{"searchAsOfMeaningQuery's covered block", explaintest.Statement{
-			SQL: meaningAtTheCut, Args: searchMeaningQueryArguments(asof.WithCut(ctx, cut), searchAtTheCut, queryVector(), blockHistoryPlanModel),
 		}, coveredBlockOfTheSeededHit},
 		{"decisionEntriesRead", explaintest.Statement{
 			SQL: decisionEntriesRead(), Args: []any{"BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds, pmdoc.WaitingTypes()},
@@ -201,10 +200,11 @@ func blocksAtTheSeededCut(t *testing.T, database *store.Store, statement explain
 	return strings.Join(blocks, "\n")
 }
 
-// coveredBlockOfTheSeededHit runs statement, the meaning statement of a search for
-// blockHistoryWord at a cut after the seed, and answers the covered block of its one hit that
-// carries a window: the second `block_id` of the page's columns, the lateral's own, after the
-// block a hit's row itself names. It fails t unless that is the second block the seeded window
+// coveredBlockOfTheSeededHit runs statement, the meaning statement of a search of the present for
+// blockHistoryWord, and answers the covered block of its one hit that carries a window: the second
+// `block_id` of the page's columns, the lateral's own, after the block a hit's row itself names.
+// The seeded document is a keyword hit for the word, so its own window is its meaning row
+// (searchOwnWindowLegs). It fails t unless that block is the second block the seeded window
 // covers, whose text alone holds the word.
 func coveredBlockOfTheSeededHit(t *testing.T, database *store.Store, statement explaintest.Statement) string {
 	t.Helper()

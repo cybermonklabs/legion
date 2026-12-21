@@ -57,9 +57,10 @@ var blockHistoryReader = model.Actor{Kind: "user", ID: "alice"}
 //     another row of its version on the subject and alone holds the word asked for, so it wins on
 //     its text: the hit's block, this build's search on the subject against main's covered-block
 //     lateral on the oracle, and the hit whole against this build's search on the oracle. Both
-//     searches are at one cut after the window's write, since the meaning statements of the
-//     present leave the document arm out (searchMeaningUnindexedKinds) and a search at a cut
-//     keeps it;
+//     searches are of the present, whose meaning statement ranks a document its keyword arm keeps
+//     by that document's own windows (searchOwnWindowLegs), and the window's document is a keyword
+//     hit for the word. A search at a cut has no document meaning arm (searchAsOfMeaningBody), so
+//     no hit of it carries a document window;
 //   - a keyword hit on the design document, whole: kind, id, rank, snippet, and no covered block,
 //     as main's lateral answers for a hit with no window.
 //
@@ -89,9 +90,6 @@ func TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTexts(t *testing.T) {
 	for _, database := range []*store.Store{oracle, subject} {
 		window.write(t, database)
 	}
-	// Both databases are on one server, so a cut read off its clock after both writes holds the
-	// window in each.
-	windowCut := databaseCut(t, subject)
 	refstest.ApplyContract(t, subject.Pool)
 
 	embedder := &fakeEmbedder{vectors: map[string][]float32{window.word: queryVector()}}
@@ -114,7 +112,7 @@ func TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTexts(t *testing.T) {
 	} {
 		read := phase.server()
 		requireSameBlocksAtTheCuts(t, phase.name, read, oracle)
-		requireTheHeldBlockWins(t, phase.name, window, windowCut, read, oracleServed, oracle)
+		requireTheHeldBlockWins(t, phase.name, window, read, oracleServed, oracle)
 		requireTheSameKeywordHit(t, phase.name, oracleFixture.Documents[0].ID, read, oracleServed, oracle)
 	}
 }
@@ -293,12 +291,12 @@ var heldWord = regexp.MustCompile(`\b[A-Za-z]{6,}\b`)
 
 // chooseHeldWindow chooses the meaning row's window on the subject, once its copy has ended: the
 // first current block of a document of production's shape, in document and block order, whose
-// latest row the spans hold as a span of another row, a word of its text, and the first other
-// current block of its document, in block order, whose text does not hold that word as the
-// search reads them. The document's every version is dated at or before the database's clock, so
-// a search at a cut after the window's write reads the document: the fixture dates each document
-// a day after the one before it, from blocktexttest's epoch on, so its later documents can be
-// dated after the clock. The later edit of the third phase leaves those documents alone.
+// latest row the spans hold as a span of another row, a word of its text that the document's
+// search vector (document_search, the vector the keyword arm matches) holds too, and the first
+// other current block of its document, in block order, whose text does not hold that word as the
+// search reads them. The document is then a keyword hit for the word, so the present's meaning
+// statement reads its own windows (searchOwnWindowLegs). The later edit of the third phase leaves
+// those documents alone.
 func chooseHeldWindow(t *testing.T, subject *store.Store) heldWindow {
 	t.Helper()
 	ctx := context.Background()
@@ -309,7 +307,6 @@ func chooseHeldWindow(t *testing.T, subject *store.Store) heldWindow {
 		join document_block_history h on h.artifact_id = s.artifact_id and h.block_id = s.block_id and h.version = s.version
 		join document_blocks d on d.artifact_id = s.artifact_id and d.block_id = s.block_id
 		where s.held_in is not null and h.text is not null and a.slug like 'shaped-%'
-		  and (select max(v.created_at) from artifact_versions v where v.artifact_id = s.artifact_id) <= now()
 		  and s.version = (select max(l.version) from document_block_spans l where l.artifact_id = s.artifact_id and l.block_id = s.block_id)
 		order by s.artifact_id, s.block_id limit 200
 	`)
@@ -336,6 +333,7 @@ func chooseHeldWindow(t *testing.T, subject *store.Store) heldWindow {
 				        where l.text is not null and not to_tsvector('english', search_text(l.text)) @@ q.tsq
 				        order by l.block_id limit 1)
 				from q where to_tsvector('english', search_text($4)) @@ q.tsq
+				  and exists (select from document_search ds where ds.artifact_id = $1 and ds.search @@ q.tsq)
 			`, candidate.Document, candidate.Block, word, candidate.Text).Scan(&first); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatalf("choose the window's first block: %v", err)
 			}
@@ -360,11 +358,8 @@ func (w heldWindow) write(t *testing.T, database *store.Store) {
 	}
 }
 
-// searchHitOf runs the search parameters asks for on read and answers its hit of kind and id,
-// and whether it answered one. It resolves the caller's present browser access before setting
-// a content cut. A search whose parameters carry the keyword table at a cut
-// (searchParameters.versions) runs with that cut on its context too, as the search handler sets
-// both.
+// searchHitOf runs the search of the present parameters asks for on read and answers its hit of
+// kind and id, and whether it answered one. It resolves the caller's present browser access first.
 func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, id string) (displaymodel.SearchResult, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -373,9 +368,6 @@ func searchHitOf(t *testing.T, read *server, parameters searchParameters, kind, 
 		t.Fatalf("resolve what %s may read: %v", parameters.who.ID, err)
 	}
 	parameters.viewer = viewer
-	if parameters.versions != nil {
-		ctx = asof.WithCut(ctx, asof.CutAt(parameters.versions.Cut))
-	}
 	response, err := read.runSearch(ctx, directSearchOrigin(), parameters)
 	read.detached.Wait()
 	if err != nil {
@@ -416,17 +408,16 @@ func mainCoveredBlock(t *testing.T, oracle *store.Store, document string, covers
 }
 
 // requireTheHeldBlockWins holds the meaning row: read's hit on the window's document, in a search
-// at cut, which holds the window's write, names the window's second block, the held span, which
-// main's lateral picks on the oracle too, and the hit is the oracle's hit at the same cut whole.
-func requireTheHeldBlockWins(t *testing.T, phase string, window heldWindow, cut asof.Cut, read, oracleRead *server, oracle *store.Store) {
+// of the present for the window's word, names the window's second block, the held span, which
+// main's lateral picks on the oracle too, and the hit is the oracle's hit whole.
+func requireTheHeldBlockWins(t *testing.T, phase string, window heldWindow, read, oracleRead *server, oracle *store.Store) {
 	t.Helper()
-	versions := store.TextVersions{Cut: cut.Time()}
-	parameters := searchParameters{text: window.word, limit: searchDefaultLimit, who: blockHistoryReader, versions: &versions}
+	parameters := searchParameters{text: window.word, limit: searchDefaultLimit, who: blockHistoryReader}
 	hit, found := searchHitOf(t, read, parameters, "document", window.document)
 	oracleHit, oracleFound := searchHitOf(t, oracleRead, parameters, "document", window.document)
 	if !found || !oracleFound {
-		t.Fatalf("%s: the meaning search for %q at the cut %s answers a hit on %s: %t on the subject and %t on the oracle, want both",
-			phase, window.word, cut, window.document, found, oracleFound)
+		t.Fatalf("%s: the meaning search for %q answers a hit on %s: %t on the subject and %t on the oracle, want both",
+			phase, window.word, window.document, found, oracleFound)
 	}
 	main := mainCoveredBlock(t, oracle, window.document, []string{window.first, window.second}, window.word)
 	switch {
