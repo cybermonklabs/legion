@@ -12,9 +12,10 @@ body: |-
   - The `yes` of a check a version adds, such as a check CI proves whose run already succeeded at
     the head: a check added alone makes no head ready. Its fail and its `unknown`, and a state of no
     result after a CI run that ended proving nothing, are still shown.
-  - The set form a version that removes a check publishes at each open head, unless the removal
-    made that head ready: every state the head still holds is `yes`, and a check it lost was not
-    `yes` there. At such a head no event is quiet, an added check's `yes` included.
+  - The set form a version that removes a check publishes at a head where no check's own event
+    carries the head's new set, unless the removal made that head ready: every state the head
+    still holds is `yes`, and a check it lost was not `yes` there. At such a head no event is
+    quiet, an added check's `yes` included.
 
   A state of no result that replaces a pass, a fail or `unknown`, and every other change of state,
   is still shown. The settler still appends every event, one for each change and none where a
