@@ -2183,7 +2183,8 @@ type issueDetail struct {
 	// (issuePullRequestStatement). omitzero leaves a nil pointer out. The OpenAPI emitter marks
 	// the field optional, so a value typed before the field still type-checks.
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
-	// has it.
+	// has it: merge-bot-check's verdict-time stops reading at artifacts
+	// (TestIssueDetailWritesThePullRequestBeforeTheArtifacts).
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
 	// ApprovalGate lists this issue's document approvals in the order its project gates them.
 	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`

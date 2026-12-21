@@ -302,7 +302,9 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 `--project=stub --ui` opens as it is.
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
-menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
+these rows in the full lane's `chromium` and `iphone` projects (`e2e/__tests__/full-lane.test.ts`
+holds the full lane to every row this command selects).
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
@@ -334,11 +336,11 @@ When the failed badge is hidden, every box returns to its position before Rewrit
 When the badge is shown again, every box returns to its failed-state position.
 `e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
 Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
-`e2e:ask-card:run` does not name them, so they run on the full lane.
+`e2e:ask-card:run` does not name them; the full lane runs them.
 
 `e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
 It also checks a model delayed by 20 seconds, past the page's 15-second try, while the database refuses every insert (case i).
-It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project; neither `bun run e2e:ask-card` nor the pull-request lane runs it.
+It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project; `bun run e2e:ask-card` does not run it.
 The before-merge proof of check df2038f1 also runs it by name: `bun run e2e:define-ends:run` runs those eight rows over an already-built dashboard, with four isolated stacks and no retries.
 Each row asserts the fault's own evidence before the outcome: an answer within 150 seconds of the first press, visible defining words until then, no pending-change card for Define, no send under its key after the answer or the bound, and the case's definition, failure reason, model-call count and stored-row count.
 The test measures the actual browser keydown and records page mutations, every keyed send and its answer, the stand-in's actual response and times, and every trigger attempt.
@@ -831,7 +833,7 @@ It checks the PR, both issue keys and source on old and new events, and the full
 An attribution reason quotes the deciding input, so Markdown punctuation and reference-looking text remain literal characters.
 The recording contract follows `attribution-move-reason` in `packages/contracts/src/dispatch-reading-surfaces.ts` and exempts only that event's top-level `payload.reason`, not its other Markdown fields or nested reasons.
 
-The row has no `@pr` tag; select it explicitly:
+The full lane runs the row; to run it alone, select it explicitly:
 
 ```bash
 cd packages/dispatch
@@ -1026,7 +1028,6 @@ It exits 1 when any record holds an error.
 `concurrent-witness.e2e.ts` runs the case table on one process in the full browser lane's `chromium` project.
 `concurrent-witness.multiprocess.e2e.ts` runs it with two processes only under `DISPATCH_E2E_PROCESSES=2`, and only in a run that names it with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1` or in witness mode (`DISPATCH_E2E_WITNESS=1`), so CI runs it in the full browser lane's multiprocess-witness job and in no other two-process run.
 The existing spec suffix patterns, e2e TypeScript include and Bazel `:e2e_data` include both files without per-file registration.
-Neither file takes `@pr`.
 Outside witness mode, the one-process file's negative controls use one seed shape per class (`oneShapeControls`).
 The two-process file runs, outside witness mode, the two real-stack controls, two controls of each class's one shape, its first writer alone and its delete of the whole container (`twoProcessCiControls`), and one case with no measured loss from each class that has one, in an order whose frames cross the relay between the processes (`twoProcessCiCases`).
 The one-process rows guard each case's content, and the witness collection below runs every case in every order on two processes.
@@ -1465,13 +1466,12 @@ With `--test_output=errors` in `.bazelrc`, a passing target's output is absent f
 A failed target's complete log appears there.
 
 For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
-The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`, on merge-group and daily routes rather than pull requests.
+The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`.
 Their complete logs are retained in the same layout.
 
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
 Native browser commands outside Bazel print their output in the GitHub job log.
-The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
 
 The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
 No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.
@@ -2236,8 +2236,8 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `nestingLayoutProject`:
 `chromium-layout`, the one project of `e2e/deep-layout.e2e.ts`, `e2e/margin-ask-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
-The full lane's layout target runs it with four workers apart from the spec groups, whose lanes
-name their projects and leave this one out (.github/ci-notes/dispatch-browser.md#layout-job).
+The full lane's layout target runs it with four workers apart from the spec groups, whose script
+names its projects and leaves this one out (.github/ci-notes/dispatch-browser.md#layout-job).
 It stays in the default selection, unlike the `-alone`, view-switch timing and bus projects: the duplicate-row guard
 (`e2e/__tests__/row-configurations.test.ts`) and the no-browser listing name no project, so a
 project out of the default selection would drop both files from them.

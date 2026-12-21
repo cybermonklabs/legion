@@ -159,7 +159,11 @@ var mergeBotDayRefusals = []apicode.Refusal{
 // YYYY-MM-DD, as the start of that day. A repo GitHub allows no such name for is 400
 // INVALID_REPOSITORY and a day that is no date 400 INVALID_QUERY, written to w, and ok is false.
 func parseMergeBotDay(w http.ResponseWriter, r *http.Request) (repo string, day time.Time, ok bool) {
-	query := v2Query[mergeBotDayQuery](r)
+	return parseMergeBotDayQuery(w, r, v2Query[mergeBotDayQuery](r))
+}
+
+// parseMergeBotDayQuery is parseMergeBotDay of a route whose query embeds mergeBotDayQuery.
+func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBotDayQuery) (repo string, day time.Time, ok bool) {
 	owner, name, err := parseSourceRepo(query.Repo)
 	if err != nil {
 		writeError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))

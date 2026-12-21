@@ -332,6 +332,9 @@ go_test(
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
+    # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1500"],  # keep
     # Its live tests, which start NATS containers through testcontainers, run in bus_natslive_test
     # (the natslive tag); this build starts no container and runs in the sandbox.
     # forced-order.sh's runs of this package compile its tests (go_srcs of

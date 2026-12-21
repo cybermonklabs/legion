@@ -8,6 +8,7 @@ go run ./cmd/merge-bot-check required-set
 go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from YYYY-MM-DD --days 7
+go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --record verdict-time.json
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -99,6 +100,44 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Failed targets must occur at the same input key in the complete main record
   selected at the landed commit's merge time. Evidence comes from the exact
   tree's bound staging run or its own CI run, never a later descendant.
+- `verdict-time` checks that Dispatch decides each event that can change a pull request's
+  verdict within 30 seconds at the 95th percentile. It reads each event of the UTC day from its
+  own source: GitHub's repository activity (and a fork's, for a pull request whose head is in
+  one), each pull request's issue events (a move in GitHub's merge queue is no such event),
+  reviews (approvals and requests for changes) and the runs of the checks `main`'s rulesets
+  required at each run's time, at the heads it held, and
+  Dispatch's event log, its writes of issues' plans and acceptance runs
+  (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
+  Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
+  or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
+  Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
+  since the journal's trigger stamps the row a moment after the write. On a day the CI gate wrote
+  labels, a changed verdict that `merge-window:held` does not match needs that label's write by
+  App 5341240 after the decision. The labels route is read every day, and its writes are judged
+  whenever it answers. A 404 from it is read by cybermonklabs/legion#11123, which adds the label
+  writer: where #11123 had not merged when the day ended, no label write is judged; where it
+  merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
+  An unread source, a fork that no longer exists or a day with no event gives
+  UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
+  source it could not read. A Dispatch change of an issue is checked for the one pull request
+  `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
+  one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
+  a pull request only its links name, the journal's rows of those go unchecked. The required
+  checks are those of the version of each branch ruleset in force at a run's time. A ruleset last
+  written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
+  GitHub App token may read. A ruleset written later is read from its history
+  (`GET .../rulesets/{id}/history`), which GitHub keeps for 180 days and gives only to a token that
+  can read the administration of the ruleset's source, the repository's or the organization's: a
+  GitHub App token without it was refused (HTTP 403, 2026-12-20), and such a run reads the day as
+  UNKNOWN. A ruleset read as it stands is read through the repository's endpoint, which answers an
+  organization's ruleset that applies to it. A ruleset deleted since the day, or an
+  organization's ruleset that no longer applies to the repository, is in no list, so the check
+  cannot see it. A pattern with `**` reads as UNKNOWN, since GitHub matches it across path
+  segments. A plan or acceptance write's time comes from Dispatch's process and its row's time
+  from the database's clock, so a skew between them larger than the write itself reads as a row on
+  another clock. The
+  design-gate and workflow reads leave out projects the caller does not see, so run the check with
+  a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
 
 ## In ci.yaml: a failure the group did not cause
 
