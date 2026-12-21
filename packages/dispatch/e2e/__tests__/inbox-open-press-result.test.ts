@@ -8,6 +8,7 @@ import {
   pressReferencedByClause,
   pressRequestStateClause,
   pressResultSelector,
+  RESULT_COUNTS_SCRIPT,
   RESULT_SHOWN_SCRIPT,
 } from "../inbox-open-press-record";
 
@@ -266,4 +267,37 @@ test("on the candidate's markup a settled card's Referenced by and thread are th
       expect(ids(page, pressReferencedByClause("ask-1"))).toEqual([]);
     }
   );
+});
+
+/** An open card of the ask `ask-1` holding its Referenced by toggle, shut at two citing posts, and
+ *  its thread, marked as the application marks it inside an Inbox scope, with three replies behind
+ *  its shut fold, one reply drawn and one stand-in for a reply still to draw. */
+const openCard = `<article data-ask-card="ask-1" id="card"><div class="mt-3" id="references"><button aria-controls="r1" aria-expanded="false" type="button">Referenced by (2)</button></div><section aria-label="Replies" data-ask-thread="" data-inbox-ask-thread="ask-1" id="thread"><button aria-controls="fold" aria-expanded="false" type="button">Show 3 earlier replies</button><ul><li data-reply=""><p>Looked at it.</p></li></ul><div data-inbox-open-later=""></div></section></article>`;
+
+test("a press whose ask thread stands inside its open card or a decision's block counts its folds, turns and stand-ins once, and only the earlier-replies fold", async () => {
+  const pages = {
+    block: `<section id="inbox-pane"><section data-inbox-pane-scroller=""><section data-proof-block-type="ask" data-dispatch-ask-block="ask-1" data-inbox-decision="ask-1" id="block"><div data-dispatch-ask-footer="">${openCard}</div></section></section></section>`,
+    card: `<section id="inbox-pane"><section data-inbox-pane-scroller="">${openCard}</section></section>`,
+  };
+  const pieces = { block: ["block", "card", "thread"], card: ["card", "thread"] };
+  for (const [form, html] of Object.entries(pages) as [keyof typeof pages, string][]) {
+    await onPage(html, (page) => {
+      new Function("window", RESULT_COUNTS_SCRIPT)(page);
+      const counts: unknown = Reflect.get(page, "__resultCounts");
+      if (typeof counts !== "function") throw new Error("RESULT_COUNTS_SCRIPT installed nothing");
+      const results = [...page.document.querySelectorAll(pressResultSelector("ask-1", "ask"))];
+      expect(
+        results.map((element) => element.id),
+        form
+      ).toEqual(pieces[form]);
+      expect(counts(results), form).toEqual({ folded: 3, standIns: 1, turns: [] });
+      // A thread's turns inside a piece that another piece holds are listed once too.
+      const thread = page.document.querySelector("#thread");
+      thread?.insertAdjacentHTML(
+        "beforeend",
+        `<div data-inbox-thread-turn="t1"></div><div data-inbox-thread-turn="t2"></div>`
+      );
+      expect(counts(results).turns, form).toEqual(["t1", "t2"]);
+    });
+  }
 });

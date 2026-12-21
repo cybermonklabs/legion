@@ -111,6 +111,7 @@ import {
   type ProbeSetting,
   pressPath,
   REQUIRED_PRESSES,
+  RESULT_COUNTS_SCRIPT,
   RESULT_SHOWN_SCRIPT,
   type RecordedSeed,
   type ResourceEntry,
@@ -215,6 +216,11 @@ declare global {
     __drawnThread: (result: Element, every: boolean) => ThreadView | null;
     __visible: (element: Element) => boolean;
     __resultShown: (results: readonly Element[], visible: (element: Element) => boolean) => boolean;
+    __resultCounts: (results: readonly Element[]) => {
+      folded: number;
+      standIns: number;
+      turns: string[];
+    };
     /** Installed by `MARK_END_SCRIPT`, from the page's navigation. */
     __markEnd: () => MarkEndEntry[];
     /** Installed by `LAYOUT_MOVE_SCRIPT`, in every run. */
@@ -322,27 +328,14 @@ function instrument(measureJson: boolean): void {
   window.__visible = visible;
   window.__snapshot = (selector: string, thread = false): ResultSnapshot => {
     const results = [...document.querySelectorAll(selector)];
-    let folded = 0;
-    for (const result of results) {
-      for (const fold of result.querySelectorAll('button[aria-controls][aria-expanded="false"]')) {
-        folded += Number(/\d+/.exec(fold.textContent ?? "")?.[0] ?? "0");
-      }
-    }
+    const { folded, standIns, turns } = window.__resultCounts(results);
     const snapshot: ResultSnapshot = {
       at: performance.now(),
       folded,
-      turns: results.flatMap((result) =>
-        [...result.querySelectorAll("[data-inbox-thread-turn]")].map(
-          (turn) => turn.getAttribute("data-inbox-thread-turn") ?? ""
-        )
-      ),
+      turns,
       visible: window.__resultShown(results, visible),
     };
     if (!thread) return snapshot;
-    const standIns = results.reduce(
-      (sum, result) => sum + result.querySelectorAll("[data-inbox-open-later]").length,
-      0
-    );
     for (const result of results) {
       const drawn = window.__drawnThread(result, true);
       if (drawn !== null) return { ...snapshot, standIns, thread: drawn };
@@ -552,6 +545,7 @@ async function openSession(
   await signIn(context, "alice");
   await context.addInitScript({ content: DRAWN_THREAD_SCRIPT });
   await context.addInitScript({ content: RESULT_SHOWN_SCRIPT });
+  await context.addInitScript({ content: RESULT_COUNTS_SCRIPT });
   await context.addInitScript({ content: MARK_END_SCRIPT });
   await context.addInitScript({ content: MARK_PRESSED_SINCE_SCRIPT });
   await context.addInitScript({ content: LAYOUT_MOVE_SCRIPT });
