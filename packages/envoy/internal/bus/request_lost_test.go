@@ -1236,8 +1236,9 @@ func (c *pausedFlushClock) unblock() {
 // stored read again under its caller's lock (WithLockHeld). Each row holds its request at its
 // flush (pausedFlushClock) until the hold has withheld the server's answer to it, so the publish
 // reached the server; it then cuts the link and refuses every redial (ReplyHold.Cut), waits for
-// the connection to read RECONNECTING, and lets the flush go. The request must answer before the
-// shared give-up (testwait.Context), which is also every other wait's (testwait).
+// the connection to read RECONNECTING, and lets the flush go. The request runs under
+// testnats.Context, which shows a deadline even under -timeout 0, as a stored forward needs, and
+// must answer before the shared give-up, which is every wait's (testwait).
 //
 // The negative controls are publishConfirmedOn flushing under the caller's context alone, not
 // under the watch of its connection, where each row's flush waits out the shared give-up for a
@@ -1274,7 +1275,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
 			held := hold.Hold(form.prefix)
-			ctx := form.marked(testwait.Context(t))
+			ctx := form.marked(testnats.Context(t))
 			gate.armed.Store(true)
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
@@ -1528,8 +1529,9 @@ func reachedServer(t *testing.T, client, owner *Client) {
 // connection still down, it answers the loss at once, unsent, and sends nothing. Those rows are the
 // stored read and the core request (a forward does not make itself again). A still-down row cuts
 // the link and refuses every redial (ReplyHold.Cut) instead of dropping it, and lets the request go
-// once the connection reads down. Every request must answer before the shared give-up
-// (testwait.Context), which is also every other wait's (testwait).
+// once the connection reads down. Every request runs under testnats.Context, which shows a
+// deadline even under -timeout 0, as a stored forward needs, and must answer before the shared
+// give-up, which is every wait's (testwait).
 //
 // Each row also measures what reached the server once the request has answered (the forms'
 // served): exactly once for a request that made itself again on a connection that came back, and
@@ -1601,7 +1603,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			client.beforeConfirmedPublish.Store(&begins)
 			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
 			reconnects := conn.Stats().Reconnects
-			ctx := form.marked(testwait.Context(t))
+			ctx := form.marked(testnats.Context(t))
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
 			testwait.Receive(t, "the request's confirmed publish to begin", entered)
