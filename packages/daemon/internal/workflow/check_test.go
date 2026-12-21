@@ -1600,7 +1600,7 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	}))
 	defer server.Close()
 	// A transport of the test's own: another test's server closing would close the idle
-	// connections of http.DefaultTransport under this read (docs/testing.md).
+	// connections of http.DefaultTransport under this read (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	results, err := dispatch.New(server.URL, dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)

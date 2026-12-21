@@ -258,6 +258,8 @@ it.
 `//packages/dispatch:population_test` fails a spec file that no target runs and no reason covers,
 a target that runs no spec, and a target whose projects are not the ones its own runner selects;
 the projects come from `_LANE_PROJECTS` and `_STEP_PROJECTS` in `e2e/population.bzl`.
+Run `bazel test //packages/dispatch:population_test` to run these checks. `bun run test` does not
+run them because only the Bazel target supplies the index.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -334,6 +336,7 @@ The spec measures room before Rewrite and does not use displacement.
 It includes the state/copy group and its reserved float.
 When the failed badge is hidden, every box returns to its position before Rewrite.
 When the badge is shown again, every box returns to its failed-state position.
+The badge rows hold the stand-in model's reply until they finish reading the pending badge, then release it and check the result.
 `e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
 Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
 `e2e:ask-card:run` does not name them; the full lane runs them.
