@@ -1987,6 +1987,7 @@ const rowWriteCases = [
   {
     kind: "answer",
     out: "Answering…",
+    refused: "Could not save your answer.",
     method: "POST",
     send: async (card: Locator) => {
       await card.locator("[data-ask-answer]").fill("Proceed with the mirror.");
@@ -2008,6 +2009,7 @@ const rowWriteCases = [
   {
     kind: "question back",
     out: "Asking back…",
+    refused: "Could not send your clarification.",
     method: "POST",
     send: (card: Locator) => askBack(card, "Is the ledger ready?"),
     path: (_id: string, key: string) => `/api/v1/issues/${key}/comments`,
@@ -2022,6 +2024,7 @@ const rowWriteCases = [
   {
     kind: "reply",
     out: "Replying…",
+    refused: "Could not post your reply.",
     method: "POST",
     send: async (card: Locator) => {
       await card.getByRole("textbox", { name: "Reply" }).fill("Keep the old ledger.");
@@ -2066,12 +2069,19 @@ for (const write of rowWriteCases) {
             await release.promise;
             return route.fulfill({ json: { code: "INVALID_REQUEST", error: reason }, status: 400 });
           });
-          await page.goto("/");
-          await selectRow(page, rowId);
+          await page.goto(width === 1440 ? `/?item=${other.id}` : "/");
+          if (width === 1440 && write.kind === "decline") {
+            await navigateInApp(page, `/?item=${rowId}`);
+          } else {
+            await selectRow(page, rowId);
+          }
           const pane = inboxPane(page);
           await write.send(write.kind === "reply" ? pane : pane.getByTestId(`ask-${id}`), page);
           await sent.promise;
-          if (width === 390) await backToList(page);
+          // The pending decline's modal intentionally holds Cancel and Escape; browser Back
+          // leaves the item without reloading or changing that modal behavior.
+          if (write.kind === "decline") await page.goBack();
+          else if (width === 390) await backToList(page);
           else await selectRow(page, other.id);
 
           const selector = width === 390 ? "[data-inbox-phone-row]" : "[data-inbox-compact-row]";
@@ -2083,7 +2093,7 @@ for (const write of rowWriteCases) {
           await expect(alert).toHaveCount(0);
           release.resolve();
           await expect(alert).toHaveCount(1);
-          await expect(alert).toContainText(reason);
+          await expect(alert).toContainText("refused" in write ? write.refused : reason);
           await expectRowNoteBelow(block, alert, `${width}px ${write.kind} refused`);
           await expect(out).toHaveCount(0);
           const quiet = inboxRow(page, other.id);
@@ -2129,7 +2139,7 @@ test("phone row keeps one alert when Dispatch refuses an opened item's kept Retr
       }
       retry.resolve();
       await releaseRetry.promise;
-      return route.fulfill({ json: { code: "INVALID_REQUEST", error: reason }, status: 400 });
+      return route.fulfill({ json: { code: "CAP_EXCEEDED", error: reason }, status: 422 });
     });
     await page.clock.install();
     await page.goto("/");

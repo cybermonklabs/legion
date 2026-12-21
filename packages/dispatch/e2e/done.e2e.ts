@@ -599,7 +599,7 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: the browser answer: the mark stands after a reload`
     ).toHaveAttribute("aria-pressed", "true");
     await centreRow(row(page, seed.browser));
-    await row(page, seed.browser).locator("[data-copy-ref] button").focus();
+    await row(page, seed.browser).locator("a[data-inbox-key]").focus();
     await page.keyboard.press("Tab");
     await expect(
       agreeOf(row(page, seed.browser)),
@@ -1047,8 +1047,10 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         const { id, threadId } = thread(0);
-        await row(page, id).hover();
-        await row(page, id).locator("[data-copy-ref] button").click();
+        await expect(row(page, id).locator("[data-copy-ref] button")).toHaveCount(0);
+        await selectRow(page, id);
+        await page.evaluate(() => navigator.clipboard.writeText(""));
+        await (await headOf(page)).locator("[data-copy-ref] button").first().click();
         await expect
           .poll(() => page.evaluate(() => navigator.clipboard.readText()))
           .toContain(threadId);
@@ -1061,7 +1063,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         const owner = row(page, seed.target)
-          .locator("[data-inbox-row-context] a")
+          .locator("a[data-inbox-key]")
           .filter({ hasText: seed.askIssue })
           .first();
         await expect(owner).toHaveAttribute("href", `/issues/${seed.askIssue}`);

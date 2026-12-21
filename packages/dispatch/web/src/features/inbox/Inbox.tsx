@@ -688,7 +688,7 @@ function AnsweredShortRow({
       selected={selected}
       title={owner.issue?.title}
     >
-      <DoneActLine answered={answered} />
+      <DoneActLine answered={answered} className={phone ? "pl-6" : "inbox-compact-act"} />
     </CompactInboxRow>
   );
 }
@@ -2441,7 +2441,8 @@ function InboxBody({
   /** The row `e` dismisses: the thread row in hand, as the route names it - its id and what the
    *  page drew in it. An Ask or an Approval row has no Dismiss at all (`dismissRow`). */
   const dismissableRow = (): InboxDismissRow | undefined => {
-    const row = handRow();
+    const focused = mode === "columns" ? focusedRow()?.dataset.inboxRow : undefined;
+    const row = focused === undefined ? handRow() : byId.get(focused);
     return row === undefined ? undefined : dismissRow(row);
   };
   /** Where the Inbox's keys act: the reading column while it is on - its head's Snooze, owner

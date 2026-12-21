@@ -243,20 +243,20 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     expect(await typeFilterCount(page, "Comment")).toBe(1);
     expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
-    // The selected row draws its Dismiss twice - on the short row and in the column's head -
-    // and both name the thread.
+    // A waiting thread offers Dismiss in its opened item, not in its compact row.
     await selectRow(page, replyRowId(seeded.reply));
     const control = page.locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`);
-    await expect(control).toHaveCount(2);
-    await expect(control.first()).toHaveAttribute("aria-label", `Dismiss: ${REPLY_SUBJECT}`);
-    await expect(control.first()).toHaveText("Dismiss");
+    await expect(replyRow.locator("[data-inbox-dismiss]")).toHaveCount(0);
+    await expect(control).toHaveCount(1);
+    await expect(control).toHaveAttribute("aria-label", `Dismiss: ${REPLY_SUBJECT}`);
+    await expect(control).toHaveText("Dismiss");
 
     // One press: the row goes, the selection moves to the next row, and the unread thread it
     // took goes off the reader's Inbox number. The body names the row and the version the list
     // answered for it, which is the version the server writes the mark under.
     const seen = await seenReplies();
     const sent = nextDismiss(page);
-    await control.first().click();
+    await control.click();
     await page.mouse.move(0, 0);
     expect((await sent).postDataJSON()).toEqual({
       seen_replies: { [replyRowId(seeded.reply)]: seen[replyRowId(seeded.reply)] },
@@ -403,7 +403,7 @@ test("e dismisses the selected thread row, and does nothing on an Ask row, which
     // The Reply row of the open ask's thread dismisses like any Reply row.
     await selectRow(page, replyRowId(theirAsk.id));
     await page.mouse.move(0, 0);
-    await expect(page.locator(`[data-inbox-dismiss="${replyRowId(theirAsk.id)}"]`)).toHaveCount(2);
+    await expect(page.locator(`[data-inbox-dismiss="${replyRowId(theirAsk.id)}"]`)).toHaveCount(1);
     await page.keyboard.press("e");
     await expect(replyRow).toHaveCount(0);
     await expect(rows).toHaveCount(1);
@@ -690,6 +690,7 @@ test("Done lists the dismissed threads, survives a reload, and Move to Inbox bri
     await expect(rows).toHaveCount(3);
 
     for (const id of [replyId, agentId]) {
+      await selectRow(page, id);
       await page.locator(`[data-inbox-dismiss="${id}"]`).first().click();
       await page.mouse.move(0, 0);
       await expect(page.locator(`[data-inbox-row="${id}"]`)).toHaveCount(0);
@@ -756,6 +757,7 @@ test("a reply somebody else writes brings a dismissed thread back into the Inbox
     const replyRow = page.locator(`[data-inbox-row="${replyId}"]`);
     await expect(rows).toHaveCount(3);
 
+    await selectRow(page, replyId);
     await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
     await expect(replyRow).toHaveCount(0);
     await expect.poll(async () => dismissedThreads()).toBe(1);
@@ -788,6 +790,7 @@ test("a reply the reader sends from Done leaves the thread there", async ({ brow
     const rows = page.locator("[data-inbox-row]");
     const replyId = replyRowId(seeded.reply);
     await expect(rows).toHaveCount(3);
+    await selectRow(page, replyId);
     await page.locator(`[data-inbox-dismiss="${replyId}"]`).first().click();
     await page.mouse.move(0, 0);
     await expect(page.locator(`[data-inbox-row="${replyId}"]`)).toHaveCount(0);

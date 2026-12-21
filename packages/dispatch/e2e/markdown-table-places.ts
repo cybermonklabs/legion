@@ -354,9 +354,10 @@ const READING_MOUNTS: Partial<
     ),
   },
   "inbox-ask-row": {
-    "features/inbox/Inbox.tsx AskShortRow": preview(
-      "AskShortRow's question in the Inbox list, one or two lines"
-    ),
+    "features/inbox/RowParts.tsx RowText": preview("the Inbox row's one-line question"),
+  },
+  "inbox-reply-row": {
+    "features/inbox/RowParts.tsx ThreadReplyLine": preview("the latest reply's first line"),
   },
   "inbox-thread-title": {
     "features/inbox/ThreadTitle.tsx ThreadLine": {
