@@ -64,9 +64,9 @@ const (
 	TaskRunning TaskState = "running"
 	TaskHeld    TaskState = "held"
 	// TaskPassed finished its own steps and still waits for attestation.
-	TaskPassed  TaskState = "passed"
-	TaskDone    TaskState = "done"
-	TaskLeft    TaskState = "left"
+	TaskPassed TaskState = "passed"
+	TaskDone   TaskState = "done"
+	TaskLeft   TaskState = "left"
 )
 
 // RunningOrHeld says whether state is running (TaskRunning) or held (TaskHeld): a held task stands
