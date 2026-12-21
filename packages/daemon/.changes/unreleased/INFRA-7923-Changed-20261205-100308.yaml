@@ -22,6 +22,11 @@ body: |-
     `ompsessions.Titles` is removed: its one caller outside its tests, the agent-history backfill,
     now lists the session table by path and title alone (`ompsessions.List`) and reads a session's
     head or content only where neither its path nor its title rules it out.
+
+    Plugin interface version 12: pi-envoy and pi-legion share their session reducer registrations
+    through the interface, which version 11 of main's releases does not carry. The boot gate
+    refuses a pane whose two plugins speak different versions, so a worker image installs both
+    releases built from this daemon's commit.
 time: 2026-12-05T10:03:08Z
 custom:
     Issue: INFRA-7923

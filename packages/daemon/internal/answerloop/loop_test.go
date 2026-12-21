@@ -849,8 +849,10 @@ var cloudSQLDatabase = ompsessions.Database{
 }
 
 // sessionTable is a session database of the test's own whose session table holds a row at each of
-// rows' paths, last written at its time (ompsessions.Import): dsn is its URL, and dsnFile a file
-// holding that URL, as the providers Secret's key holds the session database's.
+// rows' paths, last written at its time (ompsessions.Import), whose session header names the id its
+// name ends in (`_<id>.jsonl`), since ompsessions.FindByID answers only a row whose header names
+// the id: dsn is its URL, and dsnFile a file holding that URL, as the providers Secret's key holds
+// the session database's.
 func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, dsnFile string) {
 	t.Helper()
 	dsn, dsnFile = testdb.DSNFile(t, prefix)
@@ -862,7 +864,9 @@ func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, 
 		t.Fatal(err)
 	}
 	for path, at := range rows {
-		if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+		stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		header := `{"type":"session","version":3,"id":"` + stem[strings.LastIndex(stem, "_")+1:] + `"}` + "\n"
+		if _, err := ompsessions.Import(context.Background(), conn, path, []byte(header), at); err != nil {
 			t.Fatal(err)
 		}
 	}
