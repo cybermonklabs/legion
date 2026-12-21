@@ -157,6 +157,8 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	}
 
 	var repaired map[string]bool
+	var repairTip string
+	checkedRepairTip := false
 	repairDepth := 16
 	for {
 		err := store.verifyReviewSnapshots(ctx, base, head)
@@ -174,11 +176,14 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 			repaired[id] = true
 		}
 		if errors.Is(err, errIncompleteReviewWalk) {
-			have, err := store.reviewFetchTip(ctx, "")
-			if err != nil {
-				return err
+			if !checkedRepairTip {
+				tip, err := store.reviewFetchTip(ctx, "")
+				if err != nil {
+					return err
+				}
+				repairTip, checkedRepairTip = tip, true
 			}
-			if err := store.fetchAbsentCommits(ctx, origin, incomplete.ids, have, repairDepth); err != nil {
+			if err := store.fetchAbsentCommits(ctx, origin, incomplete.ids, repairTip, repairDepth); err != nil {
 				return err
 			}
 			repairDepth = min(repairDepth*2, reviewLimits.readObjects)

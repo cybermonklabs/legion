@@ -193,8 +193,8 @@ func TestReviewMergeBaseRefusesWhenItCannotVerifyWhichAncestorIsBest(t *testing.
 	if err := os.Remove(f.loose(h.m)); err != nil {
 		t.Fatal(err)
 	}
-	if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, h.base, h.head, ""); err == nil {
-		t.Fatalf("store with the missing parent %s returned a diff from %s; it cannot prove which base is best", h.m, diff.From)
+	if diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, h.base, h.head, ""); !errors.Is(err, errIncompleteReviewWalk) || !strings.Contains(err.Error(), h.m) {
+		t.Fatalf("diff from %s, %v; want the incomplete ancestry error naming missing parent %s", diff.From, err, h.m)
 	}
 }
 

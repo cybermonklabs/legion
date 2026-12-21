@@ -111,6 +111,24 @@ func TestReviewPreparationRepairsMissingAncestryInABatchAfterTipTimeout(t *testi
 	}
 }
 
+func TestReviewPreparationChecksTheRepairTipOnlyOnceAcrossDepthIncreases(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 50, 1)
+	base := h.tip
+	for i := range 33 {
+		base = addReviewOriginCommit(t, h, "refs/heads/next", base, fmt.Sprintf("next%d", i), 60+i)
+	}
+	cloneTip := &reviewSlowTip{Runner: h.run, tip: h.tip}
+	heldTip := &reviewSlowTip{Runner: cloneTip, tip: h.base}
+	if err := PrepareReviewObjects(t.Context(), heldTip, h.ws.Dir, base, h.base, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+	if len(heldTip.fetches) < 3 || heldTip.hits != 1 || cloneTip.hits != 1 {
+		t.Fatalf("%d fetches and %d held-tip and %d clone-tip timeouts; want multiple repairs and one timeout for each tip",
+			len(heldTip.fetches), heldTip.hits, cloneTip.hits)
+	}
+}
+
 func TestReviewPreparationIgnoresCommitDateWhenFindingAnAdjacentBase(t *testing.T) {
 	t.Parallel()
 	const commits = 400
