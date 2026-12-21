@@ -1,0 +1,14 @@
+on: pull_request
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - working-directory: packages/web
+        env:
+          DISPATCH_E2E_STUB: "1"
+          CI: "true"
+          HOME_DIR: /home/runner
+        run: |
+          for project in chromium iphone; do
+            DISPATCH_E2E_MODE=fast ../../.github/scripts/pw-wrap.sh bunx playwright test --config e2e/playwright.config.ts --project="$project"
+          done
