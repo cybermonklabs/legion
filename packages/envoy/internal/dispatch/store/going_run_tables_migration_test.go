@@ -35,7 +35,8 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	const register = `insert into server_processes (instance, signing_keys) values ($1::uuid, '{fingerprint}')`
+	// The preceding build uses owner-lock protocol 1 but does not register a run shape.
+	const register = `insert into server_processes (instance, signing_keys, owner_lock_protocol) values ($1::uuid, '{fingerprint}', 1)`
 	const before = "00000000-0000-4000-8000-0000000000b1"
 	const after = "00000000-0000-4000-8000-0000000000b2"
 	exec(t, "register a process before the migration", register, before)
