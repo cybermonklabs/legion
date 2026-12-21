@@ -19,8 +19,6 @@ type Refusal struct {
 	Code      Code
 }
 
-var AcceptanceUndoAfterPersonClose = Condition{"a person closed an ancestor after the acceptance close"}
-
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -497,18 +495,19 @@ var (
 	ExternalLinkHeld       = Condition{"external link held by another issue"}
 	// IssueStatusInvalid is an issue status a patch or a search names that is none of the
 	// statuses.
-	IssueStatusInvalid         = Condition{"issue status invalid"}
-	ExternalURLInvalid         = Condition{"external url invalid"}
-	IssueSequenceMoved         = Condition{"issue sequence moved"}
-	ParentLockContended        = Condition{"parent lock contended"}
-	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
-	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
-	TreeMoveForbidden          = Condition{"Legion tree move exceeds the writer's authority"}
-	TakeInForbidden            = Condition{"take-in lacks the issue project's daemon or the receiving tree's current architect"}
-	TakeInParentMoved          = Condition{"issue parent moved since the take-in read"}
-	TakeInHasHolder            = Condition{"issue, old tree or open descendant has a holder"}
-	TakeInHasChildren          = Condition{"take-in omitted include_children for open descendants"}
-	LegionStatusForbidden      = Condition{"Legion status move exceeds the writer's authority"}
+	IssueStatusInvalid             = Condition{"issue status invalid"}
+	ExternalURLInvalid             = Condition{"external url invalid"}
+	IssueSequenceMoved             = Condition{"issue sequence moved"}
+	ParentLockContended            = Condition{"parent lock contended"}
+	ParentStatusRuleBroken         = Condition{"parent status would be out of line with child status"}
+	AcceptanceUndoAfterPersonClose = Condition{"a person closed an ancestor after the acceptance close"}
+	StatusChangeOptionsInvalid     = Condition{"status change options or fields invalid"}
+	TreeMoveForbidden              = Condition{"Legion tree move exceeds the writer's authority"}
+	TakeInForbidden                = Condition{"take-in lacks the issue project's daemon or the receiving tree's current architect"}
+	TakeInParentMoved              = Condition{"issue parent moved since the take-in read"}
+	TakeInHasHolder                = Condition{"issue, old tree or open descendant has a holder"}
+	TakeInHasChildren              = Condition{"take-in omitted include_children for open descendants"}
+	LegionStatusForbidden          = Condition{"Legion status move exceeds the writer's authority"}
 	// StatusWriteInputInvalid is a marked status write's body (POST
 	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the

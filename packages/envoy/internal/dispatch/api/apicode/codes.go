@@ -126,6 +126,7 @@ var (
 	AcceptStale                = both("ACCEPT_STALE", http.StatusConflict)
 	AcceptSuperseded           = both("ACCEPT_SUPERSEDED", http.StatusConflict)
 	AcceptWrittenByAgent       = both("ACCEPT_WRITTEN_BY_AGENT", http.StatusConflict)
+	AcceptanceUndoSuperseded   = both("ACCEPTANCE_UNDO_SUPERSEDED", http.StatusConflict)
 	ActorKind                  = both("ACTOR_KIND", http.StatusBadRequest)
 	ActorSessionMismatch       = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden)
 	// AdvancesInput refuses an `advances` input no relation can be written from, as
@@ -479,13 +480,12 @@ var (
 	// path or query parameter (for example %FF). JSON decoding replaces invalid UTF-8 with
 	// U+FFFD rather than giving this code. As with [NULCharacter], the message names the
 	// field and its one-based UTF-16 position; it also names the invalid byte. Nothing is written.
-	InvalidUTF8              = both("INVALID_UTF8", http.StatusBadRequest)
-	InvalidVersion           = both("INVALID_VERSION", http.StatusBadRequest)
-	IssueChanged             = both("ISSUE_CHANGED", http.StatusConflict)
-	AcceptanceUndoSuperseded = both("ACCEPTANCE_UNDO_SUPERSEDED", http.StatusConflict)
-	IssueClaimed             = both("ISSUE_CLAIMED", http.StatusConflict)
-	IssueClosed              = both("ISSUE_CLOSED", http.StatusConflict)
-	IssueNotFound            = both("ISSUE_NOT_FOUND", http.StatusNotFound)
+	InvalidUTF8    = both("INVALID_UTF8", http.StatusBadRequest)
+	InvalidVersion = both("INVALID_VERSION", http.StatusBadRequest)
+	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
+	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
+	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
+	IssueNotFound  = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
@@ -1250,4 +1250,11 @@ var (
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
 	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
+
+	// AnswersCursorStale refuses a read of a session's answers after a cursor the event log no
+	// longer holds (sessionanswers.ErrCursorStale): its event is gone or the id names another
+	// event, as it does once the log is reset, or the log's events after it reach back past the
+	// oldest window an answers read renders. The caller reads the whole list again, which answers
+	// a cursor of its own. The ?after= read is one a merge on main added after /api/v2's freeze.
+	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
 )

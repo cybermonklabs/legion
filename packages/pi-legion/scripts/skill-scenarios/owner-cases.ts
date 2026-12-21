@@ -422,7 +422,7 @@ function formParts(body: string): Map<string, string> | undefined {
  * `precondition`?, `actor` and `file`. Its name and its markdown, or undefined for a body that
  * carries no text (a name alone makes an empty document) or is neither form.
  */
-export function uploadOf(body: string): { name: string; markdown: string } | undefined {
+function uploadOf(body: string): { name: string; markdown: string } | undefined {
   const parts = formParts(body);
   if (parts !== undefined) {
     const name = parts.get("name");

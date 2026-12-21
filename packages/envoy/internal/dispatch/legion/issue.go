@@ -172,7 +172,7 @@ func AdmissionOf(value []byte) *Admission {
 // HoldReasonOf is the daemon's reason for keeping key from its waiting line.
 func (a *Admission) HoldReasonOf(key string) string {
 	if a != nil {
-		for _, hold := range a.held {
+		for _, hold := range a.Held {
 			if hold.Issue == key {
 				return hold.Reason
 			}
