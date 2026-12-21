@@ -274,6 +274,8 @@ ARG UV_SHA256=f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
 # Node 24 LTS.
 ARG NODE_VERSION=24.22.1
 ARG NODE_SHA256=6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6
+# The ARM64 runner can read the same Corepack defaults while preparing the test's inputs.
+ARG WORKER_NODE_ARM64_SHA256=dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e
 # The Chrome for Testing pin that the chromium launcher installs on first real use, never during the
 # image build: the version and SHA-256 of chrome-linux64.zip from Google's public Chrome for Testing
 # archive. This release carries the Chrome Root Store revision that distrusts the compromised emSign
@@ -335,6 +337,10 @@ ARG GCLOUD_SHA256=1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fc
 # azure-cli's own version is no ARG: it lives in packages/daemon/docker/azure-cli/requirements.in,
 # its one home, and in the hashed lock beside it, requirements.txt.
 ARG AZURE_CLI_PYTHON_VERSION=3.13.17
+# The download-metadata.json of ARG UV_VERSION gives this standalone Python build and digest.
+# Move them with AZURE_CLI_PYTHON_VERSION or a change to uv's archive for that version.
+ARG AZURE_CLI_PYTHON_BUILD=20261021
+ARG AZURE_CLI_PYTHON_SHA256=f829adc9d888e76c8801b4799ed444188d35239fcae3a9808a99ec5cb0d8d92c
 # agent-browser (github.com/vercel-labs/agent-browser), the browser driver compound-engineering's
 # ce-dogfood skill runs when the session's host offers no built-in browser that covers its test
 # matrix; it launches the image's chromium. The agent-browser RUN of the toolchain stage fetches
@@ -359,6 +365,7 @@ ARG AZURE_CLI_PYTHON_VERSION=3.13.17
 ARG AGENT_BROWSER_VERSION=0.45.0
 ARG AGENT_BROWSER_SHA256=5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087
 ARG AGENT_BROWSER_PACKAGE_SHA512=97376d6d1c13b612f2ff6172c58056a6223bae0e821a88e8563ca6d543f9f615b07536031923b5dd7c3342212f61a227bc3b2d1e6342e54056eeb5e9eaf31730
+ARG AGENT_BROWSER_PACKAGE_SHA256=81dc341752891b7e47c0c58226a9ecfe563066c5e69fed1628f1e01bc9b789c1
 # The language servers Oh My Pi's LSP tools start for TypeScript and Python install from the
 # committed lockfile at packages/daemon/docker/language-servers (COPY'd into the toolchain stage),
 # with scripts off (`npm ci --ignore-scripts`): a reproducible install off that lockfile, no ARG
@@ -453,6 +460,16 @@ ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
 # it reads the language servers' versions out of theirs.
 
 # ------------------------------------------------------------------------------------------------
+# The test supplies module proxies and Bun install archives as named contexts. The release
+# leaves them empty and uses the same manifests and lockfiles in its online build.
+FROM scratch AS worker-bun-install
+FROM scratch AS worker-codegraph-plugin-install
+FROM scratch AS worker-codegraph-cli-install
+FROM scratch AS worker-go-proxy
+FROM scratch AS worker-go-licenses-proxy
+FROM scratch AS worker-gopls-proxy
+FROM scratch AS worker-vendor
+
 # bun: the pinned Bun image alone. The two plugin stages build on it, and the runtime stage copies
 # its bun from here rather than from a plugin stage, so that layer reads the Bun pin alone: no
 # change to a lockfile or to the plugins' source reruns it, and BuildKit runs no plugin stage to
@@ -472,6 +489,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:1846adf22496bd711036aae8be147e57bdeb
 # layer waited for the workspace install and the packs before BuildKit could reuse it.
 FROM bun AS plugin-deps
 WORKDIR /repo
+ARG WORKER_OFFLINE=0
 # jq: the same version, contract number and omp.extensions rewrites release.yaml's pi_envoy_build and pi_legion_build jobs run.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends jq \
@@ -507,7 +525,9 @@ COPY scripts/package.json scripts/package.json
 # package here with an install script (Bun's bundler builds the plugins). Bun still applies the
 # patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
 # workspace with the same flag.
-RUN bun install --frozen-lockfile --ignore-scripts
+RUN --mount=type=bind,from=worker-bun-install,target=/install \
+    if [ "$WORKER_OFFLINE" = 1 ]; then tar -xf /install/install.tar; \
+    else bun install --frozen-lockfile --ignore-scripts; fi
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated
 # linker, so playwright-core is not hoisted at /repo/node_modules, and
@@ -532,7 +552,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+RUN --mount=type=bind,from=worker-codegraph-plugin-install,target=/install \
+    if [ "$WORKER_OFFLINE" = 1 ]; then tar -xf /install/install.tar; \
+    else bun install --frozen-lockfile --ignore-scripts; fi
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
@@ -549,8 +571,10 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # LICENSE.
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
-RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+RUN --mount=type=bind,from=worker-codegraph-cli-install,target=/install \
+    if [ "$WORKER_OFFLINE" = 1 ]; then tar -xf /install/install.tar; \
+    else bun install --frozen-lockfile --ignore-scripts; fi \
+    && mkdir -p /out \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
@@ -650,10 +674,16 @@ ARG WATCHMAN_TOOL
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
-RUN set -eu; \
+ARG WORKER_OFFLINE=0
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
+    set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
-      "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then \
+      cp /vendor/worker-tools/mise.tar.gz "$t/mise.tar.gz"; \
+    else \
+      curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
+        "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
+    fi; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
@@ -691,7 +721,8 @@ ARG JJ_SHA256
 ARG GH_SHA256
 ARG GH_STACK_SHA256
 ARG WATCHMAN_SHA256
-RUN set -eu; \
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
+    set -eu; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
     pinned() { \
@@ -713,7 +744,8 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      if [ "$WORKER_OFFLINE" = 1 ]; then cp "/vendor/worker-tools/${file##*/}" "$file"; \
+      else curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; fi; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -755,12 +787,17 @@ ARG BAZELISK_VERSION
 ARG BAZELISK_SHA256
 ARG BAZEL_VERSION
 ARG BAZEL_SHA256
-RUN set -eu; \
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
+    set -eu; \
     t=/tmp/bazel; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
-      "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
-      "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then \
+      cp /vendor/worker-tools/bazelisk /vendor/worker-tools/bazel "$t/"; \
+    else \
+      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
+        "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
+      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
+        "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
+    fi; \
     printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     home=/out/bazelisk; \
@@ -781,7 +818,8 @@ WORKDIR /src
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
 # go.sum holds each module's hash either way, so this is a second path, not a weaker check
 # (sjawhar/legion#2512).
-ENV GOPROXY=https://proxy.golang.org|direct
+ARG GOPROXY=https://proxy.golang.org|direct
+ARG GOSUMDB
 # `direct` is git: Go clones the module's own repository, so a stage without git has a fallback
 # that cannot run. This base is golang's alpine image, which carries none, and the fallback had
 # never been taken here until the gopls stage's install met a proxy error on 2026-11-11 and failed the
@@ -795,7 +833,7 @@ ENV GOPROXY=https://proxy.golang.org|direct
 # pinned version stops resolving at the next update. The base image's digest is the pin.
 # hadolint ignore=DL3018
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache git
+    case "$GOPROXY" in *direct*) sh /tmp/retry-fetch.sh apk add --no-cache git ;; esac
 
 # ------------------------------------------------------------------------------------------------
 # go-licenses, for the go-notices stage, and gopls, for the runtime stage, each in a stage of its
@@ -809,7 +847,8 @@ FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
+    --mount=type=bind,from=worker-go-licenses-proxy,target=/module-proxy \
+    GOPROXY="file:///module-proxy,$GOPROXY" sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
 
 # gopls at the release tools/pinned/gopls/go.mod requires, built from that module, whose versions
 # are gopls's own go.mod's whatever this checkout's go.work says, so the binary changes only with
@@ -819,7 +858,9 @@ FROM go-base AS gopls
 ARG GOPLS_VERSION
 COPY tools/pinned/gopls/go.mod tools/pinned/gopls/go.sum /src/gopls/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    --mount=type=bind,from=worker-gopls-proxy,target=/module-proxy \
     set -eu; \
+    export GOPROXY="file:///module-proxy,$GOPROXY"; \
     pinned=$(GOWORK=off sh /tmp/retry-fetch.sh go -C /src/gopls list -m -f '{{.Version}}' golang.org/x/tools/gopls); \
     if [ "$pinned" != "v${GOPLS_VERSION}" ]; then \
       echo "tools/pinned/gopls/go.mod builds gopls $pinned, and ARG GOPLS_VERSION is ${GOPLS_VERSION}: move the two together" >&2; \
@@ -873,7 +914,8 @@ RUN go work edit -dropuse=./packages/envoy/infra
 # GOMODCACHE) would read a sumdb directory there as its checksum cache, and with none it fetches
 # from sum.golang.org the checksums it lacks, as it does for any module not in the cache.
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go mod download \
+    --mount=type=bind,from=worker-go-proxy,target=/module-proxy \
+    GOPROXY="file:///module-proxy,$GOPROXY" sh /tmp/retry-fetch.sh go mod download \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 
@@ -1020,10 +1062,17 @@ ARG GO_SHA256
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
+ARG WORKER_OFFLINE=0
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    --mount=type=bind,from=worker-vendor,target=/vendor \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then \
+      cp /vendor/worker-toolchain/uv.tar.gz /vendor/worker-toolchain/node.tar.xz \
+        /vendor/worker-toolchain/awscli.zip /vendor/worker-toolchain/go.tar.gz \
+        /vendor/worker-toolchain/kubectl /vendor/worker-toolchain/yq "$t/"; \
+    else \
     curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
@@ -1032,6 +1081,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
     curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
+    fi; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
       "$KUBECTL_SHA256" "$t/kubectl" "$YQ_SHA256" "$t/yq" > "$t/SHA256SUMS"; \
@@ -1045,8 +1095,13 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     for shim in pnpm pnpx yarn yarnpkg; do \
       ln -s "/opt/node/lib/node_modules/corepack/dist/$shim.js" "/out/bin/$shim"; \
     done; \
-    (cd /opt/language-servers \
-      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
+    (cd /opt/language-servers; export PATH="/opt/node/bin:$PATH"; \
+      if [ "$WORKER_OFFLINE" = 1 ]; then \
+        cp package-lock.json "$t/language-servers-lock.json"; \
+        node -e 'const fs = require("node:fs"); const lock = require("./package-lock.json"); for (const [path, pkg] of Object.entries(lock.packages)) if (path) pkg.resolved = `file:///vendor/worker-npm/${path}/archive.tgz`; fs.writeFileSync("package-lock.json", JSON.stringify(lock));'; \
+        npm ci --offline --ignore-scripts --omit=dev --no-audit --no-fund; \
+        mv "$t/language-servers-lock.json" package-lock.json; \
+      else sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund; fi); \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -1099,16 +1154,16 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # LICENSE and its bundled CPython's LICENSE.txt go to the notices stage.
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
     set -eu; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
-      "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then cp /vendor/worker-toolchain/gcloud.tar.gz "$t/sdk.tar.gz"; \
+    else curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
+      "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; fi; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
-    sh /tmp/retry-fetch.sh /opt/google-cloud-sdk/install.sh \
-      --quiet --usage-reporting false --path-update false --command-completion false; \
+    /opt/google-cloud-sdk/bin/gcloud config set --installation core/disable_usage_reporting true; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt; \
     sdkpython=/opt/google-cloud-sdk/platform/bundledpythonunix/bin/python3; \
@@ -1145,12 +1200,22 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # AZURE_CLI_PYTHON_VERSION, so a bump of its minor reads the new directory.
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
+    --mount=type=bind,from=worker-vendor,target=/vendor \
     set -eu; \
     py="python${AZURE_CLI_PYTHON_VERSION%.*}"; \
     scratch="$(mktemp -d)"; export HOME="$scratch" UV_CACHE_DIR="$scratch/uv-cache"; \
-    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
+    python="cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu"; \
+    set --; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then \
+      dir="/opt/azure-cli/python/$python"; mkdir -p "$dir"; \
+      tar -xzf /vendor/worker-python/cpython.tar.gz -C "$dir" --strip-components=1; \
+      /out/bin/uv venv --offline --python "$dir/bin/$py" /opt/azure-cli/env; \
+      set -- --offline --no-index --find-links /vendor/worker-python/wheels; \
+    else \
+      UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "$python" /opt/azure-cli/env; \
+    fi; \
     /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes --only-binary :all: --no-deps \
-      --compile-bytecode --no-cache -r /tmp/azure-cli/requirements.txt; \
+      --compile-bytecode --no-cache "$@" -r /tmp/azure-cli/requirements.txt; \
     rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore "$scratch"; \
     chmod -R a+rX,go-w /opt/azure-cli; \
     ln -s /opt/azure-cli/bin/az /out/bin/az; \
@@ -1176,12 +1241,18 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 ARG AGENT_BROWSER_VERSION
 ARG AGENT_BROWSER_SHA256
 ARG AGENT_BROWSER_PACKAGE_SHA512
-RUN set -eu; \
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
+    set -eu; \
     t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
-      "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
-      "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then \
+      cp /vendor/worker-toolchain/agent-browser "$t/agent-browser"; \
+      cp /vendor/worker-toolchain/agent-browser.tgz "$t/package.tgz"; \
+    else \
+      curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
+        "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
+      curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
+        "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
+    fi; \
     printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     printf '%s  %s\n' "$AGENT_BROWSER_PACKAGE_SHA512" "$t/package.tgz" > "$t/SHA512SUMS"; \
@@ -1324,7 +1395,9 @@ RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
 ARG MUSL_SHA256
-RUN set -eu; \
+ARG WORKER_OFFLINE=0
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
+    set -eu; \
     apk info -v > /tmp/apk-info; \
     echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
@@ -1345,11 +1418,13 @@ RUN set -eu; \
       done; \
       return 1; \
     }; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then cp /vendor/worker-tar/musl.tar.gz "$scratch/musl.tar.gz"; else \
     fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
       "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz" \
       || { echo "tar: musl's release did not download from any of its addresses" >&2; exit 1; }; \
+    fi; \
     printf '%s  %s\n' "$MUSL_SHA256" "$scratch/musl.tar.gz" > "$scratch/SHA256SUMS"; \
     sha256sum --check --strict "$scratch/SHA256SUMS"; \
     tar -xzf "$scratch/musl.tar.gz" -C "$scratch" "musl-${MUSL_VERSION}/COPYRIGHT"; \
@@ -1362,7 +1437,8 @@ ARG TAR_VERSION
 ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
 ARG UBUNTU_SNAPSHOT
-RUN set -eu; \
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
+    set -eu; \
     bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
     case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
@@ -1381,6 +1457,7 @@ RUN set -eu; \
       return 1; \
     }; \
     for file in "$orig" "$debian"; do \
+      if [ "$WORKER_OFFLINE" = 1 ]; then cp "/vendor/worker-tar/$file" "/src/$file"; continue; fi; \
       fetch "/src/$file" "$file" \
         "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
         "https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}" \
@@ -1803,7 +1880,8 @@ COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 # the stage comment above describes (a source change, not a pin bump, reuses it, so it rebuilds
 # rarely), and running unauthenticated GitHub raw-content requests in parallel risks tripping its
 # secondary rate limit for a build-time saving that doesn't matter on a layer this cold.
-RUN set -eu; \
+RUN --mount=type=bind,from=worker-vendor,target=/vendor \
+    set -eu; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -1819,7 +1897,14 @@ RUN set -eu; \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$watchman_repo" "$watchman_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
     gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
-    fetch() { curl --retry 1 --retry-all-errors -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }; \
+    fetch() { \
+      if [ "$WORKER_OFFLINE" = 1 ]; then cp "/vendor/worker-notices/$1/$2/$3" "/in/$4"; \
+      else curl --retry 1 --retry-all-errors -fsSL "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; fi; \
+    }; \
+    source_exists() { \
+      if [ "$WORKER_OFFLINE" = 1 ]; then test -s "/vendor/worker-notices/$1/$2/$3"; \
+      else curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" "$3")"; fi; \
+    }; \
     fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
     fetch "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
     fetch "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \
@@ -1846,29 +1931,29 @@ RUN set -eu; \
     fetch bazelbuild/bazel "${BAZEL_VERSION}" LICENSE bazel-LICENSE; \
     crates() { \
       lock="${5:-Cargo.lock}"; \
-      curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$1" "$2" "$lock")"; \
+      source_exists "$1" "$2" "$lock"; \
       printf '%s links Rust crates whose license texts its release does not ship. They are the packages listed in\nhttps://github.com/%s/blob/%s/%s, the lockfile of the release this image installs; the\nlicense of each is published with it on crates.io.\n' "$3" "$1" "$2" "$lock" > "/in/$4"; \
     }; \
     crates "$jj_repo" "$jj_tag" jj jj-crates; \
     crates astral-sh/uv "$UV_VERSION" uv uv-crates; \
     crates jdx/mise "${MISE_VERSION}" mise mise-crates; \
     crates vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" agent-browser agent-browser-crates cli/Cargo.lock; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" pnpm-lock.yaml)"; \
+    source_exists vercel-labs/agent-browser "v${AGENT_BROWSER_VERSION}" pnpm-lock.yaml; \
     printf 'agent-browser embeds a static build of its packages/dashboard web app. The npm packages it is built from are the\ndependencies listed under the packages/dashboard importer of\nhttps://github.com/vercel-labs/agent-browser/blob/v%s/pnpm-lock.yaml, the lockfile of the release this image\ninstalls, and the packages that lockfile resolves them to; the license of each is published with it on npmjs.com.\n' "$AGENT_BROWSER_VERSION" > /in/agent-browser-dashboard-npm; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod)"; \
+    source_exists golang/tools "gopls/v${GOPLS_VERSION}" gopls/go.mod; \
     printf 'gopls links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/golang/tools/blob/gopls/v%s/gopls/go.mod, the module file of the release this image builds; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$GOPLS_VERSION" > /in/gopls-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod)"; \
+    source_exists kubernetes/kubernetes "v${KUBECTL_VERSION}" go.mod; \
     printf 'kubectl links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/kubernetes/kubernetes/blob/v%s/go.mod, the module file of the release this image installs.\nThe k8s.io modules that file replaces with ./staging/src (kubectl itself, client-go, apimachinery, cli-runtime\nand component-base among them) are source of the Kubernetes release itself, each with its license file under\nhttps://github.com/kubernetes/kubernetes/tree/v%s/staging/src/k8s.io; the license of every other module is in\nhttps://github.com/kubernetes/kubernetes/tree/v%s/LICENSES/vendor.\n' "$KUBECTL_VERSION" "$KUBECTL_VERSION" "$KUBECTL_VERSION" > /in/kubectl-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url mikefarah/yq "v${YQ_VERSION}" go.mod)"; \
+    source_exists mikefarah/yq "v${YQ_VERSION}" go.mod; \
     printf 'yq links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/mikefarah/yq/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$YQ_VERSION" > /in/yq-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$stack_repo" "$stack_tag" go.mod)"; \
+    source_exists "$stack_repo" "$stack_tag" go.mod; \
     printf 'gh-stack links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/%s/blob/%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$stack_repo" "$stack_tag" > /in/gh-stack-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url "$watchman_repo" "$watchman_tag" .github/workflows/linux.yml)"; \
+    source_exists "$watchman_repo" "$watchman_tag" .github/workflows/linux.yml; \
     printf 'watchman links statically every library it uses but glibc and the GCC runtime, and its release ships none of\ntheir license texts. They are the Ubuntu 24.04 packages\nhttps://github.com/%s/blob/%s/.github/workflows/linux.yml installs for the release build, and the projects the\nCMake build at that tag fetches, folly and Boost among them; the license of each is published with its source.\n' "$watchman_repo" "$watchman_tag" > /in/watchman-libraries; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod)"; \
+    source_exists bazelbuild/bazelisk "v${BAZELISK_VERSION}" go.mod; \
     printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$BAZELISK_VERSION" > /in/bazelisk-modules; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json)"; \
-    curl --retry 1 --retry-all-errors -fsSIo /dev/null "$(gh_raw_url bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD)"; \
+    source_exists bazelbuild/bazel "${BAZEL_VERSION}" maven_install.json; \
+    source_exists bazelbuild/bazel "${BAZEL_VERSION}" third_party/BUILD; \
     printf 'Bazel bundles a JDK and libraries whose license texts its binary does not all carry. Those of the JDK are in the\nbinary, under embedded_tools/jdk/legal of the zip archive appended to it. The Java libraries its server links are\nthe artifacts listed in https://github.com/bazelbuild/bazel/blob/%s/maven_install.json, the lockfile of the\nrelease this image installs, each with its license published beside it in its Maven repository; the sources it\nvendors are under https://github.com/bazelbuild/bazel/tree/%s/third_party, with the license files kept there.\n' "$BAZEL_VERSION" "$BAZEL_VERSION" > /in/bazel-libraries
 # GCLOUD_VERSION, AZURE_CLI_PYTHON_VERSION, the three tar pins, azure-cli's lock and the tar
 # stage's licences come in after the fetches, which read none of them; the assembly RUN below is
@@ -2005,15 +2090,27 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
 # mount of this /out is what reaches this one: that mount is what makes BuildKit build the stage at
 # all, so the gate stays as long as the mount does.
 FROM runtime-base AS webkit-check
+ARG WORKER_OFFLINE=0
+# Debian 13 x64 WebKit for the revision in playwright-core's browsers.json. Only the
+# build probe uses the archive; no browser reaches the worker image.
+ARG WORKER_WEBKIT_REVISION=2370
+ARG WORKER_WEBKIT_SHA256=0e96b4bd92ea267910ae91f7c4840f0c7701dddbfd6bc3edb34607a2b7157fba
 RUN install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
 RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/playwright-core \
     --mount=type=bind,from=toolchain,source=/opt/node,target=/opt/node \
     --mount=type=bind,source=packages/daemon/docker/webkit-launch.mjs,target=/tmp/webkit-launch.mjs \
+    --mount=type=bind,from=worker-vendor,target=/vendor \
     set -eu; \
     scratch="$(mktemp -d)"; \
     export HOME="$scratch" TMPDIR="$scratch" PLAYWRIGHT_BROWSERS_PATH="$scratch/browsers"; \
-    /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then \
+      revision=$(/opt/node/bin/node -p 'require("/tmp/playwright-core/browsers.json").browsers.find(browser => browser.name === "webkit").revision'); \
+      test "$revision" = "$WORKER_WEBKIT_REVISION"; \
+      unzip -q "/vendor/worker-webkit/webkit-$revision.zip" -d "$PLAYWRIGHT_BROWSERS_PATH/webkit-$revision"; \
+    else \
+      /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
+    fi; \
     /opt/node/bin/node /tmp/webkit-launch.mjs /tmp/playwright-core > /out/webkit-check; \
     cat /out/webkit-check; \
     rm -rf "$scratch"
@@ -2434,7 +2531,9 @@ ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=
 # fails the build here too.
 # In that database it also checks that vector is at 0.8.7, the version PGVECTOR_VERSION pins, so an
 # image whose server offers another pgvector fails the build here.
+ARG WORKER_OFFLINE=0
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    --mount=type=bind,from=worker-vendor,target=/vendor \
     set -eu; \
     scratch="$(mktemp -d)"; \
     export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
@@ -2444,6 +2543,10 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     gcloud --version; bq version; az version; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
+    if [ "$WORKER_OFFLINE" = 1 ]; then \
+      export COREPACK_ENABLE_NETWORK=0; \
+      corepack install --global --cache-only /vendor/worker-corepack/corepack.tgz; \
+    fi; \
     sh /tmp/retry-fetch.sh pnpm --version; \
     sh /tmp/retry-fetch.sh yarn --version; \
     yarnpkg --version; \

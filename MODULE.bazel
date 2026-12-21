@@ -595,6 +595,22 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
+go_module_proxy_repository(
+    name = "go_module_proxy_gopls",
+    srcs = ["@@//tools:pinned_gopls"],
+)
+
+worker_image_assets = use_repo_rule("//packages/daemon:worker-image-assets.bzl", "worker_image_assets")
+
+worker_image_assets(
+    name = "worker_image_assets",
+    azure_lock = "//packages/daemon:docker/azure-cli/requirements.txt",
+    codegraph_manifest = "@codegraph_cli_deps//:package.json",
+    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
+    npm_lock = "//packages/daemon:docker/language-servers/package-lock.json",
+    omp_pin = "//:.omp-pin",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
@@ -766,6 +782,16 @@ filegroup(
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
+
+bun_checkout(
+    name = "codegraph_plugin_checkout",
+    install = "@codegraph_plugin_deps//:package.json",
+)
+
+bun_checkout(
+    name = "codegraph_cli_checkout",
+    install = "@codegraph_cli_deps//:package.json",
+)
 
 # The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
 # log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a

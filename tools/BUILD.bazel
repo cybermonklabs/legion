@@ -75,7 +75,10 @@ filegroup(
         "pinned/gopls/go.mod",
         "pinned/gopls/go.sum",
     ],
-    visibility = ["//packages/daemon:__pkg__"],
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "@go_module_proxy_gopls//:__pkg__",
+    ],
 )
 
 # keep
