@@ -4,9 +4,8 @@ import {
   type SchemaApi,
   zodSchemaApi,
 } from "@legion/contracts";
-import { COMMIT_ID } from "@legion/contracts/commit-id";
+import { COMMIT_ID, COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
-import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants";
 import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PLAN_RATING_LEAST,
@@ -123,7 +122,7 @@ const checkOpening = rfc3339String(
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
 );
 
-/** The refusal of a `head` that is no whole commit id (COMMIT_ID_PATTERN, in its words). */
+/** The refusal of a `head` that is no whole commit id (COMMIT_ID, in its words). */
 const DEFECT_HEAD_REFUSAL = `report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: ${COMMIT_ID_RULE_WORDS}`;
 
 /** `report_defect`'s `head`: the head of the pull request when the role saw the defect, as the

@@ -1,14 +1,11 @@
 kind: Changed
 body: |-
-  Dispatch, the merge window's conflict worker and the listener read the form of a commit id from
-  `commitid`, which `@legion/contracts` generates from one table of object formats
-  (`COMMIT_ID_FORMATS`), rather than each spelling 40 and 64 digits: the GitHub proxy's
-  `head_sha` and check-runs commit, the merge-group-cancel reader's queue branches and
-  replacement titles, the snippet links, the merge-train record line and the delivery intake's
-  `before` and deleted branches among them. The conflict worker's clone of a repository takes the
-  object format of the first commit it is asked about there; a question of the other format
-  replaces a clone that holds no objects yet, and gets an error naming both formats from one that
-  holds objects. Its image copies `commitid`.
+  Dispatch reads a full commit id of either object format through `commitid` where it read only a
+  40-digit one: the merge-train record line of a comment, the merge bot's person-order line, the
+  Legion facts' release commit and the build version's commit; `merge-bot-check` reads the history
+  of main in either format. The merge window's conflict worker answers a question whose commits are
+  of the other format than its clone, once the clone holds objects, with an error that names both
+  formats.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239

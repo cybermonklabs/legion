@@ -7,7 +7,10 @@ package api
 // `400 INVALID_HEAD`, whose words now name a full commit id rather than a count of digits.
 // submit_review (`POST /legion/v1/reviews/submit`, the review-submission entry) takes a pull
 // request whose recorded head is a full commit id of either format, where one of 64 digits answered
-// `409 REVIEW_NO_PULL_REQUEST`. The daemon's own tables take either (migration
+// `409 REVIEW_NO_PULL_REQUEST`. The workspace-work frame's `mergedHeads` (the
+// workspace-merged-heads entry) takes a merged head of either format too; a SHA-1 issue's merged
+// heads stay 40 digits, so a shim or a launcher below this entry reads the frames it read before.
+// The daemon's own tables take either (migration
 // `20261221111237_commit_id_formats`, which is no part of this number). Why: a SHA-256
 // repository's heads are 64 digits, and an architect or a reviewer working one could name none of
 // them. A caller below this entry may still refuse a 64-digit head before it sends: the contracts'
