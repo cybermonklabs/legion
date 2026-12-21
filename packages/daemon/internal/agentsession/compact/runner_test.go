@@ -1,7 +1,10 @@
 package compact
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 )
 
 type testMethod struct {
@@ -96,5 +100,52 @@ func TestOrder(t *testing.T) {
 	}
 	if _, err := Order(def, nil, "bogus"); err == nil || !strings.Contains(err.Error(), `"bogus"`) {
 		t.Fatalf("got %v; want an error naming the rejected method %q", err, "bogus")
+	}
+}
+
+func TestShakeKeepsFramesAndReferences(t *testing.T) {
+	t.Parallel()
+	frames := make([][]byte, 2)
+	for i := range frames {
+		img := image.NewGray(image.Rect(0, 0, 1, 1))
+		img.Pix[0] = byte(i)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		frames[i] = buf.Bytes()
+	}
+	item := event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
+		{Type: "input_image", ImageURL: "legion-frame:0"},
+		{Type: "input_image", ImageURL: "legion-frame:1"},
+	}}
+	ev, err := event.New(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSnapcompact, CoversToSeq: 39, WindowItems: []event.Item{item}, Frames: len(frames),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := reqctx.WindowOf(ev, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := window.SetFrames(frames); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewShake(reqctx.ShakeOptions{}).Run(t.Context(), Input{
+		Source: window, CoversTo: 39, Estimate: func(Name, Result) (int, error) { return 0, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.EqualFunc(res.Frames, frames, bytes.Equal) {
+		t.Fatalf("shake returned %d frames; want both opening frames, unchanged and in order", len(res.Frames))
+	}
+	if len(res.WindowItems) != 1 {
+		t.Fatalf("shake returned %d items, want one opening message", len(res.WindowItems))
+	}
+	got := res.WindowItems[0].Content
+	if len(got) != 2 || got[0].ImageURL != "legion-frame:0" || got[1].ImageURL != "legion-frame:1" {
+		t.Fatalf("shake's opening content = %+v; want both frame references in order", got)
 	}
 }

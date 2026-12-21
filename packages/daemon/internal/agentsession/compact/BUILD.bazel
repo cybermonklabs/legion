@@ -28,5 +28,6 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reqctx",
     ],
 )
