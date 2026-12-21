@@ -14,8 +14,6 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 const (
@@ -35,11 +33,10 @@ type cutoverCheck struct {
 
 // cutoverChecks is every check the ruleset may require; any other required check fails.
 var cutoverChecks = map[string]cutoverCheck{
-	"ci-ok":                          {app: githubActionsAppID, required: true},
-	"pr-title":                       {app: githubActionsAppID, required: true},
-	"merge-bot":                      {app: legionAppID, required: true},
-	mergebot.LegionVerificationCheck: {app: dispatchAppID},
-	dispatchVerificationCheck:        {app: dispatchAppID},
+	"ci-ok":                   {app: githubActionsAppID, required: true},
+	"pr-title":                {app: githubActionsAppID, required: true},
+	"merge-bot":               {app: legionAppID, required: true},
+	dispatchVerificationCheck: {app: dispatchAppID},
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -217,7 +214,9 @@ func checkRulesetSettings(out *result, rules ruleset, requiresVerification bool)
 		out.fail("ruleset %d has no pull_request rule, so it allows every merge method, not squash alone", rules.ID)
 	case reviews == nil:
 		out.unread("ruleset %d's pull_request rule records no required_approving_review_count", rules.ID)
-	case *reviews < 1 && !requiresVerification:
+	case *reviews < 0 || *reviews > 1:
+		out.fail("ruleset %d's pull_request rule requires %d approving reviews; the cutover allows only 0 or 1", rules.ID, *reviews)
+	case *reviews == 0 && !requiresVerification:
 		out.fail("ruleset %d's pull_request rule requires %d approving reviews while the Dispatch check is not required from its own App on main", rules.ID, *reviews)
 	}
 }
@@ -279,7 +278,7 @@ func checkCutoverSet(out *result, source string, checks []requiredCheck) (requir
 			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)
 		case *check.IntegrationID != want.app:
 			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, want.app)
-		case check.Context == mergebot.LegionVerificationCheck || check.Context == dispatchVerificationCheck:
+		case check.Context == dispatchVerificationCheck:
 			requiresVerification = true
 		}
 	}

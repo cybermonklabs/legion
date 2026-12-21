@@ -676,10 +676,11 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 retains the collected evidence, including an unsuccessful check.
 
 - `required-set` checks that ruleset 12331919 requires `ci-ok` and `pr-title`
-  from App 15368 and `merge-bot` from App 5341240. It accepts `Dispatch verification` or
-  `Legion verification` from App 5341305. One approving review may be required with or without
-  the verification check. Zero approving reviews require the check from Dispatch's App in both
-  the ruleset and the rules GitHub applies to `main`.
+  from App 15368 and `merge-bot` from App 5341240. It accepts `Dispatch verification`
+  from App 5341305. The ruleset must require one approving review with or without
+  `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
+  With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
+  must require the check from App 5341305.
   The check also requires that only the repository Admin role can bypass the ruleset, through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch
