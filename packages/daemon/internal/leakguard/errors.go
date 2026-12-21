@@ -116,7 +116,10 @@ func (f *NotFound) Error() string {
 }
 
 // notFoundText is what a *NotFound and the read's own *notFoundError say of repo, a repository
-// GitHub answered 404 for, repo already shown as shownText shows it.
+// GitHub answered 404 for, repo already shown as shownText shows it. The shared check, from
+// leak-check-v54, looks for `GitHub answers 404`, case aside, in what `legion gh` says on standard
+// error when it cannot answer the check's own visibility read, and its refusal then names a 404:
+// another wording leaves the check's verdict as it is and takes that name out of its refusal.
 func notFoundText(repo string) string {
 	return "GitHub answers 404 for " + repo + ", so the repository does not exist or this credential cannot read it"
 }

@@ -138,6 +138,10 @@ type LateRefusal struct {
 	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
 	// backlog: it answers a prompt an earlier connection sent.
 	Replayed bool
+	// Unanswered is a refusal for a prompt this connection sent and stopped waiting on: its wait
+	// ran out before any answer came (runtime.ErrPromptUnanswered), and this is that answer, late.
+	// It says the prompt ran no turn.
+	Unanswered bool
 	// ConnSequence is the registration sequence of the connection the refusal arrived on
 	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery
 	// through.

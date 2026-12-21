@@ -1261,6 +1261,24 @@ func ConsumerAge() Permissions {
 	return Permissions{Publish: publish, Subscribe: []string{ConsumerAgeInbox + ".>"}}
 }
 
+// CaptureReadInbox is the NATS CLI reply prefix (--inbox-prefix) for CaptureRead.
+const CaptureReadInbox = ReplyRoot + "._capture_read"
+
+// CaptureRead lets the NATS CLI read the notification stream's info, its stored messages one
+// at a time, and the info of ClickHouse's notification durable. It holds no pulls, acknowledgements
+// or writes. Like ConsumerAge, it can choose where the server sends a JetStream reply; the grant
+// itself subscribes only to replies under CaptureReadInbox.
+func CaptureRead() Permissions {
+	return Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.INFO." + bus.Stream,
+			jsAPI + "STREAM.MSG.GET." + bus.Stream,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable,
+		},
+		Subscribe: []string{CaptureReadInbox + ".>"},
+	}
+}
+
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
 // sits under ReplyRoot.

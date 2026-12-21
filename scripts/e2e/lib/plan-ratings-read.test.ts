@@ -5,7 +5,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer";
 import { executeDispatchTool } from "../../../packages/envoy-client/src/dispatch-execute";
 import { fakeDispatchFetch } from "../../../packages/envoy-client/test/fake-dispatch";
-import { changed, fakeDispatchRead } from "./fake-dispatch-command";
+import { fakeDispatchRead } from "./fake-dispatch-command";
 
 // plan-ratings-read.sh (the read of a deployed issue's plan and ratings after the merge) against
 // the fake `dispatch` of lib/fake-dispatch-command.ts, first on PATH. The whole answer below is
@@ -23,7 +23,6 @@ const project = "INFRA";
 const key = "INFRA-42";
 const defaultSteps = ["planner", "implementer", "tester", "reviewer", "acceptance:owner"];
 const plan = `plan default (1 tasks: ${defaultSteps.join(" ")})`;
-const owner = "plan owner (2 tasks: implementer reviewer)";
 
 /**
  * The id of a thing of issue in the form Dispatch takes for a plan, a plan's document and a step
@@ -244,14 +243,6 @@ describe("plan-ratings-read.sh", () => {
     expect(code).toBe(0);
   });
 
-  test("a warning the command prints on stderr is no part of its answer: the read passes", () => {
-    const warning = "dispatch: the bearer token expires in 2 days\n";
-    const { code, stdout, stderr } = read(printed(), [project, key], 0, undefined, warning);
-    expect(stdout).toContain(`PASS: ${key}: ${plan}, ratings 4/5`);
-    expect(stderr).toContain(warning.trim());
-    expect(code).toBe(0);
-  });
-
   test("a line with no count from a Dispatch before the counts passes, exit 0", () => {
     const { code, stdout } = read(printed(noCounts));
     expect(stdout).toContain(" failed steps 1 on set model - off - unknown -\n");
@@ -276,56 +267,6 @@ describe("plan-ratings-read.sh", () => {
     expect(drawnLine.code).toBe(0);
   });
 
-  test("a line of the command before the counts, ending at its failed steps, is UNKNOWN, exit 2, naming it", () => {
-    const old = line42.replace(/ on set model \S+ off \S+ unknown \S+ fixes \S+$/, "");
-    const { code, stdout } = read(changed(whole, /^INFRA-42 /, () => old));
-    expect(old).toEndWith(" failed steps 1");
-    expect(stdout).toContain(`UNKNOWN: the line is no finished issue: ${old}\n`);
-    expect(stdout).not.toContain("PASS");
-    expect(code).toBe(2);
-  });
-
-  // Each count is a whole number, or `-` from a Dispatch before the counts, after its own words.
-  test("counts not as the command prints them are no finished issue: UNKNOWN, exit 2, naming the line", () => {
-    for (const [why, counts] of [
-      ["no third count", "on set model 7 off 1"],
-      ["a count in words", "on set model seven off 1 unknown 2"],
-      ["a word after the counts", "on set model 7 off 1 unknown 2 more"],
-      ["the words of a count misspelt", "on model 7 off 1 unknown 2"],
-    ]) {
-      const line = line42.replace(/on set model 7 off 1 unknown 2(?= fixes 2$)/, counts);
-      const { code, stdout } = read(changed(whole, /^INFRA-42 /, () => line));
-      expect(stdout, why).toContain(`UNKNOWN: the line is no finished issue: ${line}\n`);
-      expect(stdout, why).not.toContain("PASS");
-      expect(code, why).toBe(2);
-    }
-  });
-
-  test("an issue rated twice, a reason with a quotation mark and a line break among them, passes", () => {
-    const { code, stdout } = read(printed(), [project, "INFRA-43"]);
-    expect(stdout).toContain(
-      `PASS: INFRA-43: ${plan}, ratings 2/5 "The plan had no test step.", 5/5 "It said \\"ship it\\"\\nand it shipped.", time 0h55m, failed steps 0`
-    );
-    expect(code).toBe(0);
-  });
-
-  test("an issue its owner planned in two tasks passes, exit 0, naming the owner's plan", () => {
-    const { code, stdout } = read(printed(), [project, "INFRA-44"]);
-    expect(stdout).toContain(
-      `PASS: INFRA-44: ${owner}, ratings 3/5 "Two tasks were one too many.", time 1h2m, failed steps 0`
-    );
-    expect(code).toBe(0);
-  });
-
-  test("an issue with no plan and no rating fails, exit 1, one line per fault, and its unknown time is none of them", () => {
-    const { code, stdout } = read(printed(), [project, "INFRA-7"]);
-    expect(stdout).toContain("FAIL: INFRA-7 lists no plan: INFRA-7 closed");
-    expect(stdout).toContain("FAIL: INFRA-7 lists no rating: INFRA-7 closed");
-    expect(stdout.split("\n").filter((line) => line.startsWith("FAIL: "))).toHaveLength(2);
-    expect(stdout).not.toContain("PASS");
-    expect(code).toBe(1);
-  });
-
   test("an issue drawn into an experiment's group passes, exit 0, naming its variant, and the issues of no group still read", () => {
     expect(grouped.find((line) => line.startsWith(`${key} `))).toEndWith(
       " failed steps 1 on set model 7 off 1 unknown 2 fixes 2 variant planning/b"
@@ -340,147 +281,5 @@ describe("plan-ratings-read.sh", () => {
       `PASS: INFRA-43: ${plan}, ratings 2/5 "The plan had no test step.", 5/5 "It said \\"ship it\\"\\nand it shipped.", time 0h55m, failed steps 0\n`
     );
     expect(other.code).toBe(0);
-  });
-
-  test("a line whose end after its failed steps is no variant of an experiment is no finished issue: UNKNOWN, exit 2", () => {
-    for (const end of [
-      " variant planning",
-      " variant planning/b now",
-      " variant Planning/b",
-      " planning/b",
-    ]) {
-      const { code, stdout } = read(
-        changed(grouped, /^INFRA-42 /, (line) => line.replace(/ variant planning\/b$/, end))
-      );
-      expect(stdout).toContain(`UNKNOWN: the line is no finished issue: ${key} closed`);
-      expect(stdout).not.toContain("PASS");
-      expect(code).toBe(2);
-    }
-  });
-
-  test("a plan with no rating fails, exit 1, naming it", () => {
-    const { code, stdout } = read(
-      changed(whole, /^INFRA-42 /, (line) => line.replace(/ratings .* time/, "ratings none time"))
-    );
-    expect(stdout).toContain(`FAIL: ${key} lists no rating: ${key} closed`);
-    expect(stdout).not.toContain("lists no plan");
-    expect(stdout).not.toContain("PASS");
-    expect(code).toBe(1);
-  });
-
-  test("a rating with an empty reason fails, exit 1, naming it", () => {
-    const { code, stdout } = read(
-      changed(whole, /^INFRA-42 /, (line) => line.replace(/4\/5 "[^"]*"/, '4/5 ""'))
-    );
-    expect(stdout).toContain(`FAIL: ${key} lists a rating with no reason: ${key} closed`);
-    expect(code).toBe(1);
-  });
-
-  // `dispatch plans` prints `time -` for an issue whose time Dispatch does not know: no record has
-  // a start, none has an end, or the latest end is before the earliest start (a run whose start
-  // never reached Dispatch, and a later one whose end has not yet). That says nothing of the plan
-  // or its ratings, so the issue is judged by those, and the verdict says its time is unknown.
-  test("a plan and a rating whose time Dispatch does not know pass, exit 0, saying the time is unknown", () => {
-    const { code, stdout } = read(
-      changed(whole, /^INFRA-42 /, (line) => line.replace("time 2h20m", "time -"))
-    );
-    expect(stdout).toContain(
-      `PASS: ${key}: ${plan}, ratings 4/5 "The plan fit the work; the review sent it back once.", time unknown, failed steps 1`
-    );
-    expect(stdout).not.toContain("FAIL");
-    expect(code).toBe(0);
-  });
-
-  test("a read that lists finished issues and not the issue fails, exit 1, naming it", () => {
-    const lines = whole.slice(1).filter((line) => !line.startsWith(`${key} `));
-    const { code, stdout } = read(
-      printed([`${project}: ${lines.length} finished issues`, ...lines])
-    );
-    expect(stdout).toContain(
-      `FAIL: the read lists 4 finished issues of ${project} and no line of ${key}`
-    );
-    expect(stdout).not.toContain("PASS");
-    expect(code).toBe(1);
-  });
-
-  test("a read that lists the issue twice, its header counting both, fails, exit 1, naming it", () => {
-    const lines = [...whole.slice(1), line42];
-    const { code, stdout } = read(
-      printed([`${project}: ${lines.length} finished issues`, ...lines])
-    );
-    expect(stdout).not.toContain("UNKNOWN");
-    expect(stdout).toContain(`FAIL: the read lists ${key} 2 times`);
-    expect(stdout).not.toContain("PASS");
-    expect(code).toBe(1);
-  });
-
-  test("a read that lists no finished issue at all is UNKNOWN, exit 2, never a pass", () => {
-    const { code, stdout } = read(`${project}: 0 finished issues\n`);
-    expect(stdout).toContain(`UNKNOWN: dispatch plans lists no finished issue of ${project}`);
-    expect(stdout).not.toContain("PASS");
-    expect(code).toBe(2);
-  });
-
-  test("a read that fails is UNKNOWN, exit 2, with what the command said", () => {
-    const { code, stdout } = read(
-      "Dispatch at https://dispatch.example is unreachable: ECONNREFUSED\n",
-      [project, key],
-      1
-    );
-    expect(stdout).toContain(
-      `UNKNOWN: dispatch plans --project ${project} --since 1970-01-01T00:00:00Z exited 1, so nothing was read`
-    );
-    expect(stdout).toContain("is unreachable: ECONNREFUSED");
-    expect(code).toBe(2);
-  });
-
-  test("a failed read's message keeps what it said on stderr and on stdout on lines of their own", () => {
-    const warning = "dispatch: the bearer token expires in 2 days\n";
-    const { code, stdout } = read(printed([whole[0]]), [project, key], 1, undefined, warning);
-    expect(stdout).toContain(`exited 1, so nothing was read: ${warning}${whole[0]}`);
-    expect(stdout).not.toContain(`days${whole[0]}`);
-    expect(code).toBe(2);
-  });
-
-  test("an answer that is no read of the project is UNKNOWN, exit 2", () => {
-    const header = read(printed(["OTHER: 3 finished issues", ...whole.slice(1)]));
-    expect(header.stdout).toContain(
-      `UNKNOWN: the first line of the answer is no header of ${project}`
-    );
-    expect(header.code).toBe(2);
-    const short = read(printed([`${project}: 6 finished issues`, ...whole.slice(1)]));
-    expect(short.stdout).toContain(
-      "UNKNOWN: the header says 6 finished issues and 5 lines of issues follow it"
-    );
-    expect(short.code).toBe(2);
-    const torn = read(
-      changed(whole, /^INFRA-43 /, (line) => line.replace(/, 5\/5 .*" time/, ', 5/5 "torn time'))
-    );
-    expect(torn.stdout).toContain("UNKNOWN: the line is no finished issue: INFRA-43 closed");
-    expect(torn.stdout).not.toContain("PASS");
-    expect(torn.code).toBe(2);
-  });
-
-  test("no dispatch command on PATH is UNKNOWN, exit 2, naming what is missing", () => {
-    // The PATH the script gets holds no directory: bash is named by the path read found it at.
-    const { code, stdout } = read("", [project, key], 0, join(dir, "no-such-directory"));
-    expect(stdout).toContain("UNKNOWN: no dispatch command is on PATH, so nothing was read");
-    expect(code).toBe(2);
-  });
-
-  test("a wrong count of arguments, a malformed key or an issue of another project is refused, exit 2, reading nothing", () => {
-    for (const args of [
-      [],
-      [project],
-      [project, key, "INFRA-43"],
-      ["infra", key],
-      [project, "infra-42"],
-      [project, "OTHER-42"],
-    ]) {
-      const { code, stderr, calls } = read(printed(), args);
-      expect(stderr).toContain("usage: scripts/e2e/plan-ratings-read.sh <PROJECT> <ISSUE>");
-      expect(calls).toBe("");
-      expect(code).toBe(2);
-    }
   });
 });

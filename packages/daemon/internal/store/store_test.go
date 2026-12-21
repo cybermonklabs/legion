@@ -854,6 +854,15 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
 
+// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
+// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
+// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
+// so a fixture below them that reads or writes a claim through the store applies them first.
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
+
 // coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
 // name it, so a fixture below it that reads through record applies it first (applyVersion).

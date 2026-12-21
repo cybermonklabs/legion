@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -757,7 +759,7 @@ func (g *Guard) commitRecords(ctx context.Context, dir, commit string, batch *bl
 		}
 	}
 	for name, value := range objectHeaders(string(headers)) {
-		if (name == "tree" || name == "parent") && isObjectID(value) ||
+		if (name == "tree" || name == "parent") && commitid.Valid(value) ||
 			name == "author" && identityLine(value, parts[1]) ||
 			name == "committer" && identityLine(value, parts[2]) {
 			continue

@@ -144,6 +144,26 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 	}
 }
 
+// nextLink is the rel="next" target of a GitHub Link header, "" where there is none. A target on
+// another host than base, the GitHub API the reading was given, is refused: the token goes only
+// there.
+func nextLink(header, base string) (string, error) {
+	for part := range strings.SplitSeq(header, ",") {
+		target, params, found := strings.Cut(strings.TrimSpace(part), ";")
+		if !found || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		link := strings.Trim(strings.TrimSpace(target), "<>")
+		next, err := url.Parse(link)
+		api, apiErr := url.Parse(base)
+		if err != nil || apiErr != nil || next.Scheme != api.Scheme || next.Host != api.Host {
+			return "", fmt.Errorf("GitHub's next page link %s leaves %s", link, base)
+		}
+		return link, nil
+	}
+	return "", nil
+}
+
 // pageList decodes every row of a paginated listing, under key when GitHub wraps the page.
 func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
 	var list []T
@@ -156,6 +176,27 @@ func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, 
 		return nil
 	})
 	return list, err
+}
+
+// searchPRs checks GitHub's search cap, since a truncated population cannot pass.
+func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
+	query := "repo:" + repo + " is:pr " + qualifiers
+	var count struct {
+		Total      int  `json:"total_count"`
+		Incomplete bool `json:"incomplete_results"`
+	}
+	path := "/search/issues?q=" + url.QueryEscape(query)
+	if err := c.get(ctx, path+"&per_page=1", &count); err != nil {
+		return nil, err
+	}
+	if count.Incomplete || count.Total > 1000 {
+		return nil, fmt.Errorf("pull-request search is incomplete (%d results)", count.Total)
+	}
+	prs, err := pageList[pullRequest](ctx, c, path, "items")
+	if err == nil && len(prs) != count.Total {
+		return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), count.Total)
+	}
+	return prs, err
 }
 
 func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, error) {

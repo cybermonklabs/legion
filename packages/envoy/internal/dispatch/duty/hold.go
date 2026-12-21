@@ -75,8 +75,13 @@ const (
 			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at
 			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
 				and (not $5::boolean or duty_holds.token = excluded.token)`
+	// renewHold extends the row only while it is this holder's and still live at the moment the
+	// statement reads it (clock_timestamp(), not now(), its transaction's start, which can come
+	// before a lapse the statement then finds committed): a renewal the hold gave up on that the
+	// database runs after the row lapsed, by Lapse or at its TTL, affects no row and leaves the
+	// name free.
 	renewHold = `update duty_holds set expires_at = now() + make_interval(secs => $3)
-		where name = $1 and holder = $2`
+		where name = $1 and holder = $2 and expires_at > clock_timestamp()`
 	setHoldToken = `update duty_holds set token = $3 where name = $1 and holder = $2`
 	// releaseHold deletes the row only while it is this holder's, and notifies only when it
 	// deleted one, in one statement and so in one transaction: a standby is woken exactly when
@@ -116,13 +121,14 @@ const (
 //     past the deadline: a holder that stops when Lost closes, or that checks Deadline before
 //     each act, stops before any other process can take the name. A renewal that fails or gets no
 //     answer within Renew leaves the deadline where it was, and the next tick tries again; a
-//     renewal that affects no row means the row names another holder or none, and the hold is
-//     lost at once.
+//     renewal that affects no row means the row has lapsed, names another holder or is gone, and
+//     the hold is lost at once.
 //   - Release frees the name at once and wakes the standbys: it deletes the row and notifies
 //     HoldReleasedChannel in one transaction.
 //
 // A renewal the context abandoned can still reach the database later, once whatever held its row
-// lets go; it extends the row only to its own send time plus the TTL, which delays a take-over and
+// lets go. It renews only a live row (renewHold), so it never revives a row that Lapse or the TTL
+// ended; a live row it extends only to its own send time plus the TTL, which delays a take-over and
 // never lets two processes hold the name.
 type Hold struct {
 	db     Holds
@@ -299,7 +305,7 @@ func (h *Hold) renew(ctx context.Context) {
 				logTo(h.opts.Logger).Warn("renew hold failed; the loss deadline stays where it was", "hold", h.name, "deadline", h.Deadline(), "error", err)
 			}
 		case tag.RowsAffected() == 0:
-			logTo(h.opts.Logger).Warn("hold lost: its row names another holder or none", "hold", h.name)
+			logTo(h.opts.Logger).Warn("hold lost: its row has lapsed, names another holder or is gone", "hold", h.name)
 			h.lose()
 			return
 		default:

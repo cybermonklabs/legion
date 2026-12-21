@@ -3004,10 +3004,13 @@ export const LegionPodUpdateResponse = z.object({
 });
 
 /** `api.ControllerNoticeRequest`, the controller reading back one of its daemon notices: its
- * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>`). It
- * takes a controller grant alone (`CONTROLLER_REQUIRED`); a key that is no outbox key is
- * `INVALID_KEY`, and one under which the daemon published no notice to this project's controller,
- * or no longer keeps one past its retention, is `NOTICE_NOT_FOUND` (404). */
+ * grant, and `key`, the outbox key the notice's Envoy delivery names (`legion-outbox:<id>:<created_at>`,
+ * the row's id and its created_at in microseconds since the epoch, entry 20261219111956
+ * (controller-notice-key); a release before published `legion-outbox:<id>`, which the route still
+ * reads as the row of that id). It takes a controller grant alone (`CONTROLLER_REQUIRED`); a key
+ * that is no outbox key is `INVALID_KEY`, and one under which the daemon published no notice to
+ * this project's controller, one that names the row's id with another created_at, or one it no
+ * longer keeps past its retention, is `NOTICE_NOT_FOUND` (404). */
 export const LegionControllerNoticeRequest = z.strictObject({
   grantId: nonEmptyString,
   key: nonEmptyString,
@@ -3995,7 +3998,8 @@ export const LegionTaskStopRequest = z.strictObject({
 
 /** `api.DefectReportRequest`, report_defect (the defect-calls entry): a defect of the change of
  * `issue`, found once its task's last step passed, `defect` being what is wrong with its evidence,
- * `head` the 40-character lower-case head of the pull request when the role saw it, and `check`
+ * `head` the whole commit id of the pull request's head when the role saw it (COMMIT_ID_PATTERN,
+ * either length from the sha256-defect-heads entry on), and `check`
  * the block id of the issue's check the defect is about, where it is about one. The implementer
  * in retro, the merger in merging and in verifying until its completion lands, and the owning
  * architect from retro on send it, before the merge as after it; it moves no phase and completes

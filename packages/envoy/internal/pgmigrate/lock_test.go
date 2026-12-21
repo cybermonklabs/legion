@@ -1701,9 +1701,29 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 
 // An autovacuum-like holder (SHARE UPDATE EXCLUSIVE) that outlasts every attempt fails
 // RetryLockTimeouts with a *LockTimeoutError after three attempts, under a RetryBudget of
-// threeAttempts, pausing with doubling pauses on the Locking's Clock, and its error
-// names the table the first lock waited for, the holder (pid and session metadata, with its
-// diagnosis) and the first lock's timeout (2 s, not the runner's 5 s LockTimeout).
+// threeAttempts, pausing with doubling pauses on the Locking's Clock, and its error names the first
+// lock's timeout (2 s, not the runner's 5 s LockTimeout) and, where the last attempt's lock watch
+// read the wait, the table the first lock waited for and the holder (pid and session metadata, with
+// its diagnosis).
+//
+// Postgres ends each attempt's first lock at 2 s on the wall clock, and the watch can name the wait
+// only from a reading that returned inside that window. The row does not require one: on a loaded
+// database the watch's query can take longer, and the error then says the watch did not see which
+// lock, as LockTimeoutError documents. The row reads instead whether a reading returned the wait,
+// from a trace of the watch's connections (lockWaitReadings), and requires the error to name the
+// wait exactly where one did; where none did, the watch's error must be none, since a reading the
+// watch's stop cancels is dropped with no error. The connections are opened before the run
+// (preOpenedWatchConn), so no dial falls inside the window. The observer's own read of pg_locks
+// can land after the window too, so each attempt's wait for it also ends with the attempt, and the
+// row moves the fake to each tick the watch arms, up to firstLockTicks, so the watch reads as often
+// as the database answers. Each attempt's watch must have armed its tick at the first lock's
+// interval, which the row reads from the clock (timersOf): the watch arms it as its attempt starts,
+// whatever the database's speed.
+//
+// Control: a watch that ticks hourly, so it arms no tick of the interval, fails the row; a watch
+// whose reading never returns the wait (its trace counts none) is accepted, so a loaded database
+// does not; and an observer whose poll straddles the attempt's end still passes, since the armed
+// tick is read from the clock, not from when the poll looks.
 func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1733,14 +1753,30 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	}
 	migration := triggerMigration("held")
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, attemptEnded := retryExec(t, ctx, Locking{RetryBudget: threeAttempts, Clock: fake}, runner, migration)
+	readings := &lockWaitReadings{}
+	watchConn := preOpenedWatchConn(t, ctx, url, 6, readings)
+	timers := &timersOf{Fake: fake}
+	done, attemptEnded := retryExec(t, ctx, Locking{RetryBudget: threeAttempts, Clock: timers, WatchConn: watchConn}, runner, migration)
 	runnerPID := runner.PgConn().PID()
 	tick := watchInterval(FirstLockTimeout)
+	// returned says, for each attempt, how many readings of its lock watch returned the runner's
+	// wait: an attempt's watch is stopped before the attempt returns, so the readings counted
+	// between two attempts' ends are the later attempt's. The ticks each attempt's watch armed are
+	// read from the clock (timersOf), whenever the row looks.
+	var returned [3]int32
 	for n := 1; n <= 3; n++ {
-		// Wait until Postgres shows the runner queued on held, then move the fake clock to the
-		// first lock's watch tick so the lock watch reads pg_locks and records the table, mode and
-		// holder.
-		testwait.Until(t, fmt.Sprintf("attempt %d to wait for a lock on held", n), func() (bool, bool) {
+		returnedBefore := readings.returned.Load()
+		// Wait until Postgres shows the runner queued on held, so that each reading after this one
+		// can see the wait, or until the attempt ends: Postgres ends the first lock at 2 s on the
+		// wall clock, and on a loaded database the observer's read can land after that.
+		waited := testwait.Until(t, fmt.Sprintf("attempt %d to wait for a lock on held, or to end", n), func() (bool, bool) {
+			// The attempt's end is read before the retry's return, which follows it (retryExec
+			// signals each failed attempt as it returns), most closely after the last attempt.
+			select {
+			case <-attemptEnded:
+				return false, true
+			default:
+			}
 			select {
 			case err := <-done:
 				t.Fatalf("the retry returned before attempt %d waited: %v", n, err)
@@ -1752,15 +1788,32 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 			}
 			return waiting, waiting
 		})
-		next := fake.Now().Add(tick)
-		testwait.Until(t, fmt.Sprintf("attempt %d's lock watch to arm its tick for %s", n, next.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
-			armed := fake.Armed()
-			return armed, slices.ContainsFunc(armed, next.Equal)
-		})
-		fake.Advance(tick)
+
+		// Then move the fake to each tick the attempt's lock watch arms, up to firstLockTicks of
+		// them, until the attempt ends: the watch reads as often as the database answers, while
+		// Postgres holds the first lock's wait for its 2 s on the wall clock. A single reading moved
+		// to once could land after that on a loaded database.
+		ended := !waited
+		for moved := 0; moved < firstLockTicks && !ended; moved++ {
+			next := fake.Now().Add(tick)
+			ended = testwait.Until(t, fmt.Sprintf("attempt %d's lock watch to arm its tick for %s, or the attempt to end", n, next.Format(time.RFC3339Nano)), func() (bool, bool) {
+				select {
+				case <-attemptEnded:
+					return true, true
+				default:
+				}
+				return false, slices.ContainsFunc(fake.Armed(), next.Equal)
+			})
+			if !ended {
+				fake.Advance(tick)
+			}
+		}
 		// Wait until attempt n (including its lock watch stop and its rollback) has returned; the
 		// holder's diagnosis runs next, and then retryLockTimeouts arms its pause.
-		testwait.Receive(t, fmt.Sprintf("attempt %d to return", n), attemptEnded)
+		if !ended {
+			testwait.Receive(t, fmt.Sprintf("attempt %d to return", n), attemptEnded)
+		}
+		returned[n-1] = readings.returned.Load() - returnedBefore
 		if n < 3 {
 			pause := LockTimeoutRetryPause << (n - 1)
 			awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
@@ -1781,18 +1834,157 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	if !timedOut.FirstLock {
 		t.Errorf("timedOut.FirstLock = false, want true")
 	}
-	holderPID := fmt.Sprintf("pid %d", holderConn.PgConn().PID())
-	for _, want := range []string{
-		migration.Name,
-		"ShareUpdateExclusiveLock on held ",
-		"(the first lock's " + FirstLockTimeout.String() + ")",
-		holderPID,
-		`application "autovacuum_like_holder"`,
-		"diagnosis of " + holderPID,
-	} {
+	for _, want := range []string{migration.Name, "(the first lock's " + FirstLockTimeout.String() + ")"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
+	}
+	if made := timers.madeOf(tick); made != 3 {
+		t.Errorf("the lock watches of the 3 attempts armed %d timers of the first lock's interval (%v), want one each: a watch arms its first tick as its attempt starts, whatever the database's speed", made, tick)
+	}
+	if returned[2] == 0 {
+		requireNoWaitRead(t, timedOut, fmt.Sprintf("Postgres ended attempt 3's first lock (the first lock's %v, on the wall clock)", FirstLockTimeout))
+		return
+	}
+	if timedOut.Wait == nil {
+		t.Errorf("a reading of attempt 3's lock watch returned the runner's wait, and the error names none: %v", err)
+		return
+	}
+	wants := []string{"ShareUpdateExclusiveLock on held "}
+	if fromDequeueReading(timedOut.Wait, returned[2]) {
+		t.Logf("attempt 3's one returning reading named the wait with no holder, as one taken as Postgres dequeued the runner does")
+	} else {
+		holderPID := fmt.Sprintf("pid %d", holderConn.PgConn().PID())
+		wants = append(wants, holderPID, `application "autovacuum_like_holder"`, "diagnosis of "+holderPID)
+	}
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q lacks %q", err, want)
+		}
+	}
+}
+
+// requireNoWaitRead asserts the LockTimeoutError of a watch on connections opened before the run,
+// where no reading returned the runner's wait before the run's bound ended, which a loaded database
+// can outlast: the error names no wait and no holder diagnosis, carries no watch error (a reading
+// the watch's stop cancels is dropped with no error), and its text says the watch did not see which
+// lock, as LockTimeoutError documents. before names the span the reading had to return within, for
+// the log.
+func requireNoWaitRead(t *testing.T, timedOut *LockTimeoutError, before string) {
+	t.Helper()
+	if timedOut.Wait != nil || timedOut.Diagnoses != nil {
+		t.Errorf("the error's wait is %+v and its diagnoses %q, which no reading returned", timedOut.Wait, timedOut.Diagnoses)
+	}
+	if timedOut.WatchErr != nil {
+		t.Errorf("the error names no wait, with watch error %v: a reading the watch's stop cancels is dropped with no error", timedOut.WatchErr)
+	}
+	if want := "the lock watch did not see which lock"; !strings.Contains(timedOut.Error(), want) {
+		t.Errorf("error %q names no wait and lacks %q", timedOut, want)
+	}
+	t.Logf("the trace saw no reading return the wait before %s", before)
+}
+
+// fromDequeueReading reports whether wait is the one a single returning reading (returned) took as
+// Postgres dequeued the waiter: pg_locks and pg_blocking_pids read the lock table in separate
+// passes, so such a reading lists the ungranted lock with no blocker, and the watch keeps it
+// (watch.observe). A loaded database makes a single reading more likely; where more readings
+// returned the wait, the row that calls this requires the wait's holder named.
+func fromDequeueReading(wait *LockWait, returned int32) bool {
+	return wait != nil && len(wait.Holders) == 0 && returned == 1
+}
+
+// firstLockTicks is how many of its ticks a first-lock row moves an attempt's lock watch to, at
+// most, while the attempt lasts: 5 of watchInterval(FirstLockTimeout), 0.4 s of the fake. So the
+// third attempt starts at 6.8 s of the fake and a fourth would at 15.2 s, within and past
+// threeAttempts' 10 s budget.
+const firstLockTicks = 5
+
+// timersOf is a fake that records the duration of each timer made through NewTimer, so a row can
+// read that a lock watch armed its tick whenever the row looks: clock.NewTicker arms its first
+// tick with NewTimer(interval) as the watch starts.
+type timersOf struct {
+	*clocktest.Fake
+	mu   sync.Mutex
+	made []time.Duration
+}
+
+func (c *timersOf) NewTimer(d time.Duration) clock.Timer {
+	c.mu.Lock()
+	c.made = append(c.made, d)
+	c.mu.Unlock()
+	return c.Fake.NewTimer(d)
+}
+
+// madeOf is how many timers of d were made through NewTimer.
+func (c *timersOf) madeOf(d time.Duration) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, made := range c.made {
+		if made == d {
+			n++
+		}
+	}
+	return n
+}
+
+// lockWaitReadings counts the lock watch's readings that returned a wait: lockWaitQuery's rows
+// closed with no error and one row. A reading returns a row only while the backend it reads is
+// queued on an ungranted lock, and every such Scan reaches watch.observe, so a counted reading is
+// one the error can name. It counts lockWaitQuery alone, not a run's cutting query (cancelWaitQuery);
+// none of the rows that use it runs under a cut (budgetCut is off without ForRun).
+type lockWaitReadings struct{ returned atomic.Int32 }
+
+func (r *lockWaitReadings) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, tracedSQLKey{}, data.SQL)
+}
+
+func (r *lockWaitReadings) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if sql, _ := ctx.Value(tracedSQLKey{}).(string); sql == lockWaitQuery && data.Err == nil && data.CommandTag.RowsAffected() == 1 {
+		r.returned.Add(1)
+	}
+}
+
+// preOpenedWatchConn is a Locking.WatchConn that gives connections to url opened before the run, n
+// of them, and dials a fresh one once they are used up, each traced by tracer: a dial on a loaded
+// database can take most of the first lock's lock_timeout, which Postgres enforces on the wall
+// clock. The n opened cover the watch and the diagnosis of each attempt the row reaches, so no dial
+// falls inside the window; a fallback dial, past them, does, but the rows accept a reading that
+// never returned, so it is harmless. The watch and the diagnosis close each connection they are
+// given; the ones never given close at t's end.
+func preOpenedWatchConn(t *testing.T, ctx context.Context, url string, n int, tracer pgx.QueryTracer) func(context.Context) (*pgx.Conn, func(), error) {
+	t.Helper()
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Tracer = tracer
+	opened := make(chan *pgx.Conn, n)
+	t.Cleanup(func() {
+		for {
+			select {
+			case conn := <-opened:
+				conn.Close(context.Background())
+			default:
+				return
+			}
+		}
+	})
+	for range n {
+		conn, err := pgx.ConnectConfig(ctx, config.Copy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened <- conn
+	}
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		select {
+		case conn := <-opened:
+			return conn, func() {}, nil
+		default:
+		}
+		conn, err := pgx.ConnectConfig(ctx, config.Copy())
+		return conn, func() {}, err
 	}
 }
 
@@ -2710,7 +2902,7 @@ func countCancelReadings(n int32) (signIn func(context.Context, *pgx.ConnConfig)
 	}, ch
 }
 
-// cuttingQueryTracer calls started, where it is set, with the connection's backend pid as each
+// cuttingQueryTracer calls started with the connection's backend pid as each
 // cutting reading's query (cancelWaitQuery) starts on a connection it traces, and ended with that
 // query's error, nil where it succeeded, once it has ended.
 type cuttingQueryTracer struct {
@@ -2719,7 +2911,7 @@ type cuttingQueryTracer struct {
 }
 
 func (t *cuttingQueryTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == cancelWaitQuery && t.started != nil {
+	if data.SQL == cancelWaitQuery {
 		t.started(conn.PgConn().PID())
 	}
 	return context.WithValue(ctx, tracedSQLKey{}, data.SQL)
@@ -2757,7 +2949,11 @@ func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data 
 // tick, whose reading observes the wait, and then to the cut, before the second tick. On the wall
 // clock, an attempt whose start is slow reaches the cut before any reading, and the cutting
 // reading, whose response is stalled, is then the first and the only one. Each subtest's context
-// is testwait.Context, for the reason TestARunsBudgetCutCancelsALockWait gives.
+// is testwait.Context, for the reason TestARunsBudgetCutCancelsALockWait gives. The first
+// subtest's lock_timeout is contextCutLockTimeout, not production's 5 s: Postgres enforces it on
+// the wall clock, and the watch's first dial and reading through the forwarder must come inside it,
+// which a starved database took longer than 5 s to do (Postgres then cancelled the migration before
+// the watch read). No verdict reads its length.
 //
 // Control: forget the observed wait when the cutting Scan fails (watch.run's read, the cancels
 // case), and the error names no wait and no diagnosis.
@@ -2765,7 +2961,7 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 	t.Parallel()
 	t.Run("cutting Scan fails after sending cancelWaitQuery", func(t *testing.T) {
 		t.Parallel()
-		const lockTimeout = 5 * time.Second
+		const lockTimeout = contextCutLockTimeout
 		interval := watchInterval(lockTimeout)
 		budget := interval + interval/2
 		ctx := testwait.Context(t)
@@ -2995,12 +3191,9 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		// preD is sent once the pre-D reading's query has started and stalled. The stall arms no
 		// timer on the fake, so the test waits for it here before it reads any timer.
 		preD := make(chan struct{}, 1)
-		// postDDone is sent once the post-D reading's query has ended, before that reading returns.
-		postDDone := make(chan struct{}, 1)
-		// Both connections are opened before the watch starts (handedConnections), so the cutting
-		// reading's bound on the wall clock covers only its query: the pre-D reading's goes
-		// through the forwarder, which stalls the answer to its query, and the cutting reading's
-		// goes straight to Postgres.
+		// The pre-D reading's connection is opened before the watch starts (handedConnections), so
+		// no connect falls in its bound: it goes through the forwarder, which stalls the answer to
+		// its query.
 		preDConfig := config.Copy()
 		forwarder.route(preDConfig)
 		preDConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
@@ -3015,18 +3208,34 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 				}
 			},
 		}
-		directConfig := config.Copy()
-		directConfig.Tracer = &watchQueryTracer{
-			onEnd: func(sql string, _ error) {
-				if strings.Contains(sql, "pg_cancel_backend") {
-					select {
-					case postDDone <- struct{}{}:
-					default:
-					}
-				}
-			},
+		handed := handedConnections(t, ctx, preDConfig)
+		// Dial #2 at D is held until the watch stops, as the first subtest's second dial is, so no
+		// query is sent on it. It is the watch's next reading's dial after the stalled pre-D query is
+		// cut at D: the cutting reading's, or a pre-D tick that fell due during the stall and that
+		// the watch's select took ahead of the cut (lock.go's run). Either way the stalled pre-D
+		// reading has returned, since the watch dials again only once it has closed that reading's
+		// connection, and nextDialStarted reports that. Because the hold sends no query on this
+		// dial, no query can fail within a cutting reading's one-second bound
+		// (deadlineCancelTimeout) and leave the watch an error of its own, which would hide whether
+		// the pre-D reading's failure was recorded.
+		nextDialStarted := make(chan struct{}, 1)
+		stopped := make(chan struct{})
+		var dials atomic.Int32
+		dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+			if dials.Add(1) == 1 {
+				return handed(ctx)
+			}
+			select {
+			case nextDialStarted <- struct{}{}:
+			default:
+			}
+			// End this dial on the watch's stop, not its own deadline: it returns no connection, so
+			// no query is sent, and ending after w.cancel keeps the dial's own error out of the
+			// watch's. The watch's last error can then only be the stalled pre-D reading's.
+			<-stopped
+			<-ctx.Done()
+			return nil, nil, context.Canceled
 		}
-		dial := handedConnections(t, ctx, preDConfig, directConfig)
 		start := time.Unix(0, 0).UTC()
 		fake := clocktest.New(start)
 		const (
@@ -3035,7 +3244,16 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		)
 		deadline := start.Add(budget)
 		w := startWatch(ctx, fake, interval, dial, 1, deadline, true)
-		defer w.stop()
+		// stop ends the watch's context before it lets the held dial return, so the dial ends on
+		// the stop and not on its own bound, and a test that fails early still ends the watch.
+		var release sync.Once
+		stop := func() (*LockWait, error) {
+			w.cancel()
+			release.Do(func() { close(stopped) })
+			wait, _, err := w.stop()
+			return wait, err
+		}
+		defer stop()
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
 		// The watch arms the cut after arming its first tick timer. A move between
 		// reading the fake and arming the cut could put it an interval past D, so wait
@@ -3053,22 +3271,16 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 				slices.ContainsFunc(armed, preDNext.Equal)
 		})
 		if slices.ContainsFunc(armed, preDNext.Equal) {
-			_, _, watchErr := w.stop()
+			_, watchErr := stop()
 			t.Fatalf("the stalled pre-D query ended before D: watchErr = %v", watchErr)
 		}
-		// Advance to D: the stalled pre-D query is cut by D's context, then the post-D reading
-		// succeeds with no rows on the direct connection opened above.
+		// Advance to D: D's context cuts the stalled pre-D query, which closes its connection
+		// (lock.go's read), so the watch dials again. That next dial is held until the watch stops,
+		// so no query is sent on it; nextDialStarted reports that the next reading's dial has begun,
+		// which means the stalled pre-D reading has returned.
 		fake.Advance(budget - interval)
-		// The cutting reading arms the next cutting tick once it has returned, however it ended,
-		// and its query, when it sent one, has ended before that.
-		fake.AwaitArmedAt(t, "the cutting reading's next tick", deadline.Add(min(interval, deadlineInterval)))
-		select {
-		case <-postDDone:
-		default:
-			_, _, watchErr := w.stop()
-			t.Fatalf("the cutting reading returned without sending its query: watchErr = %v", watchErr)
-		}
-		wait, _, watchErr := w.stop()
+		testwait.Receive(t, "the watch's next dial after the pre-D query is cut", nextDialStarted)
+		wait, watchErr := stop()
 		if wait != nil {
 			t.Fatalf("wait = %+v, want nil (pid 1 is not waiting)", wait)
 		}

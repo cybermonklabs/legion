@@ -58,6 +58,16 @@ mkdir -p "$evidence/logs" "$evidence/checks" "$evidence/sessions"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 natives=$(omp_natives_dir)
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
+# Everything below runs under the run's own HOME and starts bun, python3 and bunx by name, a build's
+# package scripts and Claude Code's hooks among them; so those go first on PATH, each by its own
+# path, read while HOME is still the caller's (lib/host-tools.sh).
+host_names=(bun python3)
+! command -v bunx >/dev/null || host_names+=(bunx)
+host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
+  fail 'a program the run starts has no path of its own; host_tool said why above'
+PATH=$host_bin:$PATH
 tool_home=${HOME:-}
 unset XDG_CACHE_HOME
 export HOME="$work/home" TMPDIR="$work/tmp" LEGION_E2E_RUN="$work"

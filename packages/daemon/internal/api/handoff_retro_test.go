@@ -357,7 +357,6 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 	})
 
 	t.Run("an open retro beside the merge", func(t *testing.T) {
-		const handoffID = "00000000-0000-0000-0000-000000000001"
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
 

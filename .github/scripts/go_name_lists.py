@@ -47,6 +47,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
    target's attributes and every _test.go file of its directory, not its srcs, env, services or
    data.
+6. Each public telemetry container test that names TELEMETRY_STORE_IMAGE_HELPER reserves
+   `resources:memory:1500`. When the package is present, the graph must contain at least one such
+   public test, so an empty enumeration cannot pass.
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
@@ -88,6 +91,8 @@ from go_build_tags import compiled, compiled_files  # noqa: E402
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
 PLUGIN_PACK_TARGET = "//packages/daemon/internal/daemon:daemon_plugin_pack_test"
+TELEMETRY_PACKAGE = "packages/envoy/internal/dispatch/telemetry"
+TELEMETRY_MEMORY_TAG = "resources:memory:1500"
 # A label a test's args name by a make variable, as $(rootpath <label>) and its kin write it.
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
 
@@ -349,13 +354,20 @@ def go_tests(saved=None) -> dict:
     """
     tests, inners, wrappers, services = {}, {}, [], []
     internal, rules = set(), go_test_rules(saved)
+    telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
         attributes = attributes_of(rule)
+        tags = strings(attributes, "tags")
+        if (package == TELEMETRY_PACKAGE and "ci-inner" not in tags
+                and "TELEMETRY_STORE_IMAGE_HELPER" in env_of(attributes)):
+            telemetry_parts += 1
+            if TELEMETRY_MEMORY_TAG not in tags:
+                problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG}")
         if rule.get("ruleClass") == "go_test":
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes))
-            (inners if "ci-inner" in strings(attributes, "tags") else tests)[label] = test
+            (inners if "ci-inner" in tags else tests)[label] = test
         elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
@@ -441,6 +453,8 @@ def go_tests(saved=None) -> dict:
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
         tests[label] = GoTest(inner.package, args, inner.race, tag, inner.build)
+    if Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
+        problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return tests
 
 

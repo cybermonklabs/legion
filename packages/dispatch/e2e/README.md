@@ -561,7 +561,7 @@ For a manual prebuild on a shallow checkout, first fetch that SHA into a scratch
 `COMMIT` marks a complete build in the requested mode; a full build can supply web-only output, but a full request refuses a web-only directory.
 When unset, `e2e/legacy-web-dist.ts` reuses or builds it under `$TMPDIR` with `--web-only` (fetching that commit from the public repository into a private scratch repository under `$TMPDIR` on a shallow checkout).
 
-To run one build's page against another build's server, give B the whole build, as e2e/cross-build-run.sh does for //packages/dispatch:e2e_cross_build_previous and :e2e_cross_build_first_rollout in ci.yaml's test-x86_64 legs:
+To run one build's page against another build's server, give B the whole build, as e2e/cross-build-run.sh does for //packages/dispatch:e2e_cross_build_previous in ci.yaml's test-x86_64 legs:
 
 ```bash
 DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
@@ -725,7 +725,7 @@ The schema is `dispatch-browser-consumption/v1`:
 | `document.runtime_insertion` | `null`, or the exact RUM insertion's `format`, byte `offset` and `bytes_base64`, as described below. The entry's insertion is always `null`. |
 | `valid`, `problems` | Whether every required measurement passed, and each refusal. A failed or absent response remains visible in an invalid record; a missing response object is `null`. |
 
-The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_FIRST_ROLLOUT_BUILD`, `FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
+The environment object keeps `DISPATCH_PREVIOUS_BUILD`, `DISPATCH_E2E_BINARY_B`, `DISPATCH_E2E_SERVER_BIN`, `DISPATCH_E2E_WEB_DIST`, `DISPATCH_E2E_WEB_DIST_B` and `DISPATCH_E2E_RETENTION_BUILD`.
 It also keeps the available Bazel test target/run/attempt/shard/output identifiers and GitHub run/attempt/job/SHA.
 It never copies the stack manifest, which contains database credentials.
 Directory and component paths are join keys for the native expectation, not permission for a downstream reader to open them.
@@ -743,7 +743,7 @@ Without an insertion, `component_sha256` equals the raw response hash.
 The entry chunk always uses its raw response hash.
 
 The recording points cover the following browser sides.
-Every existing compatibility, migration, first-rollout, roll and rollback assertion still runs.
+Every existing compatibility, migration, roll and rollback assertion still runs.
 
 | Row | First served-body measurement |
 | --- | --- |
@@ -786,13 +786,7 @@ DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
-DISPATCH_E2E_BINARY_B="$DISPATCH_FIRST_ROLLOUT_BUILD/envoy-dispatch" \
-DISPATCH_E2E_WEB_DIST_B="$DISPATCH_FIRST_ROLLOUT_BUILD/web" \
-DISPATCH_E2E_FIRST_ROLLOUT_COMMIT="$FIRST_ROLLOUT_COMMIT" \
-  bun run e2e:multiprocess:run -- --workers=1 \
-  --output e2e/test-results/consumption-first-rollout cross-build.multiprocess
-
-env -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_FIRST_ROLLOUT_COMMIT \
+env -u DISPATCH_E2E_BINARY_B \
   DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
   --output e2e/test-results/consumption-two-builds two-builds.multiprocess
@@ -1462,8 +1456,8 @@ With `--test_output=errors` in `.bazelrc`, a passing target's output is absent f
 A failed target's complete log appears there.
 
 For the full-lane `//packages/dispatch:e2e_multiprocess` target, look in the `test-x86_64` legs' artifacts by label, not by leg number.
-The cross-build labels `//packages/dispatch:e2e_cross_build_first_rollout` and `//packages/dispatch:e2e_cross_build_previous` also run in `test-x86_64`.
-Their complete logs are retained in the same layout.
+The cross-build label `//packages/dispatch:e2e_cross_build_previous` also runs in `test-x86_64`.
+Its complete log is retained in the same layout.
 
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.

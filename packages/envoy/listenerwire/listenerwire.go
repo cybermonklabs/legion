@@ -402,8 +402,10 @@ type SendResponse struct {
 	// reads as connected, since that daemon answers it now from the agent's own conversation.
 	State string `json:"state"`
 	// LastSeen is that recipient's last registration (Unix ms), so an unresponsive recipient's
-	// sender can say how long it has been stalled: its entry's where it holds one, else its
-	// known-session record's last write.
+	// sender can say how long it has been stalled: its entry's where it holds one, else the later
+	// of the final heartbeat the listener still remembers of it and its known-session record's
+	// last_seen, which the session reaper sets to the session's last heartbeat before it deletes
+	// the entry.
 	LastSeen  int64 `json:"last_seen,omitempty"`
 	Duplicate bool  `json:"duplicate,omitempty"`
 }
@@ -597,12 +599,14 @@ type SessionInfo struct {
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
 // for a session the session registry holds no entry for within the accepted states and the
 // known-session store holds a record of (session.KnownSession): the record's own fields, and
-// nothing it does not hold. It carries no port and no host, not even empty ones, because the
-// record holds neither and a session that is not running has no address to be reached at - a
-// caller that read an empty host as one would dial nothing. State is always stopped, which is
-// never a SessionState: a session that holds an entry is answered SessionInfo with the state its
-// entry's age gives it, so both shapes of this one request carry state, their shared fields under
-// the same names, and a reader of it needs no second rule.
+// nothing it does not hold, but for LastSeen, which is read as SendResponse.LastSeen is: the
+// heartbeat of an entry the listener still holds outside those states, else the later of the final
+// heartbeat it remembers of the session and the record's last_seen. It carries no port and no
+// host, not even empty ones, because the record holds neither and a session that is not running
+// has no address to be reached at - a caller that read an empty host as one would dial nothing.
+// State is always stopped, which is never a SessionState: a session that holds an entry is
+// answered SessionInfo with the state its entry's age gives it, so both shapes of this one request
+// carry state, their shared fields under the same names, and a reader of it needs no second rule.
 type StoppedSessionInfo struct {
 	SessionID    string   `json:"session_id"`
 	State        string   `json:"state"`
@@ -689,10 +693,12 @@ type Interest struct {
 // InterestRow is one persisted interest as GET /v1/interests/ and GET /v1/interests/<session_id>
 // answer it: the stored record plus LastSeen, the session's last heartbeat (Unix ms) as the
 // listener's session cache knows it, zero when it does not know it (it lost it in a restart, or
-// predates the field). UpdatedAt, the last write of a row that is not stopped, can lag that
-// heartbeat by up to the listener's interest refresh age (store.InterestRefreshAge), since an
-// unchanged row is rewritten only that often; a stopped row's is the time its stop wrote
-// (Interest.Stopped).
+// predates the field). LastSeen, not UpdatedAt, is the heartbeat. UpdatedAt, the last write of a
+// row that is not stopped, lags that heartbeat with no bound while the session changes nothing:
+// a heartbeat that changes nothing writes no row, and a full registration (a change, or a repair
+// the listener owes the session) rewrites an unchanged one only once it is the listener's interest
+// refresh age old (store.InterestRefreshAge). A stopped row's UpdatedAt is the time its
+// stop wrote (Interest.Stopped).
 type InterestRow struct {
 	Interest
 	LastSeen int64 `json:"last_seen,omitempty"`
@@ -804,7 +810,13 @@ type DeliveryAnswer struct {
 	// gap answered to a resume point of StreamID above ConsumerStart it lowers its point to
 	// ConsumerStart less one, so its next registration is not answered the same gap, and a gap
 	// answered to a point of another stream is the replacement it tells as a recreated stream
-	// (packages/envoy-client consumer-delivery.ts, answered).
+	// (packages/envoy-client consumer-delivery.ts, answered). A heartbeat the listener answers on
+	// its unchanged path, one that changes nothing the listener keeps of the session
+	// (cmd/listener's registerUnchanged), reads no stream: a resume point of another stream than
+	// the one the kept answer names takes the full path and is answered this gap, but a point of
+	// StreamID past the stream's end is answered false there, since only a read of the stream can
+	// judge it and that path is there to make no such read. A full registration of the session,
+	// which a change of what it asks or of its consumer makes, answers that gap again.
 	Gap *bool `json:"gap,omitempty"`
 	// ConsumerStart is the stream sequence the session's consumer starts at, which the plugin
 	// keeps as the floor of its resume point: a session that has received nothing holds no point

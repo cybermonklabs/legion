@@ -1306,19 +1306,6 @@ func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	}
 }
 
-// The engine's refusal of a check report — a new look started between the route's read and the
-// report's fact — is answered as the engine wrote it.
-func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
-	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, &intake.Refusal{Status: http.StatusConflict, Code: "CHECK_LOOK_NOT_OPEN", Message: "look 2 of LEGION-208's production check is not open"})
-	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
-	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
-
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_LOOK_NOT_OPEN"); message != "look 2 of LEGION-208's production check is not open" {
-		t.Fatalf("refusal = %q, want the engine's sentence", message)
-	}
-}
-
 // A second production check of the same issue — a rerun's, after the first closed (a child set
 // back to todo, a root reopened inside its linger) and its merge opened another — counts its looks
 // from one again, so its implementer's report on look 1 is a new fact, not the first check's

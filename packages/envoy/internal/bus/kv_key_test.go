@@ -348,12 +348,13 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	}
 }
 
-// A caller counting deletes sent asks RefusesDelete before counting, so it must answer exactly
-// the refusal a real Delete answers before sending: the same ErrRefused classes and text, and nil
-// wherever the delete reaches the bucket. A delete's own bound (putOverhead) is wider than a
+// A delete through a counting handle (CountingSends) counts its send exactly when the handle does
+// not refuse its key before sending anything. A delete's own bound (putOverhead) is wider than a
 // write's (watchOverhead): keys just inside and at the delete's bound, and one past the write's
-// bound but inside the delete's, must still delete. A key just past the delete's bound is refused.
-func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) {
+// bound but inside the delete's, are sent and counted once each. A key just past the delete's
+// bound, one NATS would not take in a subject, and one outside nats.go's key alphabet, which
+// nats.go refuses before sending (countSend's natsKeyValid), are refused and count nothing.
+func TestADeleteCountsItsSendExactlyWhenItsKeyIsNotRefused(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})
 	if err != nil {
@@ -364,7 +365,7 @@ func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) 
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	const bucket = "kv_refuses_delete"
+	const bucket = "kv_delete_send_counts"
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
@@ -392,8 +393,8 @@ func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) 
 		{"a key outside nats.go's key alphabet", "ses:bad", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			answered := kv.RefusesDelete(tc.key)
-			err := kv.Delete(tc.key)
+			sent := &sentCount{}
+			err := kv.CountingSends(sent).Delete(tc.key)
 			refused := errors.Is(err, ErrRefused)
 			if err != nil && !refused {
 				t.Fatalf("delete of the %d-byte key = %v; want it deleted or refused", len(tc.key), err)
@@ -401,19 +402,12 @@ func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) 
 			if refused != tc.refused {
 				t.Fatalf("delete of the %d-byte key = %v; want refused %v", len(tc.key), err, tc.refused)
 			}
-			if refused != (answered != nil) {
-				t.Fatalf("RefusesDelete = %v, delete = %v; want RefusesDelete to refuse exactly when the delete does", answered, err)
+			want := int64(1)
+			if refused {
+				want = 0
 			}
-			if !refused {
-				return
-			}
-			for _, class := range []error{ErrRefused, ErrTooLarge, ErrInvalidSubject, ErrInvalidKey, nats.ErrInvalidKey} {
-				if errors.Is(answered, class) != errors.Is(err, class) {
-					t.Fatalf("RefusesDelete = %v and delete = %v disagree on %v", answered, err, class)
-				}
-			}
-			if answered.Error() != err.Error() {
-				t.Fatalf("RefusesDelete says %q, the delete says %q; want the same refusal", answered, err)
+			if got := sent.count.Load(); got != want {
+				t.Fatalf("delete of the %d-byte key (%v) counted %d sends, want %d", len(tc.key), err, got, want)
 			}
 		})
 	}

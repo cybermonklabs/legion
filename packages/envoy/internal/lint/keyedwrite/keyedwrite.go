@@ -150,7 +150,7 @@ var Allowed = []Exception{
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is undone
 	// for it.
-	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.StoreModeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
+	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	// The count of this process's queued conditional edits of one document, written again as the
 	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
 	// the request's own work, written without the queue lock on a detached context after the

@@ -52,7 +52,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: tc.lacks}}
 			sup.deps.Store, sup.store = st, st
 			implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
-			if _, _, err := sup.Create(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: supervise.StateQueued}, ""); err != nil {
 				t.Fatalf("create the claim of %s: %v", implementer, err)
 			}

@@ -579,6 +579,10 @@ theorem KeepsDone.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64}
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+theorem KeepsDone.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsDone a x) : KeepsDone a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' kd_step
+
 theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
     KeepsDone a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -586,6 +590,10 @@ theorem KeepsDone.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
 
 theorem KeepsDone.joinCarried {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' kd_step
+
+theorem KeepsDone.releaseVerifying {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' kd_step
 
 theorem KeepsDone.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsDone a x) :
@@ -821,7 +829,10 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       show KeepsDone a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsDone.returnMoved hp
+      · split
+        -- while a task verifies the pass holds the task: the wait writes only its wait
+        · exact KeepsDone.waitVerifying hp
+        · exact KeepsDone.returnMoved hp
       · split
         · exact KeepsDone.rejoinAttester hp
         · exact hp
@@ -848,10 +859,16 @@ theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
     intro hn
     rw [hn] at hf
     exact hf rfl
-  rw [returnAttested_input_trace x ti c ha himp hins hf', returnInputTrace_loop]
-  refine forIn_inv (KeepsDone a) ?_ fun _ _ p hp => KeepsDone.returnInputStep hp
-  unfold failedTells
-  exact forIn_inv (KeepsDone a) (KeepsDone.waitAttestation h) fun _ _ p hp => KeepsDone.tellInputHead hp
+  have htells : KeepsDone a (failedTells (Workflow.waitAttestation x ti) (x.s.tasks.getD ti default)
+      (toldFor x ti)) := by
+    unfold failedTells
+    exact forIn_inv (KeepsDone a) (KeepsDone.waitAttestation h) fun _ _ p hp => KeepsDone.tellInputHead hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies x.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace x ti c ha himp hins hf' hv]
+    exact holdInputs_inv (KeepsDone a) (fun _ _ hp => KeepsDone.waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_inv (KeepsDone a) htells fun _ _ p hp => KeepsDone.returnInputStep hp
 
 theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length) :

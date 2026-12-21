@@ -24,7 +24,7 @@ func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause 
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateFailed, Failure: "the claim failed for the test", FailureCause: cause, FailedAt: time.Now().Add(-time.Hour), Budgets: budgets,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {

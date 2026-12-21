@@ -14,6 +14,8 @@ A file is kept where any of these holds:
   names        its own name is one of them (`action.yml`);
   name_prefixes, name_suffixes
                its own name starts or ends with one of them (`Dockerfile.`, `.go`);
+  parent_names the own name of the directory that holds it is one of them (`bin`: a file
+               directly in any directory named bin);
   directories  its path is below one of them, a path from the repository's root (`.github`);
   paths        its path is one of them. Each must name a file of srcs, or the analysis fails, so a
                check never loses a file it opens by path in silence.
@@ -24,6 +26,7 @@ def _tree_files_impl(ctx):
     names = {name: True for name in ctx.attr.names}
     prefixes = tuple(ctx.attr.name_prefixes)
     suffixes = tuple(ctx.attr.name_suffixes)
+    parents = {parent: True for parent in ctx.attr.parent_names}
     directories = tuple([directory.rstrip("/") + "/" for directory in ctx.attr.directories])
     paths = {path: False for path in ctx.attr.paths}
     kept = []
@@ -36,6 +39,7 @@ def _tree_files_impl(ctx):
             name in names or
             (prefixes and name.startswith(prefixes)) or
             (suffixes and name.endswith(suffixes)) or
+            (parents and path.rpartition("/")[0].rpartition("/")[2] in parents) or
             (directories and path.startswith(directories))
         ):
             continue
@@ -55,8 +59,9 @@ tree_files = rule(
         "name_prefixes": attr.string_list(doc = "A file whose own name starts with one of these is kept."),
         "name_suffixes": attr.string_list(doc = "A file whose own name ends with one of these is kept."),
         "names": attr.string_list(doc = "A file whose own name is one of these is kept."),
+        "parent_names": attr.string_list(doc = "A file directly in a directory whose own name is one of these is kept."),
         "paths": attr.string_list(doc = "Paths from the repository's root, each kept, each required: a path srcs lack fails the analysis."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The tree: a :tree aggregate."),
     },
-    doc = "The files of srcs that a check's walk keeps, by name or directory, and the files it opens by path.",
+    doc = "The files of srcs that a check's walk keeps, by name, parent directory or directory, and the files it opens by path.",
 )

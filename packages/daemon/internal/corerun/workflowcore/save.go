@@ -19,10 +19,10 @@ import (
 // plan row, with its counts of returns, its passed and joined heads, what its step waits for and
 // the marks of the retro holds told; each attestation it kept, each mark of what the attestation
 // told, each receipt of a merger's completion, and each decision of a linked pull request it
-// changed; the issue's owed merger's completion and its movement; and, where a task moved, the
-// issue where its tasks put it with the status of the phase it entered (Engine.PutTaskStanding),
-// else, where the merger's completion was taken, the issue through the engine's one writer of an
-// issue (WriteIssue).
+// changed; the issue's owed merger's completion and its movement; and, where a task moved or its
+// wait went into or out of a verifying, the issue where its tasks put it with the status of the
+// phase it entered (Engine.PutTaskStanding), else, where the merger's completion was taken, the
+// issue through the engine's one writer of an issue (WriteIssue).
 //
 // A run is no write of Save's, nor is its end: the start that raises an entry writes its run (the
 // owe_task carrier), and the end of the run a task left is written by the start that follows it
@@ -154,7 +154,8 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 }
 
 // saveTasks writes each task of next that the step changed onto its plan row, and answers the task
-// whose move puts the issue where it stands, "" for none: its place and state, a hold for its
+// whose move, or whose wait into or out of a verifying, puts the issue where it stands, "" for
+// none: its place and state, a hold for its
 // children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
 // for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
@@ -266,6 +267,15 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			if err := c.saveWait(ctx, tx, issue, task, clockOf(next.MovedAt)); err != nil {
 				return "", err
 			}
+		}
+		// A wait for a verifying moves no task, but the issue's standing reads it: a running task
+		// held for the verifying stands as a passed one while the issue's own state is verifying
+		// (workflow's derivedStanding, heldForVerifying). So a wait into or out of it, the hold
+		// (waitVerifying) or its release (releaseVerifying), puts the issue where its tasks put it
+		// now, as a move does; a task whose move a carrier enters leaves the write to that carrier.
+		if standing == "" && task.Wait != before.Wait &&
+			(task.Wait == workflow.WaitVerifying || before.Wait == workflow.WaitVerifying) && !deferredMove(ctx, task.ID) {
+			standing = task.ID
 		}
 	}
 	if awaiting {

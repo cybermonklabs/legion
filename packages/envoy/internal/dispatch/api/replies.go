@@ -33,11 +33,9 @@ import (
 // 0095-0097 install, so the Reply reads touch only the person's own rows, each state through its
 // own partial index: user_threads_unread (0095) under state=unread, user_threads_inbox
 // (20261105093502) under state=inbox and user_threads_dismissed (20261105093503) under
-// state=dismissed. An Agent row is one of the person's one-off messages to an agent session - a
-// BTW, a broadcast's copy, or a Send or Aside the session did not take as a turn of its live
-// conversation - holding a reply from that session; its dismissal is a row of
-// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
-// carry one.
+// state=dismissed. An Agent row is a person's direct message to an agent session holding a reply
+// from that session, excluding commands taken as turns. Its dismissal is a row of
+// user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row.
 //
 // Marking a thread read changes its unread state, not its Inbox membership, and so does the
 // person's own reply in it. Dismissing it removes it from the Inbox, whether the person presses

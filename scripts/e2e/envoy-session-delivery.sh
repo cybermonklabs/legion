@@ -658,12 +658,7 @@ done
 socat_help=$(socat -h 2>/dev/null || true)
 [[ "$socat_help" == *"ACCEPT-FD:"* ]] ||
   refuse "socat $(socat -V 2>/dev/null | sed -n 's/^socat version \([^ ]*\).*/\1/p') has no ACCEPT-FD address (socat 1.8.0 or later): the proxies serve on a held socket"
-omp=${SESSION_DELIVERY_OMP:-$(command -v omp || true)}
-if [ -z "$omp" ] && [ -x /opt/omp/bin/omp ]; then omp=/opt/omp/bin/omp; fi
-[[ -n "$omp" && -x "$omp" ]] || refuse "no Oh My Pi: set SESSION_DELIVERY_OMP (omp is not on PATH and /opt/omp/bin/omp is absent)"
 model=${SESSION_DELIVERY_MODEL:-claude-haiku-4-5}
-repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-readonly repo_root
 # The worker image's pin, which is the Claude Code a Legion pane runs, so the proof runs the same
 # one; SESSION_DELIVERY_CLAUDE_CODE names another.
 claude_pin=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' \
@@ -711,10 +706,25 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$repo_root/scripts/e2e/lib/host-tools.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/codex-host.sh
 . "$repo_root/scripts/e2e/lib/codex-host.sh"
 # The run's inline programs import nats from scripts/, the workspace they run in (core_publish, stored_comments).
 [ -f "$repo_root/scripts/node_modules/nats/package.json" ] || refuse "$repo_root/scripts/node_modules has no nats package: run bun install in the checkout"
+omp_requested=${SESSION_DELIVERY_OMP:-omp}
+omp_path=$(host_tool "$omp_requested" 2>/dev/null || true)
+if [ -z "$omp_path" ] && [ -z "${SESSION_DELIVERY_OMP:-}" ] && [ -x /opt/omp/bin/omp ]; then
+  omp_path=$(host_tool /opt/omp/bin/omp 2>/dev/null || true)
+fi
+[[ -n "$omp_path" && -f "$omp_path" && -x "$omp_path" ]] || {
+  [ -z "${SESSION_DELIVERY_OMP:-}" ] ||
+    refuse "no Oh My Pi: SESSION_DELIVERY_OMP=$SESSION_DELIVERY_OMP names no program the shell finds, or a mise shim that names none"
+  refuse "no Oh My Pi: set SESSION_DELIVERY_OMP (omp is not on PATH and /opt/omp/bin/omp is absent)"
+}
+omp_dir=$(cd -- "$(dirname -- "$omp_path")" && pwd -P) ||
+  refuse "cannot resolve the directory of the Oh My Pi executable"
+readonly omp="/${omp_dir#/}/${omp_path##*/}" || builtin exit 1
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
 # down: the rewrite refuses every DSN the loopback guard refuses, and a DSN whose values the
@@ -858,6 +868,18 @@ readonly codex_private_dir
 keeper_socket_dir=$(umask 077 && mktemp -d /tmp/envoy-keep.XXXXXXXX) ||
   fail "could not create a private keeper socket directory in /tmp"
 readonly keeper_socket_dir
+
+# Every process the run starts gets no HOME or one of its own (isolated_exec, below), and starts
+# bun and python3 by name, a plugin's hooks and MCP server among them, and the Claude Code launcher
+# starts bunx; so those go first on PATH, each by its own path (lib/host-tools.sh). A run naming
+# codex starts its Codex session's tmux under that session's HOME, so it takes the real tmux too.
+host_names=(bun python3)
+[[ -n "$native_attachments" ]] || host_names+=(bunx)
+[[ -z "$tmux_bin" ]] || host_names+=(tmux)
+host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
+  fail "a program the run starts has no path of its own; host_tool said why above"
+[[ -z "$tmux_bin" ]] || tmux_bin=$host_bin/tmux
+PATH=$host_bin:$PATH
 
 # isolated_exec KEEP NAME=VALUE... -- COMMAND...: replaces this subshell with COMMAND, run with no
 # variable of this shell but PATH, the names KEEP lists and the assignments, which are exported
@@ -1234,7 +1256,7 @@ else
   printf '#!/bin/sh\nexec bunx --package @anthropic-ai/claude-code@%s claude "$@"\n' "$claude_version" >"$work/bin/claude"
   chmod +x "$work/bin/claude"
 fi
-bun_bin=$(command -v bun)
+bun_bin=$host_bin/bun
 claude_reported=$(XDG_RUNTIME_DIR="$cc_runtime_dir" "$work/bin/claude" --version 2>"$work/logs/claude-version.log") ||
   fail "could not run Claude Code $claude_version; see $work/logs/claude-version.log"
 if [[ -n "$native_attachments" && "$claude_reported" != "$claude_version (Claude Code)" ]]; then
@@ -1246,7 +1268,7 @@ listener_held=0
 if grep -rqs --include='*.go' --exclude='*_test.go' ENVOY_LISTEN_FD "$tree/packages/envoy/cmd/listener"; then listener_held=1; fi
 listener_ports="serve on kept ports (ENVOY_LISTEN_FD)"
 ((listener_held == 1)) || listener_ports="take no ENVOY_LISTEN_FD: each binds a picked port, again on its restart"
-note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(jq -r .version "$work/claude-envoy/package.json" 2>/dev/null || jq -r .version "$claude_plugin_after/package.json"); Claude Code ${claude_reported}; omp $("$omp" --version 2>/dev/null | head -n 1); bridge argv ${replay_flag[*]:-without --replay-user-messages}; the listeners ${listener_ports}"
+note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(jq -r .version "$work/claude-envoy/package.json" 2>/dev/null || jq -r .version "$claude_plugin_after/package.json"); Claude Code ${claude_reported}; omp $(command "$omp" --version 2>/dev/null | head -n 1); bridge argv ${replay_flag[*]:-without --replay-user-messages}; the listeners ${listener_ports}"
 [[ -z "$upgrade_label" ]] || note "upgrade: the sessions start on ${upgrade_label}"
 
 # ---- services ---------------------------------------------------------------------------------
@@ -1265,8 +1287,9 @@ nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status
 await natsd "$work/logs/natsd.log" 30 nats_ready
 # No listener creates a bucket it copies: the run provisions its own server with them
 # before the listeners start. This script sources no rig (see above), so it runs the command
-# itself rather than lib/rig.sh's provision_fixture_buckets.
-"$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 2>&1 ||
+# itself rather than lib/rig.sh's provision_fixture_buckets. `command` runs the build, never a
+# shell function, as the Oh My Pi probe does: bash can define a function named by a path.
+command "$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision $nats_url; see $work/logs/fixturebuckets.log"
 
 # Dispatch's identity at listener `dispatch` (the header): the issuer runs for the whole run, since

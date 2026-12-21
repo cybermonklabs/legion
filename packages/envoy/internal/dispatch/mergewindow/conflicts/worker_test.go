@@ -148,6 +148,105 @@ func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
 	}
 }
 
+// The worker answers the questions of a repository whose objects GitHub names in SHA-256, whose
+// commits are 64 hex digits, as it answers a SHA-1 repository's: its clone takes the origin's
+// format, a conflicting head is a conflict and a clean one is clean. That holds also on a fresh
+// worker whose first request about the repository names no commit, as the merge bot's delete of
+// its staging refs does: the clone that delete makes is replaced once a request names commits of
+// the other format.
+func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			o := mergewindowtest.NewOriginFormat(t, format)
+			for _, deleteFirst := range []bool{false, true} {
+				server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+				client := conflicts.NewClient(server.URL, server.Client())
+				if deleteFirst {
+					if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{
+						Repo: "o/r", Refs: []string{"automation/merge-bot/0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b/1"}}); err != nil {
+						server.Close()
+						t.Fatalf("the staging-ref delete that comes first: %v", err)
+					}
+				}
+				r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+					{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+				server.Close()
+				if err != nil {
+					t.Fatalf("delete first %v: %v", deleteFirst, err)
+				}
+				if len(r.Answers) != 2 || r.Answers[0].Verdict != "conflict" || r.Answers[1].Verdict != "clean" {
+					t.Fatalf("delete first %v: answers %+v, want a conflict and a clean head", deleteFirst, r.Answers)
+				}
+			}
+		})
+	}
+}
+
+// A request whose commits are all 40 digits about a SHA-256 repository, which the worker's API
+// takes from its caller, fails, and leaves the clone as it is: only an empty clone, which a
+// request that named no commit made, is replaced for the other format. Replacing a filled one would
+// drop every commit and kept result it holds, so each such request would wipe the repository's
+// work. The next question about commits the clone holds makes no repository.
+func TestAFilledCloneIsNotReplacedForCommitsOfTheOtherFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 1)
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "conflict" {
+		t.Fatalf("the first question: %+v, %v; want a conflict", r, err)
+	}
+	before, _ := conflicts.Stats(h, "o/r")
+	sha1 := func(digit string) string { return strings.Repeat(digit, 40) }
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: sha1("a"), Questions: []conflicts.Question{
+		{Head: sha1("b"), Protected: sha1("c")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "error" {
+		t.Fatalf("the 40-digit question: %+v, %v; want an error answer", r, err)
+	}
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "clean" {
+		t.Fatalf("the question after it: %+v, %v; want a clean head", r, err)
+	}
+	after, _ := conflicts.Stats(h, "o/r")
+	if after.Git["init"].Calls != before.Git["init"].Calls {
+		t.Errorf("git init ran %d times after the first question, want 0: the clone was replaced", after.Git["init"].Calls-before.Git["init"].Calls)
+	}
+}
+
+// A worker that restarts over the clones of the one before it, as a container restarted in its pod
+// does on the pod's volume, reads a kept clone's object format off the clone: it keeps a SHA-256
+// repository's filled clone and makes its comparison repositories in SHA-256, so it answers that
+// repository's questions with no new clone.
+func TestARestartedWorkerReadsItsKeptCloneFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	gitDir := t.TempDir()
+	ask := func(head string, verdict conflicts.Verdict) conflicts.RepositoryStats {
+		h := conflicts.NewHandler(gitDir, o.URL(), 1)
+		server := httptest.NewServer(h)
+		defer server.Close()
+		client := conflicts.NewClient(server.URL, server.Client())
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+			{Head: o.SHA(head), Protected: o.SHA("p11")}}})
+		if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != verdict {
+			t.Fatalf("%s: %+v, %v; want %s", head, r, err, verdict)
+		}
+		stats, _ := conflicts.Stats(h, "o/r")
+		return stats
+	}
+	ask("m_conflict", "conflict")
+	restarted := ask("m_new", "clean")
+	if calls := restarted.Git["init"].Calls; calls != 1 {
+		t.Errorf("the restarted worker ran git init %d times, want 1 (its one comparison repository)", calls)
+	}
+}
+
 func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)

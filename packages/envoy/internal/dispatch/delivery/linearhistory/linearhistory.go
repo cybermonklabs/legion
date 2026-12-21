@@ -13,16 +13,23 @@ package linearhistory
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// wholeCommit is a commit as deploys takes it: 40 lower-case hexadecimal characters.
-var wholeCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// deployCommit is the commit a deploy of the run runID at head records: head where it is a whole
+// commit (commitid.Valid, 40 hex digits or a SHA-256 repository's 64), else the run id in
+// hexadecimal, padded to 40.
+func deployCommit(head string, runID int64) string {
+	if commitid.Valid(head) {
+		return head
+	}
+	return fmt.Sprintf("%040x", runID)
+}
 
 // Shipping is what ShipLinearly recorded: every production apply of the deploy runs on main, in
 // completion order (delivery.ProductionApplies), and the run of the apply that ships each pull
@@ -43,8 +50,8 @@ type Shipping struct {
 // history whose runs reach the read's bound (delivery.ApplyRows.ReachedBound) rather than
 // attribute part of it.
 //
-// A deploy's commit is its run's head where that is a whole commit (wholeCommit), else the run id
-// in hexadecimal, padded to 40; a pull request with no merge commit is attributed at its number in
+// A deploy's commit is its run's head where that is a whole commit, else the run id in hexadecimal,
+// padded to 40 (deployCommit); a pull request with no merge commit is attributed at its number in
 // hexadecimal, padded the same. An apply the timeline recorded already
 // (delivery.RecordProductionDeploys, which legionbench's load runs first) keeps its row, and its
 // pull requests are attributed to that row.
@@ -69,10 +76,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 	}
 	runs, commits, at := make([]int64, len(shipping.Applies)), make([]string, len(shipping.Applies)), make([]time.Time, len(shipping.Applies))
 	for i, apply := range shipping.Applies {
-		runs[i], commits[i], at[i] = apply.RunID, heads[apply.RunID], apply.CompletedAt
-		if !wholeCommit.MatchString(commits[i]) {
-			commits[i] = fmt.Sprintf("%040x", apply.RunID)
-		}
+		runs[i], commits[i], at[i] = apply.RunID, deployCommit(heads[apply.RunID], apply.RunID), apply.CompletedAt
 	}
 	actor := fmt.Sprintf(`{"kind":%q,"id":%q}`, delivery.DeployedEventActor.Kind, delivery.DeployedEventActor.ID)
 	if _, err := pool.Exec(ctx, `

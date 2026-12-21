@@ -15,8 +15,9 @@ import (
 const ciYAML = "../../../../../../.github/workflows/ci.yaml"
 
 // inventoryProblems names each group-route step of the workflow with no RequiredChecks entry, each
-// entry that names no step of a group-route job, and each entry that is not one of a runner
-// equivalent or a reason.
+// entry that names no step of a group-route job, each entry that is not one of a runner equivalent
+// or a reason, and each entry that says a step fails the group although the step continues on
+// error on the group route.
 func inventoryProblems(t *testing.T, workflowText []byte) []string {
 	t.Helper()
 	workflow, err := ParseWorkflow(workflowText)
@@ -39,19 +40,24 @@ func inventoryProblems(t *testing.T, workflowText []byte) []string {
 			problems = append(problems, fmt.Sprintf("%s: step %q's entry %s needs exactly one of Runner and NotNeeded", check.Job, check.Step, check.ID))
 		}
 	}
-	steps := map[string]bool{}
+	steps := map[string]WorkflowStep{}
 	for _, job := range jobs {
 		for _, step := range job.Steps {
 			key := job.Key + "\x00" + step.Label
-			steps[key] = true
+			steps[key] = step
 			if !step.ContinueOnError && !entries[key] {
 				problems = append(problems, fmt.Sprintf("%s: step %q has no RequiredChecks entry", job.Key, step.Label))
 			}
 		}
 	}
 	for _, check := range RequiredChecks {
-		if !steps[check.Job+"\x00"+check.Step] {
+		step, ok := steps[check.Job+"\x00"+check.Step]
+		if !ok {
 			problems = append(problems, fmt.Sprintf("%s: RequiredChecks entry %s names step %q, which no group-route job of ci.yaml has", check.Job, check.ID, check.Step))
+			continue
+		}
+		if step.ContinueOnError && check.FailsGroup {
+			problems = append(problems, fmt.Sprintf("%s: step %q continues on error on the group route, yet its RequiredChecks entry %s says it fails the group", check.Job, check.Step, check.ID))
 		}
 	}
 	return problems
@@ -151,6 +157,53 @@ func TestInventoryNamesAStaleEntry(t *testing.T) {
 		if !slices.Contains(problems, want) {
 			t.Errorf("missing %q; problems:\n%s", want, strings.Join(problems, "\n"))
 		}
+	}
+}
+
+// Control: a step that continues on error on the group route cannot fail the group, so a copy of
+// ci.yaml where one test-arm64 step gains continue-on-error: true fails the inventory, naming the
+// entry that still says the step fails the group: a setup entry (NotNeeded) and an owed one.
+func TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues(t *testing.T) {
+	text, err := os.ReadFile(ciYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ label, id string }{
+		{"Set up Bazel for the graph checks", "setup"},
+		{"Check the graph, its inputs, the image triggers and the Go test name lists", "graph-checks"},
+	} {
+		t.Run(row.id, func(t *testing.T) {
+			var doc yaml.Node
+			if err := yaml.Unmarshal(text, &doc); err != nil {
+				t.Fatal(err)
+			}
+			steps := mappingValue(mappingValue(mappingValue(doc.Content[0], "jobs"), "test-arm64"), "steps")
+			if steps == nil || steps.Kind != yaml.SequenceNode {
+				t.Fatal("ci.yaml's test-arm64 has no steps list")
+			}
+			i := slices.IndexFunc(steps.Content, func(step *yaml.Node) bool {
+				name := mappingValue(step, "name")
+				return name != nil && name.Value == row.label
+			})
+			if i < 0 {
+				t.Fatalf("ci.yaml's test-arm64 has no step %q", row.label)
+			}
+			if mappingValue(steps.Content[i], "continue-on-error") != nil {
+				t.Fatalf("test-arm64's step %q already has continue-on-error", row.label)
+			}
+			steps.Content[i].Content = append(steps.Content[i].Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Value: "continue-on-error"},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+			mutated, err := yaml.Marshal(&doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			problems := inventoryProblems(t, mutated)
+			want := fmt.Sprintf("test-arm64: step %q continues on error on the group route, yet its RequiredChecks entry %s says it fails the group", row.label, row.id)
+			if !slices.Equal(problems, []string{want}) {
+				t.Fatalf("want only %q; problems:\n%s", want, strings.Join(problems, "\n"))
+			}
+		})
 	}
 }
 

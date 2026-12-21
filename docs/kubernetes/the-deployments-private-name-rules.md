@@ -140,7 +140,7 @@ The files go through the same `git cat-file --batch` reader, text rule and 32 Mi
 A text file above the bound, the merge's own, or a parent's file it is compared with where the merge's file still has a line that no parent's file read before it holds, refuses the push as a setup failure before the guard reads it: `legion leak-check pre-push` exits 2, and the message names the merge, the path, the size and the bound.
 A merge's records come in the same order as a commit's, its listing being its diff against its first parent.
 
-In a partial clone, such as a `git clone --filter=blob:none`, git fetches a file the clone lacks when a read asks for it, one fetch from the clone's promisor remote for each file, and the shared check reads the push's files too.
+In a partial clone, such as a `git clone --filter=blob:none`, git fetches a file the clone lacks when a read asks for it, one fetch from the clone's promisor remote for each file; the shared check reads the push's files too, and from `leak-check-v56` fetches what its reads lack itself, in batches: one request for the older versions it compares lines against, one for each level of the destination's trees, and one for each window of up to 2,048 pushed files.
 The guard reads the rule file first in any clone; where a usable one is named, it reads which remotes the clone fetches a missing object from with one `git config -z --show-scope --get-regexp` for each push that adds anything, and a push under `GIT_NO_LAZY_FETCH` reads none.
 In a clone with such a promisor remote, the guard reads the destination's visibility and what the push adds before the shared check runs, and then fetches every file its reads ask for that the clone lacks, in one `git fetch --stdin` from the clone's promisor remote, the fetch git itself makes for an object a read lacks (`Guard.prefetch`, `packages/daemon/internal/leakguard/prefetch.go`).
 The shared check and the guard's own reads then find those files present.
@@ -148,7 +148,7 @@ The shared check can fetch a tip of the destination the clone lacks, such as its
 A failure of the visibility read or of the read of what the push adds then refuses the push before the shared check runs, where in a clone with no promisor remote it refuses it after; a rule file that cannot be used refuses it after the shared check in any clone.
 The guard lists the files with its reads' own walk of the push: one `git diff-tree --stdin -r --raw -z --no-renames --root` of every commit of at most one parent, the listing above of each merge, and one `git diff-tree` of each tree a ref is at; it finds the ones the clone lacks with one `git cat-file --batch-check` under `GIT_NO_LAZY_FETCH=1`, and fetches only full object ids.
 A partial clone that lacks none of the files fetches nothing.
-The fetch decides nothing: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which each file the clone lacks is fetched as it is read.
+The fetch decides nothing: the reads then read every file, and a fetch that fails prints one `legion leak-check:` line, after which the guard's own reads fetch each file the clone lacks as they read it, and the shared check, from `leak-check-v56`, fetches what its reads lack in batches of its own from the clone's first promisor remote and refuses the push, exit 2, where such a fetch fails too.
 
 A gh call has these records:
 

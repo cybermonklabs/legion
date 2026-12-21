@@ -424,7 +424,9 @@ owner_cases_world() {
 # owner_cases_task ANSWER writes $R/task.txt, the record of the owner's task as given: the publish
 # of the catch-up of the owner's world answer ANSWER as the owner receives it, the message of the
 # one publish of the label's launch answer ($R/texts/launch-answer.json) under the outbox key of
-# that notice's row (`legion-outbox:<row>`, as the daemon keys each publish of a notice row), a
+# that notice's row (`legion-outbox:<row>`, as the rig's launch keys each publish of a notice row:
+# it runs no store whose row has a created_at, so its keys are the form of a release before, which
+# the daemon still reads), a
 # blank line, then the notice's payload, compact (`jq -c`), so two runs of one record write the
 # same bytes. A launch answer that holds other than one such publish is a rig error that names it.
 owner_cases_task() {

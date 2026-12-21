@@ -128,7 +128,3 @@ func (h *heldTake) Exec(ctx context.Context, sql string, arguments ...any) (pgco
 	}
 	return h.DurableLeases.Exec(ctx, sql, arguments...)
 }
-
-// holdTake opens the statement a hold is taken with, duty.TryHold's, which the duty package keeps
-// to itself. No other statement of a hold's inserts a row.
-const holdTake = "insert into duty_holds "

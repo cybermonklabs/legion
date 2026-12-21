@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { inertCells } from "../src/clipboard-html";
@@ -25,70 +23,16 @@ import {
 /**
  * What `clipboardPastePlugin` (src/clipboard-paste.ts) makes of a paste, in the editor Dispatch
  * runs: a paste keeps the caret's typed block whole, a soft line break is pasted as a hard break,
- * and tab-separated text pasted onto selected cells is a grid. Those were two `legion:` regions of
- * a patch of `@milkdown/plugin-clipboard`, so the first row holds that no such region comes back
- * with a patch of that package. The rows after the TSV row hold the alignment a grid paste gives
- * each cell it writes: a copied cell's own, the alignment of the cell it replaces for a cell with
- * none of its own, and "none" for a cell of a column the paste adds. The rows after those hold
- * each rule by which src/clipboard-html.ts rebuilds a copy of cells for the editor's parser, and
- * the last row holds the pastes the plugin leaves to Milkdown's own clipboard plugin, which stays
- * installed after it.
+ * and tab-separated text pasted onto selected cells is a grid. The rows after the TSV row hold the
+ * alignment a grid paste gives each cell it writes: a copied cell's own, the alignment of the
+ * cell it replaces for a cell with none of its own, and "none" for a cell of a column the paste
+ * adds. The rows after those hold each rule by which src/clipboard-html.ts rebuilds a copy of cells
+ * for the editor's parser, and the last row holds the pastes the plugin leaves to Milkdown's own
+ * clipboard plugin, which stays installed after it.
  *
  * Each paste goes through `view.someProp("handlePaste", ...)`, as a browser paste does
  * (tests/paste.ts).
  */
-
-// Resolved from this file, never from `process.cwd()`: the suite runs from the package root, and
-// CI may run it from anywhere else.
-const packageDir = join(import.meta.dir, "..");
-const repoRoot = join(packageDir, "..", "..");
-
-/** The package whose patch held the paste behaviour this file reads. */
-const CLIPBOARD_PACKAGE = "@milkdown/plugin-clipboard";
-
-function clipboardPatchKeys(patched: Record<string, string> | undefined): string[] {
-  return Object.keys(patched ?? {}).filter((key) => key.startsWith(`${CLIPBOARD_PACKAGE}@`));
-}
-
-test("clipboard patch holds no legion region or is retired cleanly", () => {
-  const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
-    patchedDependencies?: Record<string, string>;
-  };
-  const lock = Bun.JSONC.parse(readFileSync(join(repoRoot, "bun.lock"), "utf8")) as {
-    packages: Record<string, unknown[]>;
-    patchedDependencies?: Record<string, string>;
-  };
-  const keys = clipboardPatchKeys(manifest.patchedDependencies);
-  if (keys.length === 0) {
-    // Retired: nothing is left for Bun to apply, and no patch file is left behind.
-    expect(clipboardPatchKeys(lock.patchedDependencies), "bun.lock's patchedDependencies").toEqual(
-      []
-    );
-    // Bun names a patch file by its key with the `/` of a scoped name encoded and its `@`s kept
-    // (`@milkdown%2Fpreset-gfm@7.22.1.patch`).
-    expect(
-      readdirSync(join(repoRoot, "patches")).filter((name) =>
-        name.startsWith(`${CLIPBOARD_PACKAGE.replaceAll("/", "%2F")}@`)
-      ),
-      "patches/"
-    ).toEqual([]);
-    return;
-  }
-  // Kept for a hunk of upstream's own: it holds no legion region, it applies to a version the
-  // lockfile resolves, and docs/upstream.md names it beside the rows that fail without it.
-  const resolved = new Set(Object.values(lock.packages).map((entry) => entry[0]));
-  const upstream = readFileSync(join(packageDir, "docs", "upstream.md"), "utf8").split("\n");
-  for (const key of keys) {
-    const patchPath = join(repoRoot, manifest.patchedDependencies?.[key] ?? "");
-    expect(existsSync(patchPath), `${key}'s patch file`).toBe(true);
-    expect(readFileSync(patchPath, "utf8").match(/legion:/g) ?? [], `${key}'s patch`).toEqual([]);
-    expect(resolved.has(key), `bun.lock's packages resolve ${key}`).toBe(true);
-    expect(
-      upstream.some((line) => line.includes(key) && /tests\/[\w./-]+\.test\.ts/.test(line)),
-      `docs/upstream.md names ${key} beside the test rows that fail without it`
-    ).toBe(true);
-  }
-});
 
 /** The document position right after the first occurrence of `quote`. */
 function positionAfter(view: EditorView, quote: string): number {

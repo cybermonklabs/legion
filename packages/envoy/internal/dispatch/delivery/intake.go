@@ -39,6 +39,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1110,7 +1111,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
 	switch payload["action"] {
 	case "synchronize":
-		if given := payload["before"]; isCommit(given) && given != deletedRef {
+		if given := payload["before"]; commitid.Valid(given) && !commitid.Zero(given) {
 			return given, false
 		}
 	case "reopened":

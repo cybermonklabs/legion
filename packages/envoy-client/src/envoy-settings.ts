@@ -252,14 +252,21 @@ export type DisabledEnvoySettings = SectionOff;
 export type EnvoySettings = EnabledEnvoySettings | DisabledEnvoySettings;
 
 /** A NATS server URL as two spellings of one server compare: scheme and host lower-cased, the
- * default port 4222 written when none is, a trailing `/` dropped. Anything that is not a
- * `scheme://host` URL compares as written. */
+ * default port (443 for WSS, 4222 for NATS) written when none is, a trailing `/` dropped. Anything
+ * that is not a `scheme://host` URL compares as written. */
 function natsServerKey(url: string): string {
   const match = /^([a-z][a-z0-9+.-]*):\/\/([^@/]*@)?(\[[^\]]*\]|[^:/]*)(?::(\d+))?(\/.*)?$/i.exec(
     url
   );
   if (match === null) return url;
-  const [, scheme = "", userinfo = "", host = "", port = "4222", rest = ""] = match;
+  const [
+    ,
+    scheme = "",
+    userinfo = "",
+    host = "",
+    port = scheme.toLowerCase() === "wss" ? "443" : "4222",
+    rest = "",
+  ] = match;
   return `${scheme.toLowerCase()}://${userinfo}${host.toLowerCase()}:${port}${withoutTrailingSlashes(rest)}`;
 }
 
