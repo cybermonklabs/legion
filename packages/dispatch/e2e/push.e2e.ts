@@ -13,7 +13,6 @@ import {
 import { createAsk, createIssue, createProject, devSignInPath } from "./api";
 import type { FakePush, FakePushSubscription } from "./fake-push";
 import { webDistOf } from "./harness-processes";
-import { sqlAt } from "./psql";
 import { type PushRig, pushTest } from "./push-rig";
 import { failBuildScript } from "./shell";
 
@@ -291,8 +290,7 @@ async function answer(context: BrowserContext, origin: string, id: string) {
   expect(response.ok(), await response.text()).toBe(true);
 }
 
-const subscriptionCount = (database: string) =>
-  sqlAt(database, ["select count(*) from push_subscriptions"]);
+const subscriptionCount = (rig: PushRig) => rig.sql("select count(*) from push_subscriptions");
 
 // SLOW(>=2s): Opens an ask through the real WindowClient.navigate in the tab that registered the worker.
 pushTest(
@@ -383,9 +381,7 @@ for (const stage of ["on page start", "on opt-in"]) {
           await toggle.click();
         }
         await expect(toggle).toBeChecked();
-        expect(await sqlAt(rig.database, ["select endpoint from push_subscriptions"])).toBe(
-          replacement.endpoint
-        );
+        expect(await rig.sql("select endpoint from push_subscriptions")).toBe(replacement.endpoint);
         expect(await page.evaluate(() => localStorage.getItem("dispatch-test-push-key"))).toBe(
           rig.applicationServerKey
         );
@@ -423,13 +419,13 @@ pushTest(
       const toggle = () => page.getByRole("checkbox", { name: "Notify me on this device" });
       await expect(toggle()).toBeEnabled();
       await expect(toggle()).not.toBeChecked();
-      expect(await subscriptionCount(rig.database)).toBe("0");
+      expect(await subscriptionCount(rig)).toBe("0");
       const badge = () => page.evaluate(() => sessionStorage.getItem("test-ask-badge"));
       await expect.poll(badge).toBe("0");
 
       await toggle().click();
       await expect(toggle()).toBeChecked();
-      expect(await subscriptionCount(rig.database)).toBe("1");
+      expect(await subscriptionCount(rig)).toBe("1");
       expect(await page.evaluate(() => localStorage.getItem("dispatch-test-push-key"))).toBe(
         rig.applicationServerKey
       );
@@ -438,10 +434,7 @@ pushTest(
       // The first sender pass sees the new device while there is nothing waiting on it.
       await expect
         .poll(
-          () =>
-            sqlAt(rig.database, [
-              "select count(*) from push_subscriptions where noticed_at is not null",
-            ]),
+          () => rig.sql("select count(*) from push_subscriptions where noticed_at is not null"),
           { timeout: 10_000 }
         )
         .toBe("1");
@@ -523,19 +516,17 @@ pushTest(
       } finally {
         await second.close();
       }
-      const generation = await sqlAt(rig.database, [
-        "select generation from user_sessions where login = 'alice'",
-      ]);
+      const generation = await rig.sql(
+        "select generation from user_sessions where login = 'alice'"
+      );
       expect(Number(generation)).toBeGreaterThan(0);
       await signIn(context, rig.origin);
       await page.reload();
       await expect(toggle()).toBeChecked();
-      expect(await sqlAt(rig.database, ["select session_generation from push_subscriptions"])).toBe(
-        generation
-      );
+      expect(await rig.sql("select session_generation from push_subscriptions")).toBe(generation);
       await toggle().click();
       await expect(toggle()).not.toBeChecked();
-      await expect.poll(() => subscriptionCount(rig.database)).toBe("0");
+      await expect.poll(() => subscriptionCount(rig)).toBe("0");
       expect(
         await page.evaluate(
           async () =>
@@ -556,12 +547,12 @@ pushTest(
       await page.getByRole("button", { name: "Sign out" }).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       expect(signOutRequests).toEqual(["delete", "logout"]);
-      expect(await subscriptionCount(rig.database)).toBe("0");
+      expect(await subscriptionCount(rig)).toBe("0");
       await signIn(context, rig.origin);
       await page.goto(`${rig.origin}${settings}`);
       await expect(toggle()).toBeEnabled();
       await expect(toggle()).not.toBeChecked();
-      expect(await subscriptionCount(rig.database)).toBe("0");
+      expect(await subscriptionCount(rig)).toBe("0");
     } finally {
       await context.close();
     }
@@ -581,20 +572,20 @@ pushTest(
       const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
       await toggle.click();
       await expect(toggle).toBeChecked();
-      expect(await sqlAt(rig.database, ["select login from push_subscriptions"])).toBe("alice");
+      expect(await rig.sql("select login from push_subscriptions")).toBe("alice");
 
       await page.getByRole("button", { name: "Sign out" }).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
-      expect(await subscriptionCount(rig.database)).toBe("0");
+      expect(await subscriptionCount(rig)).toBe("0");
       const response = await context.request.get(new URL(devSignInPath("bob"), rig.origin).href, {
         maxRedirects: 0,
       });
       expect(response.status(), await response.text()).toBe(302);
       await page.goto(`${rig.origin}${settings}`);
       await expect(toggle).toBeEnabled();
-      const subscriptions = await sqlAt(rig.database, [
-        "select coalesce(string_agg(login, ','), '') from push_subscriptions",
-      ]);
+      const subscriptions = await rig.sql(
+        "select coalesce(string_agg(login, ','), '') from push_subscriptions"
+      );
       expect.soft(subscriptions).toBe("");
       await expect(toggle).not.toBeChecked();
       expect(
@@ -607,7 +598,7 @@ pushTest(
       expect(await recordedEnrollment(page)).toBeNull();
       await toggle.click();
       await expect(toggle).toBeChecked();
-      expect(await sqlAt(rig.database, ["select login from push_subscriptions"])).toBe("bob");
+      expect(await rig.sql("select login from push_subscriptions")).toBe("bob");
     } finally {
       await context.close();
     }
@@ -636,9 +627,9 @@ pushTest(
       expect(response.status(), await response.text()).toBe(302);
       // Exercise the old enrollment under Bob's cookie before his page can clear it.
       await renewInWorker(worker, replaced);
-      expect(
-        await sqlAt(rig.database, ["select login || '|' || endpoint from push_subscriptions"])
-      ).toBe(`alice|${original.endpoint}`);
+      expect(await rig.sql("select login || '|' || endpoint from push_subscriptions")).toBe(
+        `alice|${original.endpoint}`
+      );
       await page.close();
       page = await context.newPage();
       await page.goto(`${rig.origin}${settings}`);
@@ -651,9 +642,9 @@ pushTest(
         })
       ).toBeNull();
       expect(await recordedEnrollment(page)).toBeNull();
-      expect(
-        await sqlAt(rig.database, ["select login || '|' || endpoint from push_subscriptions"])
-      ).toBe(`alice|${original.endpoint}`);
+      expect(await rig.sql("select login || '|' || endpoint from push_subscriptions")).toBe(
+        `alice|${original.endpoint}`
+      );
       await signIn(context, rig.origin);
       await page.reload();
       await expect(toggle()).toBeEnabled();
@@ -705,7 +696,7 @@ pushTest(
       await toggle.click();
       await expect(page.getByText(/notification permission was refused/i)).toBeVisible();
       await expect(toggle).not.toBeChecked();
-      expect(await subscriptionCount(rig.database)).toBe("0");
+      expect(await subscriptionCount(rig)).toBe("0");
     } finally {
       await context.close();
     }
@@ -735,7 +726,7 @@ pushTest(
       await toggle.click();
       await expect(page.getByText("This push endpoint is not allowed")).toBeVisible();
       await expect(toggle).not.toBeChecked();
-      expect(await subscriptionCount(rig.database)).toBe("0");
+      expect(await subscriptionCount(rig)).toBe("0");
       off = true;
       await toggle.click();
       await expect(page.getByRole("heading", { name: "Phone notifications" })).toHaveCount(0);
@@ -775,16 +766,16 @@ pushTest.describe("behind a cookie gate", () => {
         const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
         await toggle.click();
         await expect(toggle).toBeChecked();
-        const name = await sqlAt(rig.database, ["select device_label from push_subscriptions"]);
+        const name = await rig.sql("select device_label from push_subscriptions");
         expect(name).not.toBe("");
 
         const replacement = await newSubscription(rig.push);
         const worker = await registered(page);
         await renewInWorker(worker, replacement);
         expect(
-          await sqlAt(rig.database, [
-            `select device_label from push_subscriptions where endpoint = '${replacement.endpoint}'`,
-          ])
+          await rig.sql(
+            `select device_label from push_subscriptions where endpoint = '${replacement.endpoint}'`
+          )
         ).toBe(name);
         await page.evaluate((subscription) => {
           const existing = PushManager.prototype.getSubscription;
@@ -801,10 +792,10 @@ pushTest.describe("behind a cookie gate", () => {
             };
           };
         }, replacement);
-        expect(await subscriptionCount(rig.database)).toBe("2");
+        expect(await subscriptionCount(rig)).toBe("2");
         await toggle.click();
         await expect(toggle).not.toBeChecked();
-        await expect.poll(() => subscriptionCount(rig.database)).toBe("0");
+        await expect.poll(() => subscriptionCount(rig)).toBe("0");
       } finally {
         await context.close();
       }

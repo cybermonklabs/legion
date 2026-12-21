@@ -11,7 +11,7 @@ import { webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
 import { Supervisor, startCheck, startRefusal, watchOutput } from "./local-instance-support";
 import { withDatabase } from "./pg-url";
-import { dropDatabase, sqlAt } from "./psql";
+import { dropDatabase, openPsql, type PsqlConnection, sqlAt } from "./psql";
 
 const here = fileURLToPath(new URL("..", import.meta.url));
 const fake = fileURLToPath(new URL("./fake-push.ts", import.meta.url));
@@ -88,7 +88,7 @@ async function startCookieGate(): Promise<CookieGate> {
 export interface PushRig {
   readonly origin: string;
   readonly push: string;
-  readonly database: string;
+  sql(...statements: string[]): Promise<string>;
   readonly applicationServerKey: string;
   readonly cookieGate?: CookieGate;
   restart(webDist: string): Promise<void>;
@@ -107,6 +107,7 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
       const supervisor = new Supervisor();
       let server: Harness | undefined;
       let cookieGate: CookieGate | undefined;
+      let queries: PsqlConnection | undefined;
       await sqlAt(stack, [`create database ${name}`]);
       try {
         if (requireSessionCookie) cookieGate = await startCookieGate();
@@ -154,12 +155,17 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
             logDir: info.outputDir,
           });
         server = await start(webDistOf("a"));
+        // Pay for launching psql and connecting during fixture setup, once per private database.
+        queries = openPsql(database);
+        if ((await queries.query("select current_database()")) !== name) {
+          throw new Error(`The push fixture did not connect to ${name}`);
+        }
         const port = server.env.DISPATCH_E2E_PORT;
         cookieGate?.forwardTo(port);
         await use({
           origin: cookieGate?.origin ?? `http://127.0.0.1:${port}`,
           push,
-          database,
+          sql: queries.query,
           applicationServerKey: publicKey.toString("base64url"),
           cookieGate,
           restart: async (webDist) => {
@@ -171,6 +177,7 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
           },
         });
       } finally {
+        queries?.close();
         await cookieGate?.stop();
         await server?.stop();
         await supervisor.stop();

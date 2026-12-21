@@ -187,11 +187,11 @@ let session: Session | null = null;
 // up over a file's reruns.
 process.once("exit", () => session?.child.kill());
 
-function startSession(): Session {
+function startSession(url: string): Session {
   // No ON_ERROR_STOP: it makes psql exit on the first error, which would take the connection with
   // it. A failing statement is recognised by psql's own verdict on it (`send`) instead, and the
   // session stays open for the next caller.
-  const command = psqlCommand(databaseUrl(), ["-X", "-v", "VERBOSITY=verbose", "-tA"]);
+  const command = psqlCommand(url, ["-X", "-v", "VERBOSITY=verbose", "-tA"]);
   const child = spawn("psql", command.args, { env: command.env });
   const started: Session = {
     child,
@@ -273,9 +273,7 @@ async function send(
   return { errors, failed: verdict.trim().split(/\s+/).includes("true"), out };
 }
 
-async function runStatements(statements: readonly string[]): Promise<string> {
-  if (session === null) session = startSession();
-  const open = session;
+async function runStatements(open: Session, statements: readonly string[]): Promise<string> {
   const output: string[] = [];
   for (const statement of statements) {
     const { out, errors, failed } = await send(open, statement);
@@ -318,10 +316,28 @@ export async function sql(...statements: string[]): Promise<string> {
   if (busy) return sqlAt(databaseUrl(), statements);
   busy = true;
   try {
-    return await runStatements(statements);
+    session ??= startSession(databaseUrl());
+    return await runStatements(session, statements);
   } finally {
     busy = false;
   }
+}
+
+export interface PsqlConnection {
+  query(...statements: string[]): Promise<string>;
+  close(): void;
+}
+
+/** A persistent session for a fixture's own database. Run one query at a time and close it before
+ *  dropping the fixture database. */
+export function openPsql(url: string): PsqlConnection {
+  const open = startSession(url);
+  return {
+    query: (...statements: string[]) => runStatements(open, statements),
+    close: () => {
+      open.child.kill();
+    },
+  };
 }
 
 /** `sql` against the database `url` names rather than this run's, as a psql of its own: `bun run
