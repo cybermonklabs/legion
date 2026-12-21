@@ -135,21 +135,17 @@ func r4PreparedSendBroadcast(t *testing.T, obs *r4Observation, name string, s *r
 	return answer
 }
 
-// r4PreparedObserveListenerTitle adds the native listener's own record of sessionID's title,
-// which no broadcast may change.
-func r4PreparedObserveListenerTitle(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, sessionID string) {
+// r4PreparedObserveListenerRecord adds the native listener's own record of sessionID to obs as the
+// answer name, whole (r4PreparedObserveListenerAnswer): its title, which no broadcast or claim may
+// change, among the rest. A read the listener does not answer 200 fails t by name.
+func r4PreparedObserveListenerRecord(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, sessionID string) httpAnswer {
 	t.Helper()
 	stored := r4PreparedListenerRead(t, s, "/v1/registry/"+url.PathEscape(sessionID))
 	if stored.status != http.StatusOK {
-		t.Fatalf("%s native registry read status=%d", s.Role, stored.status)
+		t.Fatalf("%s native registry read for %s status=%d", s.Role, name, stored.status)
 	}
-	var native struct {
-		Title string `json:"title"`
-	}
-	if err := json.Unmarshal(stored.body, &native); err != nil {
-		t.Fatal(err)
-	}
-	r4PreparedObserveRow(obs, table, "session", map[string]any{"title": native.Title})
+	r4PreparedObserveListenerAnswer(t, obs, name, http.MethodGet, stored, time.Now())
+	return stored
 }
 
 // r4PreparedRememberBroadcastWrites records that operation, over window, wrote the created_at of
@@ -292,8 +288,8 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 					t.Fatalf("%s native registration refused: status=%d", role.Name, registration.status)
 				}
 				// The native listener refuses this session id at registration, so no send can name
-				// it; the refusal's status is what the programs are compared on.
-				r4PreparedObserveRow(obs, prefix+"registration", "session", map[string]any{"status": registration.status})
+				// it; the refusal is what the programs are compared on.
+				r4PreparedObserveListenerAnswer(t, obs, prefix+"registration", http.MethodPost, registration, time.Now())
 				r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d native registration refused status=%d", role.Name, name, index, registration.status))
 				continue
 			}
@@ -382,7 +378,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 						where m.broadcast_id = $1 order by m.broadcast_position, d.attempt
 					) r`, broadcastID)
 			}
-			r4PreparedObserveListenerTitle(t, obs, prefix+"listener", s, variant.sessionID)
+			r4PreparedObserveListenerRecord(t, obs, prefix+"listener", s, variant.sessionID)
 			r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d status=%d", role.Name, name, index, answer.status),
 				"answer_sha="+r4PreparedDigest(string(answer.body)))
 		}
@@ -490,7 +486,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		// Every copy of the title in the answers and stored rows, but the listener's own record,
 		// which no broadcast changes.
 		for _, permit := range r4PreparedPermitCopies("P11-title", left, variant.title) {
-			if permit.Location.Kind == r4LocTableColumn && strings.HasSuffix(permit.Location.Table, "|listener") {
+			if strings.HasSuffix(permit.Location.Answer, "|listener") {
 				continue
 			}
 			bToH.Permitted = append(bToH.Permitted, permit)
@@ -597,7 +593,7 @@ func r4PreparedBroadcastHistorical(t *testing.T, h *identifierRefusalsHarness, v
 				if after := r4PreparedBroadcastStorage(t, stack, broadcastIDs[obs]); after != stateBefore {
 					t.Errorf("%s historical replay changed broadcast/message/attempt storage", obs.Role)
 				}
-				r4PreparedObserveListenerTitle(t, obs, "listener", stack, "r4p-bc-no")
+				r4PreparedObserveListenerRecord(t, obs, "listener", stack, "r4p-bc-no")
 				return since
 			}
 			lines := r4PreparedBroadcastLines()
