@@ -18859,6 +18859,104 @@
     }
   },
   {
+    "name": "editor-frames-plan_role",
+    "markdown": ":::plan_role{#p-frames type=\"testing\" model=\"frames-model\"}\nEdit the plan_role body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "plan_role",
+          "attrs": {
+            "type": "testing",
+            "model": "frames-model",
+            "blockId": "p-frames"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Edit the plan_role body."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Before insertion."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Insertion slot."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After insertion."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARQBAAcBC3Byb3NlbWlycm9yAwlwbGFuX3JvbGUHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIYRWRpdCB0aGUgcGxhbl9yb2xlIGJvZHkuKAABAQdibG9ja0lkAXcIYi0wMDAwMDEoAAEABHR5cGUBdwd0ZXN0aW5nKAABAAVtb2RlbAF3DGZyYW1lcy1tb2RlbCgAAQAHYmxvY2tJZAF3CHAtZnJhbWVzhwEAAwlwYXJhZ3JhcGgHAAEfBgQAASARQmVmb3JlIGluc2VydGlvbi4oAAEfB2Jsb2NrSWQBdwhiLTAwMDAwMocBHwMJcGFyYWdyYXBoBwABMwYEAAE0D0luc2VydGlvbiBzbG90LigAATMHYmxvY2tJZAF3CGItMDAwMDAzhwEzAwlwYXJhZ3JhcGgHAAFFBgQAAUYQQWZ0ZXIgaW5zZXJ0aW9uLigAAUUHYmxvY2tJZAF3CGItMDAwMDA0AA==",
+    "rendered_by_milkdown": ":::plan_role{#p-frames type=\"testing\" model=\"frames-model\"}\nEdit the plan\\_role body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Edit the plan_role body."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Before insertion."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Insertion slot."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After insertion."
+        }
+      ]
+    }
+  },
+  {
     "name": "editor-frames-plan_task",
     "markdown": ":::plan_task{#t-frames}\nEdit the plan_task body.\n:::\n\nBefore insertion.\n\nInsertion slot.\n\nAfter insertion.\n",
     "pm_json": {

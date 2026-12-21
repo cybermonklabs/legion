@@ -1,16 +1,15 @@
 //go:build e2e
 
 // The Stage 4a harness's agent-secrets checks: two role processes of one verified pod each enroll
-// with the production broker at a distinct role-generation slot and cannot cross-use grants; a
+// with the production broker at a distinct agent-generation slot and cannot cross-use grants; a
 // copied projected token for another pod, an old pod UID, and a self-enrollment from inside a pod
 // all fail; the daemon's revocation ends an old pod's access when the pod is gone. The harness
 // plays the daemon's part exactly as supervise.Machine does: enroll on the hello's identity with
-// its recorded PodUID and role-generation slot, hand the id to the shim over the stream, revoke on
+// its recorded PodUID and agent-generation slot, hand the id to the shim over the stream, revoke on
 // Gone. The rig is live_test.go.
 //
-// secretsBlocked and shellJoin's real logic live in live_secrets_pure_test.go, which carries no
-// e2e build tag so ordinary `go test ./...` exercises it directly (live_secrets_unit_test.go);
-// secretsBlocked here is the thin e2e-tagged wrapper liveChecks' `blocked` field needs.
+// secretsBlocked and shellJoin's real logic live in live_secrets_pure_test.go; secretsBlocked here
+// is the thin e2e-tagged wrapper liveChecks' `blocked` field needs.
 package sandbox
 
 import (
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // secretsBlocked reports r.secretsBlockReason first — the broker refused the token login newLiveRig
@@ -53,12 +53,14 @@ func (r *liveRig) ensureEnrolled(c *liveClaim) (string, error) {
 	return r.enroll(c, regs[len(regs)-1])
 }
 
+// agentSecretsSlot is the slot the daemon's machine enrolls c's process in (supervise's
+// ensureEnrolled): the slot its claim's process runs in (supervise.Claim.Slot) and its generation.
 func agentSecretsSlot(c *liveClaim) string {
-	return fmt.Sprintf("%s-g%d", c.role, c.loc.Sandbox.Generation)
+	return fmt.Sprintf("%s-g%d", supervise.Claim{Token: c.token, Role: c.role}.Slot(), c.loc.Sandbox.Generation)
 }
 
 // enroll is the daemon's enrollment of c's role process: the identity its hello carried, the
-// actual pod UID separate from its composed process incarnation, the role-generation slot and a
+// actual pod UID separate from its composed process incarnation, the agent-generation slot and a
 // session id the harness mints (the stub agent registers none). It carries no issue: each secret's
 // owner and tier tags pick a request's approver at request time, never at enrollment. The id goes
 // to the shim over the claim's connection. An enrollment the harness holds for an earlier
@@ -125,7 +127,7 @@ func (r *liveRig) agentSecrets(c *liveClaim, args ...string) (stdout string, cod
 }
 
 // secrets-two-roles-enrolled: the root and the worker share one pod and ServiceAccount, yet each
-// is enrolled from its own hello under a distinct role-generation slot, holds a private key (0600)
+// is enrolled from its own hello under a distinct agent-generation slot, holds a private key (0600)
 // and enrollment id, and `agent-secrets self` answers each own id. The pod's projected token for
 // the broker's audience is alone in its volume, and the middleman token is untouched beside it.
 func (r *liveRig) checkSecretsTwoRolesEnrolled() error {

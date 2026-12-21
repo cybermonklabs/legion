@@ -8,8 +8,8 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # ones, the nesting-layout project and the two-process job - runs on main's tip through
 # .github/workflows/dispatch-browser.yaml, which holds every step, and this workflow is that
 # file's one caller. ci.yaml runs the browser suite's tests as Bazel targets in its test-browser
-# legs, wherever a change reaches them (.github/ci-notes/dispatch-browser.md). The re-record job's
-# own head, below, says what it guards and why it is here rather than in a file of its own.
+# legs, wherever a change reaches them. The re-record job's own head, below, says what it guards
+# and why it is here rather than in a file of its own.
 #
 # What a red run does, and what it does not. The run fails, and its merged report, every leg's
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
@@ -21,8 +21,14 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # GitHub starts a scheduled run from the default branch alone, so the nightly is main's copy of
 # this file and of the workflow it calls, never a pull request's (e2e.yaml's head comment states
 # the same of its own nightly). A change to either runs here only once it is on main; before that,
-# ci.yaml's test-browser legs run the suite's Bazel targets on the pull request and in the merge
-# group.
+# ci.yaml's test-browser legs run the suite's Bazel targets in the merge group or the train run
+# that tests the change.
+#
+# A dispatch of any ref but main runs the re-record job alone: the main-only job holds the full
+# lane to main. A branch that needs the browser suite dispatches the one job of ci.yaml that runs
+# it, `gh workflow run ci.yaml --ref <branch> -f job=test-browser`, and `-f job=test-x86_64` for
+# the targets that run Playwright on the host; each runs the suite's Bazel targets that the
+# branch's change reaches, not this lane's merge and flake-rate jobs.
 
 on:
   schedule:
@@ -34,7 +40,7 @@ on:
     # prevent a run from waiting for a runner.
     - cron: "17 2 * * *"
     # The re-record job's own cron. Each job's `if:` below runs the full lane on the 02:17 cron
-    # alone and the re-record job on this one alone; a dispatch runs both. The two runs share
+    # alone and the re-record job on this one alone; a dispatch of main runs both. The two runs share
     # the scheduled runs' concurrency group, so one waits for the other. A cron must be a
     # literal, so each `if:` repeats its cron string: change the two together.
     - cron: "41 13 * * *"
@@ -48,11 +54,15 @@ on:
 
 # One scheduled run at a time. A run that overran into the next night would otherwise run beside
 # the new one on the same runners; `cancel-in-progress: false` queues the new run instead of
-# killing the old one, so neither night's report is lost. Dispatches take a group of their own:
-# GitHub cancels a waiting run when a newer run joins its group, so a dispatch of any branch
-# would otherwise cancel a waiting scheduled run, which is the only run of its job that day.
+# killing the old one, so neither night's report is lost. The group holds the event and the ref,
+# and a dispatch's also its run: GitHub cancels a waiting run when a newer run joins its group, so a
+# shared group would let a dispatch cancel a waiting scheduled run, which is the only run of its job
+# that day, or another dispatch's waiting run. A ref compare cannot keep main's dispatches together
+# here: GitHub compares strings, in an expression and in a group name, without regard to case, so a
+# dispatch of a branch named `Main` would join them. The dispatch-browser job's own group queues
+# a second full lane of main behind the first.
 concurrency:
-  group: dispatch-browser-nightly${{ github.event_name == 'schedule' && '-schedule' || '' }}
+  group: dispatch-browser-nightly-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 # The default for a job of this workflow that declares none. The one job below declares its own,
@@ -62,6 +72,26 @@ permissions:
   actions: read
 
 jobs:
+  # The full lane runs on main alone. The ref is compared in the shell, since an expression
+  # compares strings without regard to case and would take a branch named `Main` for main.
+  main-only:
+    if: github.event_name != 'schedule' || github.event.schedule == '17 2 * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      is_main: ${{ steps.ref.outputs.is_main }}
+    steps:
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "is_main=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "is_main=false" >> "$GITHUB_OUTPUT"
+          why="The full browser lane runs on main alone, so this dispatch of $GITHUB_REF runs the re-record job and not the lane. Run the browser suite's targets on a branch with one job of ci.yaml: gh workflow run ci.yaml --ref $GITHUB_REF_NAME -f job=test-browser, and -f job=test-x86_64 for the targets that run Playwright on the host."
+          echo "::notice title=The full lane is main's::$why"
+          echo "$why" >> "$GITHUB_STEP_SUMMARY"
   # A calling job that declares no `permissions:` hands the called workflow the default
   # GITHUB_TOKEN permissions, not this file's block (GitHub's reusable-workflow reference,
   # "Supported keywords for jobs that call a reusable workflow"), so what dispatch-browser.yaml's
@@ -76,8 +106,14 @@ jobs:
   # packages/dispatch/e2e/tools/shard-weights.ts reads its merged report by the artifact name
   # `dispatch-browser-report-1`.
   dispatch-browser:
-    # The 02:17 cron alone, and every dispatch: the 13:41 cron is the re-record job's.
-    if: github.event_name != 'schedule' || github.event.schedule == '17 2 * * *'
+    needs: main-only
+    if: needs.main-only.outputs.is_main == 'true'
+    # Only a run whose shell compare found exactly main gets here, so this group holds main's full
+    # lanes alone: a second dispatch of main waits for the first one's, and the scheduled lane keeps
+    # a group of its own. A job its `if:` skips joins no job-level group.
+    concurrency:
+      group: dispatch-browser-nightly-full-lane-${{ github.event_name }}
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
@@ -92,7 +128,7 @@ jobs:
   # shape - which is the third of four guards, each watching what the others cannot: the
   # generated contract holds client and server to one shape at compile time
   # (dispatch://INFRA-1406), the contract test holds every committed recording's body to that
-  # shape on every pull request (packages/dispatch/e2e/__tests__/stub-recordings.test.ts), this
+  # shape in every merge group (packages/dispatch/e2e/__tests__/stub-recordings.test.ts), this
   # watches the status of each route, and the rows that stayed on the real stack hold the
   # server's behaviour. `packages/dispatch/e2e/stub/recording.ts#statusDrift` is the whole of
   # the judgement and says why a comparison of values would be red every night on nothing.
@@ -107,13 +143,14 @@ jobs:
   #
   # Each cron starts only its own job: a schedule starts every job of a workflow whose `if:` holds,
   # and `github.event.schedule` is the cron string that started the run, so this job's `if:` keeps
-  # it to the 13:41 cron and the full lane's keeps that to 02:17. A dispatch runs both jobs, and
-  # `concurrency` keeps the two scheduled runs from overlapping.
+  # it to the 13:41 cron and the full lane's keeps that to 02:17. A dispatch runs this job whatever
+  # its ref, and the full lane on main alone; `concurrency` keeps the two scheduled runs from
+  # overlapping.
   #
-  # The budget, by the rule .github/ci-notes/dispatch-browser.md states for every job: a step's
-  # measured maximum plus 15 per cent, rounded up to the next whole minute, floor two minutes,
-  # and a job's is the sum of its steps' budgets plus the measured maximum of every step with
-  # none. The recording step runs every stubbed row once against one harness stack, measured at
+  # The budget, by the rule every job of the browser suite follows: a step's measured maximum plus
+  # 15 per cent, rounded up to the next whole minute, floor two minutes, and a job's is the sum of
+  # its steps' budgets plus the measured maximum of every step with none. The recording step runs
+  # every stubbed row once against one harness stack, measured at
   # 7 m 18 s for 132 rows in this issue's pod, so 438 x 1.15 = 504 s -> 9 min, doubled to 18
   # for a runner slower than that pod and for the rows this layer will hold. The layout layer's
   # 42 rows (e2e/layout-*.stub.e2e.ts) fit in it: in dispatch://INFRA-5200's pod the step took
@@ -137,8 +174,7 @@ jobs:
     # This job stays on the runner rather than in the browser image the shard and alone jobs
     # moved into, for the reason the multiprocess job stays: nothing can make it launch an
     # engine other than Chromium, so it keeps that one download, and it runs `go` through the
-    # harness, which a `container:` job may not
-    # (.github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget says why).
+    # harness, which a `container:` job may not.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,10 +199,9 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # The step of this name in .github/workflows/dispatch-browser.yaml's shard job, for the reason
-      # .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
-      # gives: Playwright's Node runner reads `@legion/contracts` out of a build this
-      # checkout has to make before the config loads, of the entries Dispatch imports alone.
+      # The step of this name in .github/workflows/dispatch-browser.yaml's shard job: Playwright's
+      # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
+      # config loads, of the entries Dispatch imports alone.
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts

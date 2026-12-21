@@ -51,6 +51,7 @@ var table = []Class{
 	{Name: "lean", Reason: "The formal-model targets in ci.yaml's test-arm64 legs build Lean models with warnings as errors and check their axioms."},
 	{Name: "quint", Reason: "The formal-model targets in ci.yaml's test-arm64 legs check Quint models with the pinned tools."},
 	{Name: "jq", Reason: "No standard jq linter. Each program runs under the test of the script that calls it."},
+	{Name: "gritql", Reason: "A Biome GritQL plugin. The test //.github/scripts:check_biome_sleeps runs .github/biome/no-test-sleep.grit over every test file in its scope, and its canaries fail where Biome cannot compile or run it."},
 	{Name: "toml", Reason: "Bun and tool settings. The report pins no TOML linter."},
 	{Name: "dockerfile", Reason: "The report pins no Dockerfile linter."},
 	{Name: "c", Reason: "Two helpers that their callers compile. The Dispatch end-to-end suite compiles one, and the worker image's tar stage and scripts/e2e/tar-pin.sh compile packages/daemon/docker/tar/openat2-enosys.c."},

@@ -413,7 +413,7 @@ func CheckTestPostgres(dir string) error {
 	}
 	// The database is named for the probe alone, and dropped again, so the cluster the probe
 	// leaves behind holds nothing of it; the server is stopped whatever the steps answered. It is a
-	// file copy of template1, as every database the module's tests make is (docs/testing.md).
+	// file copy of template1, as every database the module's tests make is (docs/testing/a-database-a-go-test-creates.md).
 	steps := [][]string{
 		{testPGProgram, "check"},
 		{testPGProgram, "ensure"},

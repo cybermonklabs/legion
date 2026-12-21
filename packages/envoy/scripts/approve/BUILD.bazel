@@ -38,5 +38,5 @@ bun_script_test(
     overlay = API_GENERATED,
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

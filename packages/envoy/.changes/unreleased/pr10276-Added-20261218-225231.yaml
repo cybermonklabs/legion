@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    Dispatch's test hooks (`DISPATCH_TEST_HOOKS=1`) gain `GET /api/v1/artifacts/_test/schema-rechecks`
+    (`/api/v2/_test/artifacts/schema-rechecks`): it answers `{"passes": n, "closed": n, "live_window_ms": n}`,
+    the passes the answering process's schema-admission re-check made on its own ticker since it
+    started, the writable document sockets those passes closed, and the live window that paces
+    them. The browser suite's concurrent-edit witness reads it on each process and waits for a pass
+    there in place of waiting 17 s, so a server whose re-check never runs fails the witness.
+time: 2026-12-18T22:52:31Z
+custom:
+    Issue: pr10276

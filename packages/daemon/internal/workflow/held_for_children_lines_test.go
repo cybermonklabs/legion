@@ -431,8 +431,16 @@ func (c retriedClaims) Machine(token claim.Token) (*supervise.Machine, bool) {
 	return m, ok
 }
 
-func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, bool, error) {
-	return nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
+func (c retriedClaims) MachineOf(_ context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := c.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
+	return nil, nil, false, fmt.Errorf("the retry route creates no claim, and it created %s", created.Token)
 }
 
 // The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
@@ -820,11 +828,11 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					again, err := askAgain(ctx, h.r.engine.store, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
+					again, err := askAgain(ctx, h.r.engine.store, h.r.engine.log, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
 					if err != nil {
 						return nil, err
 					}
-					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
+					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, h.r.engine.log, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
 						Head: ask.Head, Base: ask.Base, Phase: ask.Phase, PullRequest: 42, Why: ask.Why}, token, false, 0, 8, h.r.engine.now())
 					if err != nil {
 						return nil, err

@@ -11,8 +11,10 @@ import (
 // Requester is an enrolled session or pod as the policy sees it.
 type Requester struct {
 	// Operator is the email of the person whose machine login the session enrolled under. For a
-	// pod it is the person a person's pod login carried, while BROKER_POD_OPERATORS still maps the
-	// pod's account to that person (requests.Machine.requester), and empty for any other pod.
+	// pod it is the person a person's pod login carried, while the pod still acts for that person
+	// (requests.Machine.requester, enroll.Service.ActingPerson): BROKER_POD_OPERATORS maps the
+	// pod's account to them, or, for a person's pod of a role namespace, a read of its namespace's
+	// roster group two hours old or newer lists them. Empty for any other pod.
 	Operator string
 	// Service is the service the session asks as (requests.Machine.serviceOf). For a pod it is
 	// the service BROKER_SERVICES binds the pod's verified service account to, while that service
@@ -32,10 +34,10 @@ type Requester struct {
 	// member: a person an access list admitted from outside the deployment's sign-in domain, who
 	// sees only the projects that name them (projectaccess.MemberRestricted). That person is the
 	// session's enrollment's operator, which is not Operator for a person's pod that
-	// BROKER_POD_OPERATORS no longer maps (requests.Machine.restrictedOperator). The request
-	// machine asks Dispatch before any transaction opens (requests.Machine.Projects), so the
-	// policy reads it as plain data. Evaluate denies such a requester every secret,
-	// ReasonRestrictedMember.
+	// BROKER_POD_OPERATORS no longer maps, or whose role namespace's roster group no longer admits
+	// its person (requests.Machine.restrictedOperator). The request machine asks Dispatch before
+	// any transaction opens (requests.Machine.Projects), so the policy reads it as plain data.
+	// Evaluate denies such a requester every secret, ReasonRestrictedMember.
 	Restricted bool
 	// Projects is the projects the credential names that its person may see, as the caller
 	// resolved them: a session's enrollment's list, or the project an operator's entry maps a
