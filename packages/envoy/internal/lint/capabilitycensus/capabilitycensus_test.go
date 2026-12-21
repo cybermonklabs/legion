@@ -218,6 +218,9 @@ var forwarded = Census{
 			Reason: "judgeStep reads the step's target by this same read first"}},
 		"api.stepOther": {"5d8ce4eb86c50a77": {Earlier: map[string]string{"api.stepRead": ""},
 			Reason: "judgeStep reads the step's target first, by another statement"}},
+		"api.parentTitle": {"354139c9a3b6a162": {Earlier: map[string]string{"api.childParent": ""},
+			ForeignKeys: []ForeignKey{{Constraint: "children_parent_id_fkey", Column: "children.parent_id", Key: "parents.id"}},
+			Reason:      "childParent reads the child first, whose parent_id this read selects by, and the foreign key keeps that parent while the child stands"}},
 	},
 }
 

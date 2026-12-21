@@ -24,7 +24,8 @@ const (
 // map is reported (relay, which wrapRelay hands its own next layer); one that assigns it a
 // declared function is not (wrapNamedNext); and neither is one whose calls the census cannot all
 // list, taken as a value besides its row (wrapTaken) or called with another handler than
-// routeLayers' (wrapDirect).
+// routeLayers' (wrapDirect). A next layer a wrap hands to a function that a mount beside
+// routeLayers also calls runs no handler of the mount's (wrapShared, mountShared's socketOnly).
 func TestTheLayerTableIsReadRowByRow(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layertable"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layertable")), linttest.Unmatched, apiTree),

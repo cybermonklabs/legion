@@ -81,3 +81,33 @@ func (s *server) handleStepOther(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeStepOther(input string) (*ruleAtCall, error) { return nil, nil }
+
+// childParent reads the parent a child row names; its key is the parent's, which a foreign key
+// from the child's column keeps while the child stands.
+func childParent(ctx context.Context, child string) (string, error) {
+	var parent string
+	err := rowPool.QueryRow(ctx, "select parent_id from children where id = $1", child).Scan(&parent)
+	return parent, err
+}
+
+// parentTitle reads the row childParent's key names: a foreign-key stop that leans on childParent
+// holds it.
+func parentTitle(ctx context.Context, parent string) error {
+	var title string
+	return rowPool.QueryRow(ctx, "select title from parents where id = $1", parent).Scan(&title)
+}
+
+func (s *server) handleChildParent(w http.ResponseWriter, r *http.Request) {
+	parent, err := childParent(r.Context(), r.Header.Get("Child"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeHandlerError(w, r, parentTitle(r.Context(), parent))
+}
+
+// The judge reads the referencing row first, which refuses a missing child.
+func (s *server) judgeChildParent(input string) (*ruleAtCall, error) {
+	_, err := childParent(context.Background(), input)
+	return nil, err
+}

@@ -641,11 +641,12 @@ func (s *Sink) unreadOf(expression ast.Expr) Origin {
 // errors.Is(variable, pgx.ErrNoRows), alone in its if's condition, whose body leaves (a return, a
 // branch, a panic) and that has no else, or lies in the else of such a test, or in the body of an
 // if whose condition is, or holds as a conjunct of &&, !errors.Is(variable, pgx.ErrNoRows): the
-// value there is no not-found. variable must hold the value the test read: it holds one value
-// alone (a parameter the body never assigns, or a local it assigns once), or nothing after the
-// test assigns it or takes its address: no statement after the test in its block, nor the else,
-// nor the guarded body before the use. A shadow is another variable. An == test excludes nothing,
-// since it does not unwrap.
+// value there is no not-found. A case of a switch with no tag reads as such an if: its one
+// expression as the condition, and each case before it as an if it lies in the else of. variable
+// must hold the value the test read: it holds one value alone (a parameter the body never assigns,
+// or a local it assigns once), or nothing after the test assigns it or takes its address: no
+// statement after the test in its block, nor the else, nor the guarded body before the use. A
+// shadow is another variable. An == test excludes nothing, since it does not unwrap.
 func (s *Sink) endsNoRows(variable *types.Var, use ast.Node) bool {
 	held := s.assignmentsOf(variable)
 	if held.unread {
@@ -672,6 +673,9 @@ func (s *Sink) endsNoRows(variable *types.Var, use ast.Node) bool {
 		case *ast.BlockStmt:
 			list = block.List
 		case *ast.CaseClause:
+			if depth+1 < len(path) && depth >= 2 && s.caseExcludesNoRows(path[depth-2], block, variable) && (single || !s.assignedBefore(variable, block, use.Pos())) {
+				return true
+			}
 			list = block.Body
 		case *ast.CommClause:
 			list = block.Body
@@ -698,6 +702,29 @@ func (s *Sink) endsNoRows(variable *types.Var, use ast.Node) bool {
 				(single || !slices.ContainsFunc(list[index+1:], func(each ast.Stmt) bool { return s.assignedBefore(variable, each, each.End()) })) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// caseExcludesNoRows reports whether clause, a case of statement, holds no not-found of variable:
+// statement is a switch with no tag, and clause's one expression excludes it (excludesNoRows), or
+// a case before clause tests it alone (testsNoRows), so clause runs only where that test failed.
+func (s *Sink) caseExcludesNoRows(statement ast.Node, clause *ast.CaseClause, variable *types.Var) bool {
+	switched, ok := statement.(*ast.SwitchStmt)
+	if !ok || switched.Tag != nil {
+		return false
+	}
+	if len(clause.List) == 1 && s.excludesNoRows(clause.List[0], variable) {
+		return true
+	}
+	for _, each := range switched.Body.List {
+		earlier := each.(*ast.CaseClause)
+		if earlier == clause {
+			break
+		}
+		if len(earlier.List) == 1 && s.testsNoRows(earlier.List[0], variable) {
+			return true
 		}
 	}
 	return false

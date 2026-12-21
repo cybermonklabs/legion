@@ -3,6 +3,7 @@ package capabilitycensus
 import (
 	"go/ast"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -12,13 +13,14 @@ import (
 
 // funcs is what a func value can be: the functions it names, the parameters of the function it is
 // read in that hold it (for a call's path to follow, funcsOf), with hold the parameters of other
-// functions that hold it, a captured one or one written into a variable or a field (held), and
-// unread where it can be a value the census cannot follow.
+// functions that hold it, a captured one (captured) or one written into a variable or a field
+// (held), and unread where it can be a value the census cannot follow.
 type funcs struct {
-	fns    []*node
-	params []int
-	held   []paramKey
-	unread bool
+	fns      []*node
+	params   []int
+	held     []paramKey
+	captured []paramKey
+	unread   bool
 }
 
 func (f *funcs) add(more funcs) {
@@ -35,6 +37,11 @@ func (f *funcs) add(more funcs) {
 	for _, key := range more.held {
 		if !slices.Contains(f.held, key) {
 			f.held = append(f.held, key)
+		}
+	}
+	for _, key := range more.captured {
+		if !slices.Contains(f.captured, key) {
+			f.captured = append(f.captured, key)
 		}
 	}
 	f.unread = f.unread || more.unread
@@ -98,8 +105,9 @@ func (r *reader) argumentFuncs(n *node, c *call, index int) funcs {
 // at every call of n (paramFuncs); a capture, read as the variable in the function that declares
 // it, whose parameters are followed at every call of that function; a value a variable or a field
 // holds, through the functions and the parameters the program writes there (storedFuncs). With
-// hold, a parameter of the function that declares a capture, and one written into a variable or a
-// field, is kept (held) for the walk to read at the calls that pass it. Any other value is unread.
+// hold, a parameter of the function that declares a capture (captured), and one written into a
+// variable or a field (held), is kept for the walk to read at the calls that pass it. Any other
+// value is unread.
 func (r *reader) funcsOf(n *node, v value, sites, hold bool, seen map[any]bool) funcs {
 	switch v.kind {
 	case program.ReadFunc:
@@ -128,7 +136,7 @@ func (r *reader) funcsOf(n *node, v value, sites, hold bool, seen map[any]bool) 
 			}
 			got := r.funcsOf(v.frame, each, false, true, seen)
 			for _, param := range got.params {
-				got.held = append(got.held, paramKey{v.frame, param})
+				got.captured = append(got.captured, paramKey{v.frame, param})
 			}
 			got.params = nil
 			all.add(got)
@@ -166,7 +174,7 @@ func (r *reader) resultFuncs(n *node, v value, sites, hold bool, seen map[any]bo
 		}
 		for _, from := range r.funcReturnsOf(callee, v.number) {
 			got := r.funcsOf(callee, from, false, hold, seen)
-			all.add(funcs{fns: got.fns, held: got.held, unread: got.unread})
+			all.add(funcs{fns: got.fns, held: got.held, captured: got.captured, unread: got.unread})
 			for _, param := range got.params {
 				all.add(r.funcsOf(n, r.funcArgument(n, v.call, param), sites, hold, seen))
 			}
@@ -240,12 +248,15 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 
 // funcArgument is where the argument index of c, a call of n's, comes from as a func value, index
 // -1 its receiver: read from n's syntax in package api, and from the call's func arguments
-// (program.Call.Funcs) in any other package.
+// (program.Call.Funcs) in any other package. A wrap call of routeLayers' loop passes the next
+// layer, which every walk enters from the route table (readLayers), so it brings no function.
 func (r *reader) funcArgument(n *node, c *call, index int) value {
 	unread := value{kind: program.ReadUnread, name: "argument the census reads nothing of"}
 	switch {
 	case c == nil:
 		return unread
+	case r.layerTable.calls[c].runs == "wrap":
+		return value{kind: program.ReadNil}
 	case n.api:
 		if c.expr == nil {
 			return unread
@@ -392,7 +403,9 @@ func (r *reader) runs(c *call) []*node {
 }
 
 // takenAsValue reports whether n is a function literal, or a function a package of the program
-// takes as a value (program.Package.Taken): one some calls run through a value.
+// takes as a value (program.Package.Taken): one some calls run through a value. A function a row
+// of routeLayerTable names is one only where a file takes it besides its row, since the rows'
+// calls are routeLayers' and judgeStep's loops (readLayers).
 func (r *reader) takenAsValue(n *node) bool {
 	if r.taken == nil {
 		r.taken = map[string]bool{}
@@ -400,6 +413,11 @@ func (r *reader) takenAsValue(n *node) bool {
 			for _, name := range pkg.Taken {
 				r.taken[name] = true
 			}
+		}
+	}
+	for _, row := range r.layerTable.rows {
+		if slices.Contains(slices.Collect(maps.Values(row.named)), n) {
+			return r.layerTable.taken[n.object.Origin()]
 		}
 	}
 	name := textName(n)
@@ -474,10 +492,15 @@ func (r *reader) outsideInterface(key string) bool {
 // of (run.startup) is entered here too, and so is everything at every call where some call is not
 // attributable. Each function a call passes as an argument is entered at the call. Where the value
 // or an argument is one the census cannot read, the walk enters all the call's callees, its site's
-// targets among them.
+// targets among them. A call routeLayerTable's rows settle (readLayers) runs what they name there,
+// for the walk and the follow alike.
 func (r *reader) readFuncCallees() {
 	for _, n := range r.all {
 		for _, c := range n.calls {
+			if _, settled := r.layerTable.calls[c]; settled {
+				c.walk = c.callees
+				continue
+			}
 			through, ok := r.throughValue(n, c)
 			c.walk = make([]*node, 0, len(c.callees))
 			if !ok {
@@ -507,7 +530,10 @@ func (r *reader) readFuncCallees() {
 }
 
 // walkFuncs adds what got can be to what a walk enters at c (call.walk, call.startup), and reports
-// whether got, or a parameter it holds that no call attributes, is one the census cannot read.
+// whether got, or a parameter it holds that no call attributes, is one the census cannot read. A
+// parameter written into a variable or a field is entered as each call of its writer passes it
+// where no route walks that call (call.startup); a captured one only as the walk's own call of the
+// function that declares it passes it, which the walk enters at that call.
 func (r *reader) walkFuncs(c *call, got funcs) bool {
 	add := func(fns []*node) []*node {
 		var added []*node
@@ -524,15 +550,20 @@ func (r *reader) walkFuncs(c *call, got funcs) bool {
 		}
 	}
 	unread := got.unread
+	for _, key := range append(slices.Clone(got.held), got.captured...) {
+		if r.attributable(key, map[paramKey]bool{}) {
+			continue
+		}
+		wide := r.paramFuncs(key.fn, key.param, map[any]bool{})
+		unread = unread || wide.unread
+		for _, fn := range add(wide.fns) {
+			if !slices.Contains(c.walk, fn) {
+				c.walk = append(c.walk, fn)
+			}
+		}
+	}
 	for _, key := range got.held {
 		if !r.attributable(key, map[paramKey]bool{}) {
-			wide := r.paramFuncs(key.fn, key.param, map[any]bool{})
-			unread = unread || wide.unread
-			for _, fn := range add(wide.fns) {
-				if !slices.Contains(c.walk, fn) {
-					c.walk = append(c.walk, fn)
-				}
-			}
 			continue
 		}
 		for _, each := range r.callersOf(key.fn) {
@@ -541,7 +572,7 @@ func (r *reader) walkFuncs(c *call, got funcs) bool {
 			for _, param := range passed.params {
 				fns = append(fns, r.paramFuncs(each.fn, param, map[any]bool{}).fns...)
 			}
-			for _, held := range passed.held {
+			for _, held := range append(slices.Clone(passed.held), passed.captured...) {
 				fns = append(fns, r.paramFuncs(held.fn, held.param, map[any]bool{}).fns...)
 			}
 			c.startup = append(c.startup, passedAt{caller: each.fn, fns: add(fns)})
@@ -573,7 +604,7 @@ func (r *reader) attributable(key paramKey, seen map[paramKey]bool) bool {
 		for _, param := range passed.params {
 			held = held && r.attributable(paramKey{each.fn, param}, seen)
 		}
-		for _, other := range passed.held {
+		for _, other := range append(slices.Clone(passed.held), passed.captured...) {
 			held = held && r.attributable(other, seen)
 		}
 	}

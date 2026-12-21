@@ -127,3 +127,28 @@ func firstLayer() routeLayer { return routeLayerTable[0] }
 func wrapOf(layer routeLayer) func(*server, apiRoute, http.HandlerFunc) http.HandlerFunc {
 	return layer.wrap
 }
+
+// wrapShared hands its next layer to shareHandler, which a mount beside routeLayers calls too, with
+// a handler of its own that refuses: the layers' walk runs the next layer it hands on, never the
+// mount's handler, which no route's walk runs.
+func (s *server) wrapShared(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return s.shareHandler(next)
+}
+
+// shareHandler serves the handler it is given, in a literal that captures it.
+func (s *server) shareHandler(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r)
+	}
+}
+
+// mountShared mounts socketOnly beside routeLayers.
+func (s *server) mountShared(mux *http.ServeMux) {
+	mux.HandleFunc("GET /socket", s.shareHandler(s.socketOnly))
+}
+
+func (s *server) socketOnly(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Socket") == "closed" {
+		writeError(w, r, apicode.IssueClosed, "the socket is closed")
+	}
+}

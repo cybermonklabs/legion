@@ -137,3 +137,11 @@ func (s *server) handleTableStep(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeTableStep(input string) (*ruleAtCall, error) { return nil, nil }
+
+func (s *server) handleSwitchedRead(w http.ResponseWriter, r *http.Request) {
+	if _, err := indexer.ReadSwitchedTitle(r.Context(), rowPool, r.Header.Get("Key")); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) judgeSwitchedRead(input string) (*ruleAtCall, error) { return nil, nil }

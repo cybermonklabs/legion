@@ -55,10 +55,12 @@ tester=TestUnreadableRowsLiveTester
 # The base commit's and the merge base's trees hold no copy of the tester's test, so its runs
 # there take this checkout's.
 tester_file=packages/envoy/cmd/dispatch/unreadable_rows_tester_e2e_test.go
-# The tester's subtests that write a reader's answers and GET /api/v1's body. Run alone they send
-# no request for a row its caller may not read, so the base commit's build must answer them as
-# the head's does.
-readers=(reader index result-readers kept-readers approve-readers)
+# The tester's subtests that write a reader's answers. Run alone they send no request for a row
+# its caller may not read, so the base commit's build must answer them as the head's does.
+readers=(reader result-readers kept-readers approve-readers)
+# The tester's subtests the head's merge base with main must answer as the head does: short-readers,
+# and index, GET /api/v1's body, whose words main changes after the base commit.
+merge_base_readers=(short-readers index)
 
 # The child test gets only its own Dispatch, Envoy and NATS settings. The loopback check must
 # also see the same libpq host inputs as the test that connects to it.
@@ -183,15 +185,15 @@ live readers-base "$work/base" "$base_bin" "$readers_run" "$tester" "${readers[@
 stage="the readers' answers"
 diff -- "$work/out/readers-base.jsonl" "$work/out/readers-head.jsonl" ||
   fail "the head's reader file is not the base commit's (diff above: < base commit, > head)"
-cmp -- "$work/out/readers-base-index.json" "$work/out/readers-head-index.json" ||
-  fail "the head's GET /api/v1 body is not the base commit's"
 
-short_run="^$tester\$/^short-readers\$"
-stage='short-readers at the head'
-live short-head "$root" "$dispatch_bin" "$short_run" "$tester" "$tester/short-readers"
-stage='short-readers at the merge base'
-live short-merge-base "$work/merge-base" "$merge_base_bin" "$short_run" "$tester" "$tester/short-readers"
-stage="short-readers' answers"
-diff -- "$work/out/short-merge-base.jsonl" "$work/out/short-head.jsonl" ||
+merge_base_run="^$tester\$/^($(IFS='|'; echo "${merge_base_readers[*]}"))\$"
+stage='short-readers and index at the head'
+live short-index-head "$root" "$dispatch_bin" "$merge_base_run" "$tester" "${merge_base_readers[@]/#/$tester/}"
+stage='short-readers and index at the merge base'
+live short-index-merge-base "$work/merge-base" "$merge_base_bin" "$merge_base_run" "$tester" "${merge_base_readers[@]/#/$tester/}"
+stage="the merge base's answers"
+diff -- "$work/out/short-index-merge-base.jsonl" "$work/out/short-index-head.jsonl" ||
   fail "the head's short-readers file is not the merge base's (diff above: < merge base, > head)"
+cmp -- "$work/out/short-index-merge-base-index.json" "$work/out/short-index-head-index.json" ||
+  fail "the head's GET /api/v1 body is not the merge base's"
 run_end

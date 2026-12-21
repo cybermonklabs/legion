@@ -46,3 +46,17 @@ func NodesOf(ctx context.Context, pool *pgxpool.Pool, key string) ([]Node, error
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanNodeOf[int](row) })
 }
+
+// ReadSwitchedTitle answers key's node's title, and answers the read's not-found itself in a case
+// of a switch with no tag: the case that returns the error excludes it.
+func ReadSwitchedTitle(ctx context.Context, pool *pgxpool.Pool, key string) (string, error) {
+	var title string
+	err := pool.QueryRow(ctx, "select title from nodes where key = $1", key).Scan(&title)
+	switch {
+	case err == nil:
+		return title, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return "", err
+	}
+	return "", nil
+}

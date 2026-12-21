@@ -165,6 +165,8 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/forwards/generic-read", (*server).judgeGenericRead)
 	declareCapabilityJudge("POST /api/v2/forwards/generic-collect", (*server).judgeGenericCollect)
 	declareCapabilityJudge("POST /api/v2/forwards/table-step", (*server).judgeTableStep)
+	declareCapabilityJudge("POST /api/v2/forwards/switched-read", (*server).judgeSwitchedRead)
+	declareCapabilityJudge("POST /api/v2/forwards/child-parent", (*server).judgeChildParent)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

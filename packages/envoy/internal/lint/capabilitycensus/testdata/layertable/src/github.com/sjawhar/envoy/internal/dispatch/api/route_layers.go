@@ -22,6 +22,7 @@ var routeLayerTable = []routeLayer{
 	{applies: everyRoute, wrap: (*server).wrapRelay, judge: (*server).judgesNothing},
 	{applies: everyRoute, wrap: (*server).wrapTaken, judge: (*server).judgesNothing},
 	{applies: everyRoute, wrap: (*server).wrapDirect, judge: (*server).judgesNothing},
+	{applies: everyRoute, wrap: (*server).wrapShared, judge: (*server).judgesNothing},
 	{applies: everyRoute, wrap: (*server).wrapUnjudged, judge: (*server).judgesNothing},
 }
 

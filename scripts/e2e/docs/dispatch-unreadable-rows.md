@@ -51,14 +51,15 @@ Each pair must answer one status, code and body, and the id that no row holds mu
 `reader`, `result-readers`, `kept-readers`, `short-readers` and `approve-readers` write each answer to a caller who may read the row to the file `UNREADABLE_ROWS_READER_OUT` names, and `index` writes `GET /api/v1`'s body to the file `UNREADABLE_ROWS_INDEX_OUT` names.
 
 The script runs `TestUnreadableRowsLive` and the whole of `TestUnreadableRowsLiveTester` against the head's build in one `go test`, so a build that fails one test still runs the other.
-It then runs `TestUnreadableRowsLiveTester`'s `reader`, `index`, `result-readers`, `kept-readers` and `approve-readers` alone, which send no request for a row its caller may not read, twice: against the head's build in the checkout, and against the base build in the base commit's tree, into which it copies the checkout's `unreadable_rows_tester_e2e_test.go`.
-The two reader files must be equal line for line, and the two index files byte for byte.
-It runs `short-readers` alone the same way, against the head's build and against the merge base's build in the merge base's tree, and the two reader files must be equal.
+It then runs `TestUnreadableRowsLiveTester`'s `reader`, `result-readers`, `kept-readers` and `approve-readers` alone, which send no request for a row its caller may not read, twice: against the head's build in the checkout, and against the base build in the base commit's tree, into which it copies the checkout's `unreadable_rows_tester_e2e_test.go`.
+The two reader files must be equal line for line.
+It runs `short-readers` and `index` alone the same way, against the head's build and against the merge base's build in the merge base's tree.
+The two reader files must be equal line for line, and the two index files byte for byte: the index is held to the merge base, as `v1-index` holds it, since `main` changes its words after the base commit.
 A step fails when `go test` fails, when a test or a subtest it runs prints no `--- PASS` line, or when its two files differ, and its FAIL line names the step.
 
 The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
 It builds main's commit 78952305fa53e362428d52dd6c10fb45f64dd262 as the base, in a directory of its own, and fetches that commit from `origin` only if the checkout lacks it ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)).
-It reads the merge base of the checkout's `HEAD` with `main` from `origin` and builds it the same way, for `v1-index` and `short-readers`, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
+It reads the merge base of the checkout's `HEAD` with `main` from `origin` and builds it the same way, for `v1-index`, `short-readers` and `index`, so `HEAD` must be on `origin` and must not be its own merge base with `main`.
 Set `BASE_COMMIT` to take a different commit as the base, or `BASE_BIN` to supply that commit's build; the script takes the commit's tree either way, since the tester's base run runs there.
 It needs Go, Python 3, libpq, Git and tar.
 
@@ -68,7 +69,7 @@ The hosted proof runs only on request, since it holds the head to a fixed commit
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=dispatch-unreadable-rows
 ```
 
-A pass prints, in the job log, `--- PASS: TestUnreadableRowsLive` with its five named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows` and `v1-index`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the five readers' subtest pass lines twice, and with `--- PASS: TestUnreadableRowsLiveTester/short-readers` twice.
+A pass prints, in the job log, `--- PASS: TestUnreadableRowsLive` with its five named subtest pass lines (`conversation-rule`, `hidden-rows`, `admitted-rows`, `readable-rows` and `v1-index`) and `--- PASS: TestUnreadableRowsLiveTester` with its thirteen, from `hidden` to `approve-readers`, then `--- PASS: TestUnreadableRowsLiveTester` with the four readers' subtest pass lines twice, and with the pass lines of `short-readers` and `index` twice.
 Its last line is `dispatch unreadable rows e2e: PASS in <n>s: TestUnreadableRowsLive and TestUnreadableRowsLiveTester passed, and the head's readers answered as the base's and the merge base's`.
 A failing local run names the failing step and prints the directory that holds its logs and its answer files.
 

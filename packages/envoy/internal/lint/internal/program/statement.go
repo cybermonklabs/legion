@@ -98,17 +98,19 @@ func readStatement(sql string) (one bool, pin StatementPin) {
 }
 
 // oneRowStop reports whether a one-row stop can hold statement (capabilitycensus's
-// Census.OneRow), with the table it inserts into: only a SELECT, and an INSERT ... RETURNING of one
-// VALUES row with no ON CONFLICT, whose table is "<schema>.<table>" where it names a schema. An
-// UPDATE or a DELETE can match no row, an INSERT ... SELECT can select none, and ON CONFLICT can
-// insert none.
+// Census.OneRow), with the table it inserts into: only a SELECT, and an INSERT ... RETURNING with
+// no ON CONFLICT of one VALUES row or of a SELECT of oneRowStatement's aggregate shape
+// (aggregateSelect), whose table is "<schema>.<table>" where it names a schema. An UPDATE or a
+// DELETE can match no row, any other INSERT ... SELECT can select none, and ON CONFLICT can insert
+// none.
 func oneRowStop(statement *pg_query.Node) (bool, string) {
 	into := statement.GetInsertStmt()
 	if into == nil {
 		return statement.GetSelectStmt() != nil, ""
 	}
-	values := into.GetSelectStmt().GetSelectStmt()
-	if len(into.GetReturningList()) == 0 || into.GetOnConflictClause() != nil || values == nil || len(values.GetValuesLists()) != 1 {
+	selected := into.GetSelectStmt().GetSelectStmt()
+	if len(into.GetReturningList()) == 0 || into.GetOnConflictClause() != nil || selected == nil ||
+		len(selected.GetValuesLists()) != 1 && !aggregateSelect(selected) {
 		return false, ""
 	}
 	insert := into.GetRelation().GetRelname()
@@ -156,28 +158,35 @@ func clearLocations(message protoreflect.Message) {
 // oneRowStatement reports whether statement is one with no INTO and no locking clause that answers
 // exactly one row: a SELECT with no FROM, WHERE, GROUP BY, HAVING, LIMIT, OFFSET, set operation or
 // WITH whose select list calls no function but the named scalar ones (scalarFunctions) outside a
-// scalar subselect or an exists; or a SELECT with no GROUP BY, HAVING, LIMIT, OFFSET, set
-// operation, window or WITH whose select list holds an aggregate (aggregateFunctions, unqualified
-// or pg_catalog's) and no column reference outside one, the aggregates wrapped in no more than the
-// values scalarExpression admits, whose only functions are the named scalar ones.
+// scalar subselect or an exists; or one of the aggregate shape (aggregateSelect).
 func oneRowStatement(statement *pg_query.Node) bool {
 	selected := statement.GetSelectStmt()
-	if selected == nil || selected.GetIntoClause() != nil || len(selected.GetLockingClause()) > 0 || selected.GetWithClause() != nil ||
-		selected.GetOp() != pg_query.SetOperation_SETOP_NONE || len(selected.GetGroupClause()) > 0 || selected.GetHavingClause() != nil ||
-		selected.GetLimitCount() != nil || selected.GetLimitOffset() != nil || len(selected.GetValuesLists()) > 0 {
-		return false
-	}
-	targets := selected.GetTargetList()
-	if len(targets) == 0 {
+	if !plainSelect(selected) {
 		return false
 	}
 	if len(selected.GetFromClause()) == 0 && selected.GetWhereClause() == nil &&
-		!slices.ContainsFunc(targets, func(target *pg_query.Node) bool { return !scalarExpression(target.GetResTarget().GetVal(), nil) }) {
+		!slices.ContainsFunc(selected.GetTargetList(), func(target *pg_query.Node) bool { return !scalarExpression(target.GetResTarget().GetVal(), nil) }) {
 		return true
 	}
+	return aggregateSelect(selected)
+}
+
+// plainSelect reports whether selected is a SELECT with a select list and no INTO, locking clause,
+// WITH, set operation, GROUP BY, HAVING, LIMIT, OFFSET or VALUES.
+func plainSelect(selected *pg_query.SelectStmt) bool {
+	return selected != nil && selected.GetIntoClause() == nil && len(selected.GetLockingClause()) == 0 && selected.GetWithClause() == nil &&
+		selected.GetOp() == pg_query.SetOperation_SETOP_NONE && len(selected.GetGroupClause()) == 0 && selected.GetHavingClause() == nil &&
+		selected.GetLimitCount() == nil && selected.GetLimitOffset() == nil && len(selected.GetValuesLists()) == 0 && len(selected.GetTargetList()) > 0
+}
+
+// aggregateSelect reports whether selected answers one row by its aggregates: a plain SELECT
+// (plainSelect) with no window whose select list holds an aggregate (aggregateFunctions,
+// unqualified or pg_catalog's) and no column reference outside one, the aggregates wrapped in no
+// more than the values scalarExpression admits, whose only functions are the named scalar ones.
+func aggregateSelect(selected *pg_query.SelectStmt) bool {
 	aggregates := false
-	return len(selected.GetWindowClause()) == 0 &&
-		!slices.ContainsFunc(targets, func(target *pg_query.Node) bool {
+	return plainSelect(selected) && len(selected.GetWindowClause()) == 0 &&
+		!slices.ContainsFunc(selected.GetTargetList(), func(target *pg_query.Node) bool {
 			return !scalarExpression(target.GetResTarget().GetVal(), &aggregates)
 		}) &&
 		aggregates

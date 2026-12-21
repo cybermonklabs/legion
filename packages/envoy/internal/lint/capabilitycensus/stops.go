@@ -1,9 +1,11 @@
 package capabilitycensus
 
 import (
+	"cmp"
 	_ "embed"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // Census is where the rule stops, each stop with its reason: a stop is a function, a refusal or a
@@ -241,10 +243,23 @@ type OneRowStop struct {
 // the statement the stop matches the later read's by (its constant's, or the built-statement
 // hash of one built at run time), or "" where it matches by the read function itself; and why an
 // earlier read finding the row means the later one finds it, which, where the statements
-// differ, shows that the earlier one's condition implies the later one's.
+// differ, shows that the earlier one's condition implies the later one's. A foreign-key stop's
+// earlier read reads the row that references this one, and ForeignKeys are the foreign keys that
+// keep this row while that one stands, which the key flows along from that read to this one;
+// package schemaclaims holds the migrated schema to them (ForeignKeys).
 type SameReadStop struct {
-	Earlier map[string]string
-	Reason  string
+	Earlier     map[string]string
+	ForeignKeys []ForeignKey
+	Reason      string
+}
+
+// ForeignKey is a foreign key a stop rests on: Constraint, its name, from Column,
+// "<table>.<column>", to Key, "<table>.<column>", validated, with NO ACTION or RESTRICT on delete
+// and checked at once, not deferred. Nullable is set where the column may be null and the code
+// reads the key only on its non-null branch.
+type ForeignKey struct {
+	Constraint, Column, Key string
+	Nullable                bool
 }
 
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair. AtCall names the
@@ -576,7 +591,6 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.lockPatchOwnersAndParent": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
 	"api.server.planStatusChange":  {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
 	"api.server.answerContendedClaim": {
-		"":                {Count: 1, Reason: unreadOriginsReason},
 		"CLAIM_CONTENDED": {Count: 1, Reason: "a bounded retry whose claim holder another writer moved at every attempt, which no read can judge"},
 	},
 	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": {Count: 1, Reason: "a bounded retry whose check another writer reworded at every attempt, which no read can judge"}},
@@ -602,7 +616,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
 	"api.server.createIssueFrom": {
-		"":                      {Count: 20, Reason: unreadOriginsReason},
+		"":                      {Count: 19, Reason: unreadOriginsReason},
 		"ROLE_HOLDER_FORBIDDEN": {Count: 1, Reason: "the refusal of an outage create (outage set) whose caller is not the project's proven daemon: only the outage route sets one, and POST /api/v2/issues passes none, so no step meets it"},
 	},
 	"api.FindNodeUnderIssue": {
@@ -628,11 +642,15 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.requireReadCommentV2": {"COMMENT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.requireReadAskV2":     {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.requireReadResultV2":  {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.requireResultV2":      {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.readRetractedResult":         {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.loadArtifactRowByIDWith":     {"ARTIFACT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.loadProject":          {"PROJECT_NOT_FOUND": {Count: 1, Reason: targetReason}},
 	"api.server.callerReads":          {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.viewerReadsRow":              {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.server.hiddenRowRefusal": {
+		"PROJECT_SCOPE":         {Count: 1, Reason: hiddenScopeReason},
+		"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: hiddenScopeReason},
+	},
 	"api.server.readsDocumentProjectOf": {
 		"api.viewerReads": {Count: 1, Reason: targetReason},
 		"": {Count: 1, Reason: "the error the request's one read of its caller's projects kept (requestViewer's lazyViewer.err): access.Resolve's for the " +
@@ -651,19 +669,17 @@ var siteStops = map[string]map[string]SiteStop{
 	// The functions that hand a writer errors of origins the census cannot read, each origin held
 	// by its pin and its kind's reason.
 	"api.server.answerIssueWrite":                 {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.answerMessageDelivery":            {"": {Count: 15, Reason: unreadOriginsReason}},
+	"api.server.answerMessageDelivery":            {"": {Count: 13, Reason: unreadOriginsReason}},
 	"api.server.applyEdits":                       {"": {Count: 11, Reason: unreadOriginsReason}},
-	"api.server.changeAskFollowerV2":              {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.changeIssueStatusFrom":            {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.claimCycle":                       {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.commentActionAs":                  {"": {Count: 21, Reason: unreadOriginsReason}},
-	"api.server.createDeployV2":                   {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.deleteCommentAs":                  {"": {Count: 11, Reason: unreadOriginsReason}},
 	"api.server.deleteMessageAs":                  {"": {Count: 5, Reason: unreadOriginsReason}},
 	"api.server.documentOwnerForHandler":          {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.editCommentAs":                    {"": {Count: 10, Reason: unreadOriginsReason}},
 	"api.server.editMessageAs":                    {"": {Count: 6, Reason: unreadOriginsReason}},
-	"api.server.handAskOn":                        {"": {Count: 6, Reason: unreadOriginsReason}},
+	"api.server.handAskOn":                        {"": {Count: 5, Reason: unreadOriginsReason}},
 	"api.server.invokeLensFrom":                   {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.lockedCommentForCorrection":       {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.lockedMessageForCorrection":       {"": {Count: 3, Reason: unreadOriginsReason}},
@@ -684,16 +700,28 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.requestApproval":                  {"": {Count: 13, Reason: unreadOriginsReason}},
 	"api.server.requireArtifactV2":                {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.requireCallerReads":               {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.respondWithExistingExternalIssue": {"": {Count: 2, Reason: unreadOriginsReason}},
+	"api.server.respondWithExistingExternalIssue": {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.restoreArtifact":                  {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.retractCheckResultAs":             {"": {Count: 3, Reason: unreadOriginsReason}},
-	"api.server.rewordAsk":                        {"": {Count: 7, Reason: unreadOriginsReason}},
-	"api.server.sendAgentMessage":                 {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.storeArtifact":                    {"": {Count: 12, Reason: unreadOriginsReason}},
-	"api.server.syncArchitectureV2":               {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.writeAskFollower":                 {"": {Count: 3, Reason: unreadOriginsReason}},
-	"api.statusChangeRun.answer":                  {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.writtenAskV2.writeUnchanged":             {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.retractCheckResultAs": {
+		"":                 {Count: 3, Reason: unreadOriginsReason},
+		"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason},
+	},
+	"api.server.rewordAsk": {
+		"": {Count: 7, Reason: unreadOriginsReason},
+		"ASK_ID_INPUT": {Count: 1, Reason: "on PATCH /api/v2/asks/{id} the read check before it (requireReadAskV2's rowOfNoProjectReadable) answers an " +
+			"id that is no uuid as an id no ask has, so this 400 is never that route's answer; judgeStep answers such an id TARGET_NOT_READABLE (heldV2)"},
+	},
+	"api.server.sendAgentMessage":          {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.storeArtifact":             {"": {Count: 12, Reason: unreadOriginsReason}},
+	"api.server.syncArchitectureV2":        {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.writeAskFollower":          {"": {Count: 3, Reason: unreadOriginsReason}},
+	"api.statusChangeRun.answer":           {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.writtenAskV2.writeUnchanged":      {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.writtenAskV2.write":               {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.editAskV2":                 {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.requestArtifactApprovalV2": {"": {Count: 2, Reason: unreadOriginsReason}},
+	"api.server.createArtifactAskV2":       {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.createIssueAskV2":          {"": {Count: 1, Reason: unreadOriginsReason}},
 }
 
 // unreadOriginsReason is why a site stop of a code the census cannot read counts none of its
@@ -706,6 +734,12 @@ const unreadOriginsReason = "each of these refusals is an origin the census cann
 // targetReason is why the census does not count the not-found answer of a path target, and the
 // caller's read rule of one.
 const targetReason = "the resolution of a path target, which judgeStep reads through the same core and answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"
+
+// hiddenScopeReason is why the answer a credential that names a project gets for a row it may not
+// read on a route of rowsHiddenByHandler is no rule of that route.
+const hiddenScopeReason = "a credential that names a project is answered for a row it may not read what it is answered for an id no row has, " +
+	"the project-scope layer's refusal (outsideScopeRefusal), which that layer (projectScopeRefusal) gives first on every route of " +
+	"rowsHiddenByHandler, and which judgeStep judges by the same check"
 
 // unreadOrigins are the kinds of the unread origins the site stops of a code the census cannot
 // read hold (Census.Origins), each with why an origin of the kind carries no mapped error.
@@ -791,6 +825,9 @@ var oneRowStops = map[string]map[string]OneRowStop{
 	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
 		"a person no join finds reads as null, which fails the Scan with its own error"}},
 	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
+	"api.server.recordHandoff": {"0000000000000000": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
+		"coalesce(max(version), 0) + 1 over the issue's handoffs of the phase, an aggregate with no GROUP BY, HAVING, LIMIT or ON CONFLICT, " +
+		"which answers one row over no rows too; no trigger or rule of handoffs drops a row"}},
 	"api.replyThreadTarget": {"26caf98a43569420": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
 		"so it answers one row, a missing thread reading as null"}},
 	"api.server.createProjectFrom": {"33ef5d429938fe3a": {Reason: oneValuesRow, Insert: "projects"}},
@@ -801,6 +838,8 @@ var oneRowStops = map[string]map[string]OneRowStop{
 	"asks.PlanFollowAuthor": {"64547c5c638ba776": {Reason: "it selects from (select 1) with only a left join, so it answers that one row"}},
 	"graphstore.CommentScopeOf": {"8adbf49fe3e78e9f": {Reason: "it selects from (select 1) with only a left join, beside scalar subselects, " +
 		"so it answers that one row, a missing comment or artifact reading as null"}},
+	"graphstore.ScopeOf": {"aa6d7cac1d3eba27": {Reason: "it selects from (select 1) with only a left join, beside a scalar subselect, " +
+		"so it answers that one row, a missing issue or artifact reading as null"}},
 }
 
 // oneValuesRow is why an INSERT ... RETURNING of one VALUES row with no ON CONFLICT answers one
@@ -814,7 +853,11 @@ const oneValuesRow = "an INSERT ... RETURNING of one VALUES row with no ON CONFL
 var builtStops = map[string]map[string]string{
 	"access.Resolve": {"21b391333e76a685": "its WITH reads one viewer row from a select with no FROM, and its select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.heldV2": {"a38dcffda094ed3f": "each statement its callers hand it is select exists (…) with no FROM, which answers one row"},
+	"api.heldV2": {"2f63700e3f96dbbf": "each statement its callers hand it is select exists (…) with no FROM, which answers one row"},
+	"api.readsRowOfNoProject": {"88a87f3f3ff668df": "each statement its callers hand it (noProjectMessageRead, noProjectCommentRead, " +
+		"noProjectAskRead) is select exists (…) with no FROM, which answers one row"},
+	"access.RecordedViewer": {"651e4b96d2cf1dab": "its statement is access.Resolve's VisibleProjectsSQL: its WITH reads one viewer row from a " +
+		"select with no FROM, and its select over viewer, left-joined to projects, groups by viewer's columns alone, so it answers one row"},
 	"api.server.openAsk": {"38f492652cc68172": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
 	"docs.rewriteApprovalAsk": {"befd19a9351c705b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
@@ -853,6 +896,7 @@ var sameReadStops = map[string]map[string]SameReadStop{
 		Reason: "the judge's ownerStatus reads the comment's artifact row first, by the same id, and refuses a missing one; the comment's artifact_id " +
 			"references artifacts(id) with no delete action (0009_project_artifacts.up.sql:44), so the row this read selects by that id exists"}},
 	"docs.documentOwner": {"9e7c166a6e8f4236": {Earlier: map[string]string{"api.server.readAskForTransition": ""},
+		ForeignKeys: []ForeignKey{{Constraint: "asks_block_artifact_id_fkey", Column: "asks.block_artifact_id", Key: "artifacts.id", Nullable: true}},
 		Reason: "the judge's readAskForTransition joins the ask's block document (ba) first, by the same id, and refuses a missing one; the block's " +
 			"artifact references artifacts(id) with no delete action (0018_ask_blocks.up.sql:2), so the row this read selects by that id exists"}},
 	"api.server.createIssueFrom": {"78ffd62071f8492a": {Earlier: map[string]string{"api.server.judgeIssueCreateWrite": "dc933c1caf5eae2c"},
@@ -881,6 +925,17 @@ var sameReadStops = map[string]map[string]SameReadStop{
 			"closedOwnerRefusal and readStepTargets did before it, and which the write's locked ownerStatus read just before it; the statement filters " +
 			"on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues; a project's or a " +
 			"conversation's upload has no issue, so the read does not run there"}},
+	"api.server.readIssueClaim": {"ae70ccfff0f523b4": {Earlier: map[string]string{"api.server.loadIssue": ""},
+		Reason: "it reads, by its key, the path's issue, which the claim judges' loadIssue read first by the same key and refused where missing; " +
+			"the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"}},
+	"api.lockPatchOwnersAndParent": {"8c8de6aec9617949": {Earlier: map[string]string{"api.issueProject": "", "api.server.loadIssue": "", "api.readStatusChange": ""},
+		Reason: "it reads, by its key, the path's issue, which the judge's issueProject, loadIssue or readStatusChange read first by the same key " +
+			"and refused where missing; the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key " +
+			"cascades into issues"}},
+	"boardrank.PlanMove": {"31919576ffdb65a5": {Earlier: map[string]string{"api.issueProject": "", "api.server.loadIssue": ""},
+		Reason: "its read of the moved issue (selfStatement) selects, by its key, the path's issue, which the judge's issueProject and loadIssue read " +
+			"first by the same key and refused where missing; the statement filters on nothing beyond the key, no write of this server deletes an " +
+			"issue, and no foreign key cascades into issues; its reads of the neighbours test pgx.ErrNoRows and answer it themselves"}},
 	"api.server.writeIssueAttempt": {
 		"4d6c9c0a17348244": {Earlier: map[string]string{"api.issueProject": "", "api.server.loadIssue": "", "api.readIssueWriteRows": ""},
 			Reason: "it reads, by its key, the issue the write writes: the path's issue, which the judge's issueProject and loadIssue found, or a " +
@@ -926,6 +981,25 @@ func OneRowUpsertTables() []string {
 	return Stops.insertTables(true)
 }
 
+// ForeignKeys are the foreign keys the same-read stops of Stops rest on (SameReadStop.ForeignKeys),
+// each once, sorted, which package schemaclaims holds the migrated schema to.
+func ForeignKeys() []ForeignKey {
+	var keys []ForeignKey
+	for _, statements := range Stops.SameRead {
+		for _, stop := range statements {
+			for _, key := range stop.ForeignKeys {
+				if !slices.Contains(keys, key) {
+					keys = append(keys, key)
+				}
+			}
+		}
+	}
+	slices.SortFunc(keys, func(x, y ForeignKey) int {
+		return cmp.Or(strings.Compare(x.Column, y.Column), strings.Compare(x.Key, y.Key))
+	})
+	return keys
+}
+
 // insertTables is each table a one-row or a site stop of census names (OneRowStop.Insert,
 // SiteStop.Insert), sorted, or only those of a site stop whose INSERT updates the row it conflicts
 // on, where upserts is set.
@@ -959,13 +1033,15 @@ var literalStops = []LiteralStop{
 	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 	{"api.server.gateApproveOnlyAskAnswer", "", 1, unreadOriginsReason},
+	{"api.server.gateApproveOnlyAskAnswer", "ASK_NOT_FOUND", 1, "an approve-only token's answer for an ask its person may not read is what an id " +
+		"no ask has (askNotFoundV2); the row's judge (judgeApproveOnlyAskAnswer) runs the same decision (approveOnlyAskAnswerRefusal) and answers such " +
+		"an ask unreadable, which judgeStep answers at-call TARGET_NOT_READABLE, as it answers a missing ask"},
 	{"api.server.gateDelegatedWrite", "", 4, unreadOriginsReason},
 	{"api.server.readV2Body", "", 1, unreadOriginsReason},
 	{"api.server.readV2Upload", "", 1, unreadOriginsReason},
 	{"api.server.refuseUploadToAClosedIssue", "", 1, unreadOriginsReason},
 	{"api.server.resolveIDPrefixes", "", 2, unreadOriginsReason},
 	{"api.server.withinProjectScope", "", 1, unreadOriginsReason},
-	{"api.server.withinSeenDocument", "", 1, unreadOriginsReason},
 }
 
 // routeStops are the (route, entry) and (route, rule) pairs the census does not count on that
