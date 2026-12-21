@@ -11,9 +11,7 @@
  *  It checks that the guard stops and records both. The server does not answer the planted
  *  frame or revoke the session.
  *
- *  These rows run on the full lane, in the merge queue.
- *  They carry no `@pr` tag because the pull-request lane's real-stack budget is already full
- *  (`e2e/__tests__/pull-request-lane.test.ts`).
+ *  These rows run on the full lane.
  *
  *  @stack real the writes the guard must stop go to the real API and the live document room, and a
  *  second page reads the server back */

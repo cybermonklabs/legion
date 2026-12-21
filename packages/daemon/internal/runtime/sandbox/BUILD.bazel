@@ -109,6 +109,7 @@ go_test(
         "cleanup_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
+        "controller_owner_upgrade_test.go",
         "controller_test.go",
         "deployment_roles_test.go",
         "dispatch_broker_test.go",
@@ -253,9 +254,12 @@ go_test(
         "LEGION_TEST_UV",
     ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # resources:memory: its processes held 1,859 MB at once (run 50601219288's test-x86_64 (10),
+    # its leg's `ci-leg: machine` line at 08:34:56Z), with a tenth more (INFRA-6469).
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2100",
         "x86_64",
     ],  # keep
     deps = [
