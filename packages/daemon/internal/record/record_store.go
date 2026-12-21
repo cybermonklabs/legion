@@ -1069,6 +1069,10 @@ type Store interface {
 	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
+	// TasksOfClaim is each task of issue whose run at generation token runs, whatever its mark,
+	// once each in byte order (Postgres.TasksOfClaim): several where a keyed agent's claim ran the
+	// steps of several tasks.
+	TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.

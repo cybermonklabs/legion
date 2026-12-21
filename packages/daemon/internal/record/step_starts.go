@@ -782,6 +782,24 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 	return run, found, nil
 }
 
+// TasksOfClaim is each task of issue whose run at generation names token (Run.Claim), whatever the
+// run's mark, once each and in byte order: one task where the claim ran the steps of that task
+// alone, several where a keyed agent ran the steps of several tasks on it. It is how a task that
+// names no plan task is bound to a run (the daemon's workflowRuntime.stepStands): only a claim
+// that ran one task's steps at the generation binds it.
+func (s *Postgres) TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct task from step_starts
+		where issue = $1 and generation = $2 and claim = $3 order by task`, issue, int64(generation), string(token))
+	if err != nil {
+		return nil, fmt.Errorf("read the tasks of %s whose runs at generation %d %s runs: %w", issue, generation, token, err)
+	}
+	tasks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the tasks of %s whose runs at generation %d %s runs: %w", issue, generation, token, err)
+	}
+	return tasks, nil
+}
+
 // Phase is the phase of the run's stored role and place, independent of later plan changes: the
 // phase of that run's place on its task's line, read from the role the run stores (Run.Role,
 // pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as

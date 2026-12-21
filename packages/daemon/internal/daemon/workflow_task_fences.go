@@ -36,6 +36,11 @@ import (
 // the delivery. Such a task, and one that names a plan task (Delivery.PlanTask), is dropped too
 // where the claim ran no run at that generation, or that run is of another task or role than the
 // task names.
+// A task that names no plan task, as a release before deliveries named one queued it, is held to
+// the run it is provably of (unnamedTaskOf): the run its entry raised for its role where it keeps
+// an entry, else the one task whose steps its claim ran at the generation. A keyed agent's claim
+// that ran several tasks binds it to none, and it is dropped rather than sent to the task its
+// claim runs now: neither the issue's phase nor the role's newest run says whose work it was.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the step its issue stands at: the operator asked for
@@ -86,6 +91,14 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
+		if d.ID != "" && d.Phase != "" && d.PlanTask == "" {
+			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+			if err != nil || !bound {
+				stands = false
+				return err
+			}
+			d.PlanTask = task
+		}
 		// A task of an entry its claim's run has left is dropped rather than sent, the rule the
 		// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
 		// fence reads it at (the outbox's start): only a task that carries an entry or a plan task and
@@ -116,6 +129,29 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+
+// unnamedTaskOf is the plan task a task d that names none is of, read in tx, and true: the task of
+// the run of c's claim whose start raised d's entry for d's role (c's where d names none) at
+// generation, where d keeps an entry and that run is stored (record.Store.RunOfEntry), else the
+// one task whose steps c's claim ran at generation (record.Store.TasksOfClaim). It is "" and false
+// where neither binds d: the claim ran the steps of several tasks, or of none.
+func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
+	if d.Entry > 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
+		}
+		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		if err != nil || found {
+			return run.Ref.Task().String(), found, err
+		}
+	}
+	tasks, err := w.records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	if err != nil || len(tasks) != 1 {
+		return "", false, err
+	}
+	return tasks[0], true, nil
 }
 
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
