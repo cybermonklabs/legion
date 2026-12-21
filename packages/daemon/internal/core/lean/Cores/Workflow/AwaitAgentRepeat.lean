@@ -18,11 +18,12 @@ namespace AwaitAgentRepeat
 set_option linter.unusedSimpArgs false
 
 /-- The copy's guard of an `AwaitAgent` passes: `start`'s task, the first of its id, at index `ti`, runs at `start`'s
-place, whose step `step` is of `start`'s Role and Phase on its Claim. -/
+place, whose step `step` is of `start`'s Role and Phase on its Claim, and does not wait for its attestation. -/
 def Takes (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
   taskIndex s.tasks start.task = (ti, true) ∧ stepAt (s.tasks.getD ti default) start.place = (step, true) ∧
   (s.tasks.getD ti default).«at» = start.place ∧ (s.tasks.getD ti default).state = TaskRunning ∧
-  step.role = start.role ∧ step.phase = start.phase ∧ claimOf s (s.tasks.getD ti default) start.place = start.claim
+  step.role = start.role ∧ step.phase = start.phase ∧ claimOf s (s.tasks.getD ti default) start.place = start.claim ∧
+  (s.tasks.getD ti default).wait ≠ WaitAttestation
 
 /-- The copy's path of an `AwaitAgent` that takes its start, waiting from `since`. -/
 def held (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) (since : Core.Time) : Stepping :=
@@ -97,7 +98,8 @@ theorem awaitAgent_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
     (hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = start.task → w.place = start.place →
       w.episode ≠ 0 → invalidAgentWait s w ≠ "") :
     awaitAgent s at_ start = (s, []) := by
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, hw⟩ := hT
+  have hw' : ((s.tasks.getD ti default).wait == WaitAttestation) = false := by simpa using hw
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -112,7 +114,8 @@ theorem awaitAgent_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   dsimp only
   split
   · rename_i hg
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
+    simp only [hat, hrun, hw', hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false,
+      Bool.false_eq_true] at hg
   have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hg ht hp he =>
     hn w hw hg (ht.trans hid) (hp.trans hat) he)
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
@@ -152,10 +155,10 @@ theorem awaitAgent_cases (s : State) (at_ : Core.Time) (start : Owe) :
   · exact Or.inl rfl
   rename_i hg
   simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not] at hg
-  obtain ⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hrole⟩, hph⟩, hcl⟩ := hg
+  obtain ⟨⟨⟨⟨⟨⟨hok2, hat⟩, hrun⟩, hw⟩, hrole⟩, hph⟩, hcl⟩ := hg
   have hok2' : ok2 = true := by simpa using hok2
   subst hok2'
-  have hT : Takes s start ti step := ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩
+  have hT : Takes s start ti step := ⟨hti, hst, hat, hrun, hrole, hph, hcl, by simpa using hw⟩
   have hP := pass_none_or s (s.tasks.getD ti default) s.agentWaiters at_
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
     Id (Option (State × List Effect) × Core.Time)) = L
@@ -195,7 +198,8 @@ theorem awaitAgent_takes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   have hbusy : startBusy s (s.tasks.getD ti default) step start.claim = true := by
     unfold Free at hb
     exact Bool.not_eq_false _ |>.mp hb
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, hw⟩ := hT
+  have hw' : ((s.tasks.getD ti default).wait == WaitAttestation) = false := by simpa using hw
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -210,7 +214,8 @@ theorem awaitAgent_takes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) 
   dsimp only
   split
   · rename_i hg
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
+    simp only [hat, hrun, hw', hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false,
+      Bool.false_eq_true] at hg
   have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hg ht hp he =>
     hn w hw hg (ht.trans hid) (hp.trans hat) he)
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
@@ -235,7 +240,8 @@ theorem awaitAgent_owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (
       o.place == (s.tasks.getD ti default).«at» && o.role == step.role && o.claim == start.claim) = false := by
     unfold Owing at ho
     exact Bool.not_eq_true _ |>.mp ho
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, hw⟩ := hT
+  have hw' : ((s.tasks.getD ti default).wait == WaitAttestation) = false := by simpa using hw
   have hid : (s.tasks.getD ti default).id = start.task := by
     have h := SettleFrame.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -250,7 +256,8 @@ theorem awaitAgent_owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (
   dsimp only
   split
   · rename_i hg
-    simp only [hat, hrun, hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true] at hg
+    simp only [hat, hrun, hw', hrole, hph, hcl, bne_self_eq_false, Bool.not_true, Bool.or_false,
+      Bool.false_eq_true] at hg
   have hP := pass_none s (s.tasks.getD ti default) s.agentWaiters at_ (fun w hw hg ht hp he =>
     hn w hw hg (ht.trans hid) (hp.trans hat) he)
   generalize hL : (forIn s.agentWaiters ((none : Option (State × List Effect)), at_) _ :
@@ -340,7 +347,7 @@ theorem held_holds (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       (∀ x ∈ (held s at_ start ti step since).s.agentWaiters, x.task = start.task → x = w) ∧
       (∃ n ≤ s.owed.length + s.agentWaiters.length, w.episode = s.lastEffect + Int64.ofNat n + 1) ∧
       Takes (held s at_ start ti step since).s start ti step := by
-  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl⟩ := hT
+  obtain ⟨hti, hst, hat, hrun, hrole, hph, hcl, -⟩ := hT
   have hlt : ti < s.tasks.length := by
     have h := SettleFrame.taskIndex_bound (show (taskIndex s.tasks start.task).2 = true by rw [hti])
     rw [hti] at h
@@ -389,7 +396,8 @@ theorem held_holds (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     rw [harch]
     rfl
   refine ⟨newWait q t step start since, by rw [waitAgent_waiters]; exact mem_put_self _ _ _, ?_, hid, hat, ?_, ?_, ?_,
-    ?_, ?_, ⟨hti2, ?_, by rw [hget]; exact hat, by rw [hget]; exact hrun, hrole, hph, by rw [hget]; exact hcl2⟩⟩
+    ?_, ?_, ⟨hti2, ?_, by rw [hget]; exact hat, by rw [hget]; exact hrun, hrole, hph, by rw [hget]; exact hcl2,
+      by rw [hget]; exact (by decide : WaitAgent ≠ WaitAttestation)⟩⟩
   · show q.s.generation = _
     rw [hgen, hqg]
   · have hti3 : taskIndex (waitAgent q t step start since).s.tasks t.id = (ti, true) := by rw [hid]; exact hti2
