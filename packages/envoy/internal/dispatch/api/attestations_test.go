@@ -22,7 +22,7 @@ import (
 // commits write beside the daemon's runs.
 
 // hexOf is a commit id of 40 hexadecimal digits that repeats digit.
-func hexOf(digit string) string { return strings.Repeat(digit, 40) }
+func hexOf(digit string) string { return strings.Repeat(digit, 64) }
 
 // attestationBody is the daemon's write of the attestation step 1 of task c gives on task a: it
 // read a's head aaaa… at cccc… and passed it, with its run's step record id and entry and attempt 1.
