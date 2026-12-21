@@ -326,7 +326,7 @@ func (c Core) agentStart(issue record.Issue, l line, at int64) (workflow.Owe, er
 	if at < 1 || at > int64(len(l.phases)) {
 		return workflow.Owe{}, fmt.Errorf("hand the busy start of task %s of %s to the workflow core: its line holds no such place", l.task.Task, issue.Key)
 	}
-	steps, err := l.lineSteps(issue.Project, issue.Key)
+	steps, err := l.lineSteps(issue.Project, issue.Key, true)
 	if err != nil {
 		return workflow.Owe{}, err
 	}

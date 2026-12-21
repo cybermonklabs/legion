@@ -66,9 +66,15 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			return workflow.State{}, err
 		}
 	}
-	own, err := record.OwnerClaim(*issue)
-	if err != nil {
-		return workflow.State{}, err
+	// A technical read can expire and record its notice without a claim. Keep the same
+	// refusal of claimless keys on events that can start work.
+	claimlessExpiry := e.Kind == workflow.EventWorkPoint && e.Point.Kind == workflow.ObligationTechnicalRead && !claim.IsIssueKey(subject)
+	var own claim.Token
+	if !claimlessExpiry {
+		own, err = record.OwnerClaim(*issue)
+		if err != nil {
+			return workflow.State{}, err
+		}
 	}
 	lingers, err := record.TreeLingers(ctx, c.store, tx, issue.Tree)
 	if err != nil {
@@ -91,7 +97,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, l)
+		task, err := c.task(ctx, tx, *issue, l, !claimlessExpiry)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -350,8 +356,8 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
 // of its own pull request, and whether it merged into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
-	steps, err := l.lineSteps(issue.Project, issue.Key)
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, readClaims bool) (workflow.Task, error) {
+	steps, err := l.lineSteps(issue.Project, issue.Key, readClaims)
 	if err != nil {
 		return workflow.Task{}, err
 	}

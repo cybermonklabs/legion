@@ -218,7 +218,7 @@ func (c Core) openedAs(ctx context.Context, tx pgx.Tx, issue record.Issue, gener
 	if !ok || w.Place < 1 || w.Place > int64(len(l.phases)) {
 		return nil
 	}
-	steps, err := l.lineSteps(issue.Project, issue.Key)
+	steps, err := l.lineSteps(issue.Project, issue.Key, true)
 	if err != nil {
 		return err
 	}

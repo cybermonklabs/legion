@@ -157,16 +157,20 @@ func (l line) rowKey(p int64) (string, int) {
 // claim its start runs under (record.StepRunClaim), whether its step is of the type
 // implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type
 // and whether the owner does it.
-func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
+func (l line) lineSteps(project, issue string, readClaims bool) ([]workflow.LineStep, error) {
 	steps := make([]workflow.LineStep, len(l.phases))
 	for i := range l.phases {
 		p := int64(i + 1)
 		tp := l.taskPlace(p)
 		role := l.role(p)
 		step, found := record.StepOfPlace(l.steps, tp)
-		token, err := record.StepRunClaim(project, issue, role, step, found && l.planned)
-		if err != nil {
-			return nil, err
+		var token claim.Token
+		if readClaims {
+			var err error
+			token, err = record.StepRunClaim(project, issue, role, step, found && l.planned)
+			if err != nil {
+				return nil, err
+			}
 		}
 		agent, claimAgent := record.PlaceAgents(step, found && l.planned, role)
 		read := workflow.LineStep{Phase: workflow.Phase(l.phases[i]), Role: string(role), Claim: string(token),
