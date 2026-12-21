@@ -795,15 +795,27 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 }
 
 // forgetRepairs forgets each repair of a head (carriedRepairs) that no read of the heads has listed
-// for heldForget and that the pass waits on no more (headWaits): the head closed, moved to another
-// commit, or another process stamped it, so no pass takes it up again. A head the pass still waits
-// on, a rate limit's hold of any length among them, is kept: the read of the heads leaves it out
-// until its wait ends. It reads nothing, of GitHub or the database.
+// for heldForget and that the pass waits on no more: the head closed, moved to another commit, or
+// another process stamped it, so no pass takes it up again. A head the pass still waits on is kept,
+// whether by its own wait (headWaits) or by a hold another reader of the head met (heldHeads, the
+// verify loop's among them), a hold of any length: the read of the heads leaves it out until the
+// wait ends, and lists it again then. It reads nothing, of GitHub or the database.
 func (r *Reconciler) forgetRepairs(now time.Time) {
+	if len(r.carriedRepairs) == 0 {
+		return
+	}
+	held := map[heldKey]bool{}
+	for _, key := range r.heldHeadsAt(now) {
+		held[key] = true
+	}
 	for key, listed := range r.carriedRepairs {
-		if _, waits := r.headWaits[key]; !waits && now.Sub(listed) > heldForget {
-			delete(r.carriedRepairs, key)
+		if now.Sub(listed) <= heldForget {
+			continue
 		}
+		if _, waits := r.headWaits[key]; waits || held[heldKeyOf(key.repo, strconv.Itoa(key.number), key.sha)] {
+			continue
+		}
+		delete(r.carriedRepairs, key)
 	}
 }
 

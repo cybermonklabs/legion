@@ -334,11 +334,21 @@ func cutLimitAnswer(w http.ResponseWriter, status int) {
 	panic(http.ErrAbortHandler)
 }
 
-// A GraphQL refusal whose body is cut short keeps the rate signal its status and headers carry. A
-// 429 with Retry-After and requests remaining is a secondary limit by those alone
-// (githubrate.ClassifyLimit), and the cut can only have taken GitHub's wording with it, so it holds
-// the installation, every call of it, as a whole answer with these headers does, and its next query
-// is held before it is sent.
+// cutAnswer answers status with the bytes prefix of a body it declares a hundred bytes longer, then
+// breaks the connection, so the reader meets an unexpected end of the body.
+func cutAnswer(w http.ResponseWriter, status int, prefix string) {
+	w.Header().Set("Content-Length", strconv.Itoa(len(prefix)+100))
+	w.WriteHeader(status)
+	fmt.Fprint(w, prefix)
+	w.(http.Flusher).Flush()
+	panic(http.ErrAbortHandler)
+}
+
+// A GraphQL refusal whose body is cut short keeps the rate signal its status and headers carry, on
+// queries alone where the bytes received do not name a secondary limit. A 429 with Retry-After and
+// requests remaining reads secondary by its status and headers, but a whole answer with those
+// headers and a RATE_LIMITED entry is a limit on the GraphQL points, and the cut may have taken
+// that entry: the answer is ambiguous, and holds the installation's queries, not its REST calls.
 func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 	ctx := t.Context()
 	fake := startLimitGitHub(t)
@@ -360,18 +370,18 @@ func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 		t.Fatalf("query returned %q, %d, %v, %v; want the cut answer beside the read error", body, status, header, err)
 	}
 	limited, ok := AsRateLimit(err)
-	if !ok || limited.Scope != "installation:7" || limited.Wait < 2*time.Hour {
-		t.Fatalf("rate error = %+v; want a secondary limit of at least two hours on the installation, as a whole answer with these headers holds", limited)
+	if !ok || limited.Scope != "graphql:installation:7" || limited.Wait != 2*time.Hour {
+		t.Fatalf("rate error = %+v; want a two-hour GraphQL installation limit", limited)
 	}
-	limit, found, err := ledger.InForce(ctx, "installation:7")
-	if err != nil || !found || limit.Wait < 119*time.Minute {
-		t.Errorf("installation ledger = %+v, %t, %v; want at least a two-hour limit", limit, found, err)
+	limit, found, err := ledger.InForce(ctx, "graphql:installation:7")
+	if err != nil || !found || limit.Wait < 119*time.Minute || limit.Wait > 2*time.Hour {
+		t.Errorf("GraphQL ledger = %+v, %t, %v; want a two-hour limit", limit, found, err)
 	}
 	if !limited.Until.Equal(limit.Until) {
 		t.Errorf("query rate error ends %v; want the ledger's deadline %v", limited.Until, limit.Until)
 	}
-	if _, found, err := ledger.Get(ctx, "graphql:installation:7"); err != nil || found {
-		t.Errorf("GraphQL points ledger found = %t, err = %v; want no row: a secondary limit is the installation's", found, err)
+	if _, found, err := ledger.Get(ctx, "installation:7"); err != nil || found {
+		t.Errorf("REST ledger found = %t, err = %v; want no row: the answer may have been a limit on the points", found, err)
 	}
 	_, _, _, err = client.GraphQL(ctx, token, query, nil)
 	held, ok := AsRateLimit(err)
@@ -380,6 +390,92 @@ func TestIncompleteGraphQLRefusalKeepsItsRateSignal(t *testing.T) {
 	}
 	if got := fake.count("POST /graphql"); got != 1 {
 		t.Errorf("GitHub got %d queries; want only the refused one", got)
+	}
+}
+
+// A GraphQL refusal cut short that still carries GitHub's secondary-limit wording holds the
+// installation, every call of it: a whole answer with that wording is secondary whatever else it
+// holds (graphQLRateLimitAt), and no cut adds wording, so the received bytes prove the limit. The
+// next query is held before it is sent.
+func TestIncompleteGraphQLRefusalThatKeepsItsWordingHoldsTheInstallation(t *testing.T) {
+	ctx := t.Context()
+	fake := startLimitGitHub(t)
+	fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) {
+		w.Header().Set("Retry-After", "7200")
+		w.Header().Set("X-RateLimit-Remaining", "10")
+		cutAnswer(w, http.StatusTooManyRequests, `{"message":"You have exceeded a secondary rate limit. Pl`)
+	}})
+	ledger := ratelimit.New(storetest.Open(t).Pool)
+	client := fake.newClient(t, WithLimits(ledger))
+	token, err := client.RepositoryToken(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "query { viewer { login } }"
+	_, _, _, err = client.GraphQL(ctx, token, query, nil)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("control: the query read %v, want the cut answer's read error", err)
+	}
+	limited, ok := AsRateLimit(err)
+	if !ok || limited.Scope != "installation:7" || limited.Wait < 2*time.Hour {
+		t.Fatalf("rate error = %+v; want a secondary limit of at least two hours on the installation", limited)
+	}
+	limit, found, err := ledger.InForce(ctx, "installation:7")
+	if err != nil || !found || limit.Wait < 119*time.Minute {
+		t.Errorf("installation ledger = %+v, %t, %v; want at least a two-hour limit", limit, found, err)
+	}
+	if _, found, err := ledger.Get(ctx, "graphql:installation:7"); err != nil || found {
+		t.Errorf("GraphQL points ledger found = %t, err = %v; want no row: a secondary limit is the installation's", found, err)
+	}
+	_, _, _, err = client.GraphQL(ctx, token, query, nil)
+	if held, ok := AsRateLimit(err); !ok || !held.Held || held.Scope != "installation:7" {
+		t.Errorf("next query: %v; want held by the installation's row", err)
+	}
+	if got := fake.count("POST /graphql"); got != 1 {
+		t.Errorf("GitHub got %d queries; want only the refused one", got)
+	}
+}
+
+// A GraphQL answer at 200 with Retry-After holds queries alone where a RATE_LIMITED entry makes it
+// a limit on the points: the whole answer by that entry, which overrides the Retry-After
+// (graphQLRateLimitAt), and an answer cut short before its envelope, which may have held the entry
+// and holds no wording, alike. Neither holds the installation's REST calls.
+func TestAnAnswerAt200WithRetryAfterHoldsQueriesUnlessItsBytesNameASecondaryLimit(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		write func(http.ResponseWriter)
+	}{
+		{"a whole answer with a RATE_LIMITED entry", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`)
+		}},
+		{"an answer cut short before its envelope", func(w http.ResponseWriter) {
+			cutAnswer(w, http.StatusOK, `{"data":null,"err`)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			fake := startLimitGitHub(t)
+			fake.answerGraphQL(graphQLAnswer{write: func(w http.ResponseWriter) {
+				w.Header().Set("Retry-After", "600")
+				w.Header().Set("Content-Type", "application/json")
+				row.write(w)
+			}})
+			ledger := ratelimit.New(storetest.Open(t).Pool)
+			client := fake.newClient(t, WithLimits(ledger))
+			token, err := client.RepositoryToken(ctx, "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, err = client.GraphQL(ctx, token, "query { viewer { login } }", nil)
+			limited, ok := AsRateLimit(err)
+			if !ok || limited.Scope != "graphql:installation:7" {
+				t.Fatalf("rate error = %v (%+v); want a limit on the installation's GraphQL points", err, limited)
+			}
+			if _, found, err := ledger.Get(ctx, "installation:7"); err != nil || found {
+				t.Errorf("installation ledger found = %t, err = %v; want no row", found, err)
+			}
+		})
 	}
 }
 

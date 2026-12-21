@@ -103,7 +103,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Within each class, missing records precede other records, newest first; among existing concluded records, those waiting on an end precede the rest.
   A carried record whose rollup concluded while it still waits on an end is read again; other carried records are stamped.
   If no rollup could be read, the fallback order is missing records first, newest first, then every other head newest first, dropping none.
-  Later passes keep newest-first order and stamp carried heads, but for those whose rollup a limit deferred; each sends a startup rollup query only for heads a limit deferred, and reads whole every head a start read marked to repair until one read of it lands, whichever pass that is, forgetting a repair whose head no read of the heads has listed for the hours `UnrecordedRetryMax` names and that the pass waits on no more.
+  Later passes keep newest-first order and stamp carried heads, but for those whose rollup a limit deferred; each sends a startup rollup query only for heads a limit deferred, and reads whole every head a start read marked to repair until one read of it lands, whichever pass that is, forgetting a repair whose head no read of the heads has listed for the hours `UnrecordedRetryMax` names and that neither the pass's own wait nor another reader's hold (the verify loop's among them) still holds.
 
 - **The listener the pass runs beside.**
   The pass tells it by what that listener writes, with no setting (`besideMarks`, `waits.go`): a listener of #6376's release or later sets the mark at every webhook write, and one of the release before neither writes it nor keeps it.

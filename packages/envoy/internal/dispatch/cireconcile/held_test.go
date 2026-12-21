@@ -501,29 +501,44 @@ func TestADeferredRollupOfACarriedHeadSurvivesTheLimitBesideAMarkingListener(t *
 
 // A repair of a head is forgotten once no read of the heads has listed it for heldForget and the
 // pass waits on it no more: the head closed or moved to another commit, so no pass takes it up
-// again. A repair listed within heldForget, and one of a head the pass still waits on, a hold of
-// any length among them, is kept. Forgetting reads nothing.
+// again. A repair listed within heldForget is kept, and so is one of a head the pass still waits
+// on: by its own wait, or by a hold the verify loop met alone (heldHeads), which the read of the
+// heads leaves the head out for with no wait of the pass's, a hold of any length. A repair of a
+// head whose shared hold has ended is forgotten. Forgetting reads nothing.
 func TestARepairOfAHeadNoReadListsIsForgotten(t *testing.T) {
 	t.Parallel()
-	gone, recent, waited := headKey{repo: gitHubRepository, number: 1, sha: headSHA}, headKey{repo: gitHubRepository, number: 2, sha: headSHA}, headKey{repo: gitHubRepository, number: 3, sha: headSHA}
+	at := func(number int) headKey { return headKey{repo: gitHubRepository, number: number, sha: headSHA} }
+	gone, recent, waited, shared, ended := at(1), at(2), at(3), at(4), at(5)
+	now := harnessStart.Add(heldForget + time.Minute)
 	r := &Reconciler{
+		now: func() time.Time { return now },
 		carriedRepairs: map[headKey]time.Time{
 			gone:   harnessStart,
 			recent: harnessStart.Add(heldForget),
 			waited: harnessStart,
+			shared: harnessStart,
+			ended:  harnessStart,
 		},
 		headWaits: map[headKey]headWait{waited: {retryAt: harnessStart.Add(3 * heldForget), limitUntil: harnessStart.Add(3 * heldForget)}},
 	}
+	r.noteHeld(heldKeyOf("acme/widgets", "4", headSHA), &stop{scope: "installation:1/core/1", until: harnessStart.Add(3 * heldForget)})
+	r.noteHeld(heldKeyOf(gitHubRepository, "5", headSHA), &stop{scope: "installation:1/core/1", until: harnessStart.Add(time.Minute)})
 
-	r.forgetRepairs(harnessStart.Add(heldForget + time.Minute))
+	r.forgetRepairs(now)
 
-	if _, kept := r.carriedRepairs[gone]; kept {
-		t.Error("the repair of a head no read has listed for heldForget, which the pass waits on no more, is kept")
-	}
-	if _, kept := r.carriedRepairs[recent]; !kept {
-		t.Error("control: the repair of a head listed within heldForget is forgotten")
-	}
-	if _, kept := r.carriedRepairs[waited]; !kept {
-		t.Error("control: the repair of a head the pass still waits on is forgotten")
+	for _, row := range []struct {
+		name string
+		key  headKey
+		kept bool
+	}{
+		{"a head no read has listed for heldForget, which the pass waits on no more", gone, false},
+		{"control: a head listed within heldForget", recent, true},
+		{"control: a head the pass still waits on", waited, true},
+		{"a head the verify loop's hold alone still holds, its repository in another case", shared, true},
+		{"a head whose shared hold has ended", ended, false},
+	} {
+		if _, kept := r.carriedRepairs[row.key]; kept != row.kept {
+			t.Errorf("the repair of %s is kept %t, want %t", row.name, kept, row.kept)
+		}
 	}
 }
