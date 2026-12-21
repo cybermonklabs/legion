@@ -1334,7 +1334,7 @@ MODULES = {
         "Cores.Workflow.ProgressEntry",
     ],
     "Cores.Workflow.ProgressEntryMoves": [
-        "Cores.Workflow.ProgressEntryAttest",
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.ProgressEvents": [
         "Cores.Workflow.C5",
