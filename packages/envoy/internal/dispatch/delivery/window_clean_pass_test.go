@@ -1,56 +1,57 @@
 package delivery
 
 import (
+	"cmp"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// A complete pass whose reads GitHub answers reads again each fact of an open pull request that an
-// earlier read left unread, with no event between, so no open pull request holds such a fact after
-// it. Each row starts with one way's mark (windowUnreadWays) on a pull request that holds an
-// approval or a queue place, left out of GitHub's list where the way is a direct read's. Beside
-// them: the unread reviews of a pull request that holds neither, which the retained reads take
-// by that mark alone; three pull requests with no approving review that one other arm of the
-// retained reads alone reaches (a queued one, and in check mode a dequeued one whose approval
-// check a read left unread, and one whose stored read of it a push left behind); and pull requests
-// whose read fails in that pass beside a direct read's pull request, which leaves it to be read: a
-// listed one whose page of reviews GitHub refuses, or whose node of the list GitHub refuses a part
-// of or answers null, and in the direct read one whose page of reviews or node GitHub refuses, and
-// a batch GitHub refuses whole before the batch that holds it. The pass reads each pull request
-// once, from the list or directly (windowTestGitHub.initialReads): a listed one whose read fails,
-// which leaves its reviews unread and so retained, gets no direct read; a further page of its
-// reviews and the REST read that repairs a head row are no second read; and a node of the list
-// GitHub answers null names no number, so its pull request's direct read is its first. Negative
-// controls: dropping one arm of the retained reads fails the row of the pull request only that arm
-// reaches; a pass that returns at a listed read's failure or at a refused node of the list, a
-// direct read that stops at one pull request's failure or at a refused batch, or one that refuses
-// the batch whole for one node GitHub refuses, fails its neighbour's row; a list that leaves a pull
-// request whose read failed out of the numbers it read fails the row of #26 by its count, since
-// GitHub answers its direct read as its list did.
+// A clean pass clears unread ordinary facts and advances the repository clock. A failed list
+// node, alias, or entire batch must not hide other pull requests or advance that clock. A numbered
+// failed node must not be fetched again, but a null node has no number and gets its first read
+// through the retained path. initialReads counts list and direct reads, not REST head repair.
 func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	t.Parallel()
 	priorReadAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	seedPriorReadAt := func(t *testing.T, r *WindowReconcile) {
 		t.Helper()
 		if _, err := r.pool.Exec(t.Context(), `
-			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ('acme/widgets', 'main', 'base', '{CodeQL,ci-ok}', $1)
-			on conflict (repo) do update set read_at = excluded.read_at`, priorReadAt); err != nil {
+			insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, complete_read_at)
+			values ('acme/widgets', 'main', 'base', '{CodeQL,ci-ok}', $1, $1)
+			on conflict (repo) do update set read_at = excluded.read_at, complete_read_at = excluded.complete_read_at`, priorReadAt); err != nil {
 			t.Fatalf("seed the prior complete-read timestamp: %v", err)
+		}
+	}
+	requireRepositoryClock := func(t *testing.T, r *WindowReconcile, complete bool) {
+		t.Helper()
+		var readAt, completeAt time.Time
+		if err := r.pool.QueryRow(t.Context(), `select read_at, complete_read_at from merge_window_repositories
+			where repo = 'acme/widgets'`).Scan(&readAt, &completeAt); err != nil {
+			t.Fatalf("read the repository's complete-read clocks: %v", err)
+		}
+		if complete {
+			if !readAt.After(priorReadAt) || !completeAt.Equal(readAt) {
+				t.Errorf("the clean pass recorded read_at=%s, complete_read_at=%s; want the same time after %s", readAt, completeAt, priorReadAt)
+			}
+		} else if !readAt.Equal(priorReadAt) || !completeAt.Equal(priorReadAt) {
+			t.Errorf("the failed pass recorded read_at=%s, complete_read_at=%s; want both unchanged at %s", readAt, completeAt, priorReadAt)
 		}
 	}
 	type row struct {
 		windowUnreadWay
-		failing []int // the pull requests whose reads fail in the pass that answers the others
-		// marked, where set, says whether the row's fact is unread, read from the loader rather than
-		// from the facts the window's subjects hold, for a pull request that is no subject once the
-		// pass answers it, or whose fact the loader marks.
-		marked func(t *testing.T, r *WindowReconcile) bool
+		failing      []int // reads that fail in the pass that answers the others
+		writeFailure bool  // a database constraint rejects ordinary facts for the named neighbour
+		closed       int   // a retained neighbour GitHub reports closed
+		notRetained  int   // a neighbour whose observed review keeps it out of retained reads
 	}
 	var rows []row
 	for _, way := range windowUnreadWays() {
@@ -75,55 +76,62 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 		}
 		return direct
 	}
-	// approved26 lists #26 approved at the pass before the answering one, so it holds facts and an
-	// approval, as a pull request whose node of the list GitHub later refuses does.
 	approved26 := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 26, "main")
+		seedObservedWindowPulls(t, r, fake, "APPROVED", 26)
 		fake.pulls, fake.direct[26] = append(fake.pulls, windowTestPull(26, "main")), windowTestPull(26, "main")
+	}
+	// A successful GitHub answer can still fail to save. Reject only the neighbour's draft
+	// write, so the pass must continue after its ordinary write fails.
+	rejectDraft := func(t *testing.T, r *WindowReconcile, number int) {
+		t.Helper()
+		if _, err := r.pool.Exec(t.Context(), fmt.Sprintf(`alter table pull_request_window_facts add constraint reject_draft
+			check (number <> %d or draft is not true)`, number)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	none := windowDirectNotFoundWay(24)
+	none.name = "a retained pull request whose observed review decision is NONE"
+	none.prepare = func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+		seedObservedWindowPulls(t, r, fake, nil, 24)
+		seedObservedWindowPulls(t, r, fake, "REVIEW_REQUIRED", 27)
 	}
 	var batch []int
 	for n := 100; n <= 119; n++ {
 		batch = append(batch, n)
 	}
 	rows = append(rows,
-		row{windowUnreadWay: windowUnreadWay{name: "the unread reviews of a pull request with no approval and no queue place", number: 20,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 20, "main")
-				fake.pulls = append(fake.pulls, withReviewPage(windowUnapproved(20), windowMorePages()))
-				fake.reviewsRefused = true
+		row{windowUnreadWay: none, notRetained: 27},
+		row{windowUnreadWay: beside(21, "a direct read's pull request beside a listed one whose state cannot be saved",
+			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI) {
+				approved26(t, r, fake, ci)
+				rejectDraft(t, r, 26)
 			},
-			facts: map[string]string{mergewindow.UnreadReviews: ""},
-			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
-				fake.reviewsRefused = false
-				fake.pulls, fake.direct[20] = []map[string]any{windowTestPull(7, "main")}, windowUnapproved(20)
-			}}},
-		row{windowUnreadWay: beside(21, "a direct read's pull request beside a listed one whose read fails", nil,
 			func(fake *windowTestGitHub, _ *windowTestCI) {
-				listed := withReviewPage(windowTestPull(26, "main"), windowMorePages())
-				fake.pulls, fake.direct[26] = append(fake.pulls, listed), listed
-				fake.reviewsRefused = true
-			}), failing: []int{26}},
-		row{windowUnreadWay: beside(21, "a direct read's pull request beside a listed one whose reviews GitHub refuses in the list's node", approved26,
+				listed := windowTestPull(26, "main")
+				listed["isDraft"] = true
+				fake.pulls, fake.direct[26] = []map[string]any{listed, windowTestPull(7, "main")}, listed
+			}), failing: []int{26}, writeFailure: true},
+		row{windowUnreadWay: beside(21, "a direct read's pull request beside a listed one whose review decision GitHub refuses", approved26,
 			func(fake *windowTestGitHub, _ *windowTestCI) {
-				fake.nodeRefused = map[int]string{26: "latestOpinionatedReviews"}
+				fake.nodeRefused = map[int]string{26: "reviewDecision"}
 			}), failing: []int{26}},
 		row{windowUnreadWay: beside(21, "a direct read's pull request beside a listed one whose node GitHub answers null", approved26,
 			func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.nodeRefused = map[int]string{26: "mergeable"}
 			}), failing: []int{26}},
-		row{windowUnreadWay: beside(21, "a direct read's pull request after one in its batch whose read fails",
-			func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
-				recordWindowApproval(t, r, "bob", 19, 19)
+		row{windowUnreadWay: beside(21, "a direct read's pull request after one in its batch whose state cannot be saved",
+			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedObservedWindowPulls(t, r, fake, "APPROVED", 19)
+				rejectDraft(t, r, 19)
 			},
 			func(fake *windowTestGitHub, _ *windowTestCI) {
-				fake.direct[19] = withReviewPage(windowTestPull(19, "main"), windowMorePages())
-				fake.reviewsRefused = true
-			}), failing: []int{19}},
+				pull := windowTestPull(19, "main")
+				pull["isDraft"] = true
+				fake.direct[19] = pull
+			}), failing: []int{19}, writeFailure: true},
 		row{windowUnreadWay: beside(21, "a direct read's pull request beside one in its batch whose node GitHub refuses",
 			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
-				recordWindowApproval(t, r, "bob", 19, 19)
+				seedObservedWindowPulls(t, r, fake, "APPROVED", 19)
 				fake.direct[19] = windowTestPull(19, "main")
 			},
 			func(fake *windowTestGitHub, _ *windowTestCI) {
@@ -133,19 +141,28 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 		// answer that no such pull request exists.
 		row{windowUnreadWay: beside(21, "a direct read's pull request beside one in its batch GitHub refuses whole",
 			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
-				recordWindowApproval(t, r, "bob", 19, 19)
+				seedObservedWindowPulls(t, r, fake, "APPROVED", 19)
 				fake.direct[19] = windowTestPull(19, "main")
 			},
 			func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.nodeRefused = map[int]string{19: "."}
 			}), failing: []int{19}},
+		row{windowUnreadWay: beside(21, "a direct read's pull request beside one in its batch GitHub says is closed",
+			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedObservedWindowPulls(t, r, fake, "APPROVED", 19)
+			},
+			func(fake *windowTestGitHub, _ *windowTestCI) {
+				pull := windowTestPull(19, "main")
+				pull["state"] = "CLOSED"
+				rest := windowRESTPullAt(19, "the work", "main", "head-19")
+				rest["state"] = "closed"
+				fake.direct[19], fake.rest[19] = pull, rest
+			}), closed: 19},
 		// #121 is the second batch's: the twenty retained pull requests before it fill the first.
 		row{windowUnreadWay: beside(121, "a direct read's pull request in the batch after one GitHub refuses whole",
 			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+				seedObservedWindowPulls(t, r, fake, "APPROVED", batch...)
 				for _, n := range batch {
-					seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
-					recordWindowApproval(t, r, "bob", n, n)
 					fake.direct[n] = windowTestPull(n, "main")
 				}
 			},
@@ -159,69 +176,19 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 				pull["headRefOid"] = "head-25b"
 				fake.direct[25], fake.queue, fake.restForbidden = pull, []any{queueEntryAt(25, "head-25b", "group-25")}, true
 			},
-			facts: map[string]string{mergewindow.UnreadState: ""},
+			facts: map[string]string{mergewindow.UnreadState: "the read of its head row failed: fetch acme/widgets PR #25: the GitHub App cannot read the repository: acme/widgets: status 403: {\"message\":\"Resource not accessible by integration\"}\n"},
 			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.restForbidden = false
 				fake.rest[25] = windowRESTPullAt(25, "the work", "main", "head-25b")
-			}},
-			marked: func(t *testing.T, r *WindowReconcile) bool {
-				return slices.Contains(windowOpenFactsOf(t, r, 25).Unread, mergewindow.UnreadState)
-			}},
-		// In check mode, a pull request with no approving review whose approval check a read left
-		// unread while it was queued, and which left the queue since: only the arm of unread approval
-		// checks reaches it.
-		row{windowUnreadWay: windowUnreadWay{name: "an approval check GitHub answers at another commit, of a dequeued pull request with no review", number: 27, checkMode: true,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 27, "main")
-				fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
-				fake.direct[27], fake.queue = windowCheckOnlyPull(27, "head-27", "other-27", 0), []any{queueEntryOf(27, "group-27")}
-			},
-			facts: map[string]string{mergewindow.UnreadApprovalCheck: ""},
-			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
-				fake.direct[27], fake.queue = windowCheckOnlyPull(27, "head-27", "head-27", 727), nil
-			}},
-			marked: func(t *testing.T, r *WindowReconcile) bool {
-				return slices.Contains(windowOpenFactsOf(t, r, 27).Unread, mergewindow.UnreadApprovalCheck)
-			}},
-		// In check mode, a pull request with no approving review whose approval check a read held
-		// while it was queued, at a head a push then left behind: the loader takes the check as
-		// unread, and only the arm of a run the stored read does not hold reaches it.
-		row{windowUnreadWay: windowUnreadWay{name: "an approval check read at a head a push left behind, of a dequeued pull request with no review", number: 28, checkMode: true,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 28, "main")
-				fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
-				fake.direct[28], fake.queue = windowCheckOnlyPull(28, "head-28", "head-28", 728), []any{queueEntryOf(28, "group-28")}
-			},
-			read: func(t *testing.T, r *WindowReconcile) error {
-				err := r.Pass(t.Context())
-				if err := UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
-					Repo: "acme/widgets", Number: 28, HeadSHA: "head-28b", HeadRef: "branch-28", BaseRef: "main", State: "open",
-				}); err != nil {
-					t.Fatal(err)
-				}
-				return err
-			},
-			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
-				fake.direct[28], fake.queue = windowCheckOnlyPull(28, "head-28b", "head-28b", 729), nil
-			}},
-			marked: func(t *testing.T, r *WindowReconcile) bool {
-				_, unread := windowApprovalCheck(windowOpenPullOf(t, r, 28), windowTestApprovalCheck)
-				return unread
-			}},
+			}}},
 	)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r, fake, ci, _ := row.start(t)
 			row.leave(t, r)
-			if row.marked != nil {
-				if !row.marked(t, r) {
-					t.Fatalf("#%d's fact is read before the pass, want it unread", row.number)
-				}
-			} else if before := windowFactsOf(t, r, row.number).Facts; before == nil || !slices.ContainsFunc(slices.Collect(maps.Keys(row.facts)), func(fact string) bool {
-				return slices.Contains(before.Unread, fact)
-			}) {
-				t.Fatalf("#%d before the pass = %+v, want its facts %v unread", row.number, before, slices.Collect(maps.Keys(row.facts)))
+			for fact, cause := range row.facts {
+				requireWindowUnread(t, r, row.number, fact, true, cmp.Or(row.stored[fact], cause))
 			}
 			fake.mu.Lock()
 			row.answer(fake, ci)
@@ -231,6 +198,12 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			err := r.Pass(t.Context())
 			if (err != nil) != (len(row.failing) > 0) {
 				t.Fatalf("the pass whose reads GitHub answers = %v; want an error only for the reads of %v", err, row.failing)
+			}
+			if row.writeFailure {
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.ConstraintName != "reject_draft" {
+					t.Fatalf("the answering pass did not hit the neighbour's rejected write: %v", err)
+				}
 			}
 			fake.mu.Lock()
 			reads := maps.Clone(fake.initialReads)
@@ -245,21 +218,27 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 					t.Errorf("the pass read #%d, whose read fails, %d times from the list and directly, want once", number, reads[number])
 				}
 			}
-			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			wantReads := 1
+			if _, queue := row.facts[mergewindow.UnreadQueue]; queue {
+				wantReads = 0 // A complete queue read can answer a dequeued pull without fetching it.
+			}
+			if reads[row.number] != wantReads {
+				t.Errorf("the answering pass read #%d %d times, want %d", row.number, reads[row.number], wantReads)
+			}
+			if row.notRetained != 0 && reads[row.notRetained] != 0 {
+				t.Errorf("the answering pass read #%d without a retained review or queue place", row.notRetained)
+			}
+			if row.closed != 0 {
+				if reads[row.closed] != 1 || readHead(t, t.Context(), r.pool, "acme/widgets", row.closed).State != "closed" {
+					t.Errorf("the answering pass did not read and close #%d", row.closed)
+				}
+			}
+			requireRepositoryClock(t, r, len(row.failing) == 0)
+			all, err := readWindowPullRequests(t.Context(), r.pool, windowPullRequests, "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if read.Repository == nil {
-				t.Fatal("the repository lost its prior complete-read record")
-			}
-			if len(row.failing) > 0 {
-				if !read.Repository.ReadAt.Equal(priorReadAt) {
-					t.Errorf("the pass with the failed reads of %v advanced read_at to %s, want %s", row.failing, read.Repository.ReadAt, priorReadAt)
-				}
-			} else if !read.Repository.ReadAt.After(priorReadAt) {
-				t.Errorf("the clean answering pass left read_at at %s, want it after %s", read.Repository.ReadAt, priorReadAt)
-			}
-			for _, p := range read.PullRequests {
+			for _, p := range all {
 				if slices.Contains(row.failing, p.Head.Number) || p.Facts == nil {
 					continue
 				}
@@ -269,8 +248,8 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 					t.Errorf("#%d after the pass that answers every read = %v unread (%v), want none", p.Head.Number, unread, p.Facts.UnreadCauses)
 				}
 			}
-			if row.marked != nil && row.marked(t, r) {
-				t.Errorf("#%d's fact after the pass that answers every read is unread, want it read", row.number)
+			for fact := range row.facts {
+				requireWindowUnread(t, r, row.number, fact, false, "")
 			}
 		})
 	}
@@ -279,11 +258,21 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 		ctx := t.Context()
 		seedRankedWindowPair(t, ctx, r.pool, 44, 45, "main")
-		seedWindowSubject(t, ctx, r.pool, 21, "LINK-2", "main", "head-21")
+		fake.mu.Lock()
+		seedObservedWindowPulls(t, r, fake, "APPROVED", 21)
+		fake.pulls = append(fake.pulls, windowTestPull(21, "main"))
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if facts := windowOpenFactsOf(t, r, 21); len(facts.Unread) != 0 || len(facts.UnreadCauses) != 0 {
+			t.Fatalf("#21's facts are not clear before the rate limit: %+v", facts)
+		}
 		fake.mu.Lock()
 		fake.pulls = []map[string]any{windowTestPullAt(44, "main", "head-44b"), windowTestPull(45, "main")}
 		fake.direct[21] = windowTestPull(21, "main")
 		fake.restRateLimited = true
+		fake.directReads = 0
 		fake.mu.Unlock()
 		seedPriorReadAt(t, r)
 		if err := r.Pass(ctx); err == nil {
@@ -291,24 +280,69 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 		} else if _, limited := githubapp.AsRateLimit(err); !limited {
 			t.Fatalf("the repository read failed without GitHub's rate limit: %v", err)
 		}
-		read, err := ReadWindow(ctx, r.pool, "acme/widgets")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if read.Repository == nil {
-			t.Fatal("the rate-limited pass lost the prior complete-read record")
-		}
-		if !read.Repository.ReadAt.Equal(priorReadAt) {
-			t.Errorf("the rate-limited pass advanced read_at to %s, want %s", read.Repository.ReadAt, priorReadAt)
-		}
+		requireRepositoryClock(t, r, false)
 		fake.mu.Lock()
 		directReads := fake.directReads
 		fake.mu.Unlock()
 		if directReads != 0 {
 			t.Errorf("the rate-limited repository started %d retained direct reads, want none", directReads)
 		}
-		if facts := windowFactsOf(t, r, 21).Facts; len(facts.Unread) != 0 || len(facts.UnreadCauses) != 0 {
+		if facts := windowOpenFactsOf(t, r, 21); len(facts.Unread) != 0 || len(facts.UnreadCauses) != 0 {
 			t.Errorf("the rate-limited neighbour changed #21's facts: %+v", facts)
+		}
+	})
+	t.Run("only an unread queue place retains a pull request after a failed queue read", func(t *testing.T) {
+		t.Parallel()
+		const number = 27
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		seedWindowHead(t, ctx, r.pool, "acme/widgets", number, "main")
+		recordWindowPayload(t, ctx, r.pool, map[string]any{
+			"kind": "pr", "action": "enqueued", "number": "27", "head_sha": "head-27", "base_ref": "main",
+		})
+		fake.mu.Lock()
+		fake.queueRefused = true
+		pull := windowUnapproved(number)
+		pull["isDraft"] = true
+		fake.direct[number] = pull
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err == nil {
+			t.Fatal("the queue read was not refused")
+		}
+		requireWindowUnread(t, r, number, mergewindow.UnreadQueue, true,
+			"the read of the merge queue failed: window GraphQL INTERNAL: "+windowInternalStored)
+		if facts := windowOpenFactsOf(t, r, number); facts.Queued || facts.GitHubReadiness != nil || facts.Draft != nil {
+			t.Fatalf("#%d before the retained read = %+v; want no queue place, review observation or draft answer", number, facts)
+		}
+
+		// A complete queue read would clear the mark before reading the retained pull requests.
+		// Read the retained set directly to isolate the unread-queue arm.
+		repo, err := settingRepo("acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.readRetained(ctx, repo, nil, &windowPassCost{}); err != nil {
+			t.Fatal(err)
+		}
+		fake.mu.Lock()
+		reads := fake.initialReads[number]
+		fake.mu.Unlock()
+		if facts := windowOpenFactsOf(t, r, number); reads != 1 || facts.Draft == nil || !*facts.Draft {
+			t.Errorf("retained reads %d, facts %+v; want one read that records #%d as a draft", reads, facts, number)
+		}
+
+		fake.mu.Lock()
+		fake.queueRefused = false
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		requireWindowUnread(t, r, number, mergewindow.UnreadQueue, false, "")
+		fake.mu.Lock()
+		reads = fake.initialReads[number]
+		fake.mu.Unlock()
+		if reads != 1 {
+			t.Errorf("the clean queue read fetched #%d again, got %d total reads, want one", number, reads)
 		}
 	})
 }

@@ -49,6 +49,7 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 	for _, p := range s.PullRequests {
 		heads[p.Number] = p
 	}
+	var bases map[string]string
 	var decisions []decision
 	for _, h := range e.Heads {
 		for _, v := range h.PullRequests {
@@ -56,7 +57,19 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			if !ok || v.Kind == MergeGroup {
 				continue
 			}
-			d := decision{number: v.Number, head: p.Head, verdict: journalFree, mergeable: p.Mergeable, holders: []HeadRef{}}
+			d := decision{number: v.Number, head: p.Head, verdict: journalFree, holders: []HeadRef{}}
+			if s.Unread == "" {
+				base := s.BaseSHA
+				if p.BaseRef != s.DefaultBranch {
+					if bases == nil {
+						bases = BaseHeads(s)
+					}
+					base = bases[p.BaseRef]
+				}
+				if o := p.gitHubReadinessAt(base); o != nil {
+					d.mergeable = o.Conflict
+				}
+			}
 			switch v.Kind {
 			case Held:
 				d.verdict = journalHeld

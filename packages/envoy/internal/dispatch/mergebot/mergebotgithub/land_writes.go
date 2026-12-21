@@ -3,6 +3,7 @@ package mergebotgithub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -36,10 +37,29 @@ var _ mergebot.LandWrites = LandWrites{}
 func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants LandGrants) LandWrites {
 	return LandWrites{client: client, pool: pool, grants: grants}
 }
-func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
-	call, err := w.checksWrite(ctx, repo)
+func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
 	if err != nil {
 		return 0, err
+	}
+	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
+	if err != nil {
+		return 0, err
+	}
+	if attempt == 0 {
+		return 0, mergebot.ErrCheckWriteBudget
+	}
+	if beforeSend != nil {
+		if err := beforeSend(call.ctx); err != nil {
+			// This reservation did not send an HTTP request, even if its deadline passed.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			_, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt)
+			if release != nil {
+				return 0, fmt.Errorf("release an unsent check reservation: %w", release)
+			}
+			return 0, err
+		}
 	}
 	id, err := w.client.CreateCheckRun(call.ctx, call.grant.Placeholder, call.owner, call.name, post)
 	return id, call.failure(err)
@@ -48,23 +68,6 @@ func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.C
 // checksScope is the scope the check-write budget holds the merge-bot check's writes under: no
 // installation of Dispatch's own App shares it, since another App's token posts them.
 const checksScope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
-
-// checksWrite is a check write's call, carrying GITHUB_DISPATCH_CHECKS's grant, once the
-// check-write budget has room for it.
-func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, error) {
-	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
-	if err != nil {
-		return grantCall{}, err
-	}
-	id, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
-	if err != nil {
-		return grantCall{}, err
-	}
-	if id == 0 {
-		return grantCall{}, mergebot.ErrCheckWriteBudget
-	}
-	return call, nil
-}
 
 // SquashMerge merges through the merge API with the land profile, which holds the Contents: write
 // GitHub's permission table names for it, taking the grant PrepareMerge took where ctx carries it.

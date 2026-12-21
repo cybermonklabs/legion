@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -276,7 +277,8 @@ func newStagingRig(t *testing.T) *stagingRig {
 	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
-	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules()}
+	stamp := time.Now().UTC()
+	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired, Rules: cutOverRules(), GitHubReadinessCompleteAt: &stamp}
 	r.recordGroup(t)
 	return r
 }
@@ -285,22 +287,41 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	if r.readiness.Evaluation.InputFingerprint == "" {
 		r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
 	}
-	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, stagingRepo, r.readiness.Evaluation.InputFingerprint); err != nil {
+	repo := r.group.Repo
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, repo, r.readiness.Evaluation.InputFingerprint); err != nil {
 		t.Fatal(err)
 	}
-	r.readiness.Snapshot.BaseSHA = r.group.BaseSHA
+	s := &r.readiness.Snapshot
+	baseMoved := s.BaseSHA != r.group.BaseSHA
+	s.Repo, s.BaseSHA = repo, r.group.BaseSHA
 	for _, m := range r.group.Members {
-		if slices.ContainsFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number }) {
-			continue
+		i := slices.IndexFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number })
+		if i >= 0 {
+			pr := &s.PullRequests[i]
+			if pr.Head == m.Head {
+				if o := pr.GitHubReadiness; baseMoved && o != nil && pr.BaseRef == s.DefaultBranch {
+					o.Base = s.BaseSHA
+				}
+				continue
+			}
 		}
-		// A newly declared ready group needs its full window facts too. Existing
-		// facts remain caller-controlled for lapse and unreadable-fact cases.
 		pr := readyPull(m.Number, 1)
-		pr.Head, pr.FactsHead, pr.ChecksHead = m.Head, m.Head, m.Head
-		pr.Approvals[0].Commit = m.Head
+		pr.Head = m.Head
 		pr.Rank.HasIssue = false
-		r.readiness.Snapshot.PullRequests = append(r.readiness.Snapshot.PullRequests, pr)
-		r.readiness.Evaluation.Admissions = append(r.readiness.Evaluation.Admissions, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free})
+		setStagingGitHubInputs(&pr, s.BaseSHA)
+		a := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
+		if i >= 0 {
+			s.PullRequests[i] = pr
+			for j := range r.readiness.Evaluation.Admissions {
+				if r.readiness.Evaluation.Admissions[j].Number == m.Number {
+					r.readiness.Evaluation.Admissions[j] = a
+					break
+				}
+			}
+		} else {
+			s.PullRequests = append(s.PullRequests, pr)
+			r.readiness.Evaluation.Admissions = append(r.readiness.Evaluation.Admissions, a)
+		}
 	}
 	r.group.ID = uuid.Must(uuid.NewV7())
 	var now time.Time
@@ -309,6 +330,7 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	}
 	r.group.PassAt = now
 	r.group.Judgement = storetest.Judgement(t, r.p, now)
+	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, now
 	if ok, err := r.s.RecordGroup(t.Context(), r.group); err != nil || !ok {
 		t.Fatalf("record group = %v %v", ok, err)
 	}
@@ -317,15 +339,54 @@ func (r *stagingRig) step(t *testing.T) {
 	t.Helper()
 	// The window's pass records the group in the bot's mode (Bot.recordGroup), and stage and land
 	// start a staging only from a group of their own mode.
-	if mode := r.b.Modes.Of(stagingRepo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
+	if mode := r.b.Modes.Of(r.group.Repo); (mode == mergebot.ModeStage || mode == mergebot.ModeLand) && r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
 	}
-	r.readiness.Evaluation.Judgement = r.group.Judgement
-	r.readiness.Evaluation.PassAt = r.group.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
-	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	r.evaluate(t, r.b)
+	mergebot.StagingStepForTest(t.Context(), r.b, r.group.Repo)
 }
+
+func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
+	t.Helper()
+	if b.Writes != nil {
+		// The landing tests drive the window independently from the bot. Record
+		// the observation before handing it to the bot as an evaluated snapshot.
+		for _, p := range r.readiness.Snapshot.PullRequests {
+			if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
+				values ($1,$2,$3,$4) on conflict (repo,number) do update set
+					head_sha=excluded.head_sha, github_readiness=excluded.github_readiness`,
+				r.group.Repo, p.Number, p.Head, p.GitHubReadiness); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mergebot.StagingEvaluationForTest(b, r.group.Repo, r.readiness.Snapshot, r.readiness.Evaluation)
+}
+
+// The readiness gate uses the pod clock. The staging deadline tests keep it
+// fixed while moving the database timestamps that control staging deadlines.
+func (r *stagingRig) freezeReadinessClock() {
+	at := botPassAt
+	r.b.Now = func() time.Time { return at }
+	r.readiness.Snapshot.GitHubReadinessCompleteAt = &at
+}
+
+func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
+	mergewindowtest.SetGitHubInputs(pr, base)
+	o := pr.GitHubReadiness
+	for i, name := range []string{"pr-title", "legion-verdict"} {
+		o.Rules.Required = append(o.Rules.Required, name)
+		o.Rules.Checks.CheckApps[name] = []int64{actionsApp}
+		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+			Name: name, Run: int64(i) + 2, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
+		})
+	}
+	o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+		Name: "private-names", Run: 4, App: actionsApp, State: "COMPLETED", Conclusion: "SUCCESS",
+	})
+}
+
 func (r *stagingRig) all(t *testing.T) []mergebot.Staging {
 	t.Helper()
 	var now time.Time
@@ -494,7 +555,7 @@ func TestMergeBotStagingARefusedTokenPushesNothing(t *testing.T) {
 func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.b.Now = func() time.Time { t.Fatal("staging read Bot.Now"); return time.Time{} }
+	r.freezeReadinessClock()
 	r.g.noRuns = true
 	r.step(t)
 	a := r.first(t)

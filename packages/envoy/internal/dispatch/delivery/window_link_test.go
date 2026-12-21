@@ -115,6 +115,22 @@ func commitLinkChange(t *testing.T, ctx context.Context, pool *store.Pool, tx pg
 	}
 }
 
+// newWindowVerdictReconcile leaves the fixture's open heads to the caller. The
+// default #7 has no readiness observation or issue, so it can hold conflicting
+// work until read. It is not part of these link or census verdict scenarios.
+func newWindowVerdictReconcile(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	tag, err := r.pool.Exec(t.Context(), `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove the default fixture head #7: %v, %d rows removed", err, tag.RowsAffected())
+	}
+	fake.mu.Lock()
+	fake.pulls = nil
+	fake.mu.Unlock()
+	return r, fake
+}
+
 func TestAHeadDoesNotSurpassAnUncommittedLink(t *testing.T) {
 	t.Parallel()
 	t.Run("first", func(t *testing.T) { testHeadAndUncommittedLink(t, false) })
@@ -123,7 +139,7 @@ func TestAHeadDoesNotSurpassAnUncommittedLink(t *testing.T) {
 
 func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	t.Helper()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
@@ -165,6 +181,9 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	if got := headIssue(readHead(t, ctx, r.pool, "acme/widgets", 40)); got != "LINK-3, read" {
 		t.Fatalf("open head while the link transaction is open: %q", got)
 	}
+	// At this head the independent readiness reader has answered GitHub's
+	// facts. The ordinary pass above only discovered and attributed #40.
+	seedWindowObservation(t, ctx, r.pool, 40, "head-40")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +522,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowVerdictReconcile(t)
 			ctx, pool := t.Context(), r.pool
 			seedWindowRepository(t, ctx, pool)
 			seedLinkIssues(t, ctx, pool, 3)
@@ -776,13 +795,12 @@ func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	return owed
 }
 
-// seedWindowRepository records the window's last complete read of acme/widgets as just now, at
-// main's head "base", with ci-ok required.
+// seedWindowRepository supplies the coverage of a complete sweep at the fixture's base.
 func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok}', now())`); err != nil {
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+		values ('acme/widgets', 'main', 'base', '{ci-ok}', now(), clock_timestamp())`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -795,24 +813,17 @@ func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank
 	}
 }
 
-// seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
-// head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a settlement of its checks there in which each check the
-// window's repository requires passed (recordGreenSettlement).
+// seedReadyPull writes a current observation independently of CI settlement.
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
-	seedWriterApproval(t, ctx, pool, number, "alice", head)
+	seedWindowObservation(t, ctx, pool, number, head)
 	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
-// windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
-// stamps the repository's last complete read (merge_window_repositories.read_at,
-// seedWindowRepository and the pass's windowClock), so the snapshot's bound on that read's age
-// (mergewindow.GitHubReadBound) compares two readings of one clock, never the process's clock
-// against the database's.
+// windowSnapshotNow reads the same clock that seeded the sweep's timestamp.
 func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time
@@ -894,7 +905,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowVerdictReconcile(t)
 			ctx := t.Context()
 			pool := r.pool
 			seedWindowRepository(t, ctx, pool)
@@ -955,7 +966,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 // keeps #30 held by #20 after #20 leaves the queue, at the rank #20's links no longer give it.
 func TestAQueuedPullRequestKeepsItsVerdictWhileItsLinkReadIsOwed(t *testing.T) {
 	t.Parallel()
-	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, _ := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)
@@ -1230,7 +1241,7 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			r, fake := newWindowVerdictReconcile(t)
 			ctx := t.Context()
 			// The window's last complete read of acme/widgets, as the window's records hold it, with
 			// no read of GitHub: the reconcile's client asks GitHub for nothing before the refreshes
@@ -1290,7 +1301,7 @@ func TestAStampOnlyAnswerLeavesTheLinkReadOwed(t *testing.T) {
 
 func TestARefusedHeadStampDoesNotDecideAnUnknownIssue(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 1)
@@ -1325,7 +1336,7 @@ func TestARefusedCommitReadDoesNotSettleARemovedLink(t *testing.T) {
 		q   = "head-20"
 		p   = "head-30"
 	)
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
 	seedLinkIssues(t, ctx, r.pool, 3)

@@ -15,24 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestWindowReconcileFindsEveryOpenPullRequest proves that one reconcile pass finds the window's
-// subjects in GitHub's list of open pull requests, two pages of it here, where none of them is in
-// the search (StaleSearch) or in Dispatch's review rows: each approval is GitHub's alone
-// (GitHub.Edit), and no review event brought it. #1, approved at its head, gets a verdict, is
-// ready and holds the lower-ranked #2, whose change to s.txt conflicts with its own. #102, which
-// the list answers on its second page behind 98 pull requests that no one approved and Dispatch
-// holds no row of, is approved at an earlier commit, which counts at its head as GitHub counts it:
-// it gets a verdict, is ready, and holds the lower-ranked #2, whose change to u.txt conflicts with
-// its own. #3, open and no draft, with its reviews read, no approval at any commit and no queue
-// place, gets no verdict. The pass's log line names the two pages of the list it read.
-// Negative control: each break below fails the subtest that names what it breaks. A reconcile
-// that finds its subjects in the search and the review rows alone gives #1 no verdict
-// and no hold on #2 (and #102 no verdict, and it reads no page of the list); a readiness rule
-// that counts an approval at the head alone leaves #102 not ready and holding nothing of #2; a
-// reconcile that reads only the list's first page (and logs that one page) and one that records
-// from the list only the pull requests approved at their head give #102 no verdict; and a window
-// that takes every open pull request as a subject, in ReadWindow's rule and in mergewindow's
-// together, gives #3 one.
+// The ordinary census reads both pages, not the stale search index. The
+// window uses GitHub's review decision for #1 and #102, including an approval
+// that GitHub still counts after another commit. Neither needs a review event
+// or a local vote. A denial for unqueued #3 does not get a native verdict.
 func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -51,6 +37,7 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	approve := func(n int, commit string) {
 		h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
 			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: commit, WriteAccess: true}}
+			p.ReviewDecision = "APPROVED"
 		})
 	}
 	h.Open(1, "ACME-1", head1, "b1", "main")
@@ -62,7 +49,8 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	h.Open(3, "ACME-3", head3, "b3", "main")
 	h.Settle(3, head3)
 	for n := 4; n <= 101; n++ {
-		h.GitHub.SetPull(mergewindowtest.Pull{Number: n, Head: fmt.Sprintf("%040x", n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main"})
+		h.GitHub.SetPull(mergewindowtest.Pull{Number: n, Head: fmt.Sprintf("%040x", n), HeadRef: fmt.Sprintf("b%d", n),
+			BaseRef: "main", ReviewDecision: "REVIEW_REQUIRED", Mergeable: mergewindow.MergeableYes})
 	}
 	h.Open(102, "ACME-4", head102, "b102", "main")
 	approve(102, earlier)
@@ -74,6 +62,7 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	if err := reconcile.Pass(t.Context()); err != nil {
 		t.Fatalf("the window reconcile: %v", err)
 	}
+	h.ReadGitHubSweep()
 	h.Pass()
 
 	// verdict is the run the window posted at head, of the pull request name, which must be a
@@ -109,8 +98,8 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 
 	t.Run("a pull request approved at its head, which the search leaves out, gets a verdict and holds a lower-ranked one", func(t *testing.T) {
 		run1 := verdict(t, "#1", head1)
-		if line := lineOf(run1, 1); !strings.Contains(line, "; approved at "+head1[:7]+")") {
-			t.Errorf("#1's line = %q; want #1 ready, approved at %s", line, head1[:7])
+		if line := lineOf(run1, 1); !strings.Contains(line, "; GitHub approved)") {
+			t.Errorf("#1's line = %q; want #1's GitHub review decision", line)
 		}
 		run2 := verdict(t, "#2", head2)
 		if line := lineOf(run2, 2); run2.Conclusion != "failure" || !slices.Contains(heldBy(run2), "#1") || !strings.Contains(line, "would add a conflict to #1 (") {
@@ -119,8 +108,8 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	})
 	t.Run("a second-page pull request approved at an earlier commit gets a verdict and holds a lower-ranked one", func(t *testing.T) {
 		run102 := verdict(t, "#102", head102)
-		if line := lineOf(run102, 102); !strings.Contains(line, "; approved at "+earlier[:7]+")") {
-			t.Errorf("#102's line = %q; want #102 ready at its head %s on its approval at %s", line, head102[:7], earlier[:7])
+		if line := lineOf(run102, 102); !strings.Contains(line, "; GitHub approved)") {
+			t.Errorf("#102's line = %q; want its GitHub review decision at %s", line, head102[:7])
 		}
 		run2, ok := h.GitHub.LatestCheckRun(head2)
 		if !ok {
@@ -134,18 +123,17 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 		var state, factsHead string
 		var draft *bool
 		var queued, queueDue bool
-		var unread []string
+		var review string
 		var reviews int
 		if err := h.Store.Pool.QueryRow(t.Context(), `
-			select h.state, f.head_sha, f.draft, f.queued, f.queue_request is not null, f.unread,
+			select h.state, f.head_sha, f.draft, f.queued, f.queue_request is not null, coalesce(f.github_readiness->>'review', ''),
 				(select count(*) from pull_request_reviews r where r.repo = f.repo and r.number = f.number)
 			from pull_request_window_facts f join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number
-			where f.repo = $1 and f.number = 3`, mergewindowtest.Repo).Scan(&state, &factsHead, &draft, &queued, &queueDue, &unread, &reviews); err != nil {
+			where f.repo = $1 and f.number = 3`, mergewindowtest.Repo).Scan(&state, &factsHead, &draft, &queued, &queueDue, &review, &reviews); err != nil {
 			t.Fatalf("#3's head row and facts: %v", err)
 		}
-		if state != "open" || factsHead != head3 || draft == nil || *draft || queued || queueDue || slices.Contains(unread, mergewindow.UnreadReviews) || reviews != 0 {
-			t.Fatalf("#3 is %s, its facts at %s, draft %v, queued %t, a queue read due %t, unread %v, with %d reviews; want it open, its facts at %s, no draft, out of the queue, its reviews read and none of them",
-				state, factsHead, draft, queued, queueDue, unread, reviews, head3)
+		if state != "open" || factsHead != head3 || draft == nil || *draft || queued || queueDue || review != "REVIEW_REQUIRED" || reviews != 0 {
+			t.Fatalf("#3: state=%s facts=%s draft=%v queued=%t due=%t review=%q records=%d; want an open, unqueued review denial at %s with no local review", state, factsHead, draft, queued, queueDue, review, reviews, head3)
 		}
 		if run, ok := h.GitHub.LatestCheckRun(head3); ok {
 			t.Errorf("#3 got a verdict: %s %q\n%s", run.Conclusion, run.Title, run.Summary)

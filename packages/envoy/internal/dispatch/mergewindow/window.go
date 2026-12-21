@@ -14,12 +14,9 @@ import (
 // head, the checks its rules require, its open pull requests the window reads (LoadWindowSnapshot
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
-// one is), the repository's queue cap (QueueCaps.Apply; 0 for none), the deployment's approval
-// check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
-// none), which with RequiredChecks decides the repository's approval source
-// (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
-// whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no complete read
-// (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay).
+// one is), the queue cap (QueueCaps.Apply), and the route's check producer.
+// Unread says why the GitHub facts cannot be trusted as a whole. After the
+// coverage bound, a native window gives way to non-queued subjects.
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
@@ -28,9 +25,8 @@ import (
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
-	Rules                        BranchRules `json:",omitzero"`
-	BotHeadChecks                bool        `json:",omitempty"`
-	ApprovalCheck                ApprovalCheck
+	Rules                        BranchRules       `json:",omitzero"`
+	Producer                     AdmissionProducer `json:",omitzero"`
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
@@ -39,11 +35,8 @@ type Snapshot struct {
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
-	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
-	// built the snapshot from, for the moment it gives way (giveWayAt).
-	readAt    *time.Time
-	Published []string
-	Bot       *BotFacts `json:",omitempty"`
+	Published                    []string
+	Bot                          *BotFacts `json:",omitempty"`
 }
 
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
@@ -203,15 +196,10 @@ const maxChain = 30
 // window holds a snapshot's pull requests in number order, with the facts and effective ranks
 // the rule reads. The evaluator uses one window for both the questions and the verdicts.
 type window struct {
-	s Snapshot
-	// checkMode is whether the snapshot's repository takes its approval from the approval check
-	// (ApprovalCheck.CheckMode), read once from the snapshot.
-	checkMode bool
-	prs       []PullRequest
-	readiness []Readiness
-	// settled is whether a fact read keeps each pull request from ready whatever the fact its
-	// readiness names unread says (settledNotReady).
-	settled    []bool
+	s          Snapshot
+	prs        []PullRequest
+	readiness  []Readiness
+	bases      map[string]string
 	trunk      []string
 	trunkKnown []bool
 	// chain is each pull request's landing run, bottom first; nil where it is broken.
@@ -236,26 +224,13 @@ type window struct {
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), settled: make([]bool, len(prs)),
-		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
+	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
+		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
-	required := s.RequiredChecks
-	if s.BotHeadChecks {
-		required = RequiredHeadChecks(required)
-	}
-	var approvalCheck ApprovalCheck
-	if w.checkMode {
-		approvalCheck = s.ApprovalCheck
-	}
+	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
-		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
-				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
-			}
-		}
-		w.settled[i] = settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
+		w.readiness[i] = WindowReadiness(p, w.bases[p.BaseRef], s.Producer)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
@@ -453,38 +428,35 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 	return layers, reach
 }
 
-// subject is whether pull request i gets a verdict: open, not a draft, landing on the default
-// branch or a trunk not read, and, for a repository with no bot facts (Snapshot.Bot), with the
-// approval evidence its repository's mode reads (approvalEvidence) or a place in the queue. A
-// repository whose bot mode is not off judges each such pull request, ready or not (spec R12),
-// since its verdict decides whether its CI tests. In review mode a pull request whose reviews were
-// not read may hold an approval no read has returned yet, so it gets a verdict, Not judged while
-// Ready answers its reviews unread, rather than leave a head it shares to the verdicts of the
-// others alone; and its state is not read (unread), so a lower-ranked pull request whose change
-// conflicts with it gets no new success. That holds unless GitHub answers it CONFLICTING at its
-// head and base: outside the queue, Ready refuses it on that conflict before it reads its reviews
-// (ApprovalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
-// with it can get a success.
+// subject names the pull requests whose window publishes a verdict. The bot's window
+// publishes even for unlinked or not-ready pull requests.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	if !p.Queued && (p.Draft || w.s.Bot == nil && !w.approvalEvidence(p)) {
+	if w.s.Bot != nil {
+		return !p.Draft
+	}
+	if !w.mayLandOnDefault(i) {
 		return false
 	}
-	return w.mayLandOnDefault(i)
-}
-
-// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read (the package's approvalEvidence, in w's mode).
-func (w *window) approvalEvidence(p PullRequest) bool {
-	return approvalEvidence(w.checkMode, p)
-}
-
-// checkEvidence is the approval evidence of a pull request in check mode, as a standing approval
-// at any commit is in review mode: a run of the approval check read at Head
-// (PullRequest.ApprovalCheck), whatever its App or conclusion, which Ready judges, or that check
-// not read.
-func checkEvidence(p PullRequest) bool {
-	return p.ApprovalCheck != nil || slices.Contains(p.Unread, UnreadApprovalCheck)
+	if p.Queued {
+		return true
+	}
+	if p.Draft {
+		return false
+	}
+	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+	// An unread queue can make this head a possible holder. It does not make
+	// a non-queued review denial a subject of the native check.
+	if o != nil && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED") {
+		return false
+	}
+	if w.readiness[i].Ready || w.readiness[i].Unread != "" {
+		return true
+	}
+	// A GitHub-reviewed candidate still gets a verdict when another gate
+	// refuses it. Publication does not grant a hold or a queue place.
+	return o != nil && (o.Review == "APPROVED" ||
+		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
 }
 
 // mayLandOnDefault is whether pull request i lands on the default branch or a trunk not read.
@@ -544,17 +516,13 @@ func (w *window) inFlight(i int) bool {
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
-// its readiness names one that no fact read settles (settledNotReady), it is ready on a trunk not
-// read, it is a ready layer on the default branch whose stack shows no run now (stackUnread), or
-// the merge bot could not read whether it would take it (botUnread). A pull request with no queue
-// place and no approval evidence of its repository's mode (approvalEvidence: in review mode a
-// standing approval, in check mode a run of the approval check), neither of them unread, cannot be
-// ready, whatever else is unread; nor can one whose required check, read at its head, has not
-// passed, whatever its state, its reviews or its approval check say.
+// its readiness names one, it is ready on a trunk not read, it is a ready layer on the default
+// branch whose stack shows no run now (stackUnread), or the merge bot could not read whether it
+// would take it (botUnread). A draft outside the queue cannot become a holder.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
-	return maybe && (w.readiness[i].Unread != "" && !w.settled[i] ||
+	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
+	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
 
@@ -829,31 +797,34 @@ func (f *facts) merge(g facts) {
 	}
 }
 
-// A dependent names the same readiness fact and cause as the pull request it waits on, else the
-// fact the merge bot could not read of it (botUnread).
+// A dependent names an unresolved stack before the head and base evidence that
+// cannot be paired without it. Otherwise it names the unread readiness, bot,
+// or queue fact.
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
+	unread := w.unread(q)
 	switch {
-	case w.unread(q) && w.readiness[q].Unread != "":
+	case unread && (!w.trunkKnown[q] || w.chain[q] == nil || w.stackUnread(q)):
+		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+	case unread && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
 	case w.botUnread(q) != "":
 		return w.botUnread(q), ""
-	case w.unread(q) || !QueuePlaceUnread(p):
+	case unread || !QueuePlaceUnread(p):
 		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 	}
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
-// judge is subject i's verdict before subjects at a shared head are combined. A subject of a
-// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way regardless of any hold,
-// with the repository's unread-since text first so the title remains stable. A repository not
-// read yet is Not judged within the bound; a queued subject stays queued either way.
+// judge is subject i's verdict before subjects at a shared head are combined. A queued
+// subject stays queued. After the outage bound a native window gives way, but the Legion
+// bot route reports an unread verdict rather than publishing a success.
 func (w *window) judge(i int, a Answers) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && !w.s.GiveWay {
+	if w.s.Unread != "" && (!w.s.GiveWay || w.s.Producer.Bot) {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
 	}
 	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {

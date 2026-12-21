@@ -89,11 +89,6 @@ type bootConfig struct {
 	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
 	// none.
 	MergeBotBroker brokertokens.Config
-	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
-	// in a repository whose rules require it, as the window's evaluator judges
-	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
-	MergeWindowApprovalCheck mergewindow.ApprovalCheck
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
 	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.

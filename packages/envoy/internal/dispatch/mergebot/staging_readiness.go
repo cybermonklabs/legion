@@ -25,7 +25,8 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 // ready and names no member.
 func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged bool) {
 	seen, found := b.latest[s.Repo]
-	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
+	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
+		seen.evaluation.InputFingerprint == "" || !b.readinessCurrent(s.Repo, &seen) {
 		return nil, false, false
 	}
 	input, err := b.Stagings.StagingWindowInput(ctx, s.Repo)
@@ -65,8 +66,8 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		}
 		admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 		if !found {
-			leaves(pr.Rank.IssueKey, "no merge window admission at this head")
-			continue
+			// Diagnose a known refusal before falling back to the missing admission.
+			admission.Kind = mergewindow.Free
 		}
 		// An order lifts only the window's hold, so a member the window does not hold reads none. An
 		// unread order is no fact against the member: the staging waits for the next step.
@@ -77,8 +78,12 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 				return notReady, false, len(notReady) > 0
 			}
 		}
-		if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		if r := readyBeforeIssue(pr, admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef]); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
+			continue
+		}
+		if !found {
+			leaves(pr.Rank.IssueKey, "no merge window admission at this head")
 			continue
 		}
 		results, err := b.readIssue(ctx, s.Repo, pr, member.Head, bases[pr.BaseRef])
@@ -87,9 +92,12 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(pr.Rank.IssueKey, "issue facts unreadable")
 			continue
 		}
-		if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		if r := readyWithIssue(pr.Rank.HasIssue, results); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 		}
+	}
+	if !b.readinessCurrent(s.Repo, &seen) {
+		return nil, false, false
 	}
 	return notReady, len(notReady) == 0, true
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -163,16 +164,17 @@ func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.Is
 // ci-ok passed at head.
 func botReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
 	pr := gatePullRequest(issue, head, number)
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, "main", mergewindow.ApprovalCheck{})
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, "main", "base")
 }
 
 func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 	priority := 1
 	own := deliveryrank.Base{Issue: issue, Project: "GATE", Board: "a"}
-	return mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
-		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
+	pr := mergewindow.PullRequest{Number: number, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
 			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
+	mergewindowtest.SetGitHubInputs(&pr, "base")
+	return pr
 }
 
 // TestTheGateAnswerAtAHead reads the gate's answer at a pull request's head and the bot's
@@ -366,6 +368,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
 		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		results.AcceptanceRequired, results.AcceptancePassed = true, true
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); !readiness.Ready || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and the pull request ready", results, readiness)
 		}
@@ -381,6 +384,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
 		results := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true)
+		results.AcceptanceRequired, results.AcceptancePassed = true, true
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || !results.Read ||
@@ -538,7 +542,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	r := newPartCIGateRig(t)
 	snapshot := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
 	before := len(r.gitHubRequests())
-	if _, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciSnapshotEvidence{repo: r.repo, checks: snapshot}, nil); err != nil {
+	if _, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciSnapshotEvidence{repo: r.repo, checks: snapshot}, nil, &gateOpenHeads{repo: r.repo, number: 70}); err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
 	afterHead := r.gitHubRequests()

@@ -272,6 +272,18 @@ func refusePublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, 
 	return tx.Commit(ctx)
 }
 
+// cancelUnsentCreate returns the reservation and its hold and restores the prior run's
+// confirmation together. Only the session holding the publication lease may restore that run.
+func cancelUnsentCreate(lease *pgxpool.Conn, attempt int64, confirmed bool) error {
+	ctx, cancel := duty.LeaseCall()
+	defer cancel()
+	_, err := lease.Exec(ctx, `with unsent as (
+		delete from merge_window_post_attempts where id=$1 returning repo, head_sha)
+		update merge_window_verdicts v set confirmed=$2 from unsent
+		where v.repo=unsent.repo and v.head_sha=unsent.head_sha`, attempt, confirmed)
+	return err
+}
+
 func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo string, v HeadVerdict, id int64, summary string, at time.Time, confirmed bool) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {

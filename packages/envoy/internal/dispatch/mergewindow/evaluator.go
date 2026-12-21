@@ -144,6 +144,9 @@ type Evaluator struct {
 	// OnPass records lease activity for each repository, even when its input is
 	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
 	OnPass func(ctx context.Context, repo string)
+	// OnReadinessConfirmed renews coverage for an already judged, unchanged input.
+	// The consumer must match the fingerprint before using the sweep's start.
+	OnReadinessConfirmed func(repo, input string, started time.Time)
 	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
 	// facts with each snapshot, and whether it would take each pull request that could hold others
 	// by rank. Nil reads no bot, as for a repository whose bot is off.
@@ -607,7 +610,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		return
 	}
 	// Before readPass supplies watched_at, only a complete read's deadline is known.
-	if s.readAt != nil {
+	if s.GitHubReadinessCompleteAt != nil {
 		m.wake = giveWayAt(s, time.Time{})
 	}
 	for _, entry := range s.Queue {
@@ -641,8 +644,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if s.GiveWay && m.token == "" {
 		// PostgreSQL keeps microseconds, so the marker compares equal on every replica.
 		since := state.watched.Truncate(time.Microsecond)
-		if s.readAt != nil {
-			since = s.readAt.Truncate(time.Microsecond)
+		if at := s.GitHubReadinessCompleteAt; at != nil {
+			since = at.Truncate(time.Microsecond)
 		}
 		if !since.Equal(state.mintGiveWaySince) {
 			m.mintGiveWaySince = since
@@ -677,6 +680,10 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		}
 	}
 	m.state = state
+	if e.OnReadinessConfirmed != nil && m.class == classCurrent &&
+		(state.pending == "" || state.pending == m.fingerprint) && s.ReadinessCurrent(m.now) {
+		e.OnReadinessConfirmed(m.repo, m.fingerprint, *s.GitHubReadinessCompleteAt)
+	}
 }
 
 // judge judges m's repository, which classify found due or held, a held one as if its retry time
@@ -824,7 +831,7 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 func fingerprintOf(build string, s Snapshot) string {
 	// read_at moves at every complete read, and hashing it would judge every repository again at
 	// each.
-	s.readAt = nil
+	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
 	} else {
@@ -837,6 +844,16 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
+			observed := *observation
+			observed.ReadAt = time.Time{}
+			if observed.Rules != nil {
+				rules := *observed.Rules
+				rules.ReadAt = time.Time{}
+				observed.Rules = &rules
+			}
+			s.PullRequests[k].GitHubReadiness = &observed
+		}
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -872,13 +889,16 @@ func queueStays(s Snapshot) map[string][]int {
 // a stacked layer's merges of the layer below it are read against that layer's head, not the
 // default branch's.
 func BaseHeads(s Snapshot) map[string]string {
-	layers := layersByHeadRef(s.PullRequests)
+	return indexedBaseHeads(s.PullRequests, layersByHeadRef(s.PullRequests), s.DefaultBranch, s.BaseSHA)
+}
+
+func indexedBaseHeads(prs []PullRequest, layers map[string]int, defaultBranch, base string) map[string]string {
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
-		heads[ref] = s.PullRequests[i].Head
+		heads[ref] = prs[i].Head
 	}
-	if s.DefaultBranch != "" {
-		heads[s.DefaultBranch] = s.BaseSHA
+	if defaultBranch != "" {
+		heads[defaultBranch] = base
 	}
 	return heads
 }
@@ -1405,7 +1425,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.capWait {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservedAt := e.clock().Now()
+	clk := e.clock()
+	reservedAt := clk.Now()
 	reservation, due, err := e.reservePost(ctx, e.GitHub.TokenScope(p.token), reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error("dispatch: merge window: reserve a check-write attempt", "error", err)
@@ -1437,7 +1458,32 @@ func (e *Evaluator) post(p *publication, c change) {
 		p.stop(time.Time{})
 		return
 	}
-	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
+	sendBy := reservedAt.Add(postSendBy)
+	admission := holdsHead && p.snapshot.Producer.Bot && !group &&
+		!slices.ContainsFunc(c.verdict.PullRequests, func(v PullRequestVerdict) bool { return v.Kind == Queued })
+	var sweepUntil time.Time
+	if admission {
+		if complete := p.snapshot.GitHubReadinessCompleteAt; complete != nil {
+			sweepUntil = complete.Add(GitHubReadBound)
+		}
+		if sweepUntil.Before(sendBy) {
+			sendBy = sweepUntil
+		}
+	}
+	send, cancel := clk.WithDeadline(ctx, sendBy)
+	if admission {
+		// The reservation and intent can take time. Check again before calling GitHub so a
+		// verdict that expired while waiting is recorded as unsent, not as a lost response.
+		if now := clk.Now(); !now.Before(sweepUntil) {
+			cancel()
+			if err := cancelUnsentCreate(lease, reservation, c.row.confirmed); err != nil {
+				log.Error("dispatch: merge window: cancel an unsent admission", "error", err)
+			}
+			p.all = false
+			p.due = sooner(p.due, now)
+			return
+		}
+	}
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
@@ -1448,7 +1494,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
 	cancel()
-	at := e.clock().Now()
+	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
 		if _, releaseErr := e.Pool.Exec(ctx, `delete from merge_window_post_attempts where id = $1`, reservation); releaseErr != nil {

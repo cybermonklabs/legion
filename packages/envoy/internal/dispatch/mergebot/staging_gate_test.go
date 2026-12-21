@@ -88,7 +88,7 @@ func linkGateToPullRequest(t *testing.T, r *stagingRig, gc gateCase, number, dae
 	pr := &r.readiness.Snapshot.PullRequests[index]
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "GATE-1"
 	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}
 }
 
@@ -113,8 +113,12 @@ func requireDesignGateCheck(r *stagingRig, check string) {
 	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), check)
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
-		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), check)
-		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), check)
+		o := pr.GitHubReadiness
+		o.Rules.Required = append(o.Rules.Required, check)
+		o.Rules.Checks.CheckApps[check] = []int64{5341305}
+		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+			Name: check, Run: 10, App: 5341305, State: "COMPLETED", Conclusion: "SUCCESS",
+		})
 	}
 }
 
@@ -341,12 +345,19 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 		{gateCase{"closed", true, true, new(false)}, "Dispatch verification", false},
 	} {
 		t.Run(fmt.Sprintf("%s/check=%s", row.gc.name, row.check), func(t *testing.T) {
-			r, g := newLandingRig(t)
+			r, g := newLandingRigWithSize(t, 2)
 			linkGate(t, r, row.gc, 2)
 			if row.check != "" {
 				requireDesignGateCheck(r, row.check)
 			}
 			r.step(t)
+			if row.merged && len(g.merges()) == 1 {
+				r.readiness.Snapshot.BaseSHA = g.main
+				for i := range r.readiness.Snapshot.PullRequests {
+					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
+				}
+				r.step(t)
+			}
 			merged := len(g.merges()) == len(r.group.Members)
 			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
 				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
@@ -357,8 +368,7 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 
 func recheckGroup(t *testing.T, r *stagingRig) {
 	t.Helper()
-	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+	r.evaluate(t, r.b)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
 		t.Fatalf("recording the group failed: %s", r.logs.String())
 	}
