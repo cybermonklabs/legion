@@ -226,7 +226,7 @@ describe("round-robin proxy", () => {
     b.stream = undefined;
     // With DISPATCH_E2E_PORT unset the proxy binds a port the OS chooses, and names it in the
     // line it logs once it listens.
-    const started = Bun.spawn(["bun", proxyScript], {
+    const started = Bun.spawn([process.execPath, proxyScript], {
       env: {
         PATH: process.env.PATH ?? "",
         HOME: childHome,
@@ -762,7 +762,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
     });
   // A process of its own per import: the refusal is the module's evaluation, which runs once.
   const importPorts = (env: Record<string, string>) =>
-    run(["bun", "-e", `await import(${JSON.stringify(harnessPortsModule)})`], env);
+    run([process.execPath, "-e", `await import(${JSON.stringify(harnessPortsModule)})`], env);
 
   // Each value is one import of its own, so the row's limit is read from the two lists.
   const refusedProcesses = ["3", "two", " 2", "0"];
@@ -879,7 +879,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       const dists = async (env: Record<string, string>) => {
         const { code, stderr, stdout } = await run(
           [
-            "bun",
+            process.execPath,
             "-e",
             `const { webDistOf } = await import(${JSON.stringify(harnessProcessesModule)});` +
               'console.log(JSON.stringify({ a: webDistOf("a"), b: webDistOf("b") }));',
@@ -914,7 +914,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
     async () => {
       // The ports resolve, and a collision is refused, when `harnessPorts` is called, not on import.
       const resolve = [
-        "bun",
+        process.execPath,
         "-e",
         `(await import(${JSON.stringify(harnessPortsModule)})).harnessPorts()`,
       ];
