@@ -117,15 +117,16 @@
 // process serves.
 //
 // A process whose setting is on tries to write the turn-on record on each minute tick once it
-// serves, after the tick's heartbeat (api.Latch.TurnOn), and writes it only
-// once DISPATCH_INBOX_PREFIX is set, each kind's last unproven subscriber DELETE is more than 7 days
-// old or absent, the record of unproven session removals started 7 days ago or more and its span
-// did too and is unbroken, and no live server process is below the native removal step's protocol
-// (processes.NativeRemovalProtocol): in one transaction of at most a second, under the registry's
-// lock and then the step's gate, it reads the live processes again and inserts the record where
-// none is below. A failed write is logged, listed in pending, and stops nothing. With the setting
-// off it never writes. Once the record exists, Dispatch's database refuses the registration of a
-// build below the step's protocol, so such a process exits before it serves.
+// serves, after the tick's heartbeat (api.Latch.TurnOn), and writes it only once
+// DISPATCH_INBOX_PREFIX is set and, against 00:00 UTC of the last complete UTC day, each kind's last
+// unproven subscriber DELETE was made before it or is absent, the record of unproven session
+// removals started at or before it, its span did too and is unbroken, and no live server process
+// is below the native removal step's protocol (processes.NativeRemovalProtocol): in one transaction
+// of at most a second, under the registry's lock and then the step's gate, it reads the live
+// processes again and inserts the record where none is below. A failed write is logged, listed in
+// pending, and stops nothing. With the setting off it never writes. Once the record exists,
+// Dispatch's database refuses the registration of a build below the step's protocol, so such a
+// process exits before it serves.
 //
 // # GitHub read attempts in readiness
 //

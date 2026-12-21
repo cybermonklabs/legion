@@ -520,18 +520,18 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 	})
 
 	// The setting is on, no record exists, and the turn-on's facts do not hold, since the store
-	// holds a tmux DELETE 2 days old, so the scheduled write holds back: the shared agent token,
-	// whose body's actor names the path's session, removes that session's follow and answers 204,
-	// as at main, with no 403.
+	// holds a tmux DELETE made 1 hour earlier, so the scheduled write holds back: the shared agent
+	// token, whose body's actor names the path's session, removes that session's follow and answers
+	// 204, as at main, with no 403.
 	t.Run("row_11", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		seedFactsHeld(t, database)
-		tmux := seedUnprovenRemoval(t, database, unprovenRemovalTmux, 2*day)
+		tmux := seedUnprovenRemoval(t, database, unprovenRemovalTmux, time.Hour)
 		frame := newTurnOnFrame(t, database, database, held)
 		frame.serving.tick(t)
-		requireTurnOnRecord(t, database, false, "with a tmux DELETE 2 days old")
-		requireHealthz(t, "with a tmux DELETE 2 days old", turnOnHealthz(t, frame.latch, database), false,
+		requireTurnOnRecord(t, database, false, "with a tmux DELETE an hour old")
+		requireHealthz(t, "with a tmux DELETE an hour old", turnOnHealthz(t, frame.latch, database), false,
 			TurnOnFact{Fact: turnOnFactUnprovenRemoval, Kind: unprovenRemovalTmux, At: &tmux})
 
 		follow := issueSubscriberBase(frame.key) + ".>"

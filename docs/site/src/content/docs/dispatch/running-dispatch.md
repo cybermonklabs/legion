@@ -531,14 +531,15 @@ balancer's or Kubernetes' readiness probe at it.
   `setting` is `false`, before the first try, and in every answer whose own read finds the record,
   so no answer reports the step on and a pending fact together. Each entry's `fact` names it:
   `inbox_prefix` while `DISPATCH_INBOX_PREFIX` is unset; `unproven_session_removal`, with its
-  `kind` and its time `at`, for a kind whose last such `DELETE` is 7 days old or less;
-  `start_time` and `span`, each with its `at` where the record holds one, while the start time or
-  the start of the latest span is less than 7 days old, the span also while its newest heartbeat is
-  more than 10 minutes old, when its `at` is that heartbeat once the span's start is old enough;
-  and `process_below_protocol`, with its `process`, `commit` and heartbeat `at`, for each live
-  server process of a build before the step's protocol. `read_failed` and `write_failed` name a
-  failed read of the facts or of the record, and a failed write, with the error in the server's
-  log alone. [The native removal step](#the-native-removal-step) says more.
+  `kind` and its time `at`, for a kind whose last such `DELETE` was made at or after 00:00 UTC of
+  the last complete UTC day; `start_time` and `span`, each with its `at` where the record holds
+  one, while the start time or the start of the latest span is after that 00:00, the span also
+  while its newest heartbeat is more than 10 minutes old, when its `at` is that heartbeat once the
+  span's start is early enough; and `process_below_protocol`, with its `process`, `commit` and
+  heartbeat `at`, for each live server process of a build before the step's protocol.
+  `read_failed` and `write_failed` name a failed read of the facts or of the record, and a failed
+  write, with the error in the server's log alone. [The native removal
+  step](#the-native-removal-step) says more.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -717,13 +718,14 @@ one more than 10 minutes old starts a new span. Two things a reader of `/healthz
 
 No start writes the turn-on record. A server whose `DISPATCH_NATIVE_REMOVAL_STEP` is `on` tries
 to write it on each minute tick once it serves, after the tick's heartbeat, and writes it only
-once every fact of the turn-on holds:
+once every fact of the turn-on holds, each judged against 00:00 UTC of the last complete UTC day
+before the try, on the database's clock:
 
 - `DISPATCH_INBOX_PREFIX` is set;
 - for each kind of credential, the last subscriber `DELETE` that named a session it does not prove
-  is more than 7 days old, or none was made;
-- `started_at` and `span_started_at` are each 7 days old or more, and the newest heartbeat is no
-  more than 10 minutes old, so the span is unbroken now;
+  was made before that 00:00, or none was made;
+- `started_at` and `span_started_at` are each at or before that 00:00, and the newest heartbeat is
+  no more than 10 minutes old, so the span is unbroken now;
 - no live server process is of a build before the native removal step's protocol.
 
 It reads them again in one transaction, bounded at 1 second, which takes the registry's lock and

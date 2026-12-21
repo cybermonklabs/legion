@@ -147,6 +147,10 @@ type Latch struct {
 	// logger is where the minute tick writes its failures; nil is the default logger.
 	logger *slog.Logger
 	hooks  turnOnHooks
+	// factsAt, nil in production, is a test's time for the turn-on's facts and the tick's
+	// heartbeat in place of the database's now(), which no test can set to the 12:00 UTC at which
+	// each check row of the one complete UTC day makes its write.
+	factsAt *time.Time
 	// unprovenRemovals is the copy of the record of unproven session removals that /healthz
 	// reports: the minute tick's last read of it, and nil until a read succeeds and while the last
 	// one failed, so /healthz adds no statement of its own for it.
@@ -230,7 +234,7 @@ const latchStatementTimeout = 5 * time.Second
 // of any is logged, and a failed read leaves the copy unread.
 func (l *Latch) tick(ctx context.Context) {
 	heartbeat, cancel := context.WithTimeout(ctx, latchStatementTimeout)
-	err := writeUnprovenRemovalsHeartbeat(heartbeat, l.pool)
+	err := writeUnprovenRemovalsHeartbeat(heartbeat, l.pool, l.factsAt)
 	cancel()
 	if err != nil {
 		l.log().Warn("dispatch: write the heartbeat of the record of unproven session removals", "error", err)
@@ -255,28 +259,31 @@ func (l *Latch) tick(ctx context.Context) {
 // runs on the wall clock, never the latch's, since it bounds the database's waits.
 const turnOnWriteBound = time.Second
 
-// The ages of the turn-on's facts, each on the database's clock: a kind's last unproven subscriber
-// DELETE holds the turn-on back while it is turnOnQuietAge old or less, and the start time and the
-// span's start while they are younger; the newest heartbeat breaks the span once it is more than
-// spanHeartbeatGap old, the gap after which the tick's heartbeat starts a new span
+// spanHeartbeatGap is the age past which the newest heartbeat of the record of unproven session
+// removals breaks its span: the gap after which the tick's heartbeat starts a new span
 // (writeUnprovenRemovalsHeartbeat).
-const (
-	turnOnQuietAge   = 7 * 24 * time.Hour
-	spanHeartbeatGap = 10 * time.Minute
-)
+const spanHeartbeatGap = 10 * time.Minute
+
+// lastCompleteUTCDayStart is 00:00 UTC of the last complete UTC day before at, the one boundary of
+// the turn-on's facts. A day counted as 24 hours back from at would pass, at a write at 12:00 UTC, a
+// DELETE made at 00:00 UTC of the day before.
+func lastCompleteUTCDayStart(at time.Time) time.Time {
+	year, month, day := at.UTC().Date()
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+}
 
 // ReadTurnOnFacts judges, through q, the facts of the native removal step's turn-on, and answers
-// each that does not hold, in this order: DISPATCH_INBOX_PREFIX unset (inboxPrefixSet false); each
-// kind of credential, transition, tmux and other, whose last subscriber DELETE naming a session it
-// does not prove is 7 days old or less, with that time; the start time of the record of unproven
-// session removals, younger than 7 days, with that time, or absent; its span, with the span's start
-// where that is younger than 7 days, and otherwise with the newest heartbeat where that is more than
-// 10 minutes old, since only a tick's heartbeat starts the new span such a gap calls for, or absent
-// with the start row; and each live process below the step's protocol
-// (processes.LiveBelowNativeRemovalProtocol), with its id, commit and heartbeat. Every age of the
-// record is taken against the database's now() of its one read (ReadUnprovenRemovals). It writes
-// nothing.
+// each that does not hold (readTurnOnFactsAt), at the database's now() of its read.
 func ReadTurnOnFacts(ctx context.Context, q store.Queryer, inboxPrefixSet bool) (TurnOnPending, error) {
+	return readTurnOnFactsAt(ctx, q, inboxPrefixSet, nil)
+}
+
+// readTurnOnFactsAt answers each fact of the turn-on that does not hold, in this order:
+// DISPATCH_INBOX_PREFIX unset (inboxPrefixSet false); the facts of the record of unproven session
+// removals (judgeUnprovenRemovals), from its one read (ReadUnprovenRemovals), judged at at where a
+// test sets it and otherwise at the read's now(); and each live process below the step's protocol
+// (processes.LiveBelowNativeRemovalProtocol), with its id, commit and heartbeat. It writes nothing.
+func readTurnOnFactsAt(ctx context.Context, q store.Queryer, inboxPrefixSet bool, at *time.Time) (TurnOnPending, error) {
 	var pending TurnOnPending
 	if !inboxPrefixSet {
 		pending = append(pending, TurnOnFact{Fact: turnOnFactInboxPrefix})
@@ -285,6 +292,28 @@ func ReadTurnOnFacts(ctx context.Context, q store.Queryer, inboxPrefixSet bool) 
 	if err != nil {
 		return nil, err
 	}
+	if at != nil {
+		read.Now = *at
+	}
+	pending = append(pending, judgeUnprovenRemovals(read)...)
+	below, err := processes.LiveBelowNativeRemovalProtocol(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return append(pending, belowProtocolFacts(below)...), nil
+}
+
+// judgeUnprovenRemovals answers each fact of read that holds the turn-on back, against
+// lastCompleteUTCDayStart of read.Now, the database's clock, on which the record's times are
+// written: each kind of credential, transition, tmux and other, whose last subscriber DELETE naming
+// a session it does not prove was made at the day's start or later, with that time; the start time
+// of the record, after the day's start, with that time, or absent; and its span, with the span's
+// start where that is after the day's start, and otherwise with the newest heartbeat where that is
+// more than spanHeartbeatGap old, since only a tick's heartbeat starts the new span such a gap calls
+// for, or absent with the start row.
+func judgeUnprovenRemovals(read UnprovenRemovals) TurnOnPending {
+	var pending TurnOnPending
+	dayStart := lastCompleteUTCDayStart(read.Now)
 	for _, kind := range []struct {
 		name string
 		at   *time.Time
@@ -293,28 +322,24 @@ func ReadTurnOnFacts(ctx context.Context, q store.Queryer, inboxPrefixSet bool) 
 		{unprovenRemovalTmux, read.Kinds.Tmux},
 		{unprovenRemovalOther, read.Kinds.Other},
 	} {
-		if kind.at != nil && read.Now.Sub(*kind.at) <= turnOnQuietAge {
+		if kind.at != nil && !kind.at.Before(dayStart) {
 			pending = append(pending, TurnOnFact{Fact: turnOnFactUnprovenRemoval, Kind: kind.name, At: utcTime(*kind.at)})
 		}
 	}
-	if since := read.Since; since == nil {
-		pending = append(pending, TurnOnFact{Fact: turnOnFactStartTime}, TurnOnFact{Fact: turnOnFactSpan})
-	} else {
-		if read.Now.Sub(since.StartedAt) < turnOnQuietAge {
-			pending = append(pending, TurnOnFact{Fact: turnOnFactStartTime, At: utcTime(since.StartedAt)})
-		}
-		switch {
-		case read.Now.Sub(since.SpanStartedAt) < turnOnQuietAge:
-			pending = append(pending, TurnOnFact{Fact: turnOnFactSpan, At: utcTime(since.SpanStartedAt)})
-		case read.Now.Sub(since.HeartbeatAt) > spanHeartbeatGap:
-			pending = append(pending, TurnOnFact{Fact: turnOnFactSpan, At: utcTime(since.HeartbeatAt)})
-		}
+	since := read.Since
+	if since == nil {
+		return append(pending, TurnOnFact{Fact: turnOnFactStartTime}, TurnOnFact{Fact: turnOnFactSpan})
 	}
-	below, err := processes.LiveBelowNativeRemovalProtocol(ctx, q)
-	if err != nil {
-		return nil, err
+	if since.StartedAt.After(dayStart) {
+		pending = append(pending, TurnOnFact{Fact: turnOnFactStartTime, At: utcTime(since.StartedAt)})
 	}
-	return append(pending, belowProtocolFacts(below)...), nil
+	switch {
+	case since.SpanStartedAt.After(dayStart):
+		pending = append(pending, TurnOnFact{Fact: turnOnFactSpan, At: utcTime(since.SpanStartedAt)})
+	case read.Now.Sub(since.HeartbeatAt) > spanHeartbeatGap:
+		pending = append(pending, TurnOnFact{Fact: turnOnFactSpan, At: utcTime(since.HeartbeatAt)})
+	}
+	return pending
 }
 
 func utcTime(at time.Time) *time.Time {
@@ -365,7 +390,7 @@ func (l *Latch) turnOn(ctx context.Context) (TurnOnPending, error) {
 	if state.On() {
 		return nil, nil
 	}
-	pending, err := ReadTurnOnFacts(reading, l.pool, l.inboxPrefixSet)
+	pending, err := readTurnOnFactsAt(reading, l.pool, l.inboxPrefixSet, l.factsAt)
 	if err != nil {
 		return TurnOnPending{{Fact: turnOnReadFailed}}, fmt.Errorf("read the turn-on's facts: %w", err)
 	}

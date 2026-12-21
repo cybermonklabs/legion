@@ -99,14 +99,16 @@ type servingLatch struct {
 }
 
 // latchOptions is how a test's server runs its latch: its setting, whether its
-// DISPATCH_INBOX_PREFIX is set, the logger its failures go to, the hooks of its turn-on write, and
-// the fake clock it waits on, where the test shares one between two latches (nil: a clock of its
-// own).
+// DISPATCH_INBOX_PREFIX is set, the logger its failures go to, the hooks of its turn-on write, the
+// fake clock it waits on, where the test shares one between two latches (nil: a clock of its own),
+// and the time its facts and heartbeat take in place of the database's now() (Latch.factsAt; nil:
+// now()).
 type latchOptions struct {
 	setting, inboxPrefixSet bool
 	logger                  *slog.Logger
 	hooks                   turnOnHooks
 	fake                    *clocktest.Fake
+	at                      *time.Time
 }
 
 // startServingLatch starts a server's latch on database with the setting at setting, logging to
@@ -129,6 +131,7 @@ func startLatchWith(t *testing.T, database *store.Store, options latchOptions) *
 	latch := NewLatch(database.Pool, options.setting, options.inboxPrefixSet, turnOnRecordCommit, fake)
 	latch.logger = options.logger
 	latch.hooks = options.hooks
+	latch.factsAt = options.at
 	serving := make(chan struct{})
 	close(serving)
 	ctx, cancel := context.WithCancel(context.Background())

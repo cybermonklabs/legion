@@ -59,15 +59,17 @@ func RecordStartTime(ctx context.Context, pool *store.Pool) error {
 }
 
 // writeUnprovenRemovalsHeartbeat is the minute tick's heartbeat of the record: heartbeat_at at the
-// database's now(), and span_started_at there too where the heartbeat before it is more than 10
-// minutes old, so a gap, as a rollback leaves, starts a new span. It is the only write that moves
-// span_started_at. Where the row is absent, as after the end-to-end reset empties it, it changes
-// nothing and is no error: the next start writes the row again.
-func writeUnprovenRemovalsHeartbeat(ctx context.Context, pool *store.Pool) error {
+// database's now(), or at at where a test sets it (Latch.factsAt), and span_started_at there too
+// where the heartbeat before it is more than 10 minutes old, so a gap, as a rollback leaves, starts
+// a new span. It is the only write that moves span_started_at. Where the row is absent, as after the
+// end-to-end reset empties it, it changes nothing and is no error: the next start writes the row
+// again.
+func writeUnprovenRemovalsHeartbeat(ctx context.Context, pool *store.Pool, at *time.Time) error {
 	_, err := pool.Exec(ctx, `
 		update unproven_session_removals_since
-		set heartbeat_at = now(),
-			span_started_at = case when heartbeat_at < now() - interval '10 minutes' then now() else span_started_at end`)
+		set heartbeat_at = coalesce($1::timestamptz, now()),
+			span_started_at = case when heartbeat_at < coalesce($1::timestamptz, now()) - interval '10 minutes'
+				then coalesce($1::timestamptz, now()) else span_started_at end`, at)
 	return err
 }
 

@@ -202,11 +202,54 @@ func seedRecording(t *testing.T, database *store.Store, startedAgo, spanAgo, hea
 }
 
 // seedFactsHeld seeds the record of unproven session removals so that its facts of the turn-on
-// hold: the start time and the span's start 8 days old, and the newest heartbeat a minute old, so a
-// tick's heartbeat keeps the span.
+// hold against the database's now(): the start time and the span's start 2 days old, so at or
+// before 00:00 UTC of the last complete UTC day whatever the hour, and the newest heartbeat a minute
+// old, so a tick's heartbeat keeps the span.
 func seedFactsHeld(t *testing.T, database *store.Store) {
 	t.Helper()
-	seedRecording(t, database, 8*day, 8*day, time.Minute)
+	seedRecording(t, database, 2*day, 2*day, time.Minute)
+}
+
+// turnOnWriteAt is the write's time of TestTheTurnOnRecordWaitsForDispatchsOwnFacts, set as its
+// latches' factsAt: 12:00 UTC, the hour of every write of c-step-gate's rows, whose last complete
+// UTC day starts at 00:00 UTC of 20 December 2026.
+var turnOnWriteAt = time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC)
+
+// heldAtWrite is held with the latch's facts and heartbeat at turnOnWriteAt.
+var heldAtWrite = latchOptions{setting: true, inboxPrefixSet: true, at: &turnOnWriteAt}
+
+// utc is the instant text names, in RFC 3339.
+func utc(t *testing.T, text string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		t.Fatalf("parse %s: %v", text, err)
+	}
+	return at
+}
+
+// seedRecordingAt writes the start row of the record of unproven session removals with its start
+// time, its span's start and its newest heartbeat at the instants given, and answers the row.
+func seedRecordingAt(t *testing.T, database *store.Store, startedAt, spanStartedAt, heartbeatAt time.Time) recordingSince {
+	t.Helper()
+	var since recordingSince
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into unproven_session_removals_since (started_at, span_started_at, heartbeat_at) values ($1, $2, $3)
+		on conflict (id) do update set started_at = excluded.started_at, span_started_at = excluded.span_started_at,
+			heartbeat_at = excluded.heartbeat_at
+		returning started_at, span_started_at, heartbeat_at, now()`,
+		startedAt, spanStartedAt, heartbeatAt).
+		Scan(&since.StartedAt, &since.SpanStartedAt, &since.HeartbeatAt, &since.Now); err != nil {
+		t.Fatalf("seed the record of unproven session removals: %v", err)
+	}
+	return since
+}
+
+// seedFactsHeldAt is seedFactsHeld against at: the start time and the span's start 2 days before
+// it, and the newest heartbeat a minute before it.
+func seedFactsHeldAt(t *testing.T, database *store.Store, at time.Time) {
+	t.Helper()
+	seedRecordingAt(t, database, at.Add(-2*day), at.Add(-2*day), at.Add(-time.Minute))
 }
 
 // seedUnprovenRemoval sets kind's time of the last subscriber DELETE by a credential that names a
@@ -221,6 +264,16 @@ func seedUnprovenRemoval(t *testing.T, database *store.Store, kind string, ago t
 		t.Fatalf("seed the %s time of the record of unproven session removals: %v", kind, err)
 	}
 	return at
+}
+
+// seedUnprovenRemovalAt sets kind's time of the last such DELETE to at.
+func seedUnprovenRemovalAt(t *testing.T, database *store.Store, kind string, at time.Time) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into unproven_session_removals (kind, last_at) values ($1, $2)
+		on conflict (kind) do update set last_at = excluded.last_at`, kind, at); err != nil {
+		t.Fatalf("seed the %s time of the record of unproven session removals: %v", kind, err)
+	}
 }
 
 // turnOnFrame is a server of the native removal step with its latch running (startLatchWith), on a
@@ -366,24 +419,27 @@ func pendingProcess(instance string, heartbeatAt time.Time) TurnOnFact {
 // Dispatch writes the turn-on record only once every fact of the turn-on holds, at a scheduled try
 // of the latch's minute tick after the process serves: each row starts a server whose latch has the
 // setting on, on a database of its own with no record, seeds the record of unproven session
-// removals against the database's now(), moves the latch's fake clock past its next try, and reads
-// the /healthz object (Latch.Healthz given a read of the record) and the database. Where a fact
+// removals as fixed instants against the write's time, turnOnWriteAt, 12:00 UTC of 21 December
+// 2026, at which its latch judges the facts and writes its heartbeat, moves the latch's fake clock
+// past its next try, and reads the /healthz object (Latch.Healthz given a read of the record) and
+// the database. The write's last complete UTC day starts at 00:00 UTC of 20 December. Where a fact
 // does not hold, the record is not written, /healthz names the fact as pending and the step stays
 // off, and a person's subscriber DELETE answers as at main.
 func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Parallel()
 
-	// (a) Every fact holds: the prefix is set, only one kind's DELETE is recorded, more than 7
-	// days old, the start time and the span's start are 8 days old, and the one live process is of
-	// this build. The first answer once the process serves reports the step off, and the first
-	// scheduled try writes the record, after which /healthz reports the step on.
+	// (a) Every fact holds: the prefix is set, only one kind's DELETE is recorded, at 23:59:59 UTC
+	// of 19 December, a second before the day, the start time and the span's start are 2 days old,
+	// and the one live process is of this build. The first answer once the process serves reports
+	// the step off, and the first scheduled try writes the record, after which /healthz reports the
+	// step on.
 	t.Run("a_every_fact_holds", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		seedFactsHeld(t, database)
-		seedUnprovenRemoval(t, database, unprovenRemovalTransition, 8*day)
+		seedFactsHeldAt(t, database, turnOnWriteAt)
+		seedUnprovenRemovalAt(t, database, unprovenRemovalTransition, utc(t, "2026-12-19T23:59:59Z"))
 		registerThisBuild(t, database)
-		frame := newTurnOnFrame(t, database, database, held)
+		frame := newTurnOnFrame(t, database, database, heldAtWrite)
 		requireHealthz(t, "the first answer once the process serves", turnOnHealthz(t, frame.latch, database), false)
 		requireTurnOnRecord(t, database, false, "before the first scheduled try")
 		frame.serving.tick(t)
@@ -395,8 +451,8 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Run("b_prefix_unset", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		seedFactsHeld(t, database)
-		frame := newTurnOnFrame(t, database, database, latchOptions{setting: true})
+		seedFactsHeldAt(t, database, turnOnWriteAt)
+		frame := newTurnOnFrame(t, database, database, latchOptions{setting: true, at: &turnOnWriteAt})
 		frame.serving.tick(t)
 		requireTurnOnRecord(t, database, false, "with the prefix unset")
 		requireHealthz(t, "with the prefix unset", turnOnHealthz(t, frame.latch, database), false, TurnOnFact{Fact: turnOnFactInboxPrefix})
@@ -404,8 +460,8 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	})
 
 	// (c) For each kind of credential, the pod's own store holds such a DELETE, made through the
-	// server and moved to 2 days old, which a restarted latch reads back and names with its kind
-	// and time.
+	// server and its time then set to 00:00:00 UTC of 20 December, the start of the last complete
+	// UTC day, which a restarted latch reads back and names with its kind and time.
 	for _, kind := range []struct {
 		name   string
 		origin map[string]any
@@ -418,8 +474,8 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		t.Run("c_"+kind.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			seedFactsHeld(t, database)
-			frame := newTurnOnFrame(t, database, database, held)
+			seedFactsHeldAt(t, database, turnOnWriteAt)
+			frame := newTurnOnFrame(t, database, database, heldAtWrite)
 			token := "agent-token"
 			if kind.other {
 				token = personalTokenHolding(t, database)
@@ -431,18 +487,17 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 			if response := agentRequest(t, frame.handler, http.MethodDelete, path, namingSession(frame.session, kind.origin), token); response.Code != http.StatusNoContent {
 				t.Fatalf("the %s DELETE: status=%d body=%s, want 204 as at main", kind.name, response.Code, response.Body.String())
 			}
-			var at time.Time
-			if err := database.Pool.QueryRow(t.Context(), `
-				update unproven_session_removals set last_at = now() - interval '2 days' where kind = $1 returning last_at`, kind.name).Scan(&at); err != nil {
-				t.Fatalf("move the %s DELETE's time 2 days back: %v", kind.name, err)
+			at := utc(t, "2026-12-20T00:00:00Z")
+			if tag, err := database.Pool.Exec(t.Context(), `update unproven_session_removals set last_at = $2 where kind = $1`, kind.name, at); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("set the %s DELETE's time to the day's start: %v, %d rows", kind.name, err, tag.RowsAffected())
 			}
 			frame.serving.stop()
-			restarted := startLatchWith(t, database, held)
+			restarted := startLatchWith(t, database, heldAtWrite)
 			restarted.tick(t)
-			requireTurnOnRecord(t, database, false, "with a "+kind.name+" DELETE 2 days old")
-			requireHealthz(t, "with a "+kind.name+" DELETE 2 days old", turnOnHealthz(t, restarted.latch, database), false,
+			requireTurnOnRecord(t, database, false, "with a "+kind.name+" DELETE at the day's start")
+			requireHealthz(t, "with a "+kind.name+" DELETE at the day's start", turnOnHealthz(t, restarted.latch, database), false,
 				TurnOnFact{Fact: turnOnFactUnprovenRemoval, Kind: kind.name, At: &at})
-			frame.requireRemovalAsAtMain(t, "with a "+kind.name+" DELETE 2 days old")
+			frame.requireRemovalAsAtMain(t, "with a "+kind.name+" DELETE at the day's start")
 		})
 	}
 
@@ -451,8 +506,8 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Run("d_started_an_hour_ago", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		since := seedRecording(t, database, time.Hour, time.Hour, time.Minute)
-		frame := newTurnOnFrame(t, database, database, held)
+		since := seedRecordingAt(t, database, turnOnWriteAt.Add(-time.Hour), turnOnWriteAt.Add(-time.Hour), turnOnWriteAt.Add(-time.Minute))
+		frame := newTurnOnFrame(t, database, database, heldAtWrite)
 		frame.serving.tick(t)
 		requireTurnOnRecord(t, database, false, "with the start time an hour old")
 		requireHealthz(t, "with the start time an hour old", turnOnHealthz(t, frame.latch, database), false,
@@ -460,35 +515,61 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		frame.requireRemovalAsAtMain(t, "with the start time an hour old")
 	})
 
-	// (d), its second row: the release first served 8 days ago and every process has restarted
-	// since. The start time read back from the store is 8 days old, and the record is written.
+	// (d), its second row: the release first served 2 days ago and every process has restarted
+	// since. The start time read back from the store is 2 days old, and the record is written.
 	t.Run("d_restarted_since", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		seeded := seedRecording(t, database, 8*day, 8*day, time.Minute)
-		startLatchWith(t, database, held).stop()
-		frame := newTurnOnFrame(t, database, database, held)
+		seeded := seedRecordingAt(t, database, turnOnWriteAt.Add(-2*day), turnOnWriteAt.Add(-2*day), turnOnWriteAt.Add(-time.Minute))
+		startLatchWith(t, database, heldAtWrite).stop()
+		frame := newTurnOnFrame(t, database, database, heldAtWrite)
 		if read := readRecordingSince(t, database); read == nil || !read.StartedAt.Equal(seeded.StartedAt) {
 			t.Fatalf("after the restarts the start row is %+v, want the start time %s read back", read, seeded.StartedAt.Format(time.RFC3339Nano))
 		}
 		frame.serving.tick(t)
-		requireTurnOnRecord(t, database, true, "after a restart with the start time 8 days old")
-		requireHealthz(t, "after a restart with the start time 8 days old", turnOnHealthz(t, frame.latch, database), true)
+		requireTurnOnRecord(t, database, true, "after a restart with the start time 2 days old")
+		requireHealthz(t, "after a restart with the start time 2 days old", turnOnHealthz(t, frame.latch, database), true)
 	})
 
-	// (e) 3 days ago a rollback left a 2-hour gap in the heartbeats, so the latest span started 3
-	// days ago: the span is named with its start.
-	t.Run("e_gap", func(t *testing.T) {
+	// (d), its third row: the start time is 00:00:01 UTC of 20 December, a second into the day, and
+	// no kind's time is recorded: the start time, which gives the release's day, and the span, which
+	// started with it, are named with that time.
+	t.Run("d_started_one_second_into_the_day", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		since := seedRecording(t, database, 8*day, 3*day, time.Minute)
-		frame := newTurnOnFrame(t, database, database, held)
+		started := utc(t, "2026-12-20T00:00:01Z")
+		seedRecordingAt(t, database, started, started, turnOnWriteAt.Add(-time.Minute))
+		frame := newTurnOnFrame(t, database, database, heldAtWrite)
 		frame.serving.tick(t)
-		requireTurnOnRecord(t, database, false, "with a gap 3 days ago")
-		requireHealthz(t, "with a gap 3 days ago", turnOnHealthz(t, frame.latch, database), false,
-			TurnOnFact{Fact: turnOnFactSpan, At: &since.SpanStartedAt})
-		frame.requireRemovalAsAtMain(t, "with a gap 3 days ago")
+		requireTurnOnRecord(t, database, false, "with the start time a second into the day")
+		requireHealthz(t, "with the start time a second into the day", turnOnHealthz(t, frame.latch, database), false,
+			TurnOnFact{Fact: turnOnFactStartTime, At: &started}, TurnOnFact{Fact: turnOnFactSpan, At: &started})
+		frame.requireRemovalAsAtMain(t, "with the start time a second into the day")
 	})
+
+	// (e) The release first served 3 days ago, and a rollback below it left a 2-hour gap in its
+	// heartbeats from 02:00 to 04:00 UTC of 20 December, so its latest span starts at 04:00, named;
+	// in its second row the gap is from 08:00 to 10:00 UTC of 21 December, the write's own day, so
+	// the span starts at 10:00, named.
+	for _, row := range []struct {
+		name, span string
+	}{
+		{name: "e_gap", span: "2026-12-20T04:00:00Z"},
+		{name: "e_gap_on_the_writes_day", span: "2026-12-21T10:00:00Z"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			span := utc(t, row.span)
+			seedRecordingAt(t, database, turnOnWriteAt.Add(-3*day), span, turnOnWriteAt.Add(-time.Minute))
+			frame := newTurnOnFrame(t, database, database, heldAtWrite)
+			frame.serving.tick(t)
+			requireTurnOnRecord(t, database, false, "with the span started at "+row.span)
+			requireHealthz(t, "with the span started at "+row.span, turnOnHealthz(t, frame.latch, database), false,
+				TurnOnFact{Fact: turnOnFactSpan, At: &span})
+			frame.requireRemovalAsAtMain(t, "with the span started at "+row.span)
+		})
+	}
 
 	// (f) One live row of server_processes is below the step's protocol, as an older build's
 	// registration leaves it: it holds the write back, named with its process id and commit; once it
@@ -496,13 +577,13 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Run("f_live_older_row", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		seedFactsHeld(t, database)
+		seedFactsHeldAt(t, database, turnOnWriteAt)
 		instance := uuid.NewString()
 		if err := registerOlderBuild(t.Context(), database.Pool, instance); err != nil {
 			t.Fatalf("register an older build: %v", err)
 		}
 		row, _ := readRegisteredRow(t, database, instance)
-		frame := newTurnOnFrame(t, database, database, held)
+		frame := newTurnOnFrame(t, database, database, heldAtWrite)
 		frame.serving.tick(t)
 		requireTurnOnRecord(t, database, false, "beside a live older row")
 		requireHealthz(t, "beside a live older row", turnOnHealthz(t, frame.latch, database), false, pendingProcess(instance, row.HeartbeatAt))
@@ -526,9 +607,9 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Run("g_registration_first", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		seedFactsHeld(t, database)
+		seedFactsHeldAt(t, database, turnOnWriteAt)
 		begun, read := make(chan uint32, 1), make(chan struct{}, 1)
-		options := held
+		options := heldAtWrite
 		options.hooks = turnOnHooks{begun: func(pid uint32) { begun <- pid }, read: func() { read <- struct{}{} }}
 		frame := newTurnOnFrame(t, database, database, options)
 		ctx := t.Context()
@@ -565,9 +646,9 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 	t.Run("g_write_first", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		seedFactsHeld(t, database)
+		seedFactsHeldAt(t, database, turnOnWriteAt)
 		entered, release := make(chan struct{}, 1), make(chan struct{})
-		options := held
+		options := heldAtWrite
 		options.hooks = turnOnHooks{read: func() {
 			entered <- struct{}{}
 			<-release
@@ -614,15 +695,15 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		}
 	})
 
-	// A gap that a tick's heartbeat has not yet followed: the newest heartbeat is 11 minutes old,
-	// while the start time and the span's start are 8 days old. TurnOn, called with no clock move so
-	// no tick's heartbeat starts a new span first, names the span with that heartbeat as its time,
-	// on its answer and on /healthz, and writes nothing.
+	// A gap that a tick's heartbeat has not yet followed: the newest heartbeat is 11 minutes before
+	// the write, while the start time and the span's start are 2 days before it. TurnOn, called with
+	// no clock move so no tick's heartbeat starts a new span first, names the span with that
+	// heartbeat as its time, on its answer and on /healthz, and writes nothing.
 	t.Run("stale_heartbeat", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
-		since := seedRecording(t, database, 8*day, 8*day, 11*time.Minute)
-		frame := newTurnOnFrame(t, database, database, held)
+		since := seedRecordingAt(t, database, turnOnWriteAt.Add(-2*day), turnOnWriteAt.Add(-2*day), turnOnWriteAt.Add(-11*time.Minute))
+		frame := newTurnOnFrame(t, database, database, heldAtWrite)
 		pending, err := frame.latch.TurnOn(t.Context())
 		if err != nil {
 			t.Fatalf("TurnOn: %v", err)
@@ -632,6 +713,26 @@ func TestTheTurnOnRecordWaitsForDispatchsOwnFacts(t *testing.T) {
 		requireHealthz(t, "with the heartbeat 11 minutes old", turnOnHealthz(t, frame.latch, database), false, span)
 		requireTurnOnRecord(t, database, false, "with the heartbeat 11 minutes old")
 	})
+}
+
+// The turn-on's one boundary is 00:00 UTC of the UTC calendar day before the write's own, across a
+// month's and a leap year's end and whatever zone the write's time is in: the database hands its
+// now() back in the process's zone.
+func TestTheLastCompleteUTCDayStartsAtMidnightTheDayBefore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		at   time.Time
+		want string
+	}{
+		{at: utc(t, "2026-12-21T12:00:00Z"), want: "2026-12-20T00:00:00Z"},
+		{at: utc(t, "2027-01-01T00:00:00Z"), want: "2026-12-31T00:00:00Z"},
+		{at: utc(t, "2028-03-01T23:59:59Z"), want: "2028-02-29T00:00:00Z"},
+		{at: utc(t, "2026-12-21T12:00:00Z").In(time.FixedZone("UTC+14", 14*60*60)), want: "2026-12-20T00:00:00Z"},
+	} {
+		if got := lastCompleteUTCDayStart(row.at); !got.Equal(utc(t, row.want)) {
+			t.Errorf("lastCompleteUTCDayStart(%s) = %s, want %s", row.at.Format(time.RFC3339), got.Format(time.RFC3339), row.want)
+		}
+	}
 }
 
 // Where the setting is off, Dispatch never writes the turn-on record: with no record and every

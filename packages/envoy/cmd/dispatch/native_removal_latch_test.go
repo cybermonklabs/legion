@@ -241,15 +241,16 @@ func readTurnOnRecord(t *testing.T, database *store.Store) *recordedTurnOn {
 
 // seedTurnOnFactsButThePrefix makes every fact of the turn-on hold on database but
 // DISPATCH_INBOX_PREFIX, which no process of this tree sets: the record of unproven session
-// removals started 8 days ago, its span too, its newest heartbeat a minute ago, so a tick's
-// heartbeat keeps the span, every age on the database's clock, and no unproven removal of any kind.
-// A process that starts on it keeps the start row, which it writes only where none is there.
+// removals started 2 days ago, its span too, so both at or before 00:00 UTC of the last complete
+// UTC day, its newest heartbeat a minute ago, so a tick's heartbeat keeps the span, every age on
+// the database's clock, and no unproven removal of any kind. A process that starts on it keeps the
+// start row, which it writes only where none is there.
 func seedTurnOnFactsButThePrefix(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into unproven_session_removals_since (started_at, span_started_at, heartbeat_at)
-		values (now() - interval '8 days', now() - interval '8 days', now() - interval '1 minute')`); err != nil {
-		t.Fatalf("seed the record of unproven session removals 8 days old: %v", err)
+		values (now() - interval '2 days', now() - interval '2 days', now() - interval '1 minute')`); err != nil {
+		t.Fatalf("seed the record of unproven session removals 2 days old: %v", err)
 	}
 }
 

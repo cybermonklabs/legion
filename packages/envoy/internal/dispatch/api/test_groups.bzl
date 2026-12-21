@@ -281,6 +281,7 @@ NO_DATABASE = [
     "TestTheInboxRouteDescriptionStatesTheRule",
     "TestTheIssueBodiesDescribeTheDueDateAsANullableDay",
     "TestTheKeywordFallbacksOutcomeReadsTheContexts",
+    "TestTheLastCompleteUTCDayStartsAtMidnightTheDayBefore",
     "TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut",
     "TestTheLiveFixturesAreWhatTheDiffWrites",
     "TestTheLockTablePlacesEveryWriterTheCensusNames",
