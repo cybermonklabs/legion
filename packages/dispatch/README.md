@@ -844,7 +844,8 @@ That interval does not bound the paint time or measure the estimate's error.
 The error is unknown without a native paint time for the same draw.
 
 An Inbox open's frame estimate also carries `missed_paint`, the page's record of why no native paint ended the open, in two cases.
-Where the page measured `element_timing: "supported"`, its native wait ran and ended at the estimate, as it does where the wait's decision step failed.
+Where the page measured `element_timing: "supported"`, its native wait ran and ended at the estimate, as it does where the wait's decision step failed, and where the wait stopped with the result drawn: the open stopped being current (another row pressed, the tab hidden, a navigation, its read given up) or the page stopped its watch.
+An estimate the page would take at the 15 s bound or after it ends the open over its bound instead.
 Where support is `unknown`, no native wait ran, and the record still names the open's lower bound.
 It names the commit that armed the result watch (`commit_ms`), the completion check the watch's last pass stopped at (`incomplete`: `pending_markdown`, `picture_loading`, `body_without_target`, `no_body`, `later_shown`, `names_pending`, `target_unpainted` or `nothing_in_view`, a pass that got past every hold with no element demanded in view) and that pass's time (`checked_ms`), and the visible timed targets the pass found (`targets`), with the identifiers of those that had no accepted paint (`unpainted`).
 `moved_unpainted` names those of them that Chromium painted out of view and the page's own layout then moved into view in a frame that painted no entry of the open, so no paint of that frame can time it.
@@ -913,7 +914,8 @@ The mark's request fields depend on how the run ends:
 5. An open that has not sent its mark stops without one when its query finally fails. This
    applies to a cached-list refetch, whether the thread's root is missing or the result already
    has its data. An open whose page is hidden or left before its result draws and before its
-   bound sends no mark.
+   bound sends no mark. An open whose watch already took its frame estimate, with its result
+   drawn, ends at that estimate instead, with its `missed_paint`.
 6. A named write (an answer, a comment or a live-view Send) whose attempt fails and whose keyed
    retry succeeds and draws is one press. Its mark names the answering attempt's request fields
    and `request_attempts`.

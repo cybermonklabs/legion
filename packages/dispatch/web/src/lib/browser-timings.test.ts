@@ -1709,28 +1709,74 @@ test.each([
   }
 );
 
-test.each(["selection", "hidden", "navigation"] as const)(
-  "an Inbox open abandoned by %s while awaiting paint sends no late mark",
-  async (abandoned) => {
+// A watch takes its frame estimate only once its result is complete but for its native paint, so
+// an open that stops being current while the watch waits for that paint ends at its estimate, with
+// the record of why no native paint ended it: when the watch next looks, or at once where the page
+// stops it. A paint that comes later ends it no more.
+test.each([
+  {
+    abandoned: "a press of another row",
+    pressToMark: 1_132,
+    checks: { not_current: 1 },
+    received: [{ check: "not_current", id: "root", render_ms: 200 }],
+  },
+  {
+    abandoned: "a hidden tab",
+    pressToMark: 1_132,
+    checks: { not_current: 1 },
+    received: [{ check: "not_current", id: "root", render_ms: 200 }],
+  },
+  { abandoned: "a navigation", pressToMark: 132, checks: {}, received: [], pressView: "/" },
+  { abandoned: "its read given up", pressToMark: 132, checks: {}, received: [] },
+] as const)(
+  "an Inbox open left by $abandoned while awaiting its native paint ends at its estimate with its missed paint",
+  async ({ abandoned, pressToMark, checks, received, ...view }) => {
     await withNativeInboxOpen(({ timings, press, screen, content, frame, to }) => {
       let current = true;
       timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
       frame(216);
       frame(232);
       expect(screen.mark).not.toHaveBeenCalled();
-      if (abandoned === "selection") current = false;
-      if (abandoned === "hidden") {
+      if (abandoned === "a press of another row") current = false;
+      if (abandoned === "a hidden tab") {
         Object.defineProperty(document, "hidden", { configurable: true, value: true });
         document.dispatchEvent(new Event("visibilitychange"));
       }
-      if (abandoned === "navigation") {
+      if (abandoned === "a navigation") {
         history.replaceState(null, "", "/settings");
         timings.startBrowserVisit("/settings", "/settings", undefined, undefined);
       }
+      if (abandoned === "its read given up") timings.dropNamedPress(press);
       to(400);
       screen.emit([elementPaint(content, 300)]);
+      to(1_232);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 132,
+            element_timing: "supported",
+            missed_paint: {
+              changes: [],
+              checked_ms: 132,
+              checks,
+              commit_ms: 100,
+              entries: received,
+              incomplete: "target_unpainted",
+              layout_changes: 0,
+              lower_bound: { hold: "target_unpainted", kept_view: false, ms: 116 },
+              targets: 1,
+              unpainted: ["root"],
+            },
+            press_to_mark_ms: pressToMark,
+            ...("pressView" in view ? { press_view: view.pressView } : {}),
+            render_bound_ms: 16,
+            render_source: "frame_bound",
+          },
+        ],
+      ]);
       to(20_000);
-      expect(screen.mark).not.toHaveBeenCalled();
+      expect(screen.mark).toHaveBeenCalledTimes(1);
     });
   }
 );
@@ -2188,18 +2234,20 @@ test("a comment whose bound's timer fires while the clock reads short of the bou
   }
 });
 
-// The first watch's estimate turns the press's own bound off, and its stop arms that bound again:
-// the bound and the watch armed again both end a result still incomplete at the bound, once.
+// The first watch's estimate turns the press's own bound off. Its result drawing again, it holds no
+// estimate to end on, so its stop arms that bound again: the bound and the watch armed again both
+// end a result still incomplete at the bound, once.
 test("an Inbox open armed again after a frame bound ends over its bound when its result is still incomplete there", async () => {
   await withNativeInboxOpen(async ({ timings, press, result, screen, frame, to }) => {
     const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
     frame(216);
     frame(232);
-    first?.();
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
     result.append(pendingReply());
     await mutationsDelivered();
     frame(250);
+    first?.();
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(266);
     to(15_099);
     expect(screen.mark).not.toHaveBeenCalled();
     to(15_232);
@@ -2213,12 +2261,13 @@ test("an Inbox open armed again after a frame bound ends over its bound when a f
     const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
     frame(216);
     frame(232);
-    first?.();
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
     const reply = pendingReply();
     result.append(reply);
     await mutationsDelivered();
     frame(250);
+    first?.();
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(266);
     to(14_800);
     reply.append(document.createTextNode(" still formatting"));
     await mutationsDelivered();
@@ -2235,11 +2284,12 @@ test("an Inbox open armed again after a frame bound whose timer fires while the 
     const first = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
     frame(216);
     frame(232);
-    first?.();
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
     result.append(pendingReply());
     await mutationsDelivered();
     frame(250);
+    first?.();
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(266);
     to(15_100, 15_099.5);
     expect(screen.mark).not.toHaveBeenCalled();
     to(15_101);
@@ -2253,49 +2303,67 @@ test("an Inbox open armed again after a frame bound whose timer fires while the 
 });
 
 // A frame estimate turns the press's own bound off while its watch waits for the native paint. The
-// page stops that watch and arms none in its place when the result's data turns undefined while the
-// open is still the selection, or when its inputs change past the bound, where no watch arms.
+// page can stop that watch and arm none in its place: the result's data turns undefined while the
+// open is still the selection, or its inputs change past the bound, where no watch arms. The result
+// was complete at the estimate, so the open ends there, not over its bound.
 test.each([
   {
     stopped: "its result's data turns undefined",
     armedAt: 200,
     stopAt: 500,
     drawsAgain: false,
-    markAt: 15_100,
-    pressToMark: 15_000,
+    estimate: 132,
+    commit: 100,
+    lower: 116,
+    pressToMark: 400,
   },
   {
     stopped: "its inputs change past the bound",
     armedAt: 14_900,
     stopAt: 15_300,
     drawsAgain: true,
-    markAt: 15_300,
+    estimate: 14_832,
+    commit: 14_800,
+    lower: 14_816,
     pressToMark: 15_200,
   },
 ] as const)(
-  "an Inbox open whose watch stops after its frame estimate, as $stopped, ends over its bound",
-  async ({ armedAt, stopAt, drawsAgain, markAt, pressToMark }) => {
+  "an Inbox open whose watch stops after its frame estimate, as $stopped, ends at that estimate with its missed paint",
+  async ({ armedAt, stopAt, drawsAgain, estimate, commit, lower, pressToMark }) => {
     await withNativeInboxOpen(({ timings, press, screen, frame, to }) => {
       to(armedAt);
       const stop = timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
       frame(armedAt + 16);
       frame(armedAt + 32);
       to(stopAt);
+      expect(screen.mark).not.toHaveBeenCalled();
       stop?.();
       if (drawsAgain) {
         expect(
           timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX)
         ).toBeUndefined();
       }
-      expect(screen.mark).not.toHaveBeenCalled();
-      to(markAt);
       expect(screen.mark.mock.calls).toEqual([
         [
           "dispatch.inbox.open",
           {
+            duration_ms: estimate,
             element_timing: "supported",
-            over_bound_ms: 15_000,
+            missed_paint: {
+              changes: [],
+              checked_ms: estimate,
+              checks: {},
+              commit_ms: commit,
+              entries: [],
+              incomplete: "target_unpainted",
+              layout_changes: 0,
+              lower_bound: { hold: "target_unpainted", kept_view: false, ms: lower },
+              targets: 1,
+              unpainted: ["root"],
+            },
             press_to_mark_ms: pressToMark,
+            render_bound_ms: 16,
+            render_source: "frame_bound",
           },
         ],
       ]);
@@ -2304,6 +2372,30 @@ test.each([
     });
   }
 );
+
+// The pass that takes a frame estimate lays the page out, which can carry the clock to the bound
+// after the frame was read in time. An estimate at the bound is no time the reader can use, so the
+// open ends over its bound there.
+test("an Inbox open whose frame estimate falls at its bound ends over its bound", async () => {
+  await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+    to(14_900);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(14_916);
+    content.getBoundingClientRect = () => {
+      screen.now.mockReturnValue(15_100);
+      return new DOMRect(0, 0, 200, 40);
+    };
+    frame(15_050);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        { element_timing: "supported", over_bound_ms: 15_000, press_to_mark_ms: 15_000 },
+      ],
+    ]);
+    to(17_000);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+  });
+});
 
 test("an Inbox open whose watch stops while another of its watches waits past its frame estimate ends at that watch's paint", async () => {
   await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
@@ -4564,6 +4656,50 @@ test("a reader's scroll in the frame that moved a reply into view keeps the open
         expect(mark).not.toHaveProperty("moved_into_view");
       }
     );
+  } finally {
+    intersections.restore();
+  }
+});
+
+// The press records the reader's acts for as long as a watch of its open waits for a native paint,
+// past the bound too: a reader's scroll there that brings into view an element painted out of view
+// is the reader's, not a move in a frame that painted nothing of the open.
+test("a reader's scroll while an Inbox open's native wait runs past its bound is named the reader's, not a move no frame painted", async () => {
+  const intersections = drivenIntersections();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, pane, result, screen, frame, to }) => {
+      let top = 900;
+      const reply = document.createElement("p");
+      reply.textContent = "A reply laid out below the fold";
+      reply.setAttribute("elementtiming", tag("reply"));
+      reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+      reply.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      result.append(reply);
+      await mutationsDelivered();
+      to(14_900);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      to(14_910);
+      screen.emit([paintedOutOfView(reply, 14_905)]);
+      intersections.cross(reply, false, 14_912);
+      frame(14_916);
+      frame(14_932);
+      to(15_500);
+      pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+      pane.dispatchEvent(new Event("scroll"));
+      top = 100;
+      frame(15_516);
+      to(15_522);
+      intersections.cross(reply, true, 15_520);
+      expect(screen.mark).not.toHaveBeenCalled();
+      to(15_932);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { reader_scroll: { at_ms: 15_400 }, unpainted: ["root", "reply"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.moved_unpainted");
+    });
   } finally {
     intersections.restore();
   }
