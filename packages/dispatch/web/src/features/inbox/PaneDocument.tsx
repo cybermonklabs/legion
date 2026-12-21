@@ -1115,10 +1115,15 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // The question's result is drawn once its early form is, or once the column is on the path
   // with no early form: the form ended, the block placed with its readiness still out, or the
   // card fallen back. An early form is drawn from its readiness answer, a read its press can time.
+  // A block the drawn document is found not to hold before any early form of the question drew
+  // leaves it no result, as an unreadable one has none, so its open is left to its bound; an
+  // early form that drew was that open's result.
+  const noResult = blockGone && !(visit.item === item && visit.drawn);
   useInboxOpenResult(
     decision?.open,
     decision !== undefined &&
       !unreadable &&
+      !noResult &&
       (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
       ? decision.ask
       : undefined,

@@ -6,14 +6,13 @@
  * drew of them. The drawer's card draws the same, with the controls a thread's card offers.
  */
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 
-import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, Pill } from "../../components/Pill";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -45,6 +44,8 @@ import {
 } from "./DoneControls";
 import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
+import { useInboxOpenResult } from "./inbox-open-timing";
+import { useInboxAskRead } from "./inbox-row-reads";
 import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
 import { DocumentOwner as PaneDocumentOwner, PaneFrame } from "./PaneDocument";
 import { PaneHead } from "./reading-view-slots";
@@ -84,16 +85,23 @@ function AnsweredPaneHead({ answered }: { answered: AnsweredAsk }): ReactNode {
 }
 
 /**
- * The ask's own card, as the Inbox draws an ask (`AskCard`), read from the ask itself
- * (`askThreadQuery`, the key the card's own thread read shares). Change answer opens it in its
- * change form, seeded with the current answer (`mode="change"`), a fresh form for each press,
- * which takes the focus once unless the reader has moved it elsewhere meanwhile; the Answered by
- * you page opened the same form under its row. A save closes the form, and the answers read puts
- * the new answer first.
+ * The ask's own card, as the Inbox draws an ask (`AskCard`), read from the ask itself under the
+ * key the card's own thread read shares (`useInboxAskRead`). In the reading column its result is
+ * what an open of the row waits on, drawn once that read answers; the drawer's card reads no
+ * open. Change answer opens it in its change form, seeded with the current answer
+ * (`mode="change"`), a fresh form for each press, which takes the focus once unless the reader
+ * has moved it elsewhere meanwhile; the Answered by you page opened the same form under its row.
+ * A save closes the form, and the answers read puts the new answer first.
  */
 function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
-  const thread = useQuery(askThreadQuery(answered.id));
+  const { open, thread } = useInboxAskRead(answered.id);
+  useInboxOpenResult(
+    open,
+    thread.isSuccess && thread.data.ask.id === answered.id ? thread.data : undefined,
+    answered.id,
+    "ask"
+  );
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
   if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
   if (thread.isError) {
@@ -372,7 +380,9 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
     <div className="contents" onClickCapture={keepPlace}>
       <PaneFrame head={frame.head} label={PANE_LABEL}>
         <div data-inbox-pane-body="answered">
-          <DoneAskCard answered={answered} />
+          <InboxOpenPaintScope threadId={answered.id}>
+            <DoneAskCard answered={answered} />
+          </InboxOpenPaintScope>
           {frame.after}
         </div>
       </PaneFrame>
