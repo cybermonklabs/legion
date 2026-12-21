@@ -637,8 +637,8 @@ def markStuckRound (st : Stepping) (row : Row) (r : Round) (answered : Bool) : S
     let d := { d with stuck := d.stuck ++ [word] }
     if r.other > 0 then
       let linked := st.s.linked
-      ({ st with s.linked := linked.set (r.other - 1)
-        { linked.getD (r.other - 1) default with decision := d } }, true)
+      let pr := { linked.getD (r.other - 1) default with decision := d }
+      ({ st with s.linked := linked.set (r.other - 1) pr }, true)
     else ({ st with s.rows := putRow st.s.rows { row with decision := d } }, true)
 
 def stuckReviewerTopic (s : State) (t : Task) (place : Int64) : String :=
@@ -2086,10 +2086,11 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
       else markStuckRound st row r false
     st := marked
     if tell then
-      st := (emit st { (default : Effect) with kind := EffectNotice, notice :=
-        { (default : Notice) with to := s.owner, kind := NoticeReviewStuck, task := t.id, place := row.place,
-          role := Reviewer, phase := Reviewing, summary := "the wait for a merge-state answer expired",
-          why := r.reason, topic := stuckReviewerTopic s t row.place } }).2
+      let notice : Notice := { (default : Notice) with
+        to := s.owner, kind := NoticeReviewStuck, task := t.id, place := row.place, role := Reviewer,
+        phase := Reviewing, summary := "the wait for a merge-state answer expired",
+        why := r.reason, topic := stuckReviewerTopic s t row.place }
+      st := (emit st { (default : Effect) with kind := EffectNotice, notice }).2
   return (st.s, st.effects)
 
 

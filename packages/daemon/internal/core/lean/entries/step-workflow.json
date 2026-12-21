@@ -222,6 +222,11 @@
   },
   "theorems": [
     {
+      "name": "Workflow.Witnesses.TechnicalRead.cause_empty_reconciliation_plant",
+      "module": "Cores.Workflow.Witnesses.TechnicalRead",
+      "test": "TestLean_TechnicalReadWorkflow"
+    },
+    {
       "name": "Workflow.step_good",
       "module": "Cores.Workflow.C5",
       "test": "TestLean_step_good"

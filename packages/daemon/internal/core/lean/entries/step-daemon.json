@@ -95,6 +95,11 @@
   },
   "theorems": [
     {
+      "name": "Daemon.technical_read_opens",
+      "module": "Cores.Daemon.TableTechnicalRead",
+      "test": "TestLean_TechnicalReadTable"
+    },
+    {
       "name": "Codec.decode_encode",
       "module": "Cores.Codec",
       "test": "TestLean_decode_encode"
