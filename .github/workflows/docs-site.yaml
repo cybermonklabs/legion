@@ -106,7 +106,8 @@ jobs:
             ${{ runner.temp }}/shots/work/harness
           if-no-files-found: ignore
       # The site is :build's output with this run's screenshots added at the paths the pages embed
-      # them by (/legion/media/<set>/<id>.png): the bytes the test legs checked, and images.
+      # them by (/legion/media/<set>/<id>.png). This job has no remote cache, so :build runs again
+      # here: the action the test legs check, from the same declared inputs.
       - name: Assemble the site
         run: |
           site="$(bazel info --config=ci bazel-bin)/docs/site/build"

@@ -69,10 +69,10 @@ real-stack group starts its own file store, database and servers. The concurrent
 the lane's longest spec, runs in two parts (Playwright's `--shard`). A group target that is not
 `external` may be served from the cache, and the daily run with no cache compares it.
 
-A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
-gives: `services:` is a job-level key and a composite action's step keys do not include
-timeout-minutes, and this file needs the second, on its steps; no job of it holds `services:` since
-its two-process and embedder jobs' Postgres became the harness's own. That is also why the shard and alone jobs repeat
+A reusable workflow, not a composite action: `services:` is a job-level key and a composite
+action's step keys do not include timeout-minutes, and this file needs the second, on its steps;
+no job of it holds `services:` since its two-process and embedder jobs' Postgres became the
+harness's own. That is also why the shard and alone jobs repeat
 their step lists rather than sharing one - they are kept textually identical where they are the
 same, so a reader can diff them.
 

@@ -176,9 +176,11 @@ ROUTES = ("pull_request", "group", "full", "release", "named")
 AUDIT_TAG = "graph-audit"
 # The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
 SHARED_IMAGE_TAG = "ci-shared-image"
-# A test whose server no CI configuration starts (a corpus copy, a seeded measurement database, a
-# server built without an extension): it runs only by hand, so no route selects it, and no CI run
-# reports its skip as a pass. Such a target is tagged manual too, so //... does not build it.
+# A test no route of ci.yaml runs: one whose server no CI configuration starts (a corpus copy, a
+# seeded measurement database, a server built without an extension), which runs only by hand, or
+# one another workflow runs itself (//docs/site:screenshots_publish, which docs-site.yaml runs for
+# each publication). No route selects it, and no CI run reports its skip as a pass. Such a target
+# is tagged manual too, so //... does not build it.
 CI_EXCLUDED_TAG = "ci-excluded"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")

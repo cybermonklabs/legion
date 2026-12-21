@@ -335,9 +335,10 @@ class Instead:
 
 
 LEFT_TO = {targets.SHARED_IMAGE_TAG: "the image leg's prepare", targets.AUDIT_TAG: str(GRAPH_CHECKS)}
-# A test tagged ci-excluded needs a server no CI configuration starts, so by design no CI unit runs
-# it: a person runs it by hand (.github/ci-notes/ci-job-targets.md). It and the inners only it
-# holds are accounted for, not unplaced.
+# A test tagged ci-excluded runs by hand, or in a workflow that runs it itself (docs-site.yaml's
+# //docs/site:screenshots_publish), and no route of ci.yaml selects it
+# (.github/ci-notes/ci-job-targets.md). It and the inners only it holds are accounted for, not
+# unplaced.
 
 
 def every_test_target_placed():
