@@ -29,7 +29,7 @@ while [ "$#" -gt 0 ]; do
     --build) build=$2; shift 2 ;;
     --select) selecting=1; shift ;;
     --no-cache) no_cache=1; shift ;;
-    --commit | --targets | --cache | --lane | --via) shift 2 ;;
+    --commit | --targets | --cache | --via) shift 2 ;;
     *) shift ;;
   esac
 done

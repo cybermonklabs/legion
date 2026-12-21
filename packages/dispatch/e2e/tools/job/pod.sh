@@ -14,7 +14,6 @@
 #                   ci.yaml's targets job runs them) and test only the targets it selects, in any
 #                   leg, among tests(BJ_TARGETS)
 #   BJ_BUILD        labels to build as well, their output files copied to build/
-#   BJ_LANE         full or pull-request: the lane `runtime-inputs browser` keys the targets under
 #   BJ_CACHE        the cache's name, empty for no disk cache; BJ_CACHE_SAVE 1 keeps what the run
 #                   added to it (BJ_CACHE_OBJECT in the bucket, or /store/<name> for a local run)
 #   BJ_BUCKET       the build bucket, empty for a local run; BJ_OUT_OBJECT the outputs' archive
@@ -46,7 +45,7 @@ fail_setup() { say "setup failed: $*"; echo "BJ-SETUP-FAILED $*"; echo BJ-DONE; 
 mkdir -p "$W/bin" "$W/home" "$W/tmp" "$W/rt" "$W/cache/disk" "$W/cache/repo" "$OUT" || fail_setup "cannot make the directories under $W"
 space() { say "disk $1: $(df -h "$W" | awk 'NR == 2 {print $3 " used, " $4 " free"}')"; }
 
-say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, lane $BJ_LANE, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, targets $BJ_TARGETS"
+say "start, pod $(hostname), uid $(id -u), $(nproc) CPUs, commit $BJ_COMMIT, patch $BJ_PATCH, select $BJ_SELECT, cache '${BJ_CACHE}' save $BJ_CACHE_SAVE, targets $BJ_TARGETS"
 [ "$(uname -m)" = x86_64 ] || fail_setup "the machine is $(uname -m), and the tools are fetched for x86_64"
 for tool in git curl jq python3 zstd tar sha256sum; do
   command -v "$tool" > /dev/null || fail_setup "the image holds no $tool"
@@ -240,10 +239,10 @@ if [ -s "$labels" ]; then
   bazel build --config=ci //tools/bazelci/cmd/runtime-inputs > "$W/runtime.log" 2>&1 \
     && root=$(bazel info --config=ci execution_root 2> /dev/null) \
     && program=$root/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs 2> /dev/null) \
-    && identities=$("$program" browser "$BJ_LANE" 2>> "$W/runtime.log") \
-    || { tail -n 40 "$W/runtime.log"; fail_setup "runtime-inputs browser $BJ_LANE failed"; }
+    && identities=$("$program" browser 2>> "$W/runtime.log") \
+    || { tail -n 40 "$W/runtime.log"; fail_setup "runtime-inputs browser failed"; }
   want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
-  [[ $identities =~ $want ]] || fail_setup "runtime-inputs browser $BJ_LANE printed '$identities', not the two identities"
+  [[ $identities =~ $want ]] || fail_setup "runtime-inputs browser printed '$identities', not the two identities"
   sed 's/^/test:ci --test_env=/' <<< "$identities" > "$W/runtime.bazelrc"
   say "prepared in $(( $(date +%s) - t )) s; $(wc -l < "$labels") targets to test"
   space "before the test run"

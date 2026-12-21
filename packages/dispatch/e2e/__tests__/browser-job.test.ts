@@ -176,9 +176,9 @@ describe("browser-job.sh refuses a bad command line before it reaches anything",
       /--via is job or local, not cloud/,
     ],
     [
-      "another --lane",
-      () => ["--commit", sha, "--targets", "//a:b", "--out", out(), "--lane", "nightly"],
-      /--lane is full or pull-request, not nightly/,
+      "the removed --lane option",
+      () => ["--commit", sha, "--targets", "//a:b", "--out", out(), "--lane", "full"],
+      /unknown argument --lane/,
     ],
     [
       "--no-cache beside --cache-read-only",
