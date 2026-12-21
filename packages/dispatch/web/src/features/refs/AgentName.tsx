@@ -67,6 +67,8 @@ type AgentNameProps = AgentSubject &
     inline?: boolean;
     /** Cut a session link at word boundaries on one line, without shortening its accessible name. */
     cutNameByWords?: boolean;
+    /** Set false for a link that names a session without requesting its live state. */
+    readState?: boolean;
     /** The words the session's state mark says, where its host words them (`AgentStateWords`):
      *  the issue page's box, on its target line and in its picker's agent rows
      *  (`RefPickerWords.marks`). With none, the mark's own (`SessionName.tsx`'s `STATE_WORDS`). */
@@ -136,6 +138,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
         className={props.className}
         cutNameByWords={props.cutNameByWords}
         inline={props.inline}
+        readState={props.readState}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         variant={props}
@@ -156,6 +159,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       className={props.className}
       cutNameByWords={props.cutNameByWords}
       inline={props.inline}
+      readState={props.readState}
       stateWords={props.stateWords}
       subject={{ actor }}
       variant={props}

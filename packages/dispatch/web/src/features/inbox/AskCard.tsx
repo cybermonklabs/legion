@@ -451,7 +451,7 @@ export function AskCard({
                   ? "pt-2 pb-3"
                   : variant === "compact"
                     ? "pt-3 pb-3"
-                    : "pt-3 pb-4 pointer-coarse:pt-2"
+                    : `pt-3 pb-4 pointer-coarse:pt-2 ${head.issue?.placement === "host" ? "max-md:pt-2" : ""}`
               }`}
             >
               {content}
