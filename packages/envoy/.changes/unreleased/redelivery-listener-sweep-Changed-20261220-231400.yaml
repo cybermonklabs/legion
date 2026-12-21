@@ -30,8 +30,8 @@ body: |-
   sweep's start, and a new request needs that sweep's read, so an answer GitHub logs late is read
   first. A record is not asked for again while its answer is unread, however long ago its request
   was: what the 600-page cap leaves unread is kept under the bucket key `answers` (`top`, `owed`),
-  and each sweep reads its newest OK attempts down to the last read's start less 30 seconds, then
-  every owed stretch. A sweep with no request awaiting its answer reads no OK attempt, so it nearly
+  and each sweep reads every owed stretch, then its newest OK attempts down to the last read's
+  start less 30 seconds. A sweep with no request awaiting its answer reads no OK attempt, so it nearly
   always sends one listing request. The summary line counts the pages of OK attempts in
   `answer_requests=`. An attempt that got no HTTP answer, for which GitHub documents no status
   code, is in neither listing and is not redelivered; every failed attempt Dispatch's sweep

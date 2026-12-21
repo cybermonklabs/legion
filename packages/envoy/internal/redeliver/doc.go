@@ -27,9 +27,10 @@
 // is not due moves awaiting to that sweep's start, and a new request needs that sweep's read, so an
 // answer GitHub logs late is read before the delivery is asked for again. A record is not asked
 // for again while its answer is unread, however long ago its request was: what a cap or a limit
-// leaves of the OK attempts is kept (answersProgress), and each sweep reads its newest OK attempts
-// down to the last read's start less listingLookback, then every stretch still owed. With no
-// request awaiting, a sweep reads no OK attempt (answerWindow).
+// leaves of the OK attempts is kept (answersProgress), and each sweep reads every stretch still
+// owed, then its newest OK attempts down to the last read's start less listingLookback: the owed
+// stretches end, so a small cap cannot spend every sweep on the newest. With no request awaiting, a
+// sweep reads no OK attempt (answerWindow).
 // GitHub documents no status code for an attempt that got no HTTP answer (a timeout, a refused or
 // reset connection), which neither listing returns, so the sweep never redelivers one: in the
 // seven days before 2026-12-21T03:33Z, Dispatch's sweep, listing every status, redelivered 4,619
