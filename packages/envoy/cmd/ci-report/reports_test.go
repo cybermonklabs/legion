@@ -264,7 +264,12 @@ func TestAVerdictIsTheTestsOwnEndEvent(t *testing.T) {
 		t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
 	}
 	want := map[string][]string{"prints-its-own-pass-line-then-fails": {"fail"}, "fails-under-a-printed-pass-line": {"fail"}}
-	if called := verdicts(s.calls(t)); !maps.EqualFunc(called, want, slices.Equal) {
+	called := map[string][]string{}
+	for _, c := range s.calls(t) {
+		check, verdict := c.args[slices.Index(c.args, "--check")+1], c.args[slices.Index(c.args, "--verdict")+1]
+		called[check] = append(called[check], verdict)
+	}
+	if !maps.EqualFunc(called, want, slices.Equal) {
 		t.Errorf("at %s the calls give the checks the verdicts %v, want one call each: %v\nstdout:\n%s", commit, called, want, got.stdout)
 	}
 	lines := parseLines(t, got.stdout)
