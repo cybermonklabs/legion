@@ -258,7 +258,6 @@ func TestTaskFork(t *testing.T) {
 
 func TestHistoryMarksAbandoned(t *testing.T) {
 	t.Parallel()
-	const header = "Events marked [abandoned] are on a branch this session was rewound away from."
 	s := &fakeSession{
 		events: []event.Event{
 			{Seq: 4, Kind: event.KindInput},
@@ -278,13 +277,15 @@ func TestHistoryMarksAbandoned(t *testing.T) {
 		return res.Content[0].Text
 	}
 	mixed := read(4, 7)
-	if strings.Count(mixed, header) != 1 || strings.Count(mixed, "[abandoned]") != 3 {
-		t.Fatalf("want one explanation and exactly two marks; got:\n%s", mixed)
-	}
+	var marked []string
 	for _, line := range strings.Split(mixed, "\n") {
-		if (strings.HasPrefix(line, "seq 5 ") || strings.HasPrefix(line, "seq 6 ")) && !strings.Contains(line, "[abandoned]") {
-			t.Errorf("missing mark on %q", line)
+		if row, ok := strings.CutPrefix(line, "seq "); ok && strings.HasSuffix(row, " [abandoned]") {
+			seq, _, _ := strings.Cut(row, " ")
+			marked = append(marked, seq)
 		}
+	}
+	if strings.Count(mixed, abandonedNote) != 1 || !slices.Equal(marked, []string{"5", "6"}) {
+		t.Fatalf("want one explanation and marks on seqs 5 and 6 alone; got:\n%s", mixed)
 	}
 	active := read(4, 4)
 	if !strings.Contains(active, "seq 4 ") || strings.Contains(active, "[abandoned]") {

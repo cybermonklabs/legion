@@ -2,6 +2,8 @@ package driver
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"sort"
 
 	"github.com/google/uuid"
@@ -72,6 +74,37 @@ func (s *session) Abandoned(ctx context.Context, from, to int64) ([]int64, error
 		return nil, err
 	}
 	return abandoned, nil
+}
+
+func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]byte, error) {
+	log := s.log()
+	sid, fork := s.id, s.head.Spec.Fork
+	if fork == nil {
+		return log.Chunks(ctx, sid, callID, from, to)
+	}
+	at := int64(math.MaxInt64)
+	for {
+		// Call IDs are local to a log. A nearer call still owns its ID when it has no chunks.
+		planned, err := log.CallPlanned(ctx, sid, callID, at)
+		if err != nil {
+			return nil, err
+		}
+		if planned {
+			data, err := log.Chunks(ctx, sid, callID, from, to)
+			if err != nil || len(data) != 0 {
+				return data, err
+			}
+			return nil, &refusal{fmt.Errorf("call %q has no output in the requested chunk range", callID)}
+		}
+		if fork == nil {
+			return nil, &refusal{fmt.Errorf("no call %q in this session's history", callID)}
+		}
+		source, err := log.Head(ctx, fork.Session)
+		if err != nil {
+			return nil, err
+		}
+		sid, fork, at = fork.Session, source.Spec.Fork, min(at, fork.Seq)
+	}
 }
 
 // historyRange visits each owning session in order. A fork's cut is fixed even if the source rewinds later.

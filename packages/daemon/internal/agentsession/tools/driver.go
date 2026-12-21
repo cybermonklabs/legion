@@ -24,14 +24,11 @@ func (a taskArgs) missing() string {
 }
 
 func checkTask(args json.RawMessage) (taskArgs, error) {
-	a, err := decodeArgs[taskArgs](args)
-	if err != nil {
-		return a, err
-	}
+	a, err := decode[taskArgs](args)
 	if a.Fork && a.Agent != "" {
 		return a, fmt.Errorf("a forked subagent runs this session's agent; leave agent empty")
 	}
-	return a, checkRequired(a)
+	return a, err
 }
 
 type notesArgs struct {
@@ -70,9 +67,9 @@ type Session interface {
 }
 
 // Child is a child session a task call starts: its key (the task call's id, so a driver that runs
-// the call again after a crash finds the child it created), its task, its tools, already narrowed
-// to the parent's, its recursion limit, and whether it outlives its parent's close. A fork runs the
-// parent's agent instead of naming a separate definition.
+// the call again after a crash finds the child it created), its agent (empty for a fork, which runs
+// the parent's agent) and task, its tools, already narrowed to the parent's, its recursion limit,
+// one less than the parent's, and whether it outlives its parent's close.
 type Child struct {
 	Key      string
 	Agent    string
@@ -173,10 +170,11 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }
 
+const abandonedNote = "Events marked [abandoned] are on a branch this session was rewound away from.\n"
+
 // renderHistory is events as text the model reads, cut where it would pass historyBytes, with a
 // line that says where to read on.
 func renderHistory(events []event.Event, abandoned []int64, wanted int64) string {
-	const explanation = "Events marked [abandoned] are on a branch this session was rewound away from.\n"
 	var b strings.Builder
 	last := int64(0)
 	explained := false
@@ -188,7 +186,7 @@ func renderHistory(events []event.Event, abandoned []int64, wanted int64) string
 		if len(abandoned) != 0 && abandoned[0] == ev.Seq {
 			mark = " [abandoned]"
 			if !explained {
-				header = explanation + "\n"
+				header = abandonedNote + "\n"
 			}
 		}
 		entry := fmt.Sprintf("seq %d %s by %s at %s%s\n%s\n\n", ev.Seq, ev.Kind, ev.Author, ev.At.UTC().Format("2006-01-02T15:04:05Z"), mark, clip(describe(ev)))

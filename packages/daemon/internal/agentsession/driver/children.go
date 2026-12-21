@@ -76,10 +76,6 @@ func (s *session) SaveNotes(_ context.Context, text string) error {
 	return s.write(event.KindDocRevision, event.DocRevision{Doc: event.DocNotes, Text: text})
 }
 
-func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]byte, error) {
-	return s.log().Chunks(ctx, s.id, callID, from, to)
-}
-
 // sessionEnded is the session_ended body of a session that ends with code: its last answered
 // reply's messages, and a summary of recorded facts, the session's sums since it opened, which
 // each checkpoint carries over.

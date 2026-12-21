@@ -268,26 +268,14 @@ func check(t Tool, args json.RawMessage) (time.Duration, error) {
 type required interface{ missing() string }
 
 func decode[T required](args json.RawMessage) (T, error) {
-	v, err := decodeArgs[T](args)
-	if err != nil {
-		return v, err
-	}
-	return v, checkRequired(v)
-}
-
-func decodeArgs[T any](args json.RawMessage) (T, error) {
 	var v T
 	dec := json.NewDecoder(bytes.NewReader(args))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&v); err != nil {
 		return v, fmt.Errorf("the arguments do not fit the tool: %w", err)
 	}
-	return v, nil
-}
-
-func checkRequired(v required) error {
 	if name := v.missing(); name != "" {
-		return fmt.Errorf("the arguments miss %s", name)
+		return v, fmt.Errorf("the arguments miss %s", name)
 	}
-	return nil
+	return v, nil
 }
