@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_stream.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_stream.go
+@@ -338,8 +338,7 @@
+ 		cause = accesslog.StreamEndTimeout
+ 	}
+ 	slog.Warn("dispatch: a streamed issue listing ended before its last byte", "cause", cause, "error", err)
+-	stream.line.End(cause)
+-	panic(http.ErrAbortHandler)
++	return
+ }
+ 
+ // wholeMilliseconds is d in whole milliseconds, rounded up and at least 1: Postgres counts a
