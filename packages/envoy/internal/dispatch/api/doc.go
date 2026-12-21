@@ -279,8 +279,9 @@
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
 // A broker-issued token's socket also closes with 4001 and reason credential expired when its
-// check has no broker answer one CredentialCheck past the verifier's kept answer
-// (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
+// check has no usable broker answer one CredentialCheck past the verifier's kept answer: none, or
+// a live one the verifier cannot hold for any time (callerStillResolves and
+// ciphertoken.Verifier.LiveKeptUntil).
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
@@ -412,10 +413,14 @@
 // awareness_clients counts current awareness entries, including tombstones. It is zero without a
 // resident room. docs.maxAwarenessClientsPerRoom sets its limit.
 //
+// flush_released_holds counts the holds of the document's appends that another process's flush
+// query ended before their duration ran out (until_flush below).
+//
 // POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process.
 //
-// The body is {"duration": "<Go duration>"}. Appends wait for that duration from the time of the
-// request.
+// The body is {"duration": "<Go duration>", "until_flush": bool}. Appends wait for that duration
+// from the time of the request. With until_flush they also go once another process's flush query
+// for the document has read their not-yet-stored updates.
 //
 // The route returns 204 after setting the hold or 400 DURATION_INPUT if the duration is invalid or
 // not positive.

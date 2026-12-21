@@ -447,6 +447,75 @@ func TestTheGitHubStandAnswersTheMintersOwnRevoke(t *testing.T) {
 	}
 }
 
+// TestTheGitHubStandRoutesARequestByItsOneTable: route reads githubRoutes alone. A request is the
+// route of the first row it is, with the account, repository, commit, job and permission its path
+// and its row name. GET and HEAD /app are the one route, and another method of /app is none. A
+// token request is the route of the owner whose installation id it names, and no route for an id
+// no owner holds or one that is no number. git's smart HTTP is contents at read, and at write for a
+// push (git-receive-pack, asked for by path or by its service query). A path of more or fewer
+// segments than a row's, or an empty segment where the row names one, is no route, and a path of
+// three segments under /repos/ is a repository even where its name is keys. A change to what
+// GitHubOperations answers changes no route.
+func TestTheGitHubStandRoutesARequestByItsOneTable(t *testing.T) {
+	stand := NewGitHubStand(GitHubOptions{Installations: map[string]int64{"acme-org": 7, "zed-org": 9}})
+	statuses := "/repos/acme-org/proofs/statuses/" + GitHubCommitSHA
+	gitRead := githubRoute{name: "git", owner: "acme-org", repository: "proofs", permission: "contents", level: "read"}
+	gitWrite := gitRead
+	gitWrite.level = "write"
+	for _, row := range []struct {
+		method, path, query string
+		want                githubRoute
+	}{
+		{http.MethodGet, "/app", "", githubRoute{name: "app"}},
+		{http.MethodHead, "/app", "", githubRoute{name: "app"}},
+		{http.MethodPost, "/app", "", githubRoute{}},
+		{http.MethodGet, "/app/", "", githubRoute{}},
+		{http.MethodGet, "/app/installations", "", githubRoute{name: "installations"}},
+		{http.MethodPost, "/app/installations/9/access_tokens", "", githubRoute{name: "token", owner: "zed-org"}},
+		{http.MethodPost, "/app/installations/8/access_tokens", "", githubRoute{}},
+		{http.MethodPost, "/app/installations/seven/access_tokens", "", githubRoute{}},
+		{http.MethodPost, "/app/installations//access_tokens", "", githubRoute{}},
+		{http.MethodGet, "/app/installations/7/access_tokens", "", githubRoute{}},
+		{http.MethodGet, "/installation/repositories", "", githubRoute{name: "installation-repositories"}},
+		{http.MethodDelete, "/installation/token", "", githubRoute{name: "revoke"}},
+		{http.MethodGet, "/installation/token", "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs", "", githubRoute{name: "repository", owner: "acme-org", repository: "proofs"}},
+		{http.MethodGet, "/repos/acme-org/keys", "", githubRoute{name: "repository", owner: "acme-org", repository: "keys"}},
+		{http.MethodGet, "/repos/acme-org/proofs/", "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org", "", githubRoute{}},
+		{http.MethodGet, "/repos//proofs", "", githubRoute{}},
+		{http.MethodPost, "/repos/acme-org/proofs", "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs/keys", "", githubRoute{name: "keys", owner: "acme-org", repository: "proofs", permission: "administration", level: "read"}},
+		{http.MethodGet, "/repos/acme-org/proofs/keys/1", "", githubRoute{}},
+		{http.MethodGet, "/orgs/acme-org/installations", "", githubRoute{name: "org-installations", owner: "acme-org", permission: "organization_administration", level: "read"}},
+		{http.MethodGet, "/orgs//installations", "", githubRoute{}},
+		{http.MethodPost, statuses, "", githubRoute{name: "statuses", owner: "acme-org", repository: "proofs", sha: GitHubCommitSHA, permission: "statuses", level: "write"}},
+		{http.MethodPost, "/repos/acme-org/proofs/statuses/", "", githubRoute{}},
+		{http.MethodGet, statuses, "", githubRoute{}},
+		{http.MethodGet, "/repos/acme-org/proofs/actions/jobs/42/logs", "", githubRoute{name: "logs", owner: "acme-org", repository: "proofs", job: "42", permission: "actions", level: "read"}},
+		{http.MethodGet, "/repos/acme-org/proofs/actions/jobs//logs", "", githubRoute{}},
+		{http.MethodGet, "/acme-org/proofs.git/info/refs", "service=git-upload-pack", gitRead},
+		{http.MethodPost, "/acme-org/proofs.git/git-upload-pack", "", gitRead},
+		{http.MethodGet, "/acme-org/proofs.git/info/refs", "service=git-receive-pack", gitWrite},
+		{http.MethodPost, "/acme-org/proofs.git/git-receive-pack", "", gitWrite},
+		{http.MethodGet, "/acme-org/.git/info/refs", "", githubRoute{}},
+		{http.MethodDelete, "/acme-org/proofs.git/info/refs", "", githubRoute{}},
+	} {
+		if got := stand.route(Request{Method: row.method, Path: row.path, Query: row.query}); got != row.want {
+			t.Errorf("%s %s?%s routes as %+v; want %+v", row.method, row.path, row.query, got, row.want)
+		}
+	}
+
+	operations := GitHubOperations()
+	operations[0] = GitHubOperation{Method: http.MethodPost, Path: "/app"}
+	if got := stand.route(Request{Method: http.MethodPost, Path: "/app"}); got != (githubRoute{}) {
+		t.Errorf("POST /app routes as %+v after a change to what GitHubOperations answered; want no route", got)
+	}
+	if again := GitHubOperations(); again[0] != (GitHubOperation{Method: http.MethodGet, Path: "/app"}) {
+		t.Errorf("GitHubOperations answers %+v first after a change to its last answer; want GET /app", again[0])
+	}
+}
+
 // TestTheGitHubStandRevalidatesAReadOnlyUnderTheTokenItGaveTheETag: GET /repos/{owner}/{repo}
 // and GET /repos/{owner}/{repo}/commits each answer with an ETag, and 304 and no body to the next
 // read under the same token that names that ETag in If-None-Match. A read under another token of
