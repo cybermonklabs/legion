@@ -283,7 +283,20 @@ first step in the next admission pass, which runs within one rest and one pass o
 rest is twice the summed duration of the passes that began since the last rest ran out, and at
 least two seconds), so a plan given after the release comes too late.
 Legion holds a plan given for a child it has not recorded
-yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
+yet, and the child's first step takes the newest plan its owner gave. The same holds for a child
+Legion records in another tree that the release would adopt: a member of a parked tree, or of a
+closed tree, that a person moved under the architect's tree, or a queued root that never ran.
+Before the release, `register_plan` takes its plan at generation 0, as for a child not recorded
+yet, and the first step of the run the release starts takes it. Legion decides this as the
+release does: a member whose record is todo enters the tree at a first step, and any other runs
+again at one only where a request for new work on it would run as today. A member whose merge
+history shows its merge starts a next change at its release, one that is closed waits for the read
+of its merge, and a member of a live tree is another architect's: each is refused
+`ISSUE_OUTSIDE_TREE`. A member Dispatch shows done, which no release takes, is refused
+`ISSUE_ALREADY_RELEASED`. A child of the architect's own tree parked at done, which such a release
+leaves of each record it moves beneath the member and a person's backlog leaves of a child, takes
+its plan the same way where its next todo, from `release_children` or `rerun_child`, runs it again
+at a first step: the plan waits at generation 0, and that step runs it. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
 rule it checks, among them the roles and their order, the keys `acceptance` and the other roles
@@ -682,6 +695,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
+  A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
+  takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
+  a `COMMENT`, and a person's review decides as above.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
   them: it sends one message each to the architect that owns the issue, the worker of the issue's
@@ -753,9 +769,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the first such completion, which moves nothing, unless that entry was raised before the issue's
   last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
   on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. Two holds are the exception: a parent held for its children and a stopped task
-  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
-  refuses the report of the step its stop ended (`TASK_STOPPED`).
+  even the first. One hold is the exception: a parent held for its children is read at the phase
+  it stands at (`record.StandsAt`). A stopped task is read as held, a phase no role works, so
+  every report of it, the report of the step its stop ended among them, is refused
+  `HANDOFF_NOT_CURRENT_PHASE`.
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered

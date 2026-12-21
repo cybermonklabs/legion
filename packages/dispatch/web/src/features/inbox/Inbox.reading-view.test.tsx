@@ -318,7 +318,7 @@ test("below the split width a snooze from the reading view's head reads the next
 
     await waitFor(() => expect(address()).toBe("/"));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
-    expect(headings()).toEqual(["Later (2)"]);
+    expect(headings()).toEqual(["Snoozed (2)"]);
     expect(snoozeAsk).toHaveBeenCalledTimes(2);
   } finally {
     unmount();
@@ -1768,7 +1768,7 @@ test("below the split width a pick whose option draws after a live update took a
 
   try {
     await waitFor(() => expect(rowIds()).toContain("ask-a"));
-    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: /^Snoozed \(1\)/ }));
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-d"]));
     shortRow("ask-d").focus();
     await user.keyboard("2");
@@ -2444,7 +2444,7 @@ test("below the split width `h` on a snoozed row opens nothing, and leaves no Sn
 
   try {
     await waitFor(() => expect(rowIds()).toContain("ask-a"));
-    await user.click(screen.getByRole("button", { name: /^Later \(1\)/ }));
+    await user.click(screen.getByRole("button", { name: /^Snoozed \(1\)/ }));
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-later"]));
     shortRow("ask-later").focus();
     await user.keyboard("h");
