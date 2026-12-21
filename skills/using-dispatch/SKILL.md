@@ -67,11 +67,13 @@ Follow the issue's workflow for claims and status changes.
 ## 3. Check who receives the write
 
 Read `skill://using-dispatch/references/write-audience.md` before a Dispatch write or when you check who received one.
+When a repeated agent habit could work through product support, fix Dispatch rather than inventing another prose restriction.
 
 ## 4. Keep waits visible
 
 Read `skill://using-dispatch/references/waits.md` when you record, report or resolve a wait.
-Read it also when a deployment depends on another change.
+Read it before you create an ask or change a `blocked_by` link.
+Read it also when your change needs another change's deploy.
 
 ## 5. Put each file where it belongs
 
