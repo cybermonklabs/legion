@@ -134,3 +134,18 @@ func TestHashExperimentRefusesWeightsOutsideBothClientsRange(t *testing.T) {
 		t.Fatalf("config check = %v; want refusal of weights outside the shared range", err)
 	}
 }
+
+func TestTimeScopedOnAcceptsOneShippedVariant(t *testing.T) {
+	t.Parallel()
+	cfg, err := Load(writeConfigFile(t, experimentsFile(`{
+		shipment: {mode: on, unit: issue, starts_at: 2026-09-22T14:00:00Z,
+			on_variant: shipped, variants: [{name: shipped}]}
+	}`, "")), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Projects["DEMO"].Experiments; len(got) != 1 || got[0].OnVariant != "shipped" ||
+		got[0].StartsAt != time.Date(2026, 9, 22, 14, 0, 0, 0, time.UTC) {
+		t.Fatalf("experiments = %+v; want only the scheduled shipped variant", got)
+	}
+}

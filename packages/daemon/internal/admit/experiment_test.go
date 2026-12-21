@@ -81,13 +81,13 @@ func TestARootIsDrawnForTheIssueExperimentsWhenItIsFirstRecorded(t *testing.T) {
 func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission, _ := quietDrawing(t, 7)
+	admission, _ := quietDrawing(t, 8)
 	cfg := workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow },
 		ExperimentSource: refusingSource(t)}
 	engine := workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
 	const historical, before, root, child, unknown, malformed = "LEGION-1", "LEGION-3", "LEGION-2", "LEGION-4", "LEGION-5", "LEGION-6"
-	const newIssue = "LEGION-7"
+	const newIssue, postHoldback = "LEGION-7", "LEGION-8"
 	const cutoff = "2026-09-22T12:00:00Z"
 	startsAt := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
 	deliver := func(key, parent, createdField string, seq int, status string) {
@@ -160,17 +160,19 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 	}
 	primary := declared
 	primary.EndsAt = startsAt.Add(time.Hour)
-	holdback := config.Experiment{Name: "holdback-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue, StartsAt: primary.EndsAt,
+	holdback := config.Experiment{Name: "holdback-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue, StartsAt: primary.EndsAt, EndsAt: startsAt.Add(2 * time.Hour),
 		Variants: []config.Variant{
 			{Name: "holdback", Weight: 10000, InstructionsPath: "/example/holdback.md"},
 			{Name: "shipped", Weight: 1, InstructionsPath: "/example/shipped.md"},
 		}}
+	shipment := config.Experiment{Name: "shipment-v1", Mode: config.ExperimentOn, Unit: config.ExperimentIssue, StartsAt: holdback.EndsAt,
+		OnVariant: "shipped", Variants: []config.Variant{{Name: "shipped", Weight: 1, InstructionsPath: "/example/shipped.md"}}}
 	state := t.TempDir()
 	texts := map[string]string{
 		"current": "fixture current", "rewrite": "fixture rewrite",
 		"holdback": "fixture holdback", "shipped": "fixture shipped",
 	}
-	for _, declaration := range []config.Experiment{primary, holdback} {
+	for _, declaration := range []config.Experiment{primary, holdback, shipment} {
 		for _, arm := range declaration.Variants {
 			if err := config.WriteVariantInstructions([]byte(texts[arm.Name]), state, testProject, declaration.Name, arm); err != nil {
 				t.Fatal(err)
@@ -178,22 +180,23 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 		}
 	}
 
-	cfg.Experiments = []config.Experiment{primary, holdback, planLength}
+	cfg.Experiments = []config.Experiment{primary, holdback, shipment, planLength}
 	engine = workflow.New(record.NewStore(), cfg, nil, workflowtest.Core)
 	admission.UseExperiments(cfg.Experiments)
 	deliver(root, "", `,"created_at":"`+cutoff+`"`, 2, "in_progress")
 	deliver(child, root, `,"created_at":"2026-09-22T12:00:00.001Z"`, 2, "todo")
 	deliver(newIssue, "", `,"created_at":"2026-09-22T13:00:00Z"`, 1, "todo")
-	switchLaunch := experiment.ForLaunch([]config.Experiment{primary, holdback}, state)
+	deliver(postHoldback, "", `,"created_at":"2026-09-22T14:00:00Z"`, 1, "todo")
+	switchLaunch := experiment.ForLaunch([]config.Experiment{primary, holdback, shipment}, state)
 	base := runtime.PromptParts{Addressing: "fixture baseline"}
 	baseline, err := runtime.ComposePrompt(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ key, tree, experiment, arm string }{
-		{historical, historical, "", ""}, {before, before, "", ""}, {root, root, primary.Name, "current"},
-		{child, root, primary.Name, "rewrite"}, {unknown, unknown, "", ""}, {malformed, malformed, "", ""},
-		{newIssue, newIssue, holdback.Name, "holdback"},
+	for _, tc := range []struct{ key, tree, experiment, arm, mode string }{
+		{historical, historical, "", "", ""}, {before, before, "", "", ""}, {root, root, primary.Name, "current", "hash"},
+		{child, root, primary.Name, "rewrite", "hash"}, {unknown, unknown, "", "", ""}, {malformed, malformed, "", "", ""},
+		{newIssue, newIssue, holdback.Name, "holdback", "hash"}, {postHoldback, postHoldback, shipment.Name, "shipped", "on"},
 	} {
 		rows := assignments(t, pool, tc.key)
 		if original, ok := originalRows[tc.key]; ok && !reflect.DeepEqual(rows, original) {
@@ -202,10 +205,10 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 		if tc.key != historical && answerFor(t, pool, tc.key, planLength.Name) != drawnAs("short", "on", &fixedNow) {
 			t.Fatalf("%s did not record the independent issue experiment", tc.key)
 		}
-		var hashRows []record.Assignment
+		var trialRows []record.Assignment
 		for _, row := range rows {
-			if row.Mode == "hash" {
-				hashRows = append(hashRows, row)
+			if row.Experiment != planLength.Name {
+				trialRows = append(trialRows, row)
 			}
 		}
 		arms := switchLaunch.Arms(map[string][]record.Assignment{tc.key: rows}, tc.tree, tc.key, claim.RoleArchitect)
@@ -216,16 +219,16 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 			t.Fatal(err)
 		}
 		if tc.arm == "" {
-			if len(hashRows) != 0 || len(arms.Variants) != 0 || prompt != baseline {
-				t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want the normal launch with no hash assignment", tc.key, hashRows, arms.Variants, prompt)
+			if len(trialRows) != 0 || len(arms.Variants) != 0 || prompt != baseline {
+				t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want the normal launch with no trial assignment", tc.key, trialRows, arms.Variants, prompt)
 			}
 			continue
 		}
 		wantPrompt := baseline + "\n\n# " + tc.experiment + "/" + tc.arm + " instructions (" + testProject + ")\n\n" + texts[tc.arm]
-		if len(hashRows) != 1 || hashRows[0].Experiment != tc.experiment || hashRows[0].Variant != tc.arm ||
+		if len(trialRows) != 1 || trialRows[0].Experiment != tc.experiment || trialRows[0].Variant != tc.arm || trialRows[0].Mode != tc.mode ||
 			len(arms.Variants) != 1 || arms.Variants[0].Experiment != tc.experiment || arms.Variants[0].Name != tc.arm ||
 			prompt != wantPrompt {
-			t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want only %s/%s added to the normal launch", tc.key, hashRows, arms.Variants, prompt, tc.experiment, tc.arm)
+			t.Fatalf("%s: assignments %+v, arms %+v, prompt %q; want only %s/%s added to the normal launch", tc.key, trialRows, arms.Variants, prompt, tc.experiment, tc.arm)
 		}
 	}
 }

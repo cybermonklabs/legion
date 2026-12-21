@@ -877,8 +877,11 @@ What each part is for:
   Confirm that Legion and every other client have loaded the same experiment before the cutoff.
   Do not backdate the cutoff: the daemon does not redraw already recorded issues.
   An issue with an earlier Dispatch creation time keeps the ordinary text and is outside the trial.
-  During holdback, keep both declarations and set the primary `ends_at` to the holdback `starts_at`.
-  The end is exclusive and does not change recorded arms.
+  Load both matching declarations before the handoff, with primary `ends_at` equal to holdback `starts_at`.
+  If any client is not ready, set a later handoff before the original cutoff arrives.
+  The 10% holdback uses old and shipped weights of 1 and 9, and ends two weeks after it starts.
+  Set a separate `mode: on`, `unit: issue` declaration with `starts_at` equal to the holdback's exclusive `ends_at`.
+  Its sole variant supplies the shipped text to new issues without enrolling them in either randomized phase.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
   Deploy a daemon that accepts hash mode before applying the configuration.
   Remove `mode: hash` from configuration before rolling back to a daemon that does not accept it.

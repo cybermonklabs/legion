@@ -84,9 +84,9 @@ type Experiment struct {
 	Name string
 	// Mode defaults to ExperimentOff.
 	Mode ExperimentMode
-	// StartsAt is the inclusive Dispatch issue creation cutoff for hash draws.
+	// StartsAt is the inclusive Dispatch issue creation cutoff for a dated declaration.
 	StartsAt time.Time
-	// EndsAt is the exclusive cutoff for hash draws; zero leaves the window open.
+	// EndsAt is the exclusive cutoff; zero leaves the window open.
 	EndsAt time.Time
 	// Unit is `unit`: what one draw covers and is recorded against, a tree or an issue. A block
 	// that names no unit is ExperimentTree.
@@ -410,6 +410,11 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 			return Experiment{}, fmt.Errorf("%s.starts_at is required in mode hash", key)
 		}
 	}
+	if fields["starts_at"] != nil || fields["ends_at"] != nil {
+		if experiment.Unit != ExperimentIssue || (experiment.Mode != ExperimentOn && experiment.Mode != ExperimentHash) {
+			return Experiment{}, fmt.Errorf("%s: starts_at and ends_at require unit: issue and mode: on or hash", key)
+		}
+	}
 	if start := fields["starts_at"]; start != nil {
 		if experiment.StartsAt, err = readExperimentTimestamp(start, key+".starts_at"); err != nil {
 			return Experiment{}, err
@@ -438,7 +443,8 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 	if experiment.Variants, err = readVariants(variants, key+".variants"); err != nil {
 		return Experiment{}, err
 	}
-	if experiment.Mode != ExperimentOff && len(experiment.Variants) == 1 {
+	if experiment.Mode != ExperimentOff && len(experiment.Variants) == 1 &&
+		(experiment.Mode != ExperimentOn || experiment.StartsAt.IsZero()) {
 		return Experiment{}, fmt.Errorf("%s is %s and lists one variant: a draw among one arm measures nothing, so list the arm it is compared against, or set mode: off", key, experiment.Mode)
 	}
 	if experiment.Mode == ExperimentHash {

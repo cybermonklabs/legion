@@ -42,14 +42,18 @@ type Records interface {
 }
 
 // DrawAndRecord records eligible experiments in the transaction that opens the unit.
-// createdAt comes from the Dispatch issue, not the write clock at; a missing date
-// must not put an issue in a hash experiment.
+// An unreadable Dispatch creation time cannot establish eligibility for a dated declaration.
 func DrawAndRecord(ctx context.Context, tx pgx.Tx, records Records, key string,
 	declared []config.Experiment, unit config.ExperimentUnit, source func(uint64) (uint64, error), at, createdAt time.Time) error {
 	eligible := func(experiment config.Experiment) bool {
-		return experiment.Unit == unit && (experiment.Mode != config.ExperimentHash ||
-			(!experiment.StartsAt.IsZero() && !createdAt.IsZero() && !createdAt.Before(experiment.StartsAt) &&
-				(experiment.EndsAt.IsZero() || createdAt.Before(experiment.EndsAt))))
+		if experiment.Unit != unit {
+			return false
+		}
+		if experiment.StartsAt.IsZero() {
+			return experiment.Mode != config.ExperimentHash
+		}
+		return !createdAt.IsZero() && !createdAt.Before(experiment.StartsAt) &&
+			(experiment.EndsAt.IsZero() || createdAt.Before(experiment.EndsAt))
 	}
 	if !slices.ContainsFunc(declared, eligible) {
 		return nil
