@@ -277,6 +277,11 @@ interface DocumentAtBlock {
    *  drawn. */
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
+  /** What the document is drawn in - the live editor, or a retired one's current text - inside
+   *  `content`, which also holds the early stage drawn above it. A comment the early stage paints
+   *  carries block ids as the document's blocks do, so the column finds its block and the heading
+   *  of its section here alone. */
+  readonly documentRoot: RefObject<HTMLDivElement | null>;
   /** Whether this document's live editor stands in the column with the whole document drawn,
    *  from the commit that stamps it drawn (`onEditorHandle`) and then as the latest pass over the
    *  column read it: every decision block it holds then draws its own card. Another document's
@@ -365,6 +370,7 @@ function useDocumentAtBlock({
 }): DocumentAtBlock {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const documentRoot = useRef<HTMLDivElement>(null);
   const [sectionBar, setSectionBar] = useState<SectionBar | undefined>(undefined);
   const [sectionBlockId, setSectionBlockId] = useState<string | undefined>(undefined);
   // Whether the editor has drawn the block the column is opened at; undefined until the whole
@@ -448,7 +454,8 @@ function useDocumentAtBlock({
     setDrawnEditor(undefined);
     const column = scroller.current;
     const drawn = content.current;
-    if (column === null || drawn === null || !showsDocument) {
+    const root = documentRoot.current;
+    if (column === null || drawn === null || root === null || !showsDocument) {
       return;
     }
     // One scroll is never enough for a section deep in a document: the editor draws its blocks
@@ -472,9 +479,9 @@ function useDocumentAtBlock({
       // of blocks at a time, from the top, so a block deep in the document is missing for as
       // long as the build has not reached it. Only the drawn document - every block of it in the
       // editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
-      const documentDrawn = drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
+      const documentDrawn = root.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
       setDrawnEditor(documentDrawn ? artifactId : undefined);
-      const block = blockElement(drawn, blockId);
+      const block = blockElement(root, blockId);
       if (block === null) {
         if (!documentDrawn) {
           return;
@@ -496,10 +503,10 @@ function useDocumentAtBlock({
       setFound((current) =>
         current?.item === item && current.found ? current : { found: true, item }
       );
-      const headingId = sectionHeadingId(drawn, blockId);
+      const headingId = sectionHeadingId(root, blockId);
       // One lookup of the heading for the pass, since `place()` runs on every drawing batch:
       // the scroll below and the bar under it are about the same element.
-      const heading = headingId === undefined ? null : blockElement(drawn, headingId);
+      const heading = headingId === undefined ? null : blockElement(root, headingId);
       // Which section the column is opened at is known as soon as the block is drawn, whether
       // or not the scroll has got there yet: it is what the head's "Open page" opens at. The
       // bar below it is drawn for as long as the document is, placement or none.
@@ -576,10 +583,10 @@ function useDocumentAtBlock({
   // that pass: a document read as drawn for one more frame only keeps the early form away.
   const onEditorHandle = useCallback(
     (handle: EditorHandle | undefined) => {
-      const drawn = content.current;
-      if (handle === undefined || drawn === null) return;
+      const root = documentRoot.current;
+      if (handle === undefined || root === null) return;
       setDrawnEditor(artifactId);
-      const at = blockElement(drawn, blockId) !== null;
+      const at = blockElement(root, blockId) !== null;
       setFound((current) =>
         current?.item === item && current.found === at ? current : { found: at, item }
       );
@@ -669,6 +676,7 @@ function useDocumentAtBlock({
     artifact,
     blockFound,
     content,
+    documentRoot,
     editorDrawn: drawnEditor === artifactId,
     failed,
     fellBack,
@@ -1442,58 +1450,60 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const body = (
     <>
       {alone()}
-      {/* The context waits, as a live document's build does, for the early form's first content
-          to draw: placing it moves the question's own painted element into the block's header
-          and the footer under it, so the open's result is the early form's paint. */}
-      {retired &&
-      earlyForm?.kind === "ready" &&
-      decisionFooter !== undefined &&
-      drawnItem === item ? (
-        <RetiredContext
-          artifactId={artifactId}
-          blockId={blockId}
-          holdQuestion={holdQuestion}
-          hold={holdUnderBlock}
-          item={item}
-        />
-      ) : null}
-      {drawsDocument ? (
-        <div data-inbox-pane-body={paneBody}>
-          {builds ? (
-            <PaneDocument
-              anchoredThread={
-                thread === undefined
-                  ? undefined
-                  : {
-                      blockId: thread.blockId,
-                      children: <ThreadHost hold={holdUnderBlock} />,
-                      markId: thread.markId,
-                    }
-              }
-              artifact={artifact}
-              document={document}
-              keptDecisionFooters={keptHosts}
-              onAskAnswered={onAskAnswered}
-              selectedDecision={
-                decision === undefined
-                  ? undefined
-                  : {
-                      blockId,
-                      footer:
-                        onPlaced === undefined ||
-                        (keptFooter === undefined && decisionFooter === undefined)
-                          ? undefined
-                          : { host: <ThreadHost hold={holdUnderBlock} />, onPlaced },
-                      threadId: item,
-                    }
-              }
-              user={user}
-            />
-          ) : (
-            <LoadingSkeleton label={`Opening ${loadingName}`} />
-          )}
-        </div>
-      ) : null}
+      <div ref={document.documentRoot}>
+        {/* The context waits, as a live document's build does, for the early form's first content
+            to draw: placing it moves the question's own painted element into the block's header
+            and the footer under it, so the open's result is the early form's paint. */}
+        {retired &&
+        earlyForm?.kind === "ready" &&
+        decisionFooter !== undefined &&
+        drawnItem === item ? (
+          <RetiredContext
+            artifactId={artifactId}
+            blockId={blockId}
+            holdQuestion={holdQuestion}
+            hold={holdUnderBlock}
+            item={item}
+          />
+        ) : null}
+        {drawsDocument ? (
+          <div data-inbox-pane-body={paneBody}>
+            {builds ? (
+              <PaneDocument
+                anchoredThread={
+                  thread === undefined
+                    ? undefined
+                    : {
+                        blockId: thread.blockId,
+                        children: <ThreadHost hold={holdUnderBlock} />,
+                        markId: thread.markId,
+                      }
+                }
+                artifact={artifact}
+                document={document}
+                keptDecisionFooters={keptHosts}
+                onAskAnswered={onAskAnswered}
+                selectedDecision={
+                  decision === undefined
+                    ? undefined
+                    : {
+                        blockId,
+                        footer:
+                          onPlaced === undefined ||
+                          (keptFooter === undefined && decisionFooter === undefined)
+                            ? undefined
+                            : { host: <ThreadHost hold={holdUnderBlock} />, onPlaced },
+                        threadId: item,
+                      }
+                }
+                user={user}
+              />
+            ) : (
+              <LoadingSkeleton label={`Opening ${loadingName}`} />
+            )}
+          </div>
+        ) : null}
+      </div>
       {thread !== undefined
         ? createPortal(
             <DocumentThreadPlacementContext value={placement}>

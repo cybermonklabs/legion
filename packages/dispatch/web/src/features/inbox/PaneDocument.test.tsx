@@ -1958,6 +1958,51 @@ test("the section bar of a section a fold hides stands at the fold, reading no b
   }
 });
 
+/** A comment thread anchored in a project document: its row names the document, so the head's
+ *  Open page opens that document at the section the column is opened at. */
+const PROJECT_THREAD = issueThread({
+  document: { name: "spec.md", project: "CORE", slug: "spec" },
+  issue: undefined,
+  ref: "/projects/CORE/documents/spec?comment=comment-1",
+});
+
+/** The thread's comment, whose body opens with a heading of its own. */
+const HEADED_THREAD_READ = {
+  comment: comment("comment-1", "## Retry budget\n\nThe retry budget needs another attempt."),
+  replies: [comment("comment-2", "Agreed; keep the lease.", "comment-1")],
+};
+
+// The editor here draws no slot for the thread, so the thread stands alone above the document for
+// good, and the heading its comment draws stands in the column before the thread's block.
+test("a block before the document's first heading has no section, though the early thread above it holds a heading", async () => {
+  getComment.mockResolvedValue(HEADED_THREAD_READ);
+  const { runtime, view } = renderPane(
+    PROJECT_THREAD,
+    drawDocument(
+      [],
+      '<p data-block-id="budget">Each lease gets <span data-id="mark-1">three attempts</span>.</p>' +
+        '<h2 data-block-id="rollout">Rollout</h2>'
+    )
+  );
+  try {
+    const heading = await screen.findByRole("heading", { name: "Retry budget" });
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-block-id="budget"]')).not.toBeNull()
+    );
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(heading.closest("[data-inbox-pane-early]")).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Open page" })).toHaveAttribute(
+      "href",
+      "/projects/CORE/documents/spec?comment=comment-1"
+    );
+    expect(screen.queryByTestId("pane-section-bar")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 /** The document where a fold of `rollout` hides its section, as the editor draws it: the hidden
  *  list carries the fold's attribute, and the comment's mark stands inside it. */
 const FOLDED_MARK_DOCUMENT =
