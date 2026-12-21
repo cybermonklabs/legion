@@ -153,6 +153,14 @@ broker: serving DEMO_DEPLOY_TOKEN from AWS Secrets Manager account 111122223333 
 Every line names the store it wrote to or read, so a secret is never taken for one of the same
 name in another store.
 
+For a GitHub App key, use `agent-secrets secret create github.ada.widgets --type github-app --github-owners "acme-org"`.
+For an App whose key is in Cloud Key Management Service (KMS), use `--type github-app-kms` and supply the App ID and key version as the value.
+Leave out `--owner`, `--tier`, `--requesters`, `--project`, `--project-channels`, `--judge`, `--max-grant` and `--admin`.
+Use a store credential that can create the secret without those tags.
+To give the App access, define the credential and its policies in a Cipher policy file and run `agent-secrets policy propose FILE`.
+Open the confirmation URL, review the dry-run report and confirm the change in your browser.
+Cipher does not serve an App from its stored value alone.
+
 Every form below runs under the same credential, on GCP as on AWS, and a write the store's IAM
 refuses names the identity it refused ([Which sign-in may do what](#which-sign-in-may-do-what)).
 
@@ -183,7 +191,8 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   makes the secret everyone's. GCP stores owner and tier as the secret's **annotations**, never
   labels, so they never collide with a label someone else applies.
 - **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
-  sends every use to a person for approval. Both flags are required.
+  sends every use to a person for approval.
+  Both flags are required except for `github-app` and `github-app-kms`, which take neither.
 - **`--type`** is optional. Use `github-app` for a GitHub App key, `github-app-kms` for a GitHub
   App whose key exists only as a Cloud KMS key version, whose stored value names the App and that
   version and no key:
@@ -710,10 +719,14 @@ retagged DEMO_DEPLOY_TOKEN in AWS Secrets Manager account 111122223333 in us-eas
 broker: serving DEMO_DEPLOY_TOKEN from AWS Secrets Manager account 111122223333 in us-east-1
 ```
 
-Name `--owner`, `--tier`, `--type`, `--github-owners`, `--requesters`, `--scopes`, `--admin`, `--project`, `--project-channels`, `--max-grant`, `--default-grant` or a combination. A retag that
-sets tags reads the owner and tier tags the secret holds and sends both in one request. On AWS,
-this lets an IAM condition inspect both tags. Every other tag or annotation stays as it is. For a
-secret missing an owner or tier tag, name that tag too.
+For a GitHub App credential, change access with `agent-secrets policy propose FILE` as described in [Create a secret](#create-a-secret).
+`secret retag` refuses the policy flags listed there, including when `none` would remove a tag.
+
+For other secrets, use `--owner`, `--tier`, `--type`, `--github-owners`, `--requesters`, `--scopes`, `--admin`, `--project`, `--project-channels`, `--max-grant`, `--default-grant` or a combination.
+A retag that sets tags reads the owner and tier tags the secret holds and sends both in one request.
+On AWS, this lets an IAM condition inspect both tags.
+Every other tag or annotation stays as it is.
+If a secret of another type has no owner or tier tag, name that tag too.
 
 `--type none` removes the type tag, the old `kind` tag and the `mint-service-account` tag written with it,
 `--github-owners none` removes the GitHub owners, `--requesters none` removes the list of who may

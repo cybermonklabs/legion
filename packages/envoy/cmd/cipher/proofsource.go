@@ -227,7 +227,7 @@ type launcherRefusal struct{ message string }
 func (e *launcherRefusal) Error() string { return e.message }
 
 // launcherSigner signs broker calls with the machine credential through the helper's
-// sign-launcher op: the key never leaves the helper, which signs only the five operator routes of
+// sign-launcher op: the key never leaves the helper, which signs only operator routes at
 // its own broker, for a process it can show is outside every registered session's process tree.
 // credentialID is the credential the last proof named, as the helper answered it, and failure the
 // class of that helper's mode (helper.Response.NoCredentialFailure), which names what cures the
@@ -250,7 +250,7 @@ func (l *launcherSigner) Sign(method, url string) (string, error) {
 	case resp.Code == helper.CodeNoCredential:
 		return "", &launcherRefusal{noCredential(resp).Error()}
 	case resp.Code == helper.CodeBadRequest && resp.Error == "unknown op sign-launcher":
-		return "", &launcherRefusal{"this machine's agent-secrets-helper is older than this client and cannot sign for machine and grant commands; restart it on this release"}
+		return "", &launcherRefusal{"this machine's agent-secrets-helper is older than this client and cannot sign for operator commands; restart it on this release"}
 	}
 	return "", &launcherRefusal{resp.Code + ": " + resp.Error}
 }
@@ -268,7 +268,7 @@ func machineContext() (base cipheraddr.Address, signer *launcherSigner, err erro
 		if named {
 			where = "AGENT_SECRETS_HELPER_SOCK"
 		}
-		return cipheraddr.Address{}, nil, fmt.Errorf("no agent-secrets-helper at %s (%s): machine and grant commands act under this machine's login, which its helper holds", sock, where)
+		return cipheraddr.Address{}, nil, fmt.Errorf("no agent-secrets-helper at %s (%s): operator commands act under this machine's login, which its helper holds", sock, where)
 	}
 	return base, &launcherSigner{sock: sock}, nil
 }

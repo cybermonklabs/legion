@@ -63,6 +63,11 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 		{http.MethodPost, broker + "/v1/operator/machines/" + id + "/revoke"},
 		{http.MethodGet, broker + "/v1/operator/grants"},
 		{http.MethodPost, broker + "/v1/operator/grants/" + id + "/revoke"},
+		{http.MethodGet, broker + "/v1/policy"},
+		{http.MethodGet, broker + "/v1/policy/revisions/42"},
+		{http.MethodPost, broker + "/v1/policy/changes"},
+		{http.MethodGet, broker + "/v1/policy/changes/" + id},
+		{http.MethodPost, broker + "/v1/policy/changes/" + id + "/withdraw"},
 		{http.MethodPut, broker + "/v1/operator/containers/githubtoken.ada"},
 	} {
 		resp := r.call(t, Request{Op: "sign-launcher", Method: call.method, URL: call.url})
@@ -94,6 +99,14 @@ func TestSignLauncherSignsOnlyTheOperatorRoutesOfThisHelpersBroker(t *testing.T)
 		"a container of a split name":      {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/githubtoken/ada"},
 		"a container with a query":         {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/githubtoken.ada?x"},
 		"a container with no name":         {Op: "sign-launcher", Method: "PUT", URL: broker + "/v1/operator/containers/"},
+		"policy export query for signer":   {Op: "sign-launcher", Method: "GET", URL: broker + "/v1/policy?revision=42"},
+		"revision export with a query":     {Op: "sign-launcher", Method: "GET", URL: broker + "/v1/policy/revisions/42?revision=43"},
+		"revision export under POST":       {Op: "sign-launcher", Method: "POST", URL: broker + "/v1/policy/revisions/42"},
+		"revision export with nonnumber":   {Op: "sign-launcher", Method: "GET", URL: broker + "/v1/policy/revisions/latest"},
+		"policy confirmation":              {Op: "sign-launcher", Method: "POST", URL: broker + "/policy/changes/" + id + "/confirm"},
+		"policy approval":                  {Op: "sign-launcher", Method: "POST", URL: broker + "/v1/policy/changes/" + id + "/approve"},
+		"policy withdrawal with no id":     {Op: "sign-launcher", Method: "POST", URL: broker + "/v1/policy/changes//withdraw"},
+		"policy status with a split id":    {Op: "sign-launcher", Method: "GET", URL: broker + "/v1/policy/changes/a%2Fb"},
 		"a container at another broker":    {Op: "sign-launcher", Method: "PUT", URL: "https://elsewhere.test/v1/operator/containers/githubtoken.ada"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -29,13 +30,17 @@ type pendingSignIn struct {
 	Next     string `json:"next"`
 }
 
-// approvePrefix is the path every page of a record starts with, and the only place a sign-in may
-// return to.
+// A sign-in may return only to broker pages, never to an external URL.
 const approvePrefix = "/approve/"
 
-// validNext reports whether next is a record's page, /approve/<record id>: a sign-in returns
-// nowhere else, so its callback is no open redirect.
 func validNext(next string) bool {
+	if next == policyNew {
+		return true
+	}
+	if id, ok := strings.CutPrefix(next, policyChangesPrefix); ok {
+		parsed, err := uuid.Parse(id)
+		return err == nil && parsed.String() == id
+	}
 	id, ok := strings.CutPrefix(next, approvePrefix)
 	return ok && record.ValidID(id)
 }
@@ -48,7 +53,11 @@ func validNext(next string) bool {
 // account chooser (prompt=select_account), for a person switching accounts. The session the
 // browser may hold now is left alone: the callback ends it when it makes the new one.
 func (p *Page) beginSignIn(w http.ResponseWriter, r *http.Request, recordID, hint string, selectAccount bool) {
-	pending := pendingSignIn{State: randomValue(), Nonce: randomValue(), Verifier: oauth2.GenerateVerifier(), Next: approvePrefix + recordID}
+	p.beginSignInAt(w, r, approvePrefix+recordID, hint, selectAccount)
+}
+
+func (p *Page) beginSignInAt(w http.ResponseWriter, r *http.Request, next, hint string, selectAccount bool) {
+	pending := pendingSignIn{State: randomValue(), Nonce: randomValue(), Verifier: oauth2.GenerateVerifier(), Next: next}
 	// The one failure here is the provider's discovery document, which the sign-in's code flow
 	// reads when it is first needed; nothing is written to the browser until it has succeeded.
 	authURL, err := p.signIn.OnlineAuthURL(r.Context(), p.redirectURL, oidc.OnlineSignIn{
@@ -125,8 +134,8 @@ func (p *Page) ServeCallback(w http.ResponseWriter, r *http.Request, _ Session) 
 		return
 	}
 	if !validNext(pending.Next) {
-		slog.Warn("approval sign-in refused: it returns somewhere other than a request's page")
-		writeMessage(w, http.StatusBadRequest, codeSignInNextInvalid, say("Sign-in refused", "A sign-in returns only to a request's page."))
+		writeMessage(w, http.StatusBadRequest, codeSignInNextInvalid, say("Sign-in refused",
+			"A sign-in returns only to a request or policy page."))
 		return
 	}
 	if providerError := query.Get("error"); providerError != "" {
@@ -233,6 +242,9 @@ func (p *Page) ServeLogout(w http.ResponseWriter, r *http.Request, sess Session)
 	m := say("Signed out", "You are signed out of the secrets broker.")
 	if next := r.PostForm.Get("next"); validNext(next) {
 		m.Link = &link{Href: next, Text: "Back to the request"}
+		if next == policyNew || strings.HasPrefix(next, policyChangesPrefix) {
+			m.Link.Text = "Back to the policy page"
+		}
 	}
 	writeMessage(w, http.StatusOK, "", m)
 }

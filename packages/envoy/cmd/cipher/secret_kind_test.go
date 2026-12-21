@@ -33,16 +33,18 @@ func TestSecretTypeAndMaxGrantFromAGitHubApp(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		useStdin(t, policytest.TypeValue(policy.TypeGitHubApp))
 
-		stdout, stderr, code := runSecretOn(t, store.stores(), "create", "APP_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGitHubApp, "--github-owners", "Acme-Org", "--requesters", "ada@example.com", "--max-grant", "1h")
+		stdout, stderr, code := runSecretOn(t, store.stores(), "create", "APP_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "Acme-Org")
 		if code != 0 {
 			t.Fatalf("create: exit %d, stderr %q", code, stderr)
 		}
 		tags := store.tags(t, "APP_KEY")
-		if tags[policy.TagType] != policy.TypeGitHubApp || tags[policy.TagMaxGrant] != "1h" || tags[policy.TagGitHubOwners] != "acme-org" {
-			t.Fatalf("create tags = %v, want type, github-owners as the broker reads them, and max-grant", tags)
+		if tags[policy.TagType] != policy.TypeGitHubApp || tags[policy.TagGitHubOwners] != "acme-org" {
+			t.Fatalf("create tags = %v, want type and canonical GitHub owners", tags)
 		}
-		if tags[policy.TagRequesters] != "ada@example.com" {
-			t.Fatalf("create tags = %v, want the requesters list", tags)
+		for _, tag := range []string{policy.TagOwner, policy.TagTier, policy.TagRequesters, policy.TagMaxGrant} {
+			if _, ok := tags[tag]; ok {
+				t.Fatalf("create wrote policy tag %q: %v", tag, tags)
+			}
 		}
 		if tags[policy.TagRollbackGuard] != policy.RollbackGuardValue {
 			t.Fatalf("create tags = %v, want the rollback guard beside the type", tags)
@@ -50,6 +52,10 @@ func TestSecretTypeAndMaxGrantFromAGitHubApp(t *testing.T) {
 		if !strings.Contains(stdout, "broker: serving APP_KEY") {
 			t.Fatalf("create stdout %q does not name the broker result", stdout)
 		}
+		// A converted credential keeps its existing tags; retag must not erase them.
+		tags[policy.TagOwner], tags[policy.TagTier] = "ada@example.com", policy.TierAgent
+		tags[policy.TagRequesters], tags[policy.TagMaxGrant] = "ada@example.com", "1h"
+		store.put(t, "APP_KEY", tags, policytest.TypeValue(policy.TypeGitHubApp))
 
 		stdout, stderr, code = runSecretOn(t, store.stores(), "show", "APP_KEY")
 		if code != 0 || !strings.Contains(stdout, "type: github-app") || !strings.Contains(stdout, "github_owners: acme-org") || !strings.Contains(stdout, "max_grant: 1h") {
@@ -176,8 +182,8 @@ func TestSecretTypeFlagsRejectInvalidValues(t *testing.T) {
 			{"retag", "HELD_KEY", "--type", "other"},
 			{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--max-grant", "soon"},
 			{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--max-grant", "500ms"},
-			{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGitHubApp},
-			{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGitHubApp, "--github-owners", "  "},
+			{"create", "NEW_KEY", "--type", policy.TypeGitHubApp},
+			{"create", "NEW_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "  "},
 			{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin, "--github-owners", "ada"},
 			{"retag", "HELD_KEY", "--github-owners", "  "},
 			{"retag", "HELD_KEY", "--github-owners", "none", "--tier", "human"},
@@ -281,7 +287,7 @@ func TestANoneBesideALoginIsRefusedOnCreateAndRetag(t *testing.T) {
 		putSecret(t, store, typeTaggedSecret("APP_KEY"))
 		for _, owners := range []string{"none ada", "ada NONE", "None  acme-org"} {
 			useStdin(t, "stored-value")
-			_, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGitHubApp, "--github-owners", owners)
+			_, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--type", policy.TypeGitHubApp, "--github-owners", owners)
 			if code != exitUsageError || !strings.Contains(stderr, "none names no GitHub account") {
 				t.Fatalf("create --github-owners %q: exit %d stderr %q; want a usage error naming none", owners, code, stderr)
 			}
@@ -533,7 +539,7 @@ func TestAGitHubOwnersListIsWrittenSpaceSeparatedAndACommaIsRefused(t *testing.T
 		putSecret(t, store, typeTaggedSecret("APP_KEY"))
 		useStdin(t, "stored-value")
 		for _, args := range [][]string{
-			{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org,ada"},
+			{"create", "NEW_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "acme-org,ada"},
 			{"retag", "APP_KEY", "--github-owners", "acme-org, ada"},
 		} {
 			_, stderr, code := runSecretOn(t, store.stores(), args...)
@@ -554,7 +560,7 @@ func TestAGitHubOwnersListIsWrittenSpaceSeparatedAndACommaIsRefused(t *testing.T
 			t.Fatalf("tags = %v, want github-owners %q", tags, "acme-org ada widgets-org")
 		}
 		useStdin(t, policytest.TypeValue(policy.TypeGitHubApp))
-		if _, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGitHubApp, "--github-owners", "ada acme-org"); code != 0 {
+		if _, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--type", policy.TypeGitHubApp, "--github-owners", "ada acme-org"); code != 0 {
 			t.Fatalf("create with two owners: exit %d stderr %q", code, stderr)
 		}
 		if tags := store.tags(t, "NEW_KEY"); tags[policy.TagGitHubOwners] != "acme-org ada" {
@@ -572,7 +578,7 @@ func TestACreateThatNamesNoneAsItsGitHubOwnersWritesNothing(t *testing.T) {
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
 		for _, owner := range []string{"none", "None", "NONE"} {
 			useStdin(t, "stored-value")
-			_, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGitHubApp, "--github-owners", owner)
+			_, stderr, code := runSecretOn(t, store.stores(), "create", "NEW_KEY", "--type", policy.TypeGitHubApp, "--github-owners", owner)
 			if code != exitUsageError {
 				t.Fatalf("create --github-owners %q: exit %d stderr %q; want a usage error", owner, code, stderr)
 			}
@@ -616,6 +622,36 @@ func typeTaggedSecret(name string) memory.Secret {
 	return secret
 }
 
+func TestSecretRetagGitHubAppRefusesPolicyTags(t *testing.T) {
+	onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+		for _, kind := range []string{policy.TypeGitHubApp, policy.TypeGitHubAppKMS} {
+			t.Run(kind, func(t *testing.T) {
+				typed := typeTaggedSecret("APP_KEY")
+				typed.Tags[policy.TagType] = kind
+				putSecret(t, store, typed)
+				before := store.tags(t, "APP_KEY")
+				for _, args := range [][]string{
+					{"--owner", "sam@example.com"}, {"--tier", "human"},
+					{"--requesters", "sam@example.com"}, {"--project", "EXAMPLE"},
+					{"--project-channels", "slack"}, {"--judge", "50"},
+					{"--max-grant", "none"}, {"--admin", "true"},
+				} {
+					_, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "APP_KEY"}, args...)...)
+					if code == 0 || !strings.Contains(stderr, "agent-secrets policy propose") {
+						t.Errorf("retag %v: exit %d, stderr %q; want the policy command", args, code, stderr)
+					}
+				}
+				if got := store.tags(t, "APP_KEY"); !maps.Equal(before, got) {
+					t.Fatalf("the refused retags changed %v to %v", before, got)
+				}
+				if names, _ := broker.recorded(); len(names) != 0 {
+					t.Fatalf("the refused retags notified the broker: %v", names)
+				}
+			})
+		}
+	})
+}
+
 // awsSecret is s, a policytest fixture, as Secrets Manager holds it, on the agent-secrets key.
 func awsSecret(s memory.Secret) awstest.LocalSecret {
 	return awstest.LocalSecret{Name: s.Name, KmsKeyID: awstest.KeyARN, Tags: s.Tags, Value: s.Value}
@@ -628,7 +664,9 @@ func awsSecret(s memory.Secret) awstest.LocalSecret {
 // write that lands reads them once more, to find a concurrent writer's (the AWS writer's readBack).
 func TestSecretRetagRemovalIsOneCallThatChangesNothingElse(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
-	local := awstest.NewLocal(awsSecret(typeTaggedSecret("APP_KEY")))
+	typed := policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
+	typed.Tags[policy.TagMaxGrant] = "1h"
+	local := awstest.NewLocal(awsSecret(typed))
 	startSecretBroker(t, servedBy(local))
 	writes := &countingTagWrites{Local: local}
 	stores := newTestStores(t)
@@ -657,7 +695,7 @@ func TestSecretRetagRemovalIsOneCallThatChangesNothingElse(t *testing.T) {
 		t.Fatalf("refused removal made %d TagResource and %d UntagResource calls, want 0 and 1", writes.tags, writes.untags)
 	}
 	tags := awsstore.TagMap(describe(t, local, "APP_KEY").Tags)
-	if tags[policy.TagOwner] != "ada@example.com" || tags[policy.TagTier] != policy.TierAgent || tags[policy.TagType] != policy.TypeGitHubApp || tags[policy.TagMaxGrant] != "1h" {
+	if tags[policy.TagOwner] != "ada@example.com" || tags[policy.TagTier] != policy.TierAgent || tags[policy.TagType] != policy.TypeGoogleLogin || tags[policy.TagMaxGrant] != "1h" {
 		t.Fatalf("tags after a refused removal = %v, want every tag unchanged", tags)
 	}
 
@@ -703,12 +741,14 @@ func TestSecretRefusedRemovalOnASharedSecretSaysOnlyWhatTheCloudSaid(t *testing.
 func TestSecretRetagSetsAndRemovesMaxGrant(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
-		putSecret(t, store, typeTaggedSecret("APP_KEY"))
+		typed := policytest.TypeSecret("APP_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
+		typed.Tags[policy.TagMaxGrant] = "1h"
+		putSecret(t, store, typed)
 		if _, stderr, code := runSecretOn(t, store.stores(), "retag", "APP_KEY", "--max-grant", "2h"); code != 0 {
 			t.Fatalf("retag --max-grant 2h: exit %d, stderr %q", code, stderr)
 		}
 		tags := store.tags(t, "APP_KEY")
-		if tags[policy.TagMaxGrant] != "2h" || tags[policy.TagType] != policy.TypeGitHubApp || tags[policy.TagOwner] != "ada@example.com" {
+		if tags[policy.TagMaxGrant] != "2h" || tags[policy.TagType] != policy.TypeGoogleLogin || tags[policy.TagOwner] != "ada@example.com" {
 			t.Fatalf("tags = %v, want max-grant 2h beside the kept type and owner", tags)
 		}
 		before := store.tags(t, "APP_KEY")
@@ -722,7 +762,7 @@ func TestSecretRetagSetsAndRemovesMaxGrant(t *testing.T) {
 			t.Fatalf("retag --max-grant none: exit %d, stderr %q", code, stderr)
 		}
 		tags = store.tags(t, "APP_KEY")
-		if _, ok := tags[policy.TagMaxGrant]; ok || tags[policy.TagType] != policy.TypeGitHubApp || tags[policy.TagTier] != policy.TierAgent {
+		if _, ok := tags[policy.TagMaxGrant]; ok || tags[policy.TagType] != policy.TypeGoogleLogin || tags[policy.TagTier] != policy.TierAgent {
 			t.Fatalf("tags = %v, want no max-grant and the type and tier kept", tags)
 		}
 		for _, value := range []string{"soon", "500ms"} {
@@ -923,6 +963,11 @@ func TestSecretCreateSetAndRetagRefuseEveryValueTheTypesMinterRefuses(t *testing
 					named = "the broker refuses this value as an " + row.secretType + " secret's"
 				}
 				_, madeFirst := store.(gcpTypeStore)
+				create := []string{"create", "NEW_KEY", "--type", row.secretType}
+				if !policy.ActsAsGitHubApp(row.secretType) {
+					create = append(create, "--owner", "ada@example.com", "--tier", "agent")
+				}
+				create = append(create, typeArgs(row.secretType)...)
 				for _, form := range []struct {
 					args []string
 					// wrote reports whether the form left anything written: a secret created, a
@@ -931,7 +976,7 @@ func TestSecretCreateSetAndRetagRefuseEveryValueTheTypesMinterRefuses(t *testing
 					// rereads is the names the form asks the broker to reread.
 					rereads []string
 				}{
-					{append([]string{"create", "NEW_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", row.secretType}, typeArgs(row.secretType)...), func() bool { return store.has(t, "NEW_KEY") }, nil},
+					{create, func() bool { return store.has(t, "NEW_KEY") }, nil},
 					{[]string{"set", "HELD_KEY"}, func() bool { return store.value(t, "HELD_KEY") != policytest.TypeValue(row.secretType) }, nil},
 					{append([]string{"retag", "PLAIN_KEY", "--type", row.secretType}, typeArgs(row.secretType)...), func() bool { return !maps.Equal(store.tags(t, "PLAIN_KEY"), plain) }, nil},
 				} {
@@ -985,8 +1030,7 @@ func TestSecretRetagReadsTheValueOnlyWhenItChangesTheType(t *testing.T) {
 		}
 
 		for _, args := range [][]string{
-			{"retag", "APP_KEY", "--tier", policy.TierHuman},
-			{"retag", "APP_KEY", "--max-grant", "2h"},
+			{"retag", "PLAIN_KEY", "--max-grant", "2h"},
 			{"retag", "APP_KEY", "--github-owners", "acme-org"},
 			{"retag", "APP_KEY", "--type", policy.TypeGitHubApp},
 			{"retag", "PLAIN_KEY", "--tier", policy.TierHuman},

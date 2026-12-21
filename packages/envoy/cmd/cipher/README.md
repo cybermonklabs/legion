@@ -123,6 +123,21 @@ or `anthropic-federation`, or `none` for a stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
 
+To change access to a `github-app` or `github-app-kms` credential, run `agent-secrets policy propose FILE` from your own shell on a machine signed in through `agent-secrets-helper`.
+Open the confirmation URL that the command prints, sign in to Cipher in your browser, and review the exact changes and their dry-run results.
+Other owners can approve the same report at that URL.
+When all owners have approved, confirm the change in the browser to apply it.
+If the base revision changes, submit the file again to get a new report.
+
+`agent-secrets policy export [--revision N]` writes a revision's JSON to standard output; redirect it to a file to edit it.
+`agent-secrets policy apply FILE` submits the file for browser confirmation, just like `propose`.
+Use `agent-secrets policy status ID` to read the state, or `agent-secrets policy withdraw ID` to withdraw a pending proposal.
+In a browser, `/policy/new` takes the same JSON file.
+
+`secret create` and `secret retag` refuse owner, tier, requesters, project, project channels, judge, max grant and admin flags on GitHub App credentials.
+For `secret create --type github-app` or `--type github-app-kms`, leave out `--owner` and `--tier`; set access using the policy file instead.
+Other secret types still require both flags on create.
+
 A type secret's value is checked before it is written, by the decoder the broker's minter for that
 type reads it with: `secret create --type` checks the value it stores, `secret set` checks it under
 the type tag the secret holds, and `secret retag` checks the value the secret holds when it
