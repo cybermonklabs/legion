@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -285,7 +286,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			message := refused(t, completeImplementing(t, h, tc.key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			for _, want := range []string{
 				"at head " + pushedSHA + ", not at this completion's commit " + headSHA,
-				"stand on it (`jj -R " + tc.working + " git fetch`, then `jj -R " + tc.working + " new 'remote_bookmarks(exact:\"" + tc.branch + "\", exact:\"origin\")'`)",
+				"stand on it (`jj -R " + tc.working + " git fetch`, then, if it succeeds, `jj -R " + tc.working + " new 'exactly(remote_bookmarks(exact:\"" + tc.branch + "\", exact:\"origin\"), 1)'`)",
 				"(`jj -R " + tc.working + " new --no-edit --insert-after @- -m '" + tc.key + ": carry the pull request to the pushed commit'`)",
 			} {
 				if !strings.Contains(message, want) {
@@ -305,18 +306,27 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		withTag bool
+		name       string
+		withTag    bool
+		conflicted bool
 	}{
-		{"without-tag", false},
-		{"with-tag", true},
+		{name: "without-tag"},
+		{name: "with-tag", withTag: true},
+		{name: "conflicted-origin", conflicted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const key = "LEGION-218"
 			const branch = "legion/" + key + ".c"
-			run, clone, heads, tag := fixturegit.RemoteBranchFixture(t, tc.withTag, branch)
+			run, clone, heads, tag := fixturegit.RemoteBranchFixture(t, tc.withTag, branch, "first-racing-tip", "second-racing-tip")
 			want := heads[branch]
+			var origin string
+			if tc.conflicted {
+				// In a colocated checkout, `jj new` would import the last fetch's Git ref.
+				origin = run.Run(clone, "git", "remote", "get-url", "origin")
+				clone = filepath.Join(t.TempDir(), "race")
+				run.Run(filepath.Dir(clone), "jj", "git", "clone", "--no-colocate", origin, clone)
+			}
 
 			github, served := newBaseGitHub(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
@@ -350,6 +360,31 @@ func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
 			}
 			if fetch == "" || stand == "" {
 				t.Fatalf("the wrong-head refusal lacks its fetch or checkout command: %q", message)
+			}
+			if tc.conflicted {
+				beforeBoth := run.Run(clone, "jj", "--ignore-working-copy", "op", "log", "--no-graph", "-n", "1", "-T", "id")
+				run.Run(clone, "git", "--git-dir="+origin, "update-ref", "refs/heads/"+branch, heads["first-racing-tip"])
+				run.Run(clone, "jj", "--at-op", beforeBoth, "git", "fetch")
+				run.Run(clone, "git", "--git-dir="+origin, "update-ref", "refs/heads/"+branch, heads["second-racing-tip"])
+				run.Run(clone, "jj", "--at-op", beforeBoth, "git", "fetch")
+				rows := run.Out(clone, "jj", "--ignore-working-copy", "bookmark", "list", "--all-remotes", "exact:"+branch,
+					"-T", `if(remote == "origin" && conflict, added_targets.map(|c| c.commit_id()).join("\n"))`)
+				for _, name := range []string{"first-racing-tip", "second-racing-tip"} {
+					if !strings.Contains(rows, heads[name]) {
+						t.Fatalf("fixture did not retain the conflicted origin tip %s: %q", heads[name], rows)
+					}
+				}
+				working := func() string {
+					return run.Out(clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id")
+				}
+				before := working()
+				if out, err := run.Try(clone, "sh", "-uc", stand); err == nil {
+					t.Fatalf("recovery %q made a merge on a conflicted origin: %s", stand, out)
+				}
+				if after := working(); after != before {
+					t.Fatalf("refused recovery moved @ from %s to %s", before, after)
+				}
+				return
 			}
 			recovery := fetch + " && " + stand
 			run.Run(clone, "sh", "-uc", recovery)

@@ -788,13 +788,9 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	push := func(to string) string {
 		return fmt.Sprintf("then `%s bookmark set %s -r @` and `%s git push --bookmark %s`", jj, to, jj, to)
 	}
-	// A missing input would otherwise vanish from the merge instead of refusing the repair.
-	joinHead := func(name string) string {
-		return "exactly(" + jjrevset.Origin(name) + ", 1)"
-	}
 	var joinRev, joinWord string
 	if told.join != "" {
-		joinRev = joinHead(told.join)
+		joinRev = jjrevset.OneOrigin(told.join)
 		joinWord = shellprefix.Literal(joinRev)
 	}
 	var lines string
@@ -803,7 +799,7 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 		heads := make([]string, len(told.conflicts))
 		for i, conflict := range told.conflicts {
 			tasks[i] = "task " + conflict.task
-			heads[i] = shellprefix.Literal(joinHead(conflict.branch))
+			heads[i] = jjrevset.OneOriginShell(conflict.branch)
 		}
 		named := strings.Join(tasks, ", ")
 		joins := fmt.Sprintf("%s: join the work of %s", key, named)
@@ -822,7 +818,7 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 			" `%s git fetch`, `%s bookmark track %s@origin`, then `%s new %s %s -m \"%s\"`, %s, %s.",
 			named, told.join, base, told.join, alone, jj, jj, told.join, jj, joinWord, strings.Join(heads, " "), joins, resolve, push(told.join))
 		if !told.unmerged {
-			heads := "heads(" + joinHead(branch) + " | " + joinRev + ")"
+			heads := "heads(" + jjrevset.OneOrigin(branch) + " | " + joinRev + ")"
 			return lines + fmt.Sprintf(" Then start your own work on the branch %s from the repaired join: `%s new %s`,"+
 				" and %s there; your first commit on %s is from that join.", branch, jj, shellprefix.Literal(heads), resolve, branch)
 		}
@@ -833,7 +829,7 @@ func joinToRepair(key, branch, where string, needs []string, told planTold) stri
 	}
 	return lines + fmt.Sprintf(" `%s new %s %s -m \"%s: join the work of tasks %s\"`, %s, %s."+
 		" That merge is the first commit of your step, and the join branch takes none of it: start your own work after it with `%s new`.",
-		jj, shellprefix.Literal(joinHead(branch)), joinWord, key, strings.Join(needs, ", "), resolve, push(branch), jj)
+		jj, jjrevset.OneOriginShell(branch), joinWord, key, strings.Join(needs, ", "), resolve, push(branch), jj)
 }
 
 // pullRequestBase is what a step of the type implementation is told of the base of its task's

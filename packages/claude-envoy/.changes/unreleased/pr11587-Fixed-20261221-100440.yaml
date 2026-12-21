@@ -3,4 +3,4 @@ body: >-
     The handoff tool's recovery command selects the task's branch at origin, not a tag of the same name.
 time: 2026-12-21T10:04:40Z
 custom:
-    Issue: INFRA-3570
+    Issue: pr11587

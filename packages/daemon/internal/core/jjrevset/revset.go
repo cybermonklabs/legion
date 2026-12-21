@@ -10,7 +10,12 @@ func Origin(branch string) string {
 	return `remote_bookmarks(exact:"` + stringLiteral.Replace(branch) + `", exact:"origin")`
 }
 
-// OriginShell renders Origin as one POSIX shell argument.
-func OriginShell(branch string) string {
-	return "'" + strings.ReplaceAll(Origin(branch), "'", `'\''`) + "'"
+// OneOrigin selects one commit on the named origin branch or refuses the selection.
+func OneOrigin(branch string) string {
+	return "exactly(" + Origin(branch) + ", 1)"
+}
+
+// OneOriginShell renders OneOrigin as one POSIX shell argument.
+func OneOriginShell(branch string) string {
+	return "'" + strings.ReplaceAll(OneOrigin(branch), "'", `'\''`) + "'"
 }

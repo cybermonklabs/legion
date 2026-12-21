@@ -131,6 +131,7 @@ case "$*" in
   *" git fetch"*) [[ "${AUTODEPLOY_TEST_ORIGIN:-}" != fetch-failed ]] ;;
   *" bookmark list "*) printf '%s' "${AUTODEPLOY_TEST_ORIGIN_TIP-1111111111111111111111111111111111111111}" ;;
   *'ancestors(commit_id("1111111111111111111111111111111111111111"), 30)'*) printf 'new-image\n' ;;
+  *'ancestors('*) printf 'unpinned-image\n' ;;
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF
@@ -651,12 +652,20 @@ group_rollback_1() {
 for fault in fetch-failed no-unconflicted-bookmark; do
   fresh_env
   marker="$root/manifest-$fault"
-  tip=1111111111111111111111111111111111111111
-  [[ "$fault" != no-unconflicted-bookmark ]] || tip=
+  if [[ "$fault" == fetch-failed ]]; then
+    tip=1111111111111111111111111111111111111111
+    reason="could not fetch origin"
+  else
+    tip=
+    reason="origin's main bookmark has no single unconflicted tip"
+  fi
   output=$(AUTODEPLOY_TEST_ORIGIN="$fault" AUTODEPLOY_TEST_ORIGIN_TIP="$tip" \
     AUTODEPLOY_TEST_MANIFEST_MARKER="$marker" deploy_once) || true
   if [[ -e "$marker" || -s "$log" ]]; then
     fail "deployer looked for or started an image with origin state $fault"
+  fi
+  if [[ "$output" != *"$reason; not deploying"* ]]; then
+    fail "deployer did not report why origin state $fault stopped it"
   fi
   printf 'PASS: %s stops before any image inspection\n' "$fault"
 done

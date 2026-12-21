@@ -8,7 +8,7 @@
 # with git, after `git merge origin/main` (or a rebase step) stops; with jj, after
 # `jj new <branch> 'exactly(remote_bookmarks(exact:"main", exact:"origin"), 1)'` makes the merge
 # the working copy (for a rebased stack, use the conflicted commit as @).
-# If `jj root` recognizes the checkout, use jj to resolve the files. Use git for other checkouts.
+# The script resolves files with jj when `jj root` recognizes the checkout, and with git otherwise.
 #
 # It changes only these generated files: the two OpenAPI documents, one per version of the API
 # (packages/contracts/schemas/dispatch-openapi.json for /api/v1, dispatch-openapi-v2.json for
