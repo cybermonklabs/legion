@@ -1491,7 +1491,10 @@ func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message s
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: "Take this as my next turn."})
+	const text = "Take this as my next turn."
+	event := messagePayloadForRelaySend(sessionID, message, text)
+	payload := payloadJSON(t, map[string]any{"event": event, "delivery": map[string]any{"attempt": 1, "mode": "steer"}})
+	item := contracts.AgentSendEnvelope(sessionID, message+":steer", contracts.Message{Source: "dispatch", Text: text, Payload: &payload})
 	ack, err := client.PublishEnrolledDirectSend(ctx, item, listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 	if err != nil || ack.Duplicate || ack.Sequence == 0 {
 		t.Fatalf("store the Send: %+v, %v", ack, err)
@@ -1501,6 +1504,12 @@ func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message s
 		t.Fatalf("record the Send origin: %v", err)
 	}
 	return relayEnrolledSend{message: message, item: item, seq: ack.Sequence}
+}
+
+func messagePayloadForRelaySend(sessionID, messageID, text string) model.Event {
+	payload := message("", text, "session:"+sessionID)
+	payload.Message.ID = messageID
+	return apiEvent("", "message.created", payload)
 }
 
 func TestReplacedRelayRecordsFirstHandlingForTheSameReceiver(t *testing.T) {
