@@ -96,8 +96,9 @@ func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 		t.Errorf("the body's questions are %v, want the request's %v", body["questions"], questions)
 	}
 
+	probability := 0.92
 	want := map[string]Decision{
-		"answered": {Type: "noul", Noul: 0.92},
+		"answered": {Type: "noul", Noul: &probability},
 		"fruit":    {Type: "choice", Choice: "plum", Confidence: 0.81, Probabilities: map[string]float64{"plum": 0.81, "pear": 0.19}},
 		"clarity": {
 			Type: "score", Score: json.RawMessage("2.4"), Confidence: 0.7,
@@ -111,7 +112,7 @@ func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 	}
 	for name, want := range want {
 		got := result.Answers[name]
-		if got.Type != want.Type || got.Choice != want.Choice || got.Noul != want.Noul ||
+		if got.Type != want.Type || got.Choice != want.Choice || !reflect.DeepEqual(got.Noul, want.Noul) ||
 			got.Confidence != want.Confidence || !reflect.DeepEqual(got.Probabilities, want.Probabilities) {
 			t.Errorf("the %s answer is %+v, want %+v", name, got, want)
 		}
@@ -233,6 +234,52 @@ func TestDecideReportsAMalformedBody(t *testing.T) {
 			}
 			if result.Fault != FaultMalformed || len(result.Answers) != 0 {
 				t.Errorf("result %+v, want %q and no answers: %s", result, FaultMalformed, result.Detail)
+			}
+		})
+	}
+}
+
+func TestDecideNoulProbability(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		noul  string
+		fault Fault
+		want  float64
+	}{
+		{name: "missing", fault: FaultMalformed},
+		{name: "null", noul: `,"noul":null`, fault: FaultMalformed},
+		{name: "below_zero", noul: `,"noul":-0.01`, fault: FaultMalformed},
+		{name: "above_one", noul: `,"noul":1.01`, fault: FaultMalformed},
+		{name: "string", noul: `,"noul":"0"`, fault: FaultMalformed},
+		{name: "zero", noul: `,"noul":0`, want: 0},
+		{name: "one", noul: `,"noul":1`, want: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			body := `{"model":"systemone-standin","answers":{"answered":{"type":"noul"` + c.noul +
+				`}},"usage":{"input_tokens":400,"output_tokens":60}}`
+			s := newStandIn(t, reply{body: []byte(body)})
+			req := newDecideFixture(t, s)
+			req.Questions = map[string]Question{"answered": req.Questions["answered"]}
+			result, err := Decide(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.fault != "" {
+				if result.Fault != c.fault || len(result.Answers) != 0 {
+					t.Errorf("result %+v, want %q and no answers", result, c.fault)
+				}
+				return
+			}
+			answer, ok := result.Answers["answered"]
+			if result.Fault != "" || !ok || answer.Type != "noul" {
+				t.Fatalf("result %+v, want a noul answer and no fault", result)
+			}
+			var encoded map[string]any
+			asJSON(t, answer, &encoded)
+			if value, ok := encoded["noul"].(float64); !ok || value != c.want {
+				t.Errorf("encoded answer %#v, want the JSON number %g under noul", encoded, c.want)
 			}
 		})
 	}
