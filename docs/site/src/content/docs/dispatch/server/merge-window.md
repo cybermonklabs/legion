@@ -146,7 +146,8 @@ The list is GitHub's own record of open pull requests and their reviews, unlike 
 A direct read that finds a retained pull request closed removes its reviews, so it is read once; in a repository whose merge bot mode is not `off`, an open head row that the read's repair leaves open brings it back at each pass until the row closes.
 An open pull request gets a head row if none exists.
 If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.freshPullRequestHead`, on the window's clock (`WindowReconcile.headRow`).
-In a repository whose merge bot mode is not `off`, it also refreshes an open non-draft pull request whose body it has not read at the current head and update time.
+In a repository whose merge bot mode is not `off`, it also refreshes an open pull request, draft or not, whose body claim is not current at its head and update time.
+An exact external link decides the issue without reading the body.
 Otherwise an agreeing row needs no GitHub read for attribution.
 If an issue link already owes a read, that read repairs the row instead.
 An incomplete attribution read leaves the rank unread and records the retry with the head row.
@@ -290,6 +291,8 @@ The bot and the window use the issue whose external link is the pull request's o
 If no issue links the pull request, they use the issue named on a standalone `Dispatch: KEY` line in its body.
 An issue mentioned elsewhere does not count.
 If neither source names an issue, the pull request has no issue rank and the bot reads no issue checks or acceptance for it.
+If a declaration names an issue Dispatch confirms does not exist, the bot leaves that pull request out without holding any other pull request.
+A failed issue read leaves the rank unread.
 An event of an issue's conversation, delivery or people's state (an ask, a comment, a message, a thread, a claim, among others) moves no revision.
 There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank; the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.

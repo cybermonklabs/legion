@@ -29,40 +29,33 @@ var windowPrioritiesQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// windowLinkedFrom compares the pull request's own URL to issue links. Without the bot, a link
-// is a fallback only where the head row names no issue. The comparison is case-insensitive, so
-// issue_external_links_url_lower serves the lookup, one probe for each such row of the one
-// statement that reads them (windowPullRequestsQuery). A link spelled in another case is a link
-// of its own, so several issues can link one pull request: the first key in byte order
-// (`collate "C"`) is the one, as the attribution orders the issues one link names.
-func windowLinkedFrom(fallbackOnly bool) string {
-	condition := ""
-	if fallbackOnly {
-		condition = "h.issue_key is null and "
+// Read only the requested issue's links and body claims before applying the same precedence as
+// the window. A body claim does not win where a link names a different issue.
+const windowClaimedHeads = `with candidates as materialized (
+		select number from merge_bot_claim_candidates($2) where repo = lower($1)
+		union
+		select unnest($3::int[])
+	), claims as materialized (
+		select h.repo, h.number, h.head_sha, h.head_ref, h.checked_at, h.event_at,
+			merge_bot_claimed_issue(h) as issue_key,
+			h.checked_at is null or exists (
+				select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number
+			) as unread
+		from candidates c join pull_request_heads h on h.number = c.number and lower(h.repo) = lower($1)
+		where h.state = 'open'
+	)
+	select repo, number, head_sha, head_ref, checked_at, event_at from claims
+	where issue_key = $2
+		or (unread or issue_key is null) and number = any($3::int[])
+	order by number`
+
+// MergeBotClaimedHeads returns the open heads explicitly claimed by issue. A possible subject
+// with an unread claim stays in branch placement: unread is not proof that its check is not due.
+func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, broadOpen []int) ([]AttributedHead, error) {
+	if broadOpen == nil {
+		broadOpen = []int{}
 	}
-	return `(select l.issue_key from issue_external_links l
-		where ` + condition + `lower(l.url) = any(array[lower(h.url)])
-		order by l.issue_key collate "C" limit 1)`
-}
-
-func windowClaimBody(containsKey string) string {
-	return `(select case
-		when ` + containsKey + ` and lower(t.head_repo) = lower(h.repo) then t.body
-		else '' end
-	from pull_request_texts t where ` + currentWindowTexts + `)`
-}
-
-var windowClaimedHeads = `select h.repo, h.number, h.head_sha, h.head_ref, h.checked_at, h.event_at,
-	` + windowLinkedFrom(false) + `, ` + windowClaimBody("$2 = any(t.body_trailer_keys)") + `
-	from pull_request_heads h
-	where lower(h.repo) = lower($1) and h.state = 'open' and h.checked_at is not null
-		and not exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
-	order by h.number`
-
-// MergeBotClaimedHeads returns the open heads in repo that the window's explicit claims assign
-// to issue. Branch checks use these heads, not the delivery timeline's attribution.
-func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string) ([]AttributedHead, error) {
-	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue)
+	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue, broadOpen)
 	if err != nil {
 		return nil, err
 	}
@@ -70,13 +63,10 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	var heads []AttributedHead
 	for rows.Next() {
 		h := AttributedHead{Open: true}
-		var link, body *string
-		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &link, &body); err != nil {
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt); err != nil {
 			return nil, err
 		}
-		if key, known := explicitWindowIssue(link, body); known && key == issue {
-			heads = append(heads, h)
-		}
+		heads = append(heads, h)
 	}
 	return heads, rows.Err()
 }
@@ -178,6 +168,14 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 			in.Issues[key] = mergewindow.IssueFacts{Unread: unread.Reason}
 		}
 	}
+	if every {
+		for i := range in.PullRequests {
+			p := &in.PullRequests[i]
+			if !p.LinkReadOwed && ranks.Unread[p.IssueKey].Code == deliveryrank.RankInputMissing {
+				p.ClaimIssueMissing, p.IssueKey = true, ""
+			}
+		}
+	}
 	return mergewindow.BuildSnapshot(in, now), nil
 }
 
@@ -207,13 +205,14 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 		if check.Name != "" {
 			pull = withWindowApprovalCheck(pull, p, check)
 		}
-		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, IssueKey: windowIssueKey(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
-		if read.claimsOnly {
-			if key, known := explicitWindowIssue(p.linkedFrom, p.claimBody); known && pr.CheckedAt != nil {
-				pr.IssueKey = key
-			} else {
-				pr.IssueKey, pr.CheckedAt = "", nil
-			}
+		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		switch {
+		case !read.claimsOnly:
+			pr.IssueKey = windowIssueKey(p)
+		case p.claimIssue == nil || pr.CheckedAt == nil:
+			pr.CheckedAt = nil
+		default:
+			pr.IssueKey = *p.claimIssue
 		}
 		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
 		in.PullRequests = append(in.PullRequests, pr)
@@ -251,21 +250,11 @@ func windowIssueKey(p WindowPullRequest) string {
 	return *p.linkedFrom
 }
 
-func explicitWindowIssue(link, body *string) (key string, known bool) {
-	switch {
-	case link != nil:
-		return *link, true
-	case body != nil:
-		return dispatchClaimKey(*body), true
-	default:
-		return "", false
-	}
-}
-
 func dispatchClaimKey(body string) string {
 	for line := range strings.SplitSeq(body, "\n") {
 		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
-		if ok && key != "" && issueKeyCandidate.FindString(key) == key {
+		// A project key is at most ten bytes and an issue number is a PostgreSQL integer.
+		if ok && key != "" && len(key) <= 21 && issueKeyCandidate.FindString(key) == key {
 			return key
 		}
 	}

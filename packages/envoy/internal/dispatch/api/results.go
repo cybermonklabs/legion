@@ -853,9 +853,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at)
-		if claims != nil && slices.ContainsFunc(checks, namesBranches) {
-			reader.gateHeads = claims
-		}
+		reader.gateHeads = claims
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {

@@ -24,11 +24,17 @@ type gateOpenHeads struct {
 	byIssue map[string][]delivery.AttributedHead
 }
 
-func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string) ([]delivery.AttributedHead, error) {
+func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
 	if heads, read := g.byIssue[issue]; read {
 		return heads, nil
 	}
-	heads, err := delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue)
+	var broadOpen []int
+	for _, h := range broad {
+		if h.Open && strings.EqualFold(h.Repo, g.repo) {
+			broadOpen = append(broadOpen, h.Number)
+		}
+	}
+	heads, err := delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, broadOpen)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +55,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	}
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
 	if err == nil && c.gateHeads != nil {
-		claimed, err := c.gateHeads.forIssue(ctx, c.server, issueKey)
+		claimed, err := c.gateHeads.forIssue(ctx, c.server, issueKey, heads)
 		if err != nil {
 			return nil, err
 		}
