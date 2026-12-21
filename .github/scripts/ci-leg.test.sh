@@ -3,8 +3,8 @@
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
 #     install and setup steps skip on, and empty=false otherwise, an empty part whose entry says
 #     docker among them (it sets up for the test Docker's canary, then its own steps pass it as a
-#     validated empty part); host-go and buildx true for a part with a label on every route but
-#     pull_request, and false there, for an empty part and for the canary's empty part, with
+#     validated empty part); host-go, elan, images and buildx true for a part with a label on every
+#     route but pull_request, and false there, for an empty part and for the canary's empty part, with
 #     broken copies that read no route or never set them; go-envoy-infra and go-envoy-darwin-vet true only where
 #     host-go is and the part holds their readers; uv and docker-plugin true only where the
 #     entry's env_inherit holds that tool's variable whole, and no output for Claude Code or
@@ -2375,6 +2375,8 @@ check "writes empty=true, which every restore, install and setup step of ci.yaml
   "$(has "$(cat "$temp/output")" "empty=true")"
 check "writes no empty=false" "$(is "$(has "$(cat "$temp/output")" "empty=false")" false)"
 check "writes host-go=false" "$(has "$(cat "$temp/output")" "host-go=false")"
+check "writes elan=false and images=false" \
+  "$(is "$(has "$(cat "$temp/output")" "elan=false")$(has "$(cat "$temp/output")" "images=false")" truetrue)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
 check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=false")"
 check "says the leg skips its setup" "$(contains "$out" "an empty part, so the leg skips its restores, installs and setup")"
@@ -2398,17 +2400,19 @@ check "writes go-envoy-darwin-vet=false" "$(has "$(cat "$temp/output")" "go-envo
 check "writes no go-envoy-darwin-vet=true" "$(is "$(has "$(cat "$temp/output")" "go-envoy-darwin-vet=true")" false)"
 check "writes go-envoy-infra=true for the infra module's vet" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 
-# The host Go caches serve external tests alone, and the buildx builder image builds alone, which a
-# pull request's ordinary run filters out or targets.py leaves out (fast_only), so its legs set up
-# neither, the host-go readers' own entries included.
-new_case "restores writes host-go=true and buildx=true on every route but pull_request, for a part that holds a label"
+# The host Go caches and the elan home serve external tests alone, so do the pulled test images,
+# and the buildx builder image builds alone, which a pull request's ordinary run filters out or
+# targets.py leaves out (fast_only), so its legs set up none of them, the host-go readers' own
+# entries included.
+new_case "restores writes host-go, elan, images and buildx true on every route but pull_request, for a part that holds a label"
 for route in group full named release; do
   select_leg test-arm64 1 '["//:pass_test"]' '[]' ".route = \"$route\""
   GITHUB_OUTPUT="$temp/output-$route" leg restores test-arm64 1
   check "$route: exits 0" "$(is "$status" 0)"
-  check "$route: writes host-go=true" "$(has "$(cat "$temp/output-$route")" "host-go=true")"
-  check "$route: writes buildx=true" "$(has "$(cat "$temp/output-$route")" "buildx=true")"
-  check "$route: says so" "$(contains "$out" "empty=false host-go=true buildx=true")"
+  for output in host-go elan images buildx; do
+    check "$route: writes $output=true" "$(has "$(cat "$temp/output-$route")" "$output=true")"
+  done
+  check "$route: says so" "$(contains "$out" "empty=false host-go=true elan=true images=true buildx=true")"
 done
 select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy:go_vet_darwin"]'
 GITHUB_OUTPUT="$temp/output-pr" leg restores test-x86_64 1
@@ -2417,16 +2421,18 @@ check "pull_request: writes empty=false, so the leg sets up" "$(has "$(cat "$tem
 check "pull_request: writes host-go=false" "$(has "$(cat "$temp/output-pr")" "host-go=false")"
 check "pull_request: writes no host-go=true" "$(is "$(has "$(cat "$temp/output-pr")" "host-go=true")" false)"
 check "pull_request: writes buildx=false" "$(has "$(cat "$temp/output-pr")" "buildx=false")"
+check "pull_request: writes elan=false and images=false, and neither true" \
+  "$(is "$(has "$(cat "$temp/output-pr")" "elan=false")$(has "$(cat "$temp/output-pr")" "images=false")$(has "$(cat "$temp/output-pr")" "elan=true")$(has "$(cat "$temp/output-pr")" "images=true")" truetruefalsefalse)"
 check "pull_request: writes go-envoy-infra=false for host_pulumilive_test, which the run filters out" \
   "$(has "$(cat "$temp/output-pr")" "go-envoy-infra=false")"
 check "pull_request: writes go-envoy-darwin-vet=false for the darwin vet, which the run filters out" \
   "$(has "$(cat "$temp/output-pr")" "go-envoy-darwin-vet=false")"
-check "pull_request: says so" "$(contains "$out" "empty=false host-go=false buildx=false go-envoy-infra=false go-envoy-darwin-vet=false")"
+check "pull_request: says so" "$(contains "$out" "empty=false host-go=false elan=false images=false buildx=false go-envoy-infra=false go-envoy-darwin-vet=false")"
 select_leg test-arm64 1 '[]' '[]' '.route = "group" | .legs["test-arm64"]["1"].docker = true'
 GITHUB_OUTPUT="$temp/output-canary" leg restores test-arm64 1
 check "the canary's empty part on group: writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output-canary")" "empty=false")"
-check "  and host-go=false and buildx=false, as it runs no test of a part" \
-  "$(is "$(has "$(cat "$temp/output-canary")" "host-go=false")$(has "$(cat "$temp/output-canary")" "buildx=false")" truetrue)"
+check "  and host-go, elan, images and buildx false, as it runs no test of a part" \
+  "$(is "$(has "$(cat "$temp/output-canary")" "host-go=false")$(has "$(cat "$temp/output-canary")" "elan=false")$(has "$(cat "$temp/output-canary")" "images=false")$(has "$(cat "$temp/output-canary")" "buildx=false")" truetruetruetrue)"
 # The controls: a copy whose restores reads no route writes host-go=true on a pull request, and a
 # copy that never sets them drops the restores on the group route, where external tests run.
 select_leg test-arm64 1 '["//:pass_test"]'

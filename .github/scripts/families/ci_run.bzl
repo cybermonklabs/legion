@@ -116,14 +116,16 @@ def ci_run_targets():
     )
 
     # Job test-arm64: the check that a leg's Postgres service allows the connections a Dispatch
-    # test lane needs, the number Bazel's build of the connections program prints.
+    # test lane needs, and the number it holds held to what the connections program prints.
     harness_test(
         name = "pg_connection_ceiling_test",
         src = "pg-connection-ceiling.test.sh",
         data = [
             "pg-connection-ceiling.sh",
             "test-lib.sh",
+            "//packages/envoy/internal/dispatch/store/cmd/connections",
         ],
+        env = {"PG_CONNECTION_CEILING_PROGRAM": "$(rootpath //packages/envoy/internal/dispatch/store/cmd/connections)"},
     )
 
     # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs

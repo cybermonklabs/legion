@@ -1185,15 +1185,22 @@ cmd_restores() {
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
-  # A leg that runs its fast tests alone (fast_only) restores no host Go cache and starts no buildx
-  # builder. Every test that runs the job's host go over its module cache is external: it runs in
-  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
-  # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
-  # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
-  # each entry by its inputs, and no test key holds the cache's content. Every image the builder
-  # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
-  # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
-  # listener image, which targets.py leaves out of a pull request.
+  # A leg that runs its fast tests alone (fast_only) restores no host Go cache and no elan home,
+  # pulls no test image and starts no buildx builder. Every test that runs the job's host go over
+  # its module cache is external: it runs in the checkout (no-sandbox, not cacheable) or fetches
+  # modules (requires-network). The fast tests that run the host go over the job's build cache
+  # (go_build_tags_test, go_name_lists_test and part of check_go_work_sum_test) find it empty and
+  # compile more, with the same result: Go keys each entry by its inputs, and no test key holds the
+  # cache's content. The elan home's toolchain serves airlock_model's `lake build`, which is
+  # external; without the restore install-elan puts the same elan on PATH, since the restore's key
+  # carries the digest of the row install-elan installs (ci.yaml's "Read the elan row's digest").
+  # The pulled test images serve only a test that reaches the job's Docker, which the sandbox
+  # blocks (sandbox.bazelrc's /run/docker.sock): a test outside the sandbox, external but for the
+  # cacheable few, none of which starts one (disk_watch_test, bazel/go/testdata/wrapped's
+  # fixtures). A requires-docker test's own Docker pulls nothing: its images are the test's data.
+  # Every image the builder builds is a long or eternal test (worker_image, smoke_image,
+  # heldport_image, merge_window_image, intake_receiver_image_amd64) or prepare's build for a
+  # reader of the listener image, which targets.py leaves out of a pull request.
   # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
   if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then
     whole=true
@@ -1206,6 +1213,8 @@ cmd_restores() {
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
   echo "host-go=$whole" >> "$GITHUB_OUTPUT"
+  echo "elan=$whole" >> "$GITHUB_OUTPUT"
+  echo "images=$whole" >> "$GITHUB_OUTPUT"
   echo "buildx=$whole" >> "$GITHUB_OUTPUT"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
@@ -1224,7 +1233,7 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole elan=$whole images=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

@@ -101,6 +101,7 @@ var stagingSetupSteps = [...]string{
 	"Complete job",
 	"Run actions/checkout",
 	"Read the Go version go.work names",
+	"Read the elan row's digest",
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",

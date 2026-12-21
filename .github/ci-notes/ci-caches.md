@@ -143,8 +143,11 @@ Per leg, those restores and the chmods between them (with buildx on test-x86_64)
 Leg 4 of test-arm64 also restored go-envoy-infra (24 s and a 1 s chmod), which counted in raises that leg's total to 74 s and the median to 72.5 s; on #10768's selection no pull request part holds go-envoy-infra's readers, so that restore was already gone and this change saves none of it.
 
 Each restore spends most of its time extracting, not downloading: go-daemon's 1,414 MB downloaded in 6 s and extracted in 41 s on test-x86_64.
-The elan restore stays on a pull request's test-arm64 legs, though its readers (`airlock_model`, `formal_model_airlock`) are external too: install-elan installs nothing where the restored home holds `bin/elan`, the elan key names only the Lean toolchain, so the restored elan can differ from the `elan` row, and `lake` on PATH is in `LEGION_RUNNER_TOOLS`, which every test's key holds.
-The other setup steps of a pull request's leg stay for the same reason or because its fast tests read them: each step that puts a program on PATH (setup-bazel's host go, setup-bun, setup-node, jj, zsh, changie, crane, elan, the model tools, tmux, helm, pulumi, strace) and the locale step change `LEGION_RUNNER_TOOLS`, so leaving one out would give every pull request test a key no merge group writes; setup-bazel's repository cache serves the analysis every Bazel command makes, which the remote cache does not serve; the test images serve the `requires-docker` tests, which are cacheable and run on a pull request.
+The elan restore (test-arm64) and the pull of the test images (both jobs) run on the same rule, on `restores`' `elan` and `images`.
+The elan home's one reader, `airlock_model`'s `lake build` (`no-sandbox`, `requires-network`), is external too, and a leg that skips the restore puts the same elan on PATH: install-elan installs the `elan-aarch64` row where no restored home holds `bin/elan`, and the restore's key carries that row's digest ([the elan home](#the-elan-home)), so `lake` on PATH, which `LEGION_RUNNER_TOOLS` hashes, is the same bytes either way.
+The pulled images serve only a test that reaches the job's Docker, and linux-sandbox blocks its socket (`.github/actions/setup-bazel/sandbox.bazelrc`'s `/run/docker.sock`), so only a test outside the sandbox does; of those, the ones a pull request runs are the `cacheable` few (`disk_watch_test` and `bazel/go/testdata/wrapped`'s fixtures on the test-arm64 class, by a query of the tags of `tests(//...)` at 0819c0bd), and none starts one. A `requires-docker` test's own Docker pulls nothing: its images are `oci_load` targets in the test's data.
+In run 50698644117 (pull request #10594, 12 test-arm64 and 14 test-x86_64 legs that set up) the elan restore took 14 s at the median of the test-arm64 legs (743 MB: 4 s to download, 10 s to extract in job 156443246046), and the pulls 10 s at the median of each job's legs.
+The other setup steps of a pull request's leg stay because its fast tests read them or for the elan reason: each step that puts a program on PATH (setup-bazel's host go, setup-bun, setup-node, jj, zsh, changie, crane, elan, the model tools, tmux, helm, pulumi, strace) and the locale step change `LEGION_RUNNER_TOOLS`, so leaving one out would give every pull request test a key no merge group writes; setup-bazel's repository cache serves the analysis every Bazel command makes, which the remote cache does not serve.
 
 ## Why each fill builds on the newest entry of its family
 
@@ -305,12 +308,16 @@ go-envoy-race holds the race test binaries of the packages its readers build und
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
 ci.yaml's test-arm64 legs restore it for the host go's race builds of the forced-order targets.
 Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
-that every leg's `.github/scripts/pg-connection-ceiling.sh` reads is one of them: the script runs
-`bazel run --config=ci //packages/envoy/internal/dispatch/store/cmd/connections`, which the remote
-cache serves. Before, it ran `go run` of that program, so the fill built the program too, and on a
-test-x86_64 leg, which restores no go-envoy-race, that run read go-daemon and go-envoy-test: with
-neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and module caches) on four
-CPUs of a dev box, against 2 s on a warm leg.
+whose number every leg's `.github/scripts/pg-connection-ceiling.sh` checks is one of them, but no
+leg builds it: the script holds the number, and `//.github/scripts:pg_connection_ceiling_test`
+builds the program and holds the script's number to what it prints, a result the remote cache
+serves to every run whose inputs match. A leg ran `bazel run --config=ci` of the program until
+INFRA-6469's setup cut, its first Bazel analysis on test-x86_64: 26 s at the median of the 14
+test-x86_64 legs of pull request run 50698644117 and 15 s of its 12 test-arm64 legs. Before that
+it ran `go run`, so the fill built the program too, and on a test-x86_64 leg, which restores no
+go-envoy-race, that run read go-daemon and go-envoy-test: with neither restored it built in 74 s
+(106 s of CPU, Go 1.27.3, empty build and module caches) on four CPUs of a dev box, against 2 s on
+a warm leg.
 
 The following forced-order reader analysis and measurements predate the graph-only job cut.
 The forced-order targets
@@ -793,17 +800,29 @@ same reasons (cache-superseded.sh).
 ## The elan home
 
 One restore reads the elan home: the test-arm64 legs of ci.yaml, where the Lean model's targets
-run. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
-ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
-key to the restore and to the elan job.
+run, and only where `ci-leg.sh restores` writes `elan=true` (every route but `pull_request`,
+[which legs](#which-legs-restore-the-host-go-caches)). The airlock's `lean-toolchain` names the
+only Lean toolchain, so that restore and ci-caches.yaml's elan job hash that file. If a second
+model needs another Lean toolchain, add its key to the restore and to the elan job.
+The key also carries the digest of the elan row install-elan installs on the runner (`elan`, or
+`elan-aarch64`, of .github/ci-tools.yaml), which each of the two jobs reads in its step "Read the
+elan row's digest" (`install.sh --digest`). install-elan installs nothing where the restored home
+holds `bin/elan`, and `lake` on PATH, elan's own proxy, is in `LEGION_RUNNER_TOOLS`, which every
+test's key holds. With the digest in the key a restored home holds the elan a leg that skips the
+restore installs from the row, so a pull request's leg and a merge group's give their tests one
+key; without it a move of the row would leave the merge groups on the entry's older elan, and the
+lookup of the elan job would keep finding that entry and fill no new one.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner the reader uses.
 
-The key changes only when the airlock's `lean-toolchain` changes, and a run that finds the key saves
-nothing, so the family holds one entry for each architecture. Nothing deletes the entry of a
-toolchain the pin moved off: GitHub evicts it once no run has read it for 7 days.
+The key changes only when the airlock's `lean-toolchain` or the elan row's digest changes, and a
+run that finds the key saves nothing, so the family holds one entry for each architecture. Nothing
+deletes the entry of a toolchain or an elan the pins moved off: GitHub evicts it once no run has
+read it for 7 days. Until the push to main that moves a pin has its fill, a merge group's leg
+misses, install-elan installs the row's elan alone, and airlock_model's `lake build` downloads the
+toolchain itself.
 
 ## The zsh packages
 

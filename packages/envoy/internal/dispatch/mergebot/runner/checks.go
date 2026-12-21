@@ -167,6 +167,7 @@ var RequiredChecks = func() []Check {
 		"uses actions/cache/restore go-envoy-race-",
 		"Make the module cache writable for the go-envoy-infra restore",
 		"uses actions/cache/restore go-envoy-infra-",
+		"Read the elan row's digest",
 		"uses actions/cache/restore elan-",
 		"uses ./.github/actions/setup-bun",
 		"uses ./.github/actions/install-jj",

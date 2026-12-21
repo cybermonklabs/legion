@@ -530,13 +530,8 @@ jobs:
         name: Read the Go version go.work names
         if: steps.restores.outputs.empty != 'true'
         run: bash .github/actions/setup-bazel/go-version.sh --output
-      # go-daemon, then go-envoy-test, for the tests that run the host go: the daemon module's
-      # api_census_test, supervise_table_pins_test and textcheck_go_list_test,
-      # and the envoy module's command builds: callout_check_stack_test's stack, and
-      # core_natslive_test's and gcp_natslive_test's Dispatch and listener. Restored before
-      # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
-      # runtime.bazelrc). All are external, so a pull request's leg restores none of these
-      # (ci-leg.sh restores' host-go says why).
+      # go-daemon, then go-envoy-test, for the external tests that run the host go, before
+      # setup-bazel and any module download; none on a pull request (ci-leg.sh restores' host-go).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
       - if: steps.restores.outputs.host-go == 'true'
@@ -594,12 +589,18 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
+      # The digest of the elan row install-elan installs, in the elan key, so a restored home's
+      # elan is the one a leg that skips the restore (restores' elan) installs.
+      - id: elan-row
+        name: Read the elan row's digest
+        if: steps.restores.outputs.elan == 'true'
+        run: bash .github/actions/install-elan/install.sh --digest >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.elan == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
-          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ steps.elan-row.outputs.digest }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - &setup-bun
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/setup-bun
@@ -626,7 +627,7 @@ jobs:
         with:
           java: 'true'
       - name: Pull the test container images
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.images == 'true'
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -949,7 +950,7 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - name: Pull the test container images
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.images == 'true'
         uses: ./.github/actions/pull-test-images
         with:
           consts: |

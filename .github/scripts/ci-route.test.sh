@@ -1917,6 +1917,67 @@ class EmptyLegs(unittest.TestCase):
                 step["if"] = planted
                 self.assertTrue(self.buildx_problems(document))
 
+    # The steps each test job runs on one of restores' outputs alone, which ci-leg.sh writes false
+    # on a pull request: test-arm64's elan digest and elan restore on elan, and each job's test image
+    # pull on images.
+    GATED = {("test-arm64", "elan"): ["Read the elan row's digest", "elan restore"],
+             ("test-arm64", "images"): ["Pull the test container images"],
+             ("test-x86_64", "images"): ["Pull the test container images"]}
+
+    @staticmethod
+    def gated_label(step):
+        if str((step.get("with") or {}).get("key", "")).startswith("elan-"):
+            return "elan restore"
+        return step.get("name")
+
+    def gated_problems(self, document):
+        """Each way a step of GATED fails to run on its output alone, on a pull request and on a
+        merge group, and each way the elan restore's key loses the row's digest."""
+        problems = []
+        for (job, output), names in self.GATED.items():
+            steps = [step for step in document["jobs"][job]["steps"] if self.gated_label(step) in names]
+            found = sorted(self.gated_label(step) for step in steps)
+            if found != sorted(names):
+                problems.append(f"{job} holds {found}, not {sorted(names)}")
+            for case_name in ("pull request", "merge group"):
+                wanted = self.ran(document, job, 1, "false", case_name=case_name, **{output: "true"})
+                unwanted = self.ran(document, job, 1, "false", case_name=case_name, **{output: "false"})
+                for step in steps:
+                    if step not in wanted:
+                        problems.append(f"{job} on a {case_name}: {self.gated_label(step)} does not run where {output} is true")
+                    if step in unwanted:
+                        problems.append(f"{job} on a {case_name}: {self.gated_label(step)} runs where {output} is false")
+        steps = document["jobs"]["test-arm64"]["steps"]
+        digest = [index for index, step in enumerate(steps) if step.get("id") == "elan-row"]
+        restore = [index for index, step in enumerate(steps) if self.gated_label(step) == "elan restore"]
+        if not digest or not restore or digest[0] > restore[0]:
+            problems.append("test-arm64 reads the elan row's digest after the elan restore, or not at all")
+        for index in restore:
+            if "${{ steps.elan-row.outputs.digest }}" not in str(steps[index]["with"]["key"]):
+                problems.append("test-arm64's elan restore key does not carry the elan row's digest")
+        return problems
+
+    def test_the_elan_home_and_the_test_images_come_only_where_restores_says(self):
+        self.assertEqual(self.gated_problems(load(CI_TEXT)), [])
+
+    def test_a_gated_step_dropped_on_the_group_route_or_gated_on_empty_is_caught(self):
+        for planted in ("steps.restores.outputs.images == 'true' && github.event_name == 'pull_request'",
+                        "steps.restores.outputs.empty != 'true'"):
+            for job in ("test-arm64", "test-x86_64"):
+                with self.subTest(planted=planted, job=job):
+                    document = load(CI_TEXT)
+                    step = next(step for step in document["jobs"][job]["steps"]
+                                if step.get("name") == "Pull the test container images")
+                    step["if"] = planted
+                    self.assertTrue([problem for problem in self.gated_problems(document) if problem.startswith(job)])
+
+    def test_an_elan_key_without_the_digest_is_caught(self):
+        document = load(CI_TEXT)
+        restore = next(step for step in document["jobs"]["test-arm64"]["steps"]
+                       if self.gated_label(step) == "elan restore")
+        restore["with"]["key"] = str(restore["with"]["key"]).replace("${{ steps.elan-row.outputs.digest }}-", "")
+        self.assertIn("test-arm64's elan restore key does not carry the elan row's digest", self.gated_problems(document))
+
 
 class FreshPacking(unittest.TestCase):
     def test_selector_receives_the_same_fresh_input_as_the_test_step(self):
