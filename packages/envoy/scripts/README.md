@@ -2360,12 +2360,12 @@ holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have pa
 test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
 the target starts its own servers first (`bazel/go/services.bzl`).
 
-`//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
-pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),
-`dispatch_twobuild_first_rollout_gate_test` (the owner lock gate's boot row beside the pinned
-first-rollout release) and `dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument`
-beside the pinned base release, which `--base-build` links as `$TMPDIR/base-dispatch`) hold every
-build, run in the sandbox with a Postgres server of their own, and are cacheable.
+`//packages/envoy/cmd/dispatch` holds four. `dispatch_twobuild_previous_test` pairs this tree with
+the pinned previous release and includes the protocol-0 refusal rows against the pinned
+first-rollout build. It, `dispatch_twobuild_same_test` (this tree beside its own build) and
+`dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release,
+which `--base-build` links as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with
+a Postgres server of their own, and are cacheable.
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
 the one a release dispatch names) and runs in the schedule and the release route. The two builders
 (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
