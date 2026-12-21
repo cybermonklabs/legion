@@ -1070,7 +1070,8 @@ check "the refusal supplies no build inputs" "$(is "$out" "")"
 build_out refs/heads/main workflow_dispatch "$runtime_base/worker-runtime-base.Dockerfile" "$runtime_base"
 check "main can publish the first digest before the pin exists" "$(is "$status" 0)"
 check "the publisher gets no stale digest" "$(contains "$out" '^digest=$')"
-check "the publisher gets a recipe hash" "$(contains "$out" '^source=[0-9a-f]{64}$')"
+check "the publisher gets this recipe's hash" \
+  "$(contains "$out" "^source=$(recipe "$root" "$runtime_base/worker-runtime-base.Dockerfile")$")"
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)
