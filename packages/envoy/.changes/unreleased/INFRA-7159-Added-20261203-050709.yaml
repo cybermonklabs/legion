@@ -1,26 +1,40 @@
 kind: Added
 body: |-
-  Dispatch serves four load-test series on its API port's `/metrics`:
+  Dispatch serves five load-test series on its API port's `/metrics`:
   `envoy_dispatch_http_request_duration_seconds`, `envoy_dispatch_db_pool_acquire_seconds`,
-  `envoy_dispatch_outbox_oldest_unsent_seconds` and `envoy_dispatch_live_delivery_seconds`, and,
-  under `DISPATCH_TEST_HOOKS=1`, two test hooks: `DISPATCH_TEST_ROUTE_DELAY` delays a named route
-  inside its timed boundary and `DISPATCH_TEST_PLANT_ITEM` adds one planted item to a named route's
-  answer, while `DISPATCH_FINAL_METRICS_LOG=1` logs each series' final lines when the process stops.
+  `envoy_dispatch_outbox_oldest_unsent_seconds`, `envoy_dispatch_live_delivery_seconds` and
+  `envoy_dispatch_live_delivery_before_start_total`. `envoy_dispatch_live_delivery_seconds` times
+  each delivery, to a live socket or by Envoy's bus, from its event's commit: every event append is
+  stamped when Postgres answers its transaction's `COMMIT`, so a delivery is timed whether or not
+  its writer publishes, and a process whose broker has no timer (the boot's owner fallback, a
+  maintenance command) sends each transaction's stamps on its committing connection, right after
+  the `COMMIT`. A delivery of an event committed before the process's stamp listener first
+  listened, whose stamp has not come within 60 s, is timed from the event's `created_at`, and
+  `envoy_dispatch_live_delivery_before_start_total` counts those deliveries by path; any other
+  delivery whose stamp has not come within 60 s is observed in `+Inf`. Under
+  `DISPATCH_TEST_HOOKS=1` Dispatch takes two test hooks: `DISPATCH_TEST_ROUTE_DELAY` delays a named
+  route inside its timed boundary and `DISPATCH_TEST_PLANT_ITEM` adds one planted item to a named
+  route's answer, while `DISPATCH_FINAL_METRICS_LOG=1` logs the final lines of every
+  `envoy_dispatch_` series when the process stops.
   The load test (`packages/envoy/loadtest/`) gains `loadgen copy`, which copies production's data
   in place at a multiple on a scratch database, the cluster copy's Postgres pod
   (`-target incluster`, the run's default) or a Cloud SQL instance (`-target cloudsql`), with every
-  private project's text replaced, `loadgen mix-fetch`, which saves a named day's request mix, and
-  `loadgen run -source mix`, which replays that mix at a multiple of its rate with `-probe` reading
-  as a private project's member to count what it may not see. `loadgen judge` reads the run's
-  series and the database's CPU and writes a pass-or-fail report against the response-time, error
-  and access limits.
+  private project's text replaced, each private project's repositories and private value tuples
+  given made-up values, every row a migration inserts that the server reads at boot kept, and each
+  event id an event's payload holds mapped to its replica's events, `loadgen mix-fetch`, which
+  saves a named day's request mix, and `loadgen run -source mix`, which replays that mix at a
+  multiple of its rate, sending each read's declared query, with `-probe` reading as a private
+  project's member to count what it may not see. `loadgen judge` reads the run's series and the
+  database's CPU and writes a pass-or-fail report against the response-time, error and access
+  limits, judging each route over 1,000 requests a day from the run's planned entries.
   Cluster runs assemble judge input from the staged mix, keep tenfold's write-target census on
   the mix's saved window after a later restore, and stage validated reused copy records before
   starting Dispatch.
   Copy preparation drops every embeddings HNSW index before shifting timestamps and writing
-  replicas. `seed-finish` also waits for the issue-resolved and priority-member field fills before
-  measurement, refusing unfinished fills at its timeout. `seed-polls` progress uses the standard
-  command prefix and UTC timestamps with microseconds.
+  replicas. `seed-finish` waits before measurement for the issue-resolved, priority-member,
+  embedding project-key, priority-order and meaning-vector fills and for each project's term
+  statistics totals, refusing unfinished fills at its timeout. `seed-polls` progress uses the
+  standard command prefix and UTC timestamps with microseconds.
 time: 2026-12-03T05:07:09Z
 custom:
     Issue: INFRA-7159

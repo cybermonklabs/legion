@@ -80,8 +80,9 @@ const newestEventSQL = `select coalesce(max(id), 0) from public.events`
 // for it, by event id, so a late notification changes nothing. One whose stamp has not come within
 // StampWait is observed from its event's created_at when its event was committed before the
 // process's stamp listener first listened (HearFrom) and the caller gave a created_at, and counted
-// in LiveDeliveryBeforeStartMetric: the event row's created_at is written inside the transaction,
-// so the time is real and at most a little high, never low. Any other is observed in the top
+// in LiveDeliveryBeforeStartMetric: the event row's created_at is the database's now(), the start
+// of its transaction, so the time is high by the transaction's length and read on the database's
+// clock, which the pods' clocks are assumed to agree with. Any other is observed in the top
 // bucket and counted in the UnstampedMessage line, written within a second of each change and at
 // most once a second. It keeps each stamp an hour, or the newest stampKeepEvents of them.
 //

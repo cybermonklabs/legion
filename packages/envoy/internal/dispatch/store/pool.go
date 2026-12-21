@@ -307,19 +307,19 @@ func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
 	return version, nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Six
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Seven
 // connections dial through it - the delivery hub's and the event stream relay's listeners, each
 // held only while something subscribes to them, the events outbox's listener, the commit stamps'
-// listener (events.LiveDelivery, on dispatch_event_commits), the process's shared listener hub
-// (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken background loops
-// are registered, one connection for all of their channels) and the document rooms' NOTIFY sender
-// - and a seventh, the test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone,
-// which production never sets. Each connection is hijacked as soon as it is opened, so it leaves
-// with its caller and the pool holds none between dials: what one bounds is dials in flight, not
-// connections held. A
-// caller redialling while another dials waits that dial out, which is what a loop that dials and
-// then waits for notifications for the life of the process can afford, and what the sender's
-// first send after a failure can afford too.
+// listener (events.LiveDelivery, on dispatch_event_commits) and their sender (cmd/dispatch's
+// commitStampSender), the process's shared listener hub (pglisten.Hub, on which the document rooms'
+// room sync and cmd/dispatch's woken background loops are registered, one connection for all of
+// their channels) and the document rooms' NOTIFY sender - and an eighth, the test hooks'
+// (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never sets. Each
+// connection is hijacked as soon as it is opened, so it leaves with its caller and the pool holds
+// none between dials: what one bounds is dials in flight, not connections held. A caller
+// redialling while another dials waits that dial out, which is what a loop that dials and then
+// waits for notifications for the life of the process can afford, and what a sender's first send
+// after a failure can afford too.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
@@ -350,10 +350,11 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
-// shared pool's transactions may use one. Two such connections are held per process: the shared
+// shared pool's transactions may use one. Three such connections are held per process: the shared
 // listener hub that cmd/dispatch dials, whose name is how every Dispatch process reads which
-// processes are listening (docs.ListenerApplicationPrefix), and the document rooms' NOTIFY sender
-// (docs/room_sync.go), which a request inside a transaction sends through.
+// processes are listening (docs.ListenerApplicationPrefix), the document rooms' NOTIFY sender
+// (docs/room_sync.go), which a request inside a transaction sends through, and the commit stamps'
+// sender (cmd/dispatch's commitStampSender), which the shutdown's close of the pools leaves open.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -474,12 +475,12 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
 // window's evaluator one more, the search items fill one more, the meaning vector fill one more,
 // the check states settler one more and the HNSW freeze one more. The HNSW freeze also opens one
-// direct work connection (HNSWFreezeConnections), and the commit stamps' listener one more
-// (listenerConnections), so a serving process opens at most 129 connections
-// (ConnectionsPerProcess). Three such processes need 387 connections against the Dispatch
+// direct work connection (HNSWFreezeConnections), and the commit stamps' listener and their sender
+// one each (listenerConnections), so a serving process opens at most 130 connections
+// (ConnectionsPerProcess). Three such processes need 390 connections against the Dispatch
 // deployment's configured 800. A tier with max_connections=500 and three reserved slots admits
-// three processes at that ceiling, not four: 4*129=516 exceeds 497. A tier with 800 admits six
-// (774 of 797), not seven. Count serving, surge and terminating pods and other clients together,
+// three processes at that ceiling, not four: 4*130=520 exceeds 497. A tier with 800 admits six
+// (780 of 797), not seven. Count serving, surge and terminating pods and other clients together,
 // and read SHOW max_connections before changing a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
@@ -680,22 +681,23 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 
 // listenerConnections is how many connections the listener pool dials and hands off at once in
 // production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
-// (outbox/lease.go), the commit stamps' LISTEN on dispatch_event_commits (events.LiveDelivery,
-// which cmd/dispatch holds from its start until its final metrics lines, past its shutdown's
-// wait for the live sockets), and the document rooms' two (Dedicated) - the shared listener hub
-// that room sync and cmd/dispatch's woken background loops are registered on, and the NOTIFY
-// sender, which opens at the first send and then stays open - each held for the life of the
+// (outbox/lease.go), the commit stamps' LISTEN on dispatch_event_commits (events.LiveDelivery)
+// and their sender (cmd/dispatch's commitStampSender, which opens at its first send), each of the
+// two held from cmd/dispatch's start until its final metrics lines, past its shutdown's wait for
+// the live sockets and its close of the pools, and the document rooms' two (Dedicated) - the shared
+// listener hub that room sync and cmd/dispatch's woken background loops are registered on, and the
+// NOTIFY sender, which opens at the first send and then stays open - each held for the life of the
 // process, and the delivery hub's and the event stream relay's, each held only while something
-// subscribes to them. A process nobody streams from and no Delivery page is open on holds four of
-// the six; the count is what it may hold at once, which is why it is no longer named for
-// permanence. The outbox's LISTEN is its own rather than a registration on the hub, as the
-// delivery hub's and the relay's are: cmd/dispatch builds the outbox only with NATS, and the
-// LISTEN starts and stops inside outbox.Outbox.Run, while the hub takes no registration once it
-// runs. The commit stamps' LISTEN is its own too, because it outlives the hub: the hub ends with
-// the process context, and the stamps a frame written during the shutdown still needs arrive
-// after that. The test hooks' fan-out (api/test_hooks_fanout.go) holds a seventh under
-// DISPATCH_TEST_HOOKS alone, which production never sets, so it is not counted here.
-const listenerConnections = 6
+// subscribes to them. A process nobody streams from and no Delivery page is open on holds five of
+// the seven; the count is what it may hold at once. The outbox's LISTEN is its own rather than a
+// registration on the hub, as the delivery hub's and the relay's are: cmd/dispatch builds the
+// outbox only with NATS, and the LISTEN starts and stops inside outbox.Outbox.Run, while the hub
+// takes no registration once it runs. The commit stamps' LISTEN is its own too, because it
+// outlives the hub: the hub ends with the process context, and the stamps a frame written during
+// the shutdown still needs arrive after that. The test hooks' fan-out (api/test_hooks_fanout.go)
+// holds an eighth under DISPATCH_TEST_HOOKS alone, which production never sets, so it is not
+// counted here.
+const listenerConnections = 7
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
 // reads the catalog and vacuums heaps. It is separate from both the lease and request pools,

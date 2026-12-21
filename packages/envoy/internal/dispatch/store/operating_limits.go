@@ -17,5 +17,5 @@ var _ = oplimit.Declare(
 	oplimit.Count("HNSWFreezeConnections", HNSWFreezeConnections, "Maximum number of direct per-pass HNSW freeze connections, separate from the lease and shared request pools and unscaled at every test budget."),
 	oplimit.Count("ConnectionsPerProcess", ConnectionsPerProcess, "Maximum number of Postgres connections one Dispatch process opens. The total includes every pool, the direct HNSW freeze connection and the most listener connections the process can hold at once."),
 	oplimit.Count("2 * ConnectionsPerProcess", 2*ConnectionsPerProcess, "Combined number of Postgres connections when two Dispatch processes each reach their connection ceiling."),
-	oplimit.Count("listenerConnections - 1", listenerConnections-1, "Maximum number of connections that can wait for Postgres notifications at once. The total excludes the connection that sends cursor notifications."),
+	oplimit.Count("listenerConnections - 2", listenerConnections-2, "Maximum number of connections that can wait for Postgres notifications at once. The total excludes the two connections that send notifications: the one that sends cursor notifications and the one that sends commit times."),
 )

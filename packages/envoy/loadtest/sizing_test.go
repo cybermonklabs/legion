@@ -335,7 +335,7 @@ func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
 		want[dispatchPoolTable[name].logKey] = 10 + i
 		line += fmt.Sprintf(" %s=%d", dispatchPoolTable[name].logKey, 10+i)
 	}
-	others := map[string]int{"connections": 129, "lease_callers": 37, "listener_connections": 3}
+	others := map[string]int{"connections": store.ConnectionsPerProcess, "lease_callers": 37, "listener_connections": 3}
 	for _, key := range slices.Sorted(maps.Keys(others)) {
 		line += fmt.Sprintf(" %s=%d", key, others[key])
 	}
@@ -344,8 +344,8 @@ func TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField(t *testing.T) {
 		t.Fatal(err)
 	}
 	connections, sizes, found, err := readRolesBootLine(path)
-	if err != nil || !found || connections != 129 {
-		t.Fatalf("readRolesBootLine of %q gave connections %d, found %v, error %v; want 129, true and none", line, connections, found, err)
+	if err != nil || !found || connections != store.ConnectionsPerProcess {
+		t.Fatalf("readRolesBootLine of %q gave connections %d, found %v, error %v; want %d, true and none", line, connections, found, err, store.ConnectionsPerProcess)
 	}
 	for _, key := range slices.Sorted(maps.Keys(want)) {
 		if got, ok := sizes[key]; !ok || got != want[key] {

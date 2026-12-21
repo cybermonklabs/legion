@@ -52,7 +52,7 @@ func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
 		"HNSWFreezeConnections":     HNSWFreezeConnections,
 		"ConnectionsPerProcess":     ConnectionsPerProcess,
 		"2 * ConnectionsPerProcess": 2 * ConnectionsPerProcess,
-		"listenerConnections - 1":   listenerConnections - 1,
+		"listenerConnections - 2":   listenerConnections - 2,
 	}
 	got := storeLimitValues()
 	for name, count := range want {

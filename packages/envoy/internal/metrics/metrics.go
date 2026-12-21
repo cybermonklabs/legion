@@ -410,6 +410,13 @@ func (r *Registry) Text(names ...string) []byte {
 	return r.render(func(name string) bool { return slices.Contains(names, name) })
 }
 
+// TextWithPrefix is the exposition text of every metric whose name starts with prefix, exactly as
+// /metrics serves them, and evaluates no function of any other metric: what a reader that reads
+// every series of a family by its prefix is handed of it.
+func (r *Registry) TextWithPrefix(prefix string) []byte {
+	return r.render(func(name string) bool { return strings.HasPrefix(name, prefix) })
+}
+
 // render is the exposition text of the registry's metrics whose name keep takes. It holds the
 // registry's lock only to copy the list of metrics, and each metric's only while it reads that
 // metric's series into the text, and writes to no client.

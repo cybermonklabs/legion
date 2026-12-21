@@ -10,29 +10,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// The series a load test judges this server by (docs/site/src/content/docs/dispatch/server/
-// load-test-series.md), in the order its final lines write them: the five that page names, then
-// the live hub's two and the count of the server's GitHub calls, which a process that ends inside
-// a measured window would otherwise lose after its last scrape.
-var loadTestSeries = []string{
-	accesslog.RequestDurationMetric,
-	store.PoolAcquireMetric,
-	outbox.OldestUnsentMetric,
-	events.LiveDeliveryMetric,
-	events.LiveDeliveryBeforeStartMetric,
-	api.DeliveryViewDirtyAgeMetric,
-	api.DeliveryViewRecomputeMetric,
-	api.GitHubRequestsMetric,
-}
+// loadTestSeriesPrefix is the prefix of every series a load test reads this server by: its judge
+// scrapes each process's series of that prefix and takes their deltas over a measured window
+// (packages/envoy/loadtest's envoyMetricsPrefix), the series of
+// docs/site/src/content/docs/dispatch/server/load-test-series.md among them. The final lines write
+// every series of it the process registers, so a process that ends inside a measured window
+// counts each to its end, whichever of them the judge reads.
+const loadTestSeriesPrefix = "envoy_dispatch_"
 
 // plantedIssueKey is an issue key as Dispatch spells one (text's issueKeyPattern).
 var plantedIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
@@ -102,8 +93,8 @@ func finalMetricsLog(env settingValues) (bool, error) {
 // publishes still need, before each one still waiting is observed in the top bucket.
 const finalStampWait = 2 * time.Second
 
-// finalMetricsMessage is the prefix of each final line: one line of the load test's series'
-// exposition text (loadTestSeries) follows it. finalMetricsEnd is the line after the last.
+// finalMetricsMessage is the prefix of each final line: one line of the exposition text of the
+// series of loadTestSeriesPrefix follows it. finalMetricsEnd is the line after the last.
 const (
 	finalMetricsMessage = "dispatch: final metrics "
 	finalMetricsEnd     = "dispatch: final metrics end"
@@ -118,18 +109,18 @@ func finalMetricsStep(on bool, delivery *events.LiveDelivery, registry *metrics.
 	return func(complete bool) { writeFinalMetrics(logger, delivery, registry, complete) }
 }
 
-// writeFinalMetrics writes the load test's series to logger once the shutdown is over, so a
-// process that ends inside a load test's measured window still counts to its end: it waits up to
-// finalStampWait for the stamps its waiting deliveries need, gives up on each one still waiting
-// (events.LiveDelivery.GiveUpWaiting), then writes one finalMetricsMessage line per
-// line of the series' exposition text and the finalMetricsEnd line, with the count of lines and
-// complete, the shutdown's answer: false when the database stopped answering or the outbox
-// missed its stop budget.
+// writeFinalMetrics writes every series of loadTestSeriesPrefix to logger once the shutdown is
+// over, so a process that ends inside a load test's measured window still counts to its end: it
+// waits up to finalStampWait for the stamps its waiting deliveries need, gives up on each one still
+// waiting (events.LiveDelivery.GiveUpWaiting), then writes one finalMetricsMessage line per line of
+// the series' exposition text and the finalMetricsEnd line, with the count of lines and complete,
+// the shutdown's answer: false when the database stopped answering or the outbox missed its stop
+// budget.
 func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, registry *metrics.Registry, complete bool) {
 	delivery.AwaitStamps(finalStampWait)
 	delivery.GiveUpWaiting()
 	lines := 0
-	for line := range strings.SplitSeq(string(registry.Text(loadTestSeries...)), "\n") {
+	for line := range strings.SplitSeq(string(registry.TextWithPrefix(loadTestSeriesPrefix)), "\n") {
 		if line == "" {
 			continue
 		}
@@ -145,10 +136,11 @@ const commitStampsApplication = "dispatch commit stamps"
 
 // commitStampSender sends the process's commit stamps (store.NotifyCommits) for
 // events.LiveDelivery.SendCommits, outside any request, on a connection of its own
-// (store.Pool.Dedicated), dialed at its first send and again after a send that failed. The
-// shutdown's close of the pools does not close it, so the stamps of commits answered during the
-// drain still reach every other process after the close, until main closes the sender once its
-// final lines are written. SendCommits calls send from one goroutine, so it takes no lock.
+// (store.Pool.Dedicated, one of the listener connections store.ConnectionsPerProcess counts),
+// dialed at its first send and again after a send that failed. The shutdown's close of the pools
+// does not close it, so the stamps of commits answered during the drain still reach every other
+// process after the close, until main closes the sender once its final lines are written.
+// SendCommits calls send from one goroutine, so it takes no lock.
 type commitStampSender struct {
 	pool *store.Pool
 	conn *pgx.Conn
