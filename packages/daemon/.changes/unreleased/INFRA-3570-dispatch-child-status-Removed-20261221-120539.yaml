@@ -1,11 +1,13 @@
 kind: Removed
 body: |-
-  The daemon no longer serves the issue status, wave release, child rerun, or child park routes
-  (contract entry 20261221115134, dispatch-child-status). Change lifecycle status in Dispatch
-  using the caller's own credentials. The daemon still writes statuses when it completes work.
-  A managing architect can start an unpaused, unstarted child by moving it to Todo in Dispatch.
-  Replay or restart does not start another copy. Moving a parked member under a live tree
-  carries its existing records and does not resume its work.
+  The issue status, wave release and child rerun routes no longer write a status: like the child
+  park route, each answers 410 `ROUTE_REMOVED` with what to write in Dispatch instead (contract
+  entry 20261221115134, dispatch-child-status), and `legion issue status` is gone. Change a
+  status in Dispatch with the caller's own credentials. The daemon still writes statuses when it
+  completes work. A managing architect starts an unpaused, unstarted child by moving it to Todo
+  in Dispatch, and replay or restart does not start it again. Moving a parked member under a live
+  tree carries its existing records and does not resume its work. Store migration
+  `20261221122153_design_news_placement` has no way back.
 time: 2026-12-21T12:05:39Z
 custom:
     Issue: INFRA-3570
