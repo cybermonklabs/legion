@@ -1735,20 +1735,20 @@ theorem stepPoint_noJoin (t : Table) (at_ : Time) (id : ID) (p : String) (hp : p
   split
   · rename_i x hx
     split
-    · refine ⟨rfl, fun y hy => ?_⟩
-      simp only [emit_entries] at hy
-      rcases mem_put hy with rfl | hy
-      · exact ⟨x, find?_mem hx, rfl⟩
-      · exact ⟨y, hy, rfl⟩
+    · exact ⟨rfl, fun y hy => ⟨y, hy, rfl⟩⟩
     · split
       · refine ⟨rfl, fun y hy => ?_⟩
-        simp only [emit_entries] at hy
         rcases mem_put hy with rfl | hy
         · exact ⟨x, find?_mem hx, rfl⟩
         · exact ⟨y, hy, rfl⟩
       · split
-        · rename_i h; exact absurd h.1 hp
-        · exact ⟨rfl, fun y hy => ⟨y, hy, rfl⟩⟩
+        · refine ⟨rfl, fun y hy => ?_⟩
+          rcases mem_put hy with rfl | hy
+          · exact ⟨x, find?_mem hx, rfl⟩
+          · exact ⟨y, hy, rfl⟩
+        · split
+          · rename_i h; exact absurd h.1 hp
+          · exact ⟨rfl, fun y hy => ⟨y, hy, rfl⟩⟩
   · exact ⟨rfl, fun y hy => ⟨y, hy, rfl⟩⟩
 
 /-- An event that joins no entry keeps the open item or closes it, and each entry after it is in
@@ -1757,7 +1757,7 @@ theorem noJoin_step (l : Limits) (t : Table) (ev : TableEvent) (hj : NoJoin ev) 
     ((stepTable l t ev).1.outage = t.outage ∨ (stepTable l t ev).1.outage = 0) ∧
     ∀ y ∈ (stepTable l t ev).1.entries, y.outage = 0 ∨ ∃ z ∈ t.entries, y.outage = z.outage := by
   rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id, _, _, _, h⟩ | ⟨id, _, _, h⟩ | ⟨hkp, h⟩ | ⟨_, h⟩ |
-      ⟨_, _, h⟩ | ⟨_, _, h⟩ <;> rw [h]
+      ⟨_, _, h⟩ | ⟨_, _, h⟩ | ⟨_, h⟩ <;> rw [h]
   · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
   · rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, _, hout, _⟩
     · rw [h']; exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
@@ -1787,6 +1787,12 @@ theorem noJoin_step (l : Limits) (t : Table) (ev : TableEvent) (hj : NoJoin ev) 
       · exact Or.inr ⟨y, hy, rfl⟩
   · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
   · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
+  · rcases stepRetryWork_cases t ev.at_ ev.ref with h' | ⟨x, hx, _, _, h'⟩ <;> rw [h']
+    · exact ⟨Or.inl rfl, fun y hy => Or.inr ⟨y, hy, rfl⟩⟩
+    · refine ⟨Or.inl rfl, fun y hy => ?_⟩
+      rcases mem_put hy with rfl | hy
+      · exact Or.inr ⟨x, find?_mem hx, rfl⟩
+      · exact Or.inr ⟨y, hy, rfl⟩
 
 /-- Through events that join no entry, an item that is closed and has no entry stays so. -/
 theorem noJoin_run (l : Limits) (k : Int64) (hk : k ≠ 0) : ∀ (evs : List TableEvent) (t : Table),
@@ -1988,7 +1994,7 @@ theorem highest_step_other (l : Limits) (t : Table) (ev : TableEvent) (k s' : St
     (h : ev.kind = "open" → ¬ (ev.open_.kind = k ∧ ev.open_.subject = s')) :
     highestOf k s' (stepTable l t ev).1.highest = highestOf k s' t.highest := by
   rcases step_cases l t ev with h1 | ⟨hko, h1⟩ | ⟨id, _, _, _, h1⟩ | ⟨id, _, _, h1⟩ | ⟨_, h1⟩ | ⟨_, h1⟩ |
-      ⟨_, _, h1⟩ | ⟨_, _, h1⟩
+      ⟨_, _, h1⟩ | ⟨_, _, h1⟩ | ⟨_, h1⟩
   · rw [h1]
   · rw [h1]
     rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h2⟩ | ⟨_, _, h2⟩ | ⟨_, _, _, h2, _⟩
@@ -2001,6 +2007,7 @@ theorem highest_step_other (l : Limits) (t : Table) (ev : TableEvent) (k s' : St
   · rw [h1, (stepOwnerCheck_fst t ev.ref).1]
   · rw [h1]; rfl
   · rw [h1]; rfl
+  · rw [h1, stepRetryWork_highest]
 
 theorem highest_run_other (l : Limits) (k s' : String) : ∀ (evs : List TableEvent) (t : Table),
     (∀ ev ∈ evs, ev.kind = "open" → ¬ (ev.open_.kind = k ∧ ev.open_.subject = s')) →
@@ -2461,7 +2468,7 @@ theorem c5_step_entry (l : Limits) (t : Table) (ev : TableEvent) (ref : ID)
     (find? ref t.entries = none ∧
       ∃ z, find? ref (stepTable l t ev).1.entries = some z ∧ z.workDue = false) := by
   rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id0, x0, hx0, hperm, h⟩ | ⟨id0, _, _, h⟩ | ⟨hkp, _⟩ |
-      ⟨hko, _⟩ | ⟨_, _, h⟩ | ⟨_, _, h⟩
+      ⟨hko, _⟩ | ⟨_, _, h⟩ | ⟨_, _, h⟩ | ⟨hr, _⟩
   · exact Or.inl (by rw [h])
   · rw [h]
     rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, -⟩
@@ -2494,6 +2501,7 @@ theorem c5_step_entry (l : Limits) (t : Table) (ev : TableEvent) (ref : ID)
   · rcases hk with h1 | h1 | h1 <;> rw [h1] at hko <;> exact absurd hko (by decide)
   · exact Or.inl (by rw [h]; rfl)
   · exact Or.inl (by rw [h]; rfl)
+  · rcases hk with h1 | h1 | h1 <;> rw [h1] at hr <;> contradiction
 
 /-- Through Opens, Closes and Moots an entry stays as it was unless one of them is a Close or Moot
 of it. -/

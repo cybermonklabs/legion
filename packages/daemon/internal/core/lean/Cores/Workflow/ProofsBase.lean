@@ -803,9 +803,29 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Reach s t r (tellPullRequestAtAnotherHead st T commit pr)
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Reach s t r a → Reach s t r b → Reach s t r (if p then a else b)
 
-/-- The output of a taken report: some stepping rule 17 reaches, after the attestations settle. -/
+/-- The two tails of a taken report, after its normal stepping. -/
+def ReportTail (s : State) (r : Report) (st : Stepping) (out : State × List Effect) : Prop :=
+  out = report.settleStep s st ∨
+    ∃ (deferred : Bool) (row : Row) (task : String) (answered : Int64),
+      out = report.finishStep s st deferred row s.pullRequest r.role task answered
+
+/-- A tail with no technical action, reconciliation change or prior episode has the old result. -/
+theorem report_finish_without_suffix (s : State) (st : Stepping) (deferred : Bool) (row : Row)
+    (role task : String)
+    (noRead : reportTechnical (settleAttestations st) deferred row s.pullRequest role task = settleAttestations st)
+    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
+    report.finishStep s st deferred row s.pullRequest role task 0 =
+      ((settleAttestations st).s, (settleAttestations st).effects) := by
+  simp [report.finishStep, closeAnswered, noRead, noReconcile]
+
+theorem report_early_without_suffix (s : State) (st : Stepping)
+    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
+    report.settleStep s st = ((settleAttestations st).s, (settleAttestations st).effects) := by
+  simp [report.settleStep, noReconcile]
+
+/-- A taken report reaches the same normal stepping before taking one of its exact tails. -/
 def Finishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
-  ∃ st, Reach s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
+  ∃ st, Reach s t r st ∧ ReportTail s r st out
 
 theorem ite_app {α β : Type} {p : Prop} [Decidable p] (f : α → β) (a b : α) :
     (if p then f a else f b) = f (if p then a else b) := by
@@ -830,7 +850,8 @@ theorem finishes_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decida
   · exact hb
 
 theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Finishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+    Finishes s t r (pure (report.settleStep s st) : Id (State × List Effect)).run :=
+  ⟨st, h, .inl rfl⟩
 
 /-- The kinds of a quiet effect. -/
 def quietKind (k : EffectKind) : Bool :=
@@ -847,7 +868,12 @@ theorem quiet_iff (f : Effect) :
       f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent := Iff.rfl
 
 theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Finishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
+    Finishes s t r (report.settleStep s st) := ⟨st, h, .inl rfl⟩
+
+theorem finishes_main {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (deferred : Bool) (row : Row) (task : String) (answered : Int64) (h : Reach s t r st) :
+    Finishes s t r (report.finishStep s st deferred row s.pullRequest r.role task answered) :=
+  ⟨st, h, .inr ⟨deferred, row, task, answered, rfl⟩⟩
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)
     (hk : k ≠ EffectOpen ∧ k ≠ EffectClose ∧ k ≠ EffectMoot ∧ k ≠ EffectOweTask ∧ k ≠ EffectOweEntry ∧
@@ -918,7 +944,8 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
     repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
+    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle' |
+      with_reducible apply finishes_main
     all_goals repeat' reach_step
     all_goals (apply Reach.base'; rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
@@ -932,7 +959,8 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
     repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
+    all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle' |
+      with_reducible apply finishes_main
     all_goals repeat' reach_step
     all_goals (apply Reach.base'; rfl)
 

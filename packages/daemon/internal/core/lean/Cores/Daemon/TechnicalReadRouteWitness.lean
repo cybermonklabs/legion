@@ -89,12 +89,20 @@ theorem reversed_migration_site_plant :
     first.2.map (·.workflow.notice.task) = ["a"] ∧ reversed.2.map (·.workflow.notice.task) = ["b"] := by
   decide +kernel
 
+private def useLegacyReviewerTopic (s : State) (effects : List WorkflowEffect) : List WorkflowEffect :=
+  effects.map fun f =>
+    if f.part == partWorkflow && f.workflow.notice.kind == NoticeReviewStuck then
+      { f with workflow.notice.topic := roleTopicPrefix ++ (s.rows.headD default).claim }
+    else f
+
 /-- A carried phase row may still name the legacy reviewer. An expiry addresses the reviewer
 of the resolved task's line, not the claim the old row stored. -/
 theorem generic_reviewer_topic_plant :
     let effects := (delivery (start active) (ref "a")).2
+    let waiting := (delivery (start held) (ref "a")).2
     effects.map (·.workflow.notice.topic) = ["notifications.role.rev-a"] ∧
-      effects.map (·.workflow.notice.topic) ≠ ["notifications.role.legacy-reviewer"] := by
+    (useLegacyReviewerTopic active effects).map (·.workflow.notice.topic) = ["notifications.role.legacy-reviewer"] ∧
+    useLegacyReviewerTopic active effects ≠ effects ∧ useLegacyReviewerTopic held waiting = waiting := by
   decide +kernel
 
 end Daemon.TechnicalReadRouteWitness

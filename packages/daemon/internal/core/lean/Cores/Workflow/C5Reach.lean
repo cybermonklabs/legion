@@ -98,7 +98,7 @@ theorem returnWork_ite {p : Prop} [Decidable p] (a b : Stepping) (ti : Nat) (rt 
 
 /-- The output of a taken report: some stepping `ReachAt` reaches, after the attestations settle. -/
 def FinishesAt (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
-  ∃ st, ReachAt s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
+  ∃ st, ReachAt s t r st ∧ ReportTail s r st out
 
 theorem finishesAt_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
     {a b : Id (State × List Effect)} (ha : p → FinishesAt s t r a.run) (hb : ¬ p → FinishesAt s t r b.run) :
@@ -114,10 +114,15 @@ theorem rerun_of_and {s : State} {r : Report} {b : Bool} (h : (Case.rerun s r &&
   exact h.1
 
 theorem finishesAt_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
-    FinishesAt s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+    FinishesAt s t r (pure (report.settleStep s st) : Id (State × List Effect)).run := ⟨st, h, .inl rfl⟩
 
 theorem finishesAt_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : ReachAt s t r st) :
-    FinishesAt s t r (report.settleStep st) := ⟨st, h, rfl⟩
+    FinishesAt s t r (report.settleStep s st) := ⟨st, h, .inl rfl⟩
+
+theorem finishesAt_main {s : State} {t : Core.Time} {r : Report} {st : Stepping}
+    (deferred : Bool) (row : Row) (task : String) (answered : Int64) (h : ReachAt s t r st) :
+    FinishesAt s t r (report.finishStep s st deferred row s.pullRequest r.role task answered) :=
+  ⟨st, h, .inr ⟨deferred, row, task, answered, rfl⟩⟩
 
 theorem Pre.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (row : Row)
     (h : st = takenWith s t r row) : Pre s t r st := Pre.base row h
@@ -252,7 +257,8 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
     Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
     returnWork_ite]
   repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
-  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
+  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle' |
+    with_reducible apply finishesAt_main
   all_goals repeat' reach_at_step
   all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
 
@@ -277,7 +283,8 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
     Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
     l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply finishesAt_ite)
-  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
+  all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle' |
+    with_reducible apply finishesAt_main
   all_goals repeat' reach_at_step
   all_goals first | (apply Pre.base'; rfl) | assumption | exact rerun_of_and ‹_›
 
