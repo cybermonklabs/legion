@@ -97,12 +97,12 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 // comes after a write of its table and is held by its gate.
 //
 // A version's insert takes the document's fence row and, through the insert's triggers, the
-// document's search row, its question-map revisions, its re-index mark and its version count
-// (document_search, question_document_revisions, question_version_revisions, refs_grammar_owed
-// and artifact_version_counts, whose row the statement trigger
-// artifact_versions_version_count_insert stores or adds to); the decisions document's version
-// event takes the issue's row, which its append locks and moves the last_seq of. Those are the
-// rows the spec's fence finds taken since the decisions document's fence.
+// document's search row and the search build it owes, its question-map revisions, its re-index
+// mark and its version count (document_search, document_search_owed, question_document_revisions,
+// question_version_revisions, refs_grammar_owed and artifact_version_counts, whose row the
+// statement trigger artifact_versions_version_count_insert stores or adds to); the decisions
+// document's version event takes the issue's row, which its append locks and moves the last_seq
+// of. Those are the rows the spec's fence finds taken since the decisions document's fence.
 //
 // The revisions are the insert's trigger artifact_versions_question_revisions_written, which
 // Postgres fires after the triggers that take the fence row and the search row and before the one
@@ -136,7 +136,8 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			name: name, order: docsFenceStep, hold: fenceRow(document), at: "with head as (select ",
 			takes: []docsTableLock{
 				{"document_block_versions", docsRowExclusiveMode},
-				{"document_search", docsRowExclusiveMode}, {"refs_grammar_owed", docsRowExclusiveMode},
+				{"document_search", docsRowExclusiveMode}, {"document_search_owed", docsRowExclusiveMode},
+				{"refs_grammar_owed", docsRowExclusiveMode},
 				{"artifact_version_counts", docsRowExclusiveMode},
 				// Every lock of a revision row is a bump's `for update skip locked`, which takes only
 				// the rows it can lock at once and passes over the others, and no unique key makes its
