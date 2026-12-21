@@ -364,10 +364,12 @@ def source_rows(path, source, counts):
 
 
 def load_words(args, start, end):
-    dispatch, typed = {}, defaultdict(list)
+    dispatch, positioned = {}, defaultdict(list)
     if args.words:
         receipt = args.words.with_name('pull-receipt.json')
         sources = json.loads(receipt.read_text(encoding='utf-8'))['sources'] if receipt.exists() else {}
+        direct_path = args.words.with_name('direct-deliveries.json')
+        direct = json.loads(direct_path.read_text(encoding='utf-8'))['linked'] if direct_path.exists() else {}
         complete = all(sources.get(name) == 'read' for name in ('dispatch', 'transcripts'))
         for row in read_rows(args.words):
             if not start <= instant(row['ts']) < end:
@@ -376,9 +378,18 @@ def load_words(args, start, end):
                 if delegated_actor((row.get('event') or {}).get('actor') or {}):
                     continue
                 dispatch[int(row['id'].removeprefix('dispatch:'))] = row
+                if row.get('raw_line') is not None:
+                    delivery = direct.get(row['id'])
+                    same_location = delivery and all(delivery.get(field) == row.get(field)
+                                                     for field in ('host', 'session_id', 'raw_file', 'raw_line'))
+                    received = instant(delivery['ts']) if same_location else None
+                    if received is None or received < instant(row['ts']):
+                        complete = False
+                    elif start <= received < end:
+                        positioned[session_key(row)].append(dict(row, received=received))
             elif row['source'] == 'typed':
-                typed[session_key(row)].append(row)
-        return dispatch, typed, complete
+                positioned[session_key(row)].append(row)
+        return dispatch, positioned, complete
     scanned = False
     for row in read_rows(args.dispatch_events):
         at = instant(row['created_at'])
@@ -393,7 +404,7 @@ def load_words(args, start, end):
         text = (payload.get('answer') or {}).get('text') if row['type'] == 'ask.answered' else payload.get('body')
         if text:
             dispatch[row['id']] = {'id': f"dispatch:{row['id']}", 'text': text, 'ts': row['created_at']}
-    return dispatch, typed, scanned
+    return dispatch, positioned, scanned
 
 
 def matching_correction(flag, text):
@@ -429,7 +440,8 @@ def matching_correction(flag, text):
 def scan_session(rows, own_words, dispatch, start, end, checked, delivered):
     evidence = Evidence()
     flags = []
-    corrections = [(instant(w['ts']), w['raw_line'], w) for w in own_words]
+    corrections = [(word.get('received') or instant(word['ts']), word['raw_line'], word) for word in own_words]
+    delivered.update(int(word['id'].removeprefix('dispatch:')) for word in own_words if word.get('received'))
     for _, _, row in rows:
         at = instant(row['ts'])
         kind = row['kind']
@@ -444,7 +456,11 @@ def scan_session(rows, own_words, dispatch, start, end, checked, delivered):
             corrections.append((at, row['raw_line'], word))
             delivered.add(row['event_id'])
     ordered = sorted(flags, key=lambda flag: (flag.at, flag.where.raw_line), reverse=True)
+    processed = set()
     for at, raw_line, correction in sorted(corrections, key=lambda record: record[:2]):
+        if correction['id'] in processed:
+            continue
+        processed.add(correction['id'])
         authored = instant(correction['ts'])
         for flag in ordered:
             if (flag.at <= authored and (flag.at, flag.where.raw_line) < (at, raw_line)
@@ -471,7 +487,7 @@ def run(args):
     try:
         if args.start >= args.end or bool(args.dispatch_events) != bool(args.owner_id):
             raise ValueError('require start < end; --dispatch-events and --owner-id must be given together')
-        dispatch, typed, corrections_read = load_words(args, args.start, args.end)
+        dispatch, positioned, corrections_read = load_words(args, args.start, args.end)
         inputs = {'transcript-store': args.transcript_store, 'legion-postgres': args.legion_postgres}
         coverage = {name: Counter() for name in inputs}
         checked, flags, corrected, delivered = Counter(), Counter(), Counter(), set()
@@ -493,7 +509,7 @@ def run(args):
                         yield item
 
                 assertions = Counter()
-                for flag in scan_session(one_source(), typed.get(key, ()), dispatch,
+                for flag in scan_session(one_source(), positioned.get(key, ()), dispatch,
                                          args.start, args.end, checked, delivered):
                     flags[flag.kind] += 1
                     corrected[flag.kind] += flag.correction_id is not None
@@ -512,7 +528,8 @@ def run(args):
                    'corrections': {'status': 'read' if corrections_read else 'UNKNOWN',
                                    'scope': 'dispatch-only' if args.dispatch_events else 'dispatch-and-typed',
                                    'dispatch_events': len(dispatch), 'dispatch_delivered': len(delivered),
-                                   'typed_words': None if args.dispatch_events else sum(map(len, typed.values()))},
+                                   'typed_words': None if args.dispatch_events else sum(
+                                       row['source'] == 'typed' for rows in positioned.values() for row in rows)},
                    'checks': checked,
                    'by_kind': {kind: result(flags[kind], corrected[kind]) for kind in KINDS},
                    'overall': result(flags.total(), corrected.total())}

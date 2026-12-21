@@ -23,6 +23,7 @@ Set `kind` to `dispatch` and give the numeric `event_id` for a Dispatch event de
 Use a `session` row for a session with no checkable turns.
 
 `--words` reads the owner words export and its adjacent `pull-receipt.json`, which must attest that the Dispatch and typed-message sources were read.
+Keep the adjacent `direct-deliveries.json` from the pull. It verifies where and when an owner message reached a session as a direct user message instead of an event card. If a positioned owner message has no matching receipt, the command marks correction coverage unknown.
 With no pull export, use `--dispatch-events <events.jsonl> --owner-id <actor ID>` instead.
 The fallback reads Dispatch comments and ask answers from the exact owner identity, excluding writes made through an agent session or token.
 Only a subsequent delivery to the session can count as a Dispatch correction.

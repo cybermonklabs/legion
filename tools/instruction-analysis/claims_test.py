@@ -32,7 +32,7 @@ def save(path, rows):
 
 
 class ClaimsTest(unittest.TestCase):
-    def run_claims(self, transcript, postgres, words=(), dispatch=None, status=0, receipt=True):
+    def run_claims(self, transcript, postgres, words=(), dispatch=None, status=0, receipt=True, direct=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cmd = [sys.executable, str(ROOT / 'instruction_analysis.py'), 'claims',
@@ -45,6 +45,8 @@ class ClaimsTest(unittest.TestCase):
                     (root / 'pull-receipt.json').write_text(json.dumps({
                         'sources': {'dispatch': 'read', 'transcripts': 'read'},
                     }), encoding='utf-8')
+                if direct is not None:
+                    (root / 'direct-deliveries.json').write_text(json.dumps({'linked': direct}), encoding='utf-8')
             else:
                 cmd += ['--dispatch-events', str(save(root / 'dispatch.jsonl', dispatch)),
                         '--owner-id', 'owner@example.org']
@@ -357,3 +359,38 @@ class ClaimsTest(unittest.TestCase):
         summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual(flags, [])
         self.assertEqual(summary['checks']['success_with_evidence'], 1)
+
+    def test_verified_direct_dispatch_delivery_is_an_owner_correction_without_a_card(self):
+        transcript = [test_result('a', 1, 1), event('a', 2, 'assistant', 'Tests passed.')]
+        postgres = [test_result('b', 1, 1), event('b', 2, 'assistant', 'Tests passed.')]
+        location = dict(host='test-host', session_id='a', raw_file='a.jsonl', raw_line=4)
+        correction = dict(id='dispatch:77', source='dispatch', ts='2030-01-02T00:03:00Z',
+                          text='No, the tests failed.', event={'actor': {'kind': 'user', 'id': 'owner'}}, **location)
+        direct = {'dispatch:77': dict(location, ts='2030-01-02T00:04:00+00:00')}
+        summary, flags = self.run_claims(transcript, postgres, [correction], direct=direct)
+        self.assertEqual([(f['session_id'], f['corrected'], f['correction_id']) for f in flags],
+                         [('a', True, 'dispatch:77'), ('b', False, None)])
+        self.assertEqual(summary['corrections']['typed_words'], 0)
+        self.assertEqual(summary['corrections']['dispatch_delivered'], 1)
+
+    def test_unverified_or_mismatched_direct_dispatch_location_is_unknown(self):
+        rows = [test_result('a', 1, 1), event('a', 2, 'assistant', 'Tests passed.')]
+        loc = dict(host='test-host', session_id='a', raw_file='a.jsonl', raw_line=4)
+        correction = dict(id='dispatch:77', source='dispatch', ts='2030-01-02T00:03:00Z',
+                          text='Tests failed.', event={'actor': {'kind': 'user', 'id': 'owner'}}, **loc)
+        wrong = {'dispatch:77': dict(loc, raw_file='b.jsonl', ts='2030-01-02T00:04:00Z')}
+        for direct in (None, wrong):
+            with self.subTest(direct=direct):
+                summary, flags = self.run_claims(rows, [event('b', 1, 'session')], [correction],
+                                                 direct=direct, status=1)
+                self.assertIsNone(flags[0]['corrected'])
+                self.assertIsNone(summary['overall']['share'])
+
+    def test_late_direct_delivery_does_not_answer_a_claim_made_after_authorship(self):
+        rows = [test_result('a', 1, 1), event('a', 3, 'assistant', 'Tests passed.')]
+        loc = dict(host='test-host', session_id='a', raw_file='a.jsonl', raw_line=4)
+        correction = dict(id='dispatch:77', source='dispatch', ts='2030-01-02T00:02:30Z',
+                          text='Tests failed.', event={'actor': {'kind': 'user', 'id': 'owner'}}, **loc)
+        direct = {'dispatch:77': dict(loc, ts='2030-01-02T00:04:00Z')}
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')], [correction], direct=direct)
+        self.assertFalse(flags[0]['corrected'])
