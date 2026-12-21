@@ -1,0 +1,65 @@
+# Build the Goose spike Lake project off-box. Set the image, namespace, scratch
+# storage class, and Cloud Storage prefixes for the target deployment.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: goose-spike-@MODE@-
+  namespace: "@NAMESPACE@"
+spec:
+  backoffLimit: 2
+  podReplacementPolicy: Failed
+  podFailurePolicy:
+    rules:
+    - action: Count
+      onPodConditions: [{type: DisruptionTarget, status: "True"}]
+    - action: FailJob
+      onExitCodes: {containerName: build, operator: NotIn, values: [0]}
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: @DEADLINE@
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000
+      activeDeadlineSeconds: @DEADLINE@
+      terminationGracePeriodSeconds: 60
+      volumes:
+      - name: scratch
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: "@STORAGE_CLASS@"
+              resources:
+                requests:
+                  storage: 60Gi   # [placeholder] Lean toolchain, iris/batteries/Qq, the Perennial closure's build and its checkpoint archive
+      containers:
+      - name: build
+        image: "@BUILD_IMAGE@"
+        env:
+        - name: JOBS
+          valueFrom:
+            resourceFieldRef: {resource: limits.cpu}
+        - name: MODE
+          value: "@MODE@"
+        - name: LEAN_THREADS
+          value: "@THREADS@"
+        - name: SERVE_SECONDS
+          value: "@SERVE@"
+        - name: IN
+          value: "@INPUT_PREFIX@"
+        - name: OUT
+          value: "@OUTPUT_PREFIX@"
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          gcloud storage cp "$IN/run.sh" /scratch/run.sh
+          exec bash /scratch/run.sh
+        volumeMounts:
+        - name: scratch
+          mountPath: /scratch
+        resources:
+          requests: {cpu: "@CPUREQ@", memory: @MEM@, ephemeral-storage: 10Gi}
+          limits: {cpu: "@CPULIM@", memory: @MEM@, ephemeral-storage: 10Gi}

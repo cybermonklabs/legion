@@ -1,0 +1,27 @@
+name = "legionspike"
+
+# Required here first, at the revisions Perennial requires, so the root's requirement selects them
+# over iris-lean's v4.37.0-rc1 (Perennial's lakefile.toml says the same of its own root).
+[[require]]
+name = "batteries"
+git = "https://github.com/leanprover-community/batteries"
+rev = "v4.37.0"
+
+[[require]]
+name = "Qq"
+git = "https://github.com/leanprover-community/quote4"
+rev = "v4.37.0"
+
+[[require]]
+name = "perennial"
+path = "perennial"
+
+# Verbatim copies of legion's Cores/Core.lean and Cores/Daemon/Table.lean (origin/main e8e1d26).
+[[lean_lib]]
+name = "Cores"
+roots = ["Cores.Core", "Cores.Daemon.Table"]
+
+# Goose's translation (Legion.Code), proofgen's (Legion.GeneratedProof) and the proofs (Legion.Proof).
+[[lean_lib]]
+name = "Legion"
+globs = ["Legion.*"]

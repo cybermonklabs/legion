@@ -1,0 +1,568 @@
+⚠ [1118/2050] Replayed Iris.ProofMode.Tactics.Revert
+warning: Iris/ProofMode/Tactics/Revert.lean:240:60: missing space in the source
+
+This part of the code
+  '{prop: Q(Type'
+should be written as
+  '{prop : Q(Type'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+warning: Iris/ProofMode/Tactics/Revert.lean:241:62: missing space in the source
+
+This part of the code
+  '(goal: Q($prop))'
+should be written as
+  '(goal : Q($prop))'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+warning: Iris/ProofMode/Tactics/Revert.lean:242:44: missing space in the source
+
+This part of the code
+  '(goal: Q($prop))'
+should be written as
+  '(goal : Q($prop))'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+⚠ [1352/2050] Replayed Iris.HeapLang.Tactic
+warning: Iris/HeapLang/Tactic.lean:107:32: missing space in the source
+
+This part of the code
+  '(K: Q(List'
+should be written as
+  '(K : Q(List'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+warning: Iris/HeapLang/Tactic.lean:110:34: missing space in the source
+
+This part of the code
+  'u)}: List'
+should be written as
+  'u)} : List'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+⚠ [1521/2050] Replayed Perennial.Std.GMap
+warning: Perennial/Std/GMap.lean:331:14: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Std/GMap.lean:1120:12: This simp argument is unused:
+  hp
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/GMap.lean:1121:12: This simp argument is unused:
+  hp
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1533/2050] Replayed Perennial.Std.ListBasics
+warning: Perennial/Std/ListBasics.lean:363:55: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+⚠ [1551/2050] Replayed Perennial.Std.Word.Automation
+warning: Perennial/Std/Word/Automation.lean:1092:5: Variable name `h1` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h1
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1093:5: Variable name `h2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1129:19: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1141:32: Variable name `hj2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _hj2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1156:5: Variable name `Hf1` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _Hf1
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1156:34: Variable name `Hf2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _Hf2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1559/2050] Replayed Perennial.Std.List
+warning: Perennial/Std/List.lean:315:4: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Std/List.lean:315:46: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Std/List.lean:316:4: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+⚠ [1561/2050] Replayed Perennial.Std.ListSplice
+warning: Perennial/Std/ListSplice.lean:28:77: This simp argument is unused:
+  List.length_append
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_drop]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:28:97: This simp argument is unused:
+  List.length_drop
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_append]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:77: This simp argument is unused:
+  List.length_append
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_drop]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:97: This simp argument is unused:
+  List.length_drop
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_append]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:172: This simp argument is unused:
+  List.length_append
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_drop]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:192: This simp argument is unused:
+  List.length_drop
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_append]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1567/2050] Replayed Perennial.Std.ListSolver
+warning: Perennial/Std/ListSolver.lean:107:32: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/ListSolver.lean:121:42: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1579/2050] Replayed Perennial.Std.RangeSet
+warning: Perennial/Std/RangeSet.lean:29:57: Variable name `h2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1591/2050] Replayed Perennial.Std.Word.MulOverflow
+warning: Perennial/Std/Word/MulOverflow.lean:9:53: Variable name `h0` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h0
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1831/2050] Replayed Perennial.Golang.Defn
+warning: Perennial/Golang/Defn.lean:24:11: Definition `Perennial.go.Semantics.sem_fn` of class type is semireducible. Most type class instances should be instance-reducible, so consider marking this
+definition with `@[instance_reducible]`. If it is intentionally semireducible, this warning can be disabled with `set_option warn.classDefReducibility false`.
+⚠ [1859/2050] Replayed Perennial.GooseLang.Countable
+warning: Perennial/GooseLang/Countable.lean:181:95: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+warning: Perennial/GooseLang/Countable.lean:266:49: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+⚠ [1889/2050] Replayed Perennial.Golang.Theory.ProofMode
+warning: Perennial/Golang/Theory/ProofMode.lean:3285:5: Variable name `hyps` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _hyps
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Golang/Theory/ProofMode.lean:3838:74: Variable name `bi` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _bi
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1893/2050] Replayed Perennial.GooseLang.LiftingBytes
+warning: Perennial/GooseLang/LiftingBytes.lean:57:56: This simp argument is unused:
+  BitVec.toNat_lt_twoPow_of_le
+
+Hint: Omit it from the simp argument list.
+  [apply] simp [bytesVal, natBytes_length, bytesNat_natBytes, show (256 : Nat) ^ 1 = 2 ^ 8 from rfl,
+    show (256 : Nat) ^ 2 = 2 ^ 16 from rfl, show (256 : Nat) ^ 4 = 2 ^ 32 from rfl,
+    show (256 : Nat) ^ 8 = 2 ^ 64 from rfl, Nat.mod_eq_of_lt (BitVec.isLt _)]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1901/2050] Replayed Perennial.Golang.Theory.PostLifting
+warning: Perennial/Golang/Theory/PostLifting.lean:652:0: Definition `Perennial.heapTypedPointsto` of class type is semireducible. Most type class instances should be instance-reducible, so consider marking this
+definition with `@[instance_reducible]`. If it is intentionally semireducible, this warning can be disabled with `set_option warn.classDefReducibility false`.
+⚠ [1915/2050] Replayed Perennial.Golang.Theory.Assume
+warning: Perennial/Golang/Theory/Assume.lean:69:34: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h1]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:72:36: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h2]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:79:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h2, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:79:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h2, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:82:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h3, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:82:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h3, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:87:35: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h1, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:87:55: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h1, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:90:34: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h3]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:93:36: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h4]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:100:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h4, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:100:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h4, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:129:35: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hx, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:129:55: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hx, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:138:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hy, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:138:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hy, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1945/2050] Replayed Perennial.Golang.Theory.Array
+warning: Perennial/Golang/Theory/Array.lean:269:68: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [show ((k : Int) < n) = True from eq_true (by omega)]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1951/2050] Replayed Perennial.Golang.Theory.Map
+warning: Perennial/Golang/Theory/Map.lean:289:16: This simp argument is unused:
+  interface_mkOk_inj
+
+Hint: Omit it from the simp argument list.
+  [apply] simp [ht]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Map.lean:463:19: This simp argument is unused:
+  GMap.lookup_insert
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Map.lean:475:19: This simp argument is unused:
+  GMap.lookup_delete
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1953/2050] Replayed Perennial.Golang.Theory.Float
+warning: Perennial/Golang/Theory/Float.lean:381:37: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+⚠ [1999/2050] Replayed Perennial.Proof.github_com.mit_pdos.perennial.goose.model.strings.StringToByteSlice
+warning: Perennial/Proof/github_com/mit_pdos/perennial/goose/model/strings/StringToByteSlice.lean:78:35: This simp argument is unused:
+  decide_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [Bool.false_eq_true, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [2031/2050] Replayed Perennial.GooseLang.Ext.Reflect.Specs
+warning: Perennial/GooseLang/Ext/Reflect/Specs.lean:114:76: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+warning: Perennial/GooseLang/Ext/Reflect/Specs.lean:152:52: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+⚠ [2064/2259] Replayed Perennial.Golang.Theory.Lock
+warning: Perennial/Golang/Theory/Lock.lean:66:13: This simp argument is unused:
+  typedPointsto_bool
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [typedPointstoDef_heap]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [2068/2259] Replayed Perennial.Proof.github_com.goose_lang.primitive.Base
+warning: Perennial/Proof/github_com/goose_lang/primitive/Base.lean:42:8: The declaration 'wp_RandomUint64__impl' contains '__', which does not follow the Iris-Lean naming conventions. Consider using single underscores instead.
+
+Note: This linter can be disabled with `set_option linter.iris.style.nameCheck false`
+⚠ [2157/2259] Replayed Perennial.Golang.Theory.Chan.AuSpec.ChanAuBase
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:535:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:557:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:574:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:591:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:613:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:630:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:648:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+ℹ [2242/2259] Replayed Legion.Proof.Daemon.Strings
+info: Legion/Proof/Daemon/Strings.lean:54:0: 'Perennial.stringToGoString_inj' depends on axioms: [propext, Classical.choice, Quot.sound]
+✔ [2246/2259] Built Legion.Code.github_com.sjawhar.legion.daemon.internal.core.daemon (1.0s)
+✔ [2248/2259] Built Legion.GeneratedProof.github_com.sjawhar.legion.daemon.internal.core.daemon (2.0s)
+⚠ [2250/2259] Built Legion.Proof.Daemon.Init (695ms)
+warning: Legion/Proof/Daemon/Init.lean:46:9: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.isPkgInit_inst`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Init.lean:49:9: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.get_isPkgInit_wf_inst`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Init.lean:60:4: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.LimitsHolds`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Init.lean:66:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.LimitsHolds.total`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+⚠ [2252/2259] Built Legion.Proof.Daemon.HighestRel (691ms)
+warning: Legion/Proof/Daemon/HighestRel.lean:19:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:23:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.idToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:28:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestOf_append`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:38:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestOf_take_succ_none`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:45:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestOf_of_take_match`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+✖ [2254/2259] Building Legion.Proof.Daemon.Budget (806ms)
+trace: .> LEAN_PATH=/scratch/work/spike/.lake/packages/iris/Iris/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/batteries/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/Qq/.lake/build/lib/lean:/scratch/work/spike/perennial/.lake/build/lib/lean:/scratch/work/spike/.lake/build/lib/lean /scratch/work/elan/toolchains/leanprover--lean4---v4.37.0/bin/lean /scratch/work/spike/Legion/Proof/Daemon/Budget.lean -o /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Budget.olean -i /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Budget.ilean -c /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Budget.c --setup /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Budget.setup.json --json
+error: Legion/Proof/Daemon/Budget.lean:35:2: Tactic `rfl` failed: The left-hand side
+  (Int64.toBitVec m.start).sdiv (W64 2) + Int64.toBitVec m.turn + W64 3 * Int64.toBitVec m.runner
+is not definitionally equal to the right-hand side
+  Int64.toBitVec m.budget
+
+inst✝² : GooseExts
+inst✝¹ : GooseSemantics
+inst✝ : GooseInterp
+go_gctx : GoGlobalContext
+hlc : HasLC
+GF : BundledGFunctors
+hG : HeapGS hlc GF
+sem : go.Semantics
+package_sem : Assumptions
+g : Limits
+m : Daemon.Limits
+hr : g.Runner' = Int64.toBitVec m.runner
+ht : g.Turn' = Int64.toBitVec m.turn
+hs : g.Start' = Int64.toBitVec m.start
+Φ : val → IProp GF
+«$res0_ptr» : Loc
+⊢ (Int64.toBitVec m.start).sdiv (W64 2) + Int64.toBitVec m.turn + W64 3 * Int64.toBitVec m.runner =
+    Int64.toBitVec m.budget
+warning: Legion/Proof/Daemon/Budget.lean:25:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Budget`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Budget.lean:43:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Budget' depends on axioms: [propext,
+ sorryAx,
+ Classical.choice,
+ Quot.sound]
+✖ [2256/2259] Building Legion.Proof.Daemon.Work (1.0s)
+trace: .> LEAN_PATH=/scratch/work/spike/.lake/packages/iris/Iris/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/batteries/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/Qq/.lake/build/lib/lean:/scratch/work/spike/perennial/.lake/build/lib/lean:/scratch/work/spike/.lake/build/lib/lean /scratch/work/elan/toolchains/leanprover--lean4---v4.37.0/bin/lean /scratch/work/spike/Legion/Proof/Daemon/Work.lean -o /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Work.olean -i /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Work.ilean -c /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Work.c --setup /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Work.setup.json --json
+error: Legion/Proof/Daemon/Work.lean:42:2: unsolved goals
+inst✝² : GooseExts
+inst✝¹ : GooseSemantics
+inst✝ : GooseInterp
+go_gctx : GoGlobalContext
+hlc : HasLC
+GF : BundledGFunctors
+hG : HeapGS hlc GF
+sem : go.Semantics
+package_sem : Assumptions
+g : Limits
+m : Daemon.Limits
+b : String
+hws : g.WorkStart' = Int64.toBitVec m.workStart
+hwd : g.WorkDeliver' = Int64.toBitVec m.workDeliver
+hsd : "deliver" ≠ "start"
+Φ : val → IProp GF
+«$res0_ptr» «$res1_ptr» : Loc
+Hif : stringToGoString b = [115#8, 116#8, 97#8, 114#8, 116#8]
+hb : b = "start"
+⊢ g.WorkDeliver' = Int64.toBitVec m.workStart
+warning: Legion/Proof/Daemon/Work.lean:45:58: This simp argument is unused:
+  hws
+
+Hint: Omit it from the simp argument list.
+  [apply] simp [_root_.Daemon.Limits.work, Core.StartBound, hb]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Legion/Proof/Daemon/Work.lean:28:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Work`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Work.lean:63:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Work' depends on axioms: [propext,
+ sorryAx,
+ Classical.choice,
+ Quot.sound]
+✖ [2258/2259] Building Legion.Proof.Daemon.Above (1.8s)
+trace: .> LEAN_PATH=/scratch/work/spike/.lake/packages/iris/Iris/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/batteries/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/Qq/.lake/build/lib/lean:/scratch/work/spike/perennial/.lake/build/lib/lean:/scratch/work/spike/.lake/build/lib/lean /scratch/work/elan/toolchains/leanprover--lean4---v4.37.0/bin/lean /scratch/work/spike/Legion/Proof/Daemon/Above.lean -o /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Above.olean -i /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Above.ilean -c /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Above.c --setup /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Above.setup.json --json
+error: Legion/Proof/Daemon/Above.lean:67:6: unsolved goals
+inst✝² : GooseExts
+inst✝¹ : GooseSemantics
+inst✝ : GooseInterp
+go_gctx : GoGlobalContext
+hlc : HasLC
+GF : BundledGFunctors
+hG : HeapGS hlc GF
+sem : go.Semantics
+package_sem : Assumptions
+st : Loc
+sl : GoSlice
+dq : DFrac
+hs : List Daemon.Highest
+idm : Daemon.ID
+Φ : val → IProp GF
+«$res0_ptr» : Loc
+Hlen : hs.length = sint.nat sl.len ∧ 0 ≤ sint.Z sl.len
+n : w64
+hv : Highest
+Hn : 0 ≤ sint.Z n ∧ sint.Z n ≤ sint.Z sl.len
+Hpre : Daemon.highestOf idm.kind idm.subject (List.take (sint.Z n).toNat hs) = none
+Hif✝¹ : sint.Z n < sint.Z sl.len
+Hlt : (sint.Z n).toNat < hs.length
+hm : Daemon.Highest
+Hhm : hs[(sint.Z n).toNat]? = some hm
+Hx : (List.map highestToGo hs)[(sint.Z n).toNat]? = some (highestToGo hm)
+Hif✝ : stringToGoString hm.kind = stringToGoString idm.kind
+hk : hm.kind = idm.kind
+Hif : stringToGoString hm.subject = stringToGoString idm.subject
+hsub : hm.subject = idm.subject
+hres : Daemon.highestOf idm.kind idm.subject hs = some hm.episode
+⊢ hm.episode.toInt ≤ idm.episode.toInt ↔ hm.episode.toInt < idm.episode.toInt
+warning: Legion/Proof/Daemon/Above.lean:28:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_above`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Above.lean:111:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_above' depends on axioms: [propext,
+ sorryAx,
+ Classical.choice,
+ Quot.sound]
+Some required targets logged failures:
+- Legion.Proof.Daemon.Budget
+- Legion.Proof.Daemon.Work
+- Legion.Proof.Daemon.Above
+error: build failed
+wall_seconds=8 rc=1

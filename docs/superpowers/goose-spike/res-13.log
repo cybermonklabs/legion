@@ -1,0 +1,695 @@
+⚠ [1118/2047] Replayed Iris.ProofMode.Tactics.Revert
+warning: Iris/ProofMode/Tactics/Revert.lean:240:60: missing space in the source
+
+This part of the code
+  '{prop: Q(Type'
+should be written as
+  '{prop : Q(Type'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+warning: Iris/ProofMode/Tactics/Revert.lean:241:62: missing space in the source
+
+This part of the code
+  '(goal: Q($prop))'
+should be written as
+  '(goal : Q($prop))'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+warning: Iris/ProofMode/Tactics/Revert.lean:242:44: missing space in the source
+
+This part of the code
+  '(goal: Q($prop))'
+should be written as
+  '(goal : Q($prop))'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+⚠ [1352/2047] Replayed Iris.HeapLang.Tactic
+warning: Iris/HeapLang/Tactic.lean:107:32: missing space in the source
+
+This part of the code
+  '(K: Q(List'
+should be written as
+  '(K : Q(List'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+warning: Iris/HeapLang/Tactic.lean:110:34: missing space in the source
+
+This part of the code
+  'u)}: List'
+should be written as
+  'u)} : List'
+
+
+Note: This linter can be disabled with `set_option linter.iris.style.whitespace false`
+⚠ [1521/2047] Replayed Perennial.Std.GMap
+warning: Perennial/Std/GMap.lean:331:14: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Std/GMap.lean:1120:12: This simp argument is unused:
+  hp
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/GMap.lean:1121:12: This simp argument is unused:
+  hp
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1533/2047] Replayed Perennial.Std.ListBasics
+warning: Perennial/Std/ListBasics.lean:363:55: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+⚠ [1551/2047] Replayed Perennial.Std.Word.Automation
+warning: Perennial/Std/Word/Automation.lean:1092:5: Variable name `h1` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h1
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1093:5: Variable name `h2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1129:19: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1141:32: Variable name `hj2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _hj2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1156:5: Variable name `Hf1` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _Hf1
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/Word/Automation.lean:1156:34: Variable name `Hf2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _Hf2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1559/2047] Replayed Perennial.Std.List
+warning: Perennial/Std/List.lean:315:4: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Std/List.lean:315:46: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Std/List.lean:316:4: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+⚠ [1561/2047] Replayed Perennial.Std.ListSplice
+warning: Perennial/Std/ListSplice.lean:28:77: This simp argument is unused:
+  List.length_append
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_drop]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:28:97: This simp argument is unused:
+  List.length_drop
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_append]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:77: This simp argument is unused:
+  List.length_append
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_drop]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:97: This simp argument is unused:
+  List.length_drop
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_append]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:172: This simp argument is unused:
+  List.length_append
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_drop]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Std/ListSplice.lean:29:192: This simp argument is unused:
+  List.length_drop
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [List.length_take, List.length_append]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1567/2047] Replayed Perennial.Std.ListSolver
+warning: Perennial/Std/ListSolver.lean:107:32: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Std/ListSolver.lean:121:42: Variable name `h` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1579/2047] Replayed Perennial.Std.RangeSet
+warning: Perennial/Std/RangeSet.lean:29:57: Variable name `h2` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h2
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1591/2047] Replayed Perennial.Std.Word.MulOverflow
+warning: Perennial/Std/Word/MulOverflow.lean:9:53: Variable name `h0` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _h0
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1831/2047] Replayed Perennial.Golang.Defn
+warning: Perennial/Golang/Defn.lean:24:11: Definition `Perennial.go.Semantics.sem_fn` of class type is semireducible. Most type class instances should be instance-reducible, so consider marking this
+definition with `@[instance_reducible]`. If it is intentionally semireducible, this warning can be disabled with `set_option warn.classDefReducibility false`.
+⚠ [1859/2047] Replayed Perennial.GooseLang.Countable
+warning: Perennial/GooseLang/Countable.lean:181:95: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+warning: Perennial/GooseLang/Countable.lean:266:49: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+⚠ [1889/2047] Replayed Perennial.Golang.Theory.ProofMode
+warning: Perennial/Golang/Theory/ProofMode.lean:3285:5: Variable name `hyps` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _hyps
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+warning: Perennial/Golang/Theory/ProofMode.lean:3838:74: Variable name `bi` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _bi
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`
+⚠ [1893/2047] Replayed Perennial.GooseLang.LiftingBytes
+warning: Perennial/GooseLang/LiftingBytes.lean:57:56: This simp argument is unused:
+  BitVec.toNat_lt_twoPow_of_le
+
+Hint: Omit it from the simp argument list.
+  [apply] simp [bytesVal, natBytes_length, bytesNat_natBytes, show (256 : Nat) ^ 1 = 2 ^ 8 from rfl,
+    show (256 : Nat) ^ 2 = 2 ^ 16 from rfl, show (256 : Nat) ^ 4 = 2 ^ 32 from rfl,
+    show (256 : Nat) ^ 8 = 2 ^ 64 from rfl, Nat.mod_eq_of_lt (BitVec.isLt _)]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1901/2047] Replayed Perennial.Golang.Theory.PostLifting
+warning: Perennial/Golang/Theory/PostLifting.lean:652:0: Definition `Perennial.heapTypedPointsto` of class type is semireducible. Most type class instances should be instance-reducible, so consider marking this
+definition with `@[instance_reducible]`. If it is intentionally semireducible, this warning can be disabled with `set_option warn.classDefReducibility false`.
+⚠ [1915/2047] Replayed Perennial.Golang.Theory.Assume
+warning: Perennial/Golang/Theory/Assume.lean:69:34: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h1]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:72:36: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h2]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:79:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h2, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:79:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h2, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:82:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h3, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:82:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h3, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:87:35: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h1, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:87:55: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h1, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:90:34: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h3]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:93:36: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_true h4]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:100:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h4, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:100:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false h4, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:129:35: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hx, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:129:55: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hx, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:138:37: This simp argument is unused:
+  Bool.false_eq_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hy, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Assume.lean:138:57: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [decide_eq_false hy, Bool.false_eq_true]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1945/2047] Replayed Perennial.Golang.Theory.Array
+warning: Perennial/Golang/Theory/Array.lean:269:68: This simp argument is unused:
+  ↓reduceIte
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [show ((k : Int) < n) = True from eq_true (by omega)]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1951/2047] Replayed Perennial.Golang.Theory.Map
+warning: Perennial/Golang/Theory/Map.lean:289:16: This simp argument is unused:
+  interface_mkOk_inj
+
+Hint: Omit it from the simp argument list.
+  [apply] simp [ht]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Map.lean:463:19: This simp argument is unused:
+  GMap.lookup_insert
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+warning: Perennial/Golang/Theory/Map.lean:475:19: This simp argument is unused:
+  GMap.lookup_delete
+
+Hint: Omit it from the simp argument list.
+  [apply] simp
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [1953/2047] Replayed Perennial.Golang.Theory.Float
+warning: Perennial/Golang/Theory/Float.lean:381:37: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+⚠ [1999/2047] Replayed Perennial.Proof.github_com.mit_pdos.perennial.goose.model.strings.StringToByteSlice
+warning: Perennial/Proof/github_com/mit_pdos/perennial/goose/model/strings/StringToByteSlice.lean:78:35: This simp argument is unused:
+  decide_true
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [Bool.false_eq_true, ↓reduceIte]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [2031/2047] Replayed Perennial.GooseLang.Ext.Reflect.Specs
+warning: Perennial/GooseLang/Ext/Reflect/Specs.lean:114:76: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+warning: Perennial/GooseLang/Ext/Reflect/Specs.lean:152:52: Used `tac1 <;> tac2` where `(tac1; tac2)` would suffice
+
+Note: This linter can be disabled with `set_option linter.unnecessarySeqFocus false`
+⚠ [2064/2271] Replayed Perennial.Golang.Theory.Lock
+warning: Perennial/Golang/Theory/Lock.lean:66:13: This simp argument is unused:
+  typedPointsto_bool
+
+Hint: Omit it from the simp argument list.
+  [apply] simp only [typedPointstoDef_heap]
+
+Note: This linter can be disabled with `set_option linter.unusedSimpArgs false`
+⚠ [2068/2271] Replayed Perennial.Proof.github_com.goose_lang.primitive.Base
+warning: Perennial/Proof/github_com/goose_lang/primitive/Base.lean:42:8: The declaration 'wp_RandomUint64__impl' contains '__', which does not follow the Iris-Lean naming conventions. Consider using single underscores instead.
+
+Note: This linter can be disabled with `set_option linter.iris.style.nameCheck false`
+⚠ [2157/2271] Replayed Perennial.Golang.Theory.Chan.AuSpec.ChanAuBase
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:535:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:557:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:574:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:591:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:613:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:630:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+warning: Perennial/Golang/Theory/Chan/AuSpec/ChanAuBase.lean:648:6: this tactic is never executed
+
+Note: This linter can be disabled with `set_option linter.unreachableTactic false`
+⚠ [2246/2271] Replayed Legion.Proof.Daemon.Init
+warning: Legion/Proof/Daemon/Init.lean:46:9: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.isPkgInit_inst`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Init.lean:49:9: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.get_isPkgInit_wf_inst`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Init.lean:60:4: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.LimitsHolds`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Init.lean:66:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.LimitsHolds.total`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+ℹ [2248/2271] Replayed Legion.Proof.Daemon.Strings
+info: Legion/Proof/Daemon/Strings.lean:54:0: 'Perennial.stringToGoString_inj' depends on axioms: [propext, Classical.choice, Quot.sound]
+⚠ [2250/2271] Replayed Legion.Proof.Daemon.HighestRel
+warning: Legion/Proof/Daemon/HighestRel.lean:19:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:23:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.idToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:28:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestOf_append`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:38:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestOf_take_succ_none`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/HighestRel.lean:45:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.highestOf_of_take_match`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+⚠ [2252/2271] Replayed Legion.Proof.Daemon.RaiseRel
+warning: Legion/Proof/Daemon/RaiseRel.lean:9:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.setHighest_of_take_match`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/RaiseRel.lean:27:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.setHighest_of_none`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+⚠ [2258/2271] Replayed Legion.Proof.Daemon.Budget
+warning: Legion/Proof/Daemon/Budget.lean:25:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Budget`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Budget.lean:43:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Budget' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+⚠ [2262/2271] Replayed Legion.Proof.Daemon.Work
+warning: Legion/Proof/Daemon/Work.lean:28:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Work`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Work.lean:63:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_Limits_Work' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+⚠ [2264/2271] Built Legion.Proof.Daemon.Emit (1.1s)
+warning: Legion/Proof/Daemon/Emit.lean:21:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.effectToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Emit.lean:38:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_emit`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Emit.lean:74:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_emit' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+⚠ [2266/2271] Built Legion.Proof.Daemon.Above (1.7s)
+warning: Legion/Proof/Daemon/Above.lean:28:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_above`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Above.lean:113:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_above' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+⚠ [2268/2271] Built Legion.Proof.Daemon.Raise (2.3s)
+warning: Legion/Proof/Daemon/Raise.lean:30:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_raise`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+info: Legion/Proof/Daemon/Raise.lean:137:0: 'Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_raise' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+✖ [2270/2271] Building Legion.Proof.Daemon.Open (1.4s)
+trace: .> LEAN_PATH=/scratch/work/spike/.lake/packages/iris/Iris/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/batteries/.lake/build/lib/lean:/scratch/work/spike/.lake/packages/Qq/.lake/build/lib/lean:/scratch/work/spike/perennial/.lake/build/lib/lean:/scratch/work/spike/.lake/build/lib/lean /scratch/work/elan/toolchains/leanprover--lean4---v4.37.0/bin/lean /scratch/work/spike/Legion/Proof/Daemon/Open.lean -o /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Open.olean -i /scratch/work/spike/.lake/build/lib/lean/Legion/Proof/Daemon/Open.ilean -c /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Open.c --setup /scratch/work/spike/.lake/build/ir/Legion/Proof/Daemon/Open.setup.json --json
+warning: Legion/Proof/Daemon/Open.lean:26:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.openToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Open.lean:31:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.limitsToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Open.lean:35:7: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.entryToGo`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Open.lean:40:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.limitsToGo_holds`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+warning: Legion/Proof/Daemon/Open.lean:45:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.emit_snd_append`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+error: Legion/Proof/Daemon/Open.lean:88:2: unsolved goals
+inst✝² : GooseExts
+inst✝¹ : GooseSemantics
+inst✝ : GooseInterp
+go_gctx : GoGlobalContext
+hlc : HasLC
+GF : BundledGFunctors
+hG : HeapGS hlc GF
+sem : go.Semantics
+package_sem : Assumptions
+st : Loc
+esl hsl es : GoSlice
+t : Daemon.Table
+effs : List Daemon.TableEffect
+lm : Daemon.Limits
+at_ : Int64
+om : Core.Open
+Φ : val → IProp GF
+st_ptr o_ptr at_ptr l_ptr id_ptr : Loc
+⊢ 
+  ∗HΦ :
+  ∀ esl' hsl' es',
+    st.[stepping, [116#8]].[Table, [69#8, 110#8, 116#8, 114#8, 105#8, 101#8, 115#8]] ↦ esl' ∗
+        esl' ↦* List.map entryToGo (Daemon.stepOpen lm t at_ om).fst.entries ∗
+          st.[stepping, [116#8]].[Table, [72#8, 105#8, 103#8, 104#8, 101#8, 115#8, 116#8]] ↦ hsl' ∗
+            hsl' ↦* List.map highestToGo (Daemon.stepOpen lm t at_ om).fst.highest ∗
+              st.[stepping, [116#8]].[Table, [76#8, 97#8, 115#8, 116#8, 69#8, 102#8, 102#8, 101#8, 99#8, 116#8]] ↦
+                  Int64.toBitVec (Daemon.stepOpen lm t at_ om).fst.lastEffect ∗
+                st.[stepping, [101#8, 102#8, 102#8, 101#8, 99#8, 116#8, 115#8]] ↦ es' ∗
+                  es' ↦* List.map effectToGo (effs ++ (Daemon.stepOpen lm t at_ om).snd) ∗
+                    ownSliceCap TableEffect es' (DFrac.own 1) -∗
+      Φ #()
+  □Hpkg : isPkgInit pkg_id.github_com.sjawhar.legion.daemon.internal.core.daemon
+  ∗HE : st.[stepping, [116#8]].[Table, [69#8, 110#8, 116#8, 114#8, 105#8, 101#8, 115#8]] ↦ esl
+  ∗HEs : esl ↦* List.map entryToGo t.entries
+  ∗Hle :
+  st.[stepping, [116#8]].[Table, [76#8, 97#8, 115#8, 116#8, 69#8, 102#8, 102#8, 101#8, 99#8, 116#8]] ↦
+    Int64.toBitVec t.lastEffect
+  ∗Hes : st.[stepping, [101#8, 102#8, 102#8, 101#8, 99#8, 116#8, 115#8]] ↦ es
+  ∗Hsl : es ↦* List.map effectToGo effs
+  ∗Hcap : ownSliceCap TableEffect es (DFrac.own 1)
+  ∗st : st_ptr ↦ st
+  ∗o : o_ptr ↦ openToGo om
+  ∗«at» : at_ptr ↦ at_.toBitVec
+  ∗l : l_ptr ↦ limitsToGo lm
+  ∗id :
+  id_ptr ↦
+    { Kind' := stringToGoString om.kind, Subject' := stringToGoString om.subject, Episode' := om.episode.toBitVec }
+  ∗HH : st.[stepping, [116#8]].[Table, [72#8, 105#8, 103#8, 104#8, 101#8, 115#8, 116#8]] ↦ hsl
+  ∗HHs : hsl ↦* List.map highestToGo t.highest
+  ⊢
+  WP
+    (exceptionDo
+        ((if: #!Daemon.above t.highest (Daemon.openID om) then return: #() else do: #()) ;;;
+          let: "$r0" := ![Time.ty] ((StructFieldRef Open.ty [85#8, 110#8, 116#8, 105#8, 108#8]) #o_ptr) in
+            let: "work" := (GoAlloc Time.ty) ((GoZeroVal Time.ty) #()) in
+              do: "work" <-[Time.ty] "$r0" ;;;
+                (if: (Convert go.untypedBool go.bool) (![Time.ty] "work" =⟨Time.ty⟩ #(W64 0)) then
+                    let: "__p" :=
+                      let: "$a0" :=
+                        ![Bound.ty]
+                          ((StructFieldRef Open.ty [87#8, 111#8, 114#8, 107#8, 76#8, 105#8, 109#8, 105#8, 116#8])
+                            #o_ptr) in
+                        ((MethodResolve Limits.ty.PointerType [87#8, 111#8, 114#8, 107#8]) #l_ptr) "$a0" in
+                      let: "$ret0" := "__p".Fst in
+                        let: "$ret1" := "__p".Snd in
+                          let: "$r0" := "$ret0" in
+                            let: "$r1" := "$ret1" in
+                              let: "named" := (GoAlloc go.bool) ((GoZeroVal go.bool) #()) in
+                                let: "limit" := (GoAlloc Time.ty) ((GoZeroVal Time.ty) #()) in
+                                  do: "limit" <-[Time.ty] "$r0" ;;;
+                                    do: "named" <-[go.bool] "$r1" ;;;
+                                      (if: (GoUnOp GoNot go.bool) ![go.bool] "named" then
+                                          do:
+                                              (let: "$a0" :=
+                                                let: "$v0" := RefuseOpen in
+                                                  let: "$v1" := ![ID.ty] #id_ptr in
+                                                    (CompositeLiteral TableEffect.ty)
+                                                      (LiteralValue
+                                                        [KeyedElement (some (KeyField [75#8, 105#8, 110#8, 100#8]))
+                                                            (ElementExpression TableEffectKind.ty "$v0"),
+                                                          KeyedElement (some (KeyField [82#8, 101#8, 102#8]))
+                                                            (ElementExpression ID.ty "$v1")]) in
+                                                ((MethodResolve stepping.ty.PointerType [101#8, 109#8, 105#8, 116#8])
+                                                    ![stepping.ty.PointerType] #st_ptr)
+                                                  "$a0") ;;;
+                                            return: #() else
+                                          do: #()) ;;;
+                                        let: "$r0" := ![Time.ty] #at_ptr +⟨Time.ty⟩ ![Time.ty] "limit" in
+                                          do: "work" <-[Time.ty] "$r0" else
+                    do: #()) ;;;
+                  let: "$r0" :=
+                    ![Time.ty] "work" +⟨Time.ty⟩
+                      ((MethodResolve Limits.ty.PointerType [66#8, 117#8, 100#8, 103#8, 101#8, 116#8]) #l_ptr) #() in
+                    let: "deadline" := (GoAlloc Time.ty) ((GoZeroVal Time.ty) #()) in
+                      do: "deadline" <-[Time.ty] "$r0" ;;;
+                        let: "$r0" :=
+                          let: "$v0" := ![ID.ty] #id_ptr in
+                            let: "$v1" :=
+                              ![go.string] ((StructFieldRef Open.ty [79#8, 119#8, 110#8, 101#8, 114#8]) #o_ptr) in
+                              let: "$v2" := ![Time.ty] #at_ptr in
+                                let: "$v3" := ![Time.ty] "work" in
+                                  let: "$v4" :=
+                                    ![Time.ty] "deadline" -⟨Time.ty⟩
+                                      (#(W64 2) *⟨Time.ty⟩
+                                        ![Time.ty]
+                                          ((StructFieldRef Limits.ty [82#8, 117#8, 110#8, 110#8, 101#8, 114#8])
+                                            #l_ptr)) in
+                                    let: "$v5" :=
+                                      ![Time.ty] "deadline" -⟨Time.ty⟩
+                                        ![Time.ty]
+                                          ((StructFieldRef Limits.ty [82#8, 117#8, 110#8, 110#8, 101#8, 114#8])
+                                            #l_ptr) in
+                                      let: "$v6" := ![Time.ty] "deadline" in
+                                        (CompositeLiteral Entry.ty)
+                                          (LiteralValue
+                                            [KeyedElement (some (KeyField [73#8, 68#8]))
+                                                (ElementExpression ID.ty "$v0"),
+                                              KeyedElement (some (KeyField [79#8, 119#8, 110#8, 101#8, 114#8]))
+                                                (ElementExpression go.string "$v1"),
+                                              KeyedElement
+                                                (some (KeyField [67#8, 114#8, 101#8, 97#8, 116#8, 101#8, 100#8]))
+                                                (ElementExpression Time.ty "$v2"),
+                                              KeyedElement (some (KeyField [87#8, 111#8, 114#8, ⋯]))
+                                                (ElementExpression Time.ty "$v3"),
+                                              KeyedElement (some (KeyField [65#8, 108#8, ⋯]))
+                                                (ElementExpression Time.ty "$v4"),
+                                              KeyedElement (some (KeyField [79#8, ⋯]))
+                                                (ElementExpression Time.ty "$v5"),
+                                              KeyedElement (some (KeyField ⋯)) (ElementExpression Time.ty "$v6")]) in
+                          let: "e" := (GoAlloc Entry.ty) ((GoZeroVal Entry.ty) #()) in
+                            do: "e" <-[Entry.ty] "$r0" ;;;
+                              let: "$r0" :=
+                                let: "$a0" :=
+                                  let: "$a0" :=
+                                    ![Entry.ty.SliceType]
+                                      ((StructFieldRef Table.ty [69#8, 110#8, 116#8, 114#8, 105#8, 101#8, 115#8])
+                                        ((StructFieldRef stepping.ty [116#8]) ![stepping.ty.PointerType] #st_ptr)) in
+                                    ((FuncResolve slices.Clone [Entry.ty.SliceType, Entry.ty]) #()) "$a0" in
+                                  let: "$a1" :=
+                                    let: "$sl0" := ![Entry.ty] "e" in
+                                      (CompositeLiteral Entry.ty.SliceType)
+                                        (LiteralValue [KeyedElement none (ElementExpression Entry.ty "$sl0")]) in
+                                    (((FuncResolve go.append [Entry.ty.SliceType]) #()) "$a0") "$a1" in
+                                do:
+                                    (StructFieldRef Table.ty [69#8, 110#8, 116#8, 114#8, 105#8, 101#8, 115#8])
+                                        ((StructFieldRef stepping.ty [116#8])
+                                          ![stepping.ty.PointerType] #st_ptr) <-[Entry.ty.SliceType]
+                                      "$r0" ;;;
+                                  do:
+                                      (let: "$a0" := ![ID.ty] #id_ptr in
+                                        ((MethodResolve stepping.ty.PointerType [114#8, 97#8, 105#8, 115#8, 101#8])
+                                            ![stepping.ty.PointerType] #st_ptr)
+                                          "$a0") ;;;
+                                    do:
+                                        (let: "$a0" :=
+                                          let: "$v0" := AskPoint in
+                                            let: "$v1" := ![ID.ty] #id_ptr in
+                                              let: "$v2" := PointWork in
+                                                let: "$v3" := ![Time.ty] (⋯ "e") in
+                                                  (CompositeLiteral TableEffect.ty) ⋯ in
+                                          ((MethodResolve stepping.ty.PointerType [101#8, 109#8, 105#8, 116#8])
+                                              ![stepping.ty.PointerType] #st_ptr)
+                                            "$a0") ;;;
+                                      do:
+                                          (let: "$a0" :=
+                                            let: "$v0" := AskPoint in
+                                              let: "$v1" := ![ID.ty] #id_ptr in let: "$v2" := PointAlert in ⋯ in
+                                            ((MethodResolve stepping.ty.PointerType [101#8, 109#8, 105#8, 116#8])
+                                                ![stepping.ty.PointerType] #st_ptr)
+                                              "$a0") ;;;
+                                        do:
+                                          (let: "$a0" :=
+                                            let: "$v0" := AskPoint in let: "$v1" := ![ID.ty] #id_ptr in ⋯ in
+                                            (⋯ ![stepping.ty.PointerType] #st_ptr) "$a0")) ;;
+      #())
+    {{ Φ }}
+warning: Legion/Proof/Daemon/Open.lean:61:8: The namespace `daemon` is duplicated in the declaration `Perennial.github_com.sjawhar.legion.daemon.internal.core.daemon.wp_stepping_open`.
+
+Note: This linter can be disabled with `set_option linter.iris.dupNamespace false`
+Some required targets logged failures:
+- Legion.Proof.Daemon.Open
+error: build failed
+wall_seconds=4 rc=1
