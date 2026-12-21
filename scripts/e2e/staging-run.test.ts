@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -44,6 +44,44 @@ test("scratch selection refuses a non-loopback host before creating the run dire
   expect(got.code).toBe(2);
   expect(got.stderr).toContain("scratch requires a loopback HTTP origin");
   expect(await Bun.file(join(output, "manifest.json")).exists()).toBe(false);
+});
+
+test("staging CLI keeps pod identity but does not inherit Dispatch credential files", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "staging-run-"));
+  roots.push(dir);
+  const spec = join(dir, "spec.md");
+  const cli = join(dir, "dispatch");
+  await Bun.write(spec, "# Fixture\n");
+  await Bun.write(
+    cli,
+    `#!/bin/sh
+set -eu
+test -z "\${DISPATCH_TOKEN:-}\${DISPATCH_TOKEN_FILE:-}\${DISPATCH_BROKER_TOKEN_FILE:-}\${DISPATCH_BROKER_DPOP_KEY_FILE:-}"
+test "$AGENT_SECRETS_URL" = "https://broker.staging.example"
+test "$AGENT_SECRETS_MACHINE_IDENTITY" = "pod-fixture"
+test "$1" = "issue"
+printf 'Created STAGERUN-1: fixture\\n'
+`
+  );
+  await chmod(cli, 0o700);
+  const got = await launch(
+    ["create", "--run-dir", join(dir, "run"), "--case", "credentials", "--spec-file", spec],
+    {
+      STAGING_RUN_TARGET: "staging",
+      STAGING_RUN_DISPATCH_URL: "https://dispatch.staging.example",
+      STAGING_RUN_PROJECT: "STAGERUN",
+      STAGING_RUN_REPOSITORY: "example/fixture-staging-sandbox",
+      STAGING_RUN_BROKER_URL: "https://broker.staging.example",
+      STAGING_RUN_DISPATCH_BIN: cli,
+      AGENT_SECRETS_MACHINE_IDENTITY: "pod-fixture",
+      DISPATCH_TOKEN: "ignored",
+      DISPATCH_TOKEN_FILE: "/ignored/token",
+      DISPATCH_BROKER_TOKEN_FILE: "/ignored/broker-token",
+      DISPATCH_BROKER_DPOP_KEY_FILE: "/ignored/broker-key",
+    }
+  );
+  expect(got.code).toBe(0);
+  expect(JSON.parse(got.stdout).issue).toBe("STAGERUN-1");
 });
 
 test.skipIf(!status)(

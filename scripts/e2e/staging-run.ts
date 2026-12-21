@@ -149,6 +149,8 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
   };
   delete childEnv.DISPATCH_TOKEN;
   delete childEnv.DISPATCH_TOKEN_FILE;
+  delete childEnv.DISPATCH_BROKER_TOKEN_FILE;
+  delete childEnv.DISPATCH_BROKER_DPOP_KEY_FILE;
   if (target.mode === "scratch") {
     requireInput(
       env.STAGING_RUN_SCRATCH_TOKEN,
@@ -189,31 +191,12 @@ async function localRequest<T>(
   return parsed<T>(await response.text());
 }
 
-async function dispatch<T = Wire>(
-  target: Target,
-  dir: string,
-  path: string,
-  method = "GET",
-  body?: unknown
-) {
+async function dispatch<T = Wire>(target: Target, dir: string, path: string) {
   if (target.mode === "scratch")
-    return localRequest<T>(target.dispatch, path, method, body, {
+    return localRequest<T>(target.dispatch, path, "GET", undefined, {
       "X-Dispatch-User": "staging-run-probe",
     });
-  return parsed<T>(
-    await cli(
-      target,
-      dir,
-      [
-        "api",
-        "--path",
-        path,
-        ...(method === "GET" ? [] : ["--method", method]),
-        ...(body === undefined ? [] : ["--body-file", "-"]),
-      ],
-      body === undefined ? undefined : JSON.stringify(body)
-    )
-  );
+  return parsed<T>(await cli(target, dir, ["api", "--path", path]));
 }
 
 async function github<T = Wire>(target: Target, path: string, method = "GET", body?: unknown) {
@@ -547,8 +530,7 @@ async function main() {
   requireInput(v["run-dir"], "--run-dir is required");
   const dir = resolve(v["run-dir"]);
   const manifestFile = join(dir, "manifest.json");
-  const api = (path: string, method?: string, body?: unknown) =>
-    dispatch(target, dir, path, method, body);
+  const api = (path: string) => dispatch(target, dir, path);
   if (action === "create") {
     requireInput(
       v.case && idPattern.test(v.case) && v["spec-file"],
@@ -575,20 +557,28 @@ async function main() {
     }
     await mkdir(dir, { mode: 0o700 });
     const title = `${titlePrefix}${v.case} ${randomUUID()}]`;
-    const created = await api("/api/v1/issues", "POST", {
-      title,
-      project: target.project,
-      repo: target.repo,
-      spec,
-      ...(v.parent ? { parent: v.parent } : {}),
-    });
-    requireInput(
-      typeof created?.key === "string" && issuePattern.test(created.key),
-      "create returned no issue key"
+    const created = await cli(
+      target,
+      dir,
+      [
+        "issue",
+        "--title",
+        title,
+        "--project",
+        target.project,
+        "--repo",
+        target.repo,
+        "--spec-file",
+        "-",
+        ...(v.parent ? ["--parent", v.parent] : []),
+      ],
+      spec
     );
+    const key = /^Created ([A-Z][A-Z0-9]{0,9}-[1-9]\d*): /.exec(created)?.[1];
+    requireInput(key && key.startsWith(`${target.project}-`), "create returned no issue key");
     const run: Manifest = {
       target,
-      issue: created.key,
+      issue: key,
       title,
       branches: [],
       pulls: [],
@@ -624,6 +614,20 @@ async function main() {
     const path = `/api/v1/issues/${run.issue}`;
     const issue = await api(path);
     validateIssue(target, issue, run);
+    requireInput(Number.isSafeInteger(issue.last_seq), "issue has no native last event sequence");
+    const setStatus = async (status: string, args: string[] = []) => {
+      await cli(target, dir, [
+        "issue-update",
+        "--issue",
+        run.issue,
+        "--expected-sequence",
+        String(issue.last_seq),
+        "--status",
+        status,
+        ...args,
+      ]);
+      return api(path);
+    };
     const repo = `repos/${target.repo}`;
     let result: unknown;
     switch (action) {
@@ -632,11 +636,7 @@ async function main() {
           issue.status === "triage" || issue.status === "todo",
           "only an unclosed test issue may start"
         );
-        result = await api(path, "PATCH", {
-          status: "todo",
-          labels: [...new Set<string>([...(issue.labels ?? []), "legion"])],
-          expected_sequence: issue.last_seq,
-        });
+        result = await setStatus("todo", ["--labels-add", "legion"]);
         break;
       }
       case "track-branch": {
@@ -766,10 +766,7 @@ async function main() {
       case "cleanup": {
         requireInput(run.captured || v.abort, "cleanup needs a captured run or --abort");
         if (!["done", "backlog"].includes(issue.status)) {
-          const stopped = await api(path, "PATCH", {
-            status: "backlog",
-            expected_sequence: issue.last_seq,
-          });
+          const stopped = await setStatus("backlog");
           requireInput(stopped.status === "backlog", "Dispatch did not stop the issue");
         }
         await discover(target, dir, run);
