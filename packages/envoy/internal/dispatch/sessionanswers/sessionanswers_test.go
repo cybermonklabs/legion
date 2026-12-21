@@ -79,8 +79,14 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	// The import keeps older post history; the document row itself has the import time.
 	document := f.document(nil, "imported", "Imported notes", answersReader)
 	doc := f.ask(document.owner(), alice, "What did the document import find?", at)
+	const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
+	f.exec(`insert into artifacts (id, session_id, slug, name, kind, created_by)
+		values ($1, $2, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $2::text))`,
+		fileID, answersReader)
+	conversation := f.ask(eventOwner{artifactID: new(fileID), key: fileID}, alice, "What did the conversation import find?", at)
 	f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
 	f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
+	f.answer(conversation, alice, "A conversation report.", at.Add(time.Second), topic)
 	f.send()
 
 	cut := asof.CutAt(at.Add(2 * time.Second))
@@ -90,8 +96,9 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 		want   map[string]string
 	}{
 		{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
-			map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report."}},
-		{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true}, map[string]string{}},
+			map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report.", conversation.ID: "A conversation report."}},
+		{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true},
+			map[string]string{conversation.ID: "A conversation report."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
