@@ -220,7 +220,8 @@ The mergeability repair is independent of approval-check mode.
 A reconcile write does not replace head or review facts an event wrote after the read began.
 The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
 It also supplies the checks of a head with a run of the approval check read there.
-A timed-out CI record read has the same retry waits and attempt limit as a GitHub read.
+In reconciliation a request for a CI record has a deadline of ten seconds or the remaining time in the pass, whichever is shorter.
+A timed-out reconcile read has the same retry waits and attempt limit as a GitHub read.
 Dispatch does not retry an absent, expired or malformed record, and neither that nor a read that still fails establishes readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.

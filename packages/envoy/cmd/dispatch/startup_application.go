@@ -83,13 +83,8 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
 	}
-	// The process's two readers of the listener's CI record bucket (ciRecordReaders), one each:
-	// the merge window reconcile's, which startGitHubLoops gives the reconcile, and which the API's
-	// CI verification read shares (api.Deps.CIStamps, through ciRecordStamps), reads the one key a
-	// head's identity builds, and the check states settler's, which the API's dependencies carry
-	// (api.Deps.CIRecords) and which reads a head under every case spelling of its repository's
-	// name. With NATS off neither route has a reader: each check a CI job proves reads unknown for
-	// read_failed, and the CI verification read fails.
+	// Without NATS, the API cannot read CI verification stamps or determine the state of
+	// checks that use CI jobs as evidence.
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
@@ -123,7 +118,9 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = ciInstance
 	startup.reconciler = reconciler
-	startup.windowRecords = windowRecords.BoundedHeadReads()
+	startup.windowRecords = windowRecords
+	// Reconciliation can retry a timed-out read; intake instead needs the envelope's deadline.
+	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	returned = true
 	return closeWatch, true
 }
