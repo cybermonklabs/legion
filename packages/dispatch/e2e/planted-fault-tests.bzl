@@ -2,11 +2,8 @@
 
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 
-_CHECK = "e2e/tools/check-planted-fault.sh"
-
-
-def planted_fault_tests(name, checkpoint, patches, data):
-    """Make one test per patch and group them under the existing suite label."""
+def planted_fault_tests(name, patches, command, directory, data):
+    """Append each patch's root-relative path to the command listed in BUILD.bazel."""
     if not patches:
         fail("%s: no planted faults to check" % name)
     tests = []
@@ -15,9 +12,9 @@ def planted_fault_tests(name, checkpoint, patches, data):
         target = "e2e_planted_fault_" + case
         bun_script_test(
             name = target,
-            command = ["bash", "packages/dispatch/" + _CHECK, "packages/dispatch/" + patch],
-            data = data + [checkpoint, _CHECK, patch],
-            directory = ".",
+            command = command + ["packages/dispatch/" + patch],
+            data = data + [patch],
+            directory = directory,
             overlay = API_GENERATED,
             # Keep the dependency realpaths relative to the workspace, as bun_build does.
             store_in_copy = True,

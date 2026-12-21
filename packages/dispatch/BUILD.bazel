@@ -390,7 +390,8 @@ bun_script_test(
 # or the concurrent-witness Go source as well as the files in the app program.
 planted_fault_tests(
     name = "e2e_planted_faults_apply",
-    checkpoint = ":typecheck_app_checkpoint",
+    command = ["bash", "packages/dispatch/e2e/tools/check-planted-fault.sh"],
+    directory = ".",
     patches = glob(["e2e/planted-faults/**/*.patch"], allow_empty = False),
     data = glob(
         ["e2e/**/*.ts"],
@@ -398,6 +399,8 @@ planted_fault_tests(
     ) + [
         ":typecheck_web_files",
         "//packages/envoy/internal/dispatch/docs:schema_admission.go",
+        ":typecheck_app_checkpoint",
+        "e2e/tools/check-planted-fault.sh",
     ],
 )
 
