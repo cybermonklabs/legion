@@ -879,7 +879,7 @@ type healthAnswer struct {
 // TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound). Only those reads count: a read
 // whose scan timed out, for one, does not. A known-session store none of whose reads has completed
 // so is too, with "known session KV read unavailable: …" (session.KnownSessions.ReadErr;
-// TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier). Each keeps the
+// TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBound). Each keeps the
 // healthy body's fields (carryReport). Both are judged after every check that can
 // answer 503, so neither takes the place of a fault that does not repair itself, and before the
 // role claim view below. Degraded and never unhealthy: a read that completes repairs the copy,

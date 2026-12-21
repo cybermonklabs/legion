@@ -29,7 +29,7 @@ import (
 // would take a serving listener out of service for a state that repairs itself.
 func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T) {
 	t.Parallel()
-	const consumer = "listener-healthz-unverified-read"
+	const consumer = "listener-healthz-incomplete-read"
 	client := setupTestNATS(t)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
@@ -86,7 +86,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 	code, body := get("past the stale bound")
 	reported, _ := body["error"].(string)
 	if code != http.StatusOK || body["status"] != "degraded" ||
-		!strings.HasPrefix(reported, "session KV read unavailable: session registry (KV bucket healthz-unverified-read): "+kvwatch.ErrReadIncomplete.Error()) ||
+		!strings.HasPrefix(reported, "session KV read unavailable: session registry (KV bucket healthz-incomplete-read): "+kvwatch.ErrReadIncomplete.Error()) ||
 		!strings.Contains(reported, natsgo.ErrConnectionClosed.Error()) {
 		t.Fatalf("/healthz past the stale bound = %d %v, want 200 degraded naming the session KV read and its watcher's bucket, %q and the reads' own %q",
 			code, body, kvwatch.ErrReadIncomplete, natsgo.ErrConnectionClosed)
@@ -102,7 +102,7 @@ func TestHealthzIsDegradedOnceACachesReadsCannotCompleteForTheBound(t *testing.T
 // reads the newest record of its keys from the stream's leader, which is refused. The bucket is
 // made first with a maximum age of 2 s, which the store keeps, so the stale bound is 1 s and the
 // answer comes on the first read that fails.
-func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotReadPastABarrier(t *testing.T) {
+func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBound(t *testing.T) {
 	t.Parallel()
 	const consumer = "listener-healthz-known-read"
 	client := setupTestNATS(t)
@@ -195,7 +195,7 @@ func (c incompleteReads) ReadErr() error { return c.watcher.ReadErr() }
 // measures on now and arms its waits through waits.
 func incompleteReadWatcher(t *testing.T, client *bus.Client, now func() time.Time, waits *heldRereads) *kvwatch.Watcher {
 	t.Helper()
-	const bucket = "healthz-unverified-read"
+	const bucket = "healthz-incomplete-read"
 	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: bucket})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
