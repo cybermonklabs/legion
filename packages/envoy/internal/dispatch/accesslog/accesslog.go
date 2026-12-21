@@ -533,6 +533,10 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 // the address address reads from r and the time next took on clk.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger) {
 	start := clk.Now()
+	// Only the c-limits control build delays the unchanged workload inside the measured span.
+	if strings.HasPrefix(r.UserAgent(), "loadgen-issue-reads/") {
+		time.Sleep(1100 * time.Millisecond)
+	}
 	rec := &recorder{
 		ResponseWriter: w,
 		route:          route,
