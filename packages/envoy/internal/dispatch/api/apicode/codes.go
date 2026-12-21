@@ -794,7 +794,11 @@ var (
 	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
 	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
 	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
-	ApproveOnlyToken    = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
+	// DelegationOnlyToken is a delegated token's call of a route its delegation does not admit
+	// (delegationAdmits, refuseLimitedToken), or its write of a body, anchor, target or delivery
+	// outside its operation and project (gateDelegatedWrite, projectScopeRefusal); the message
+	// names the reason (delegationRefusal in api/delegation_policy.go).
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
 	// to another person or the close of another session's approval request, under a token the
