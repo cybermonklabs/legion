@@ -76,7 +76,7 @@ message is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow
 and its first spec reference is the root's own, so the census reads the ancestor from that line.
 
 ```bash
-bun run census:cross-project-basis \
+bun scripts/dispatch/cross-project-basis-census.ts \
   --project LEGION \
   --project ACME \
   --from 2026-11-07T00:00:00Z \
@@ -137,9 +137,9 @@ engine says. The recipe it follows is in
 `docs/solutions/envoy/a-change-to-how-dispatch-reads-stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md`.
 
 ```bash
-bun run census:display-read --fetch-only   # hours: read production
-bun run census:display-read --no-fetch      # minutes: class what was read
-bun run census:display-read --no-fetch --json
+bun scripts/dispatch/display-read-census.ts --fetch-only   # hours: read production
+bun scripts/dispatch/display-read-census.ts --no-fetch      # minutes: class what was read
+bun scripts/dispatch/display-read-census.ts --no-fetch --json
 ```
 
 It reads comments, the messages on issues, each ask's question, option labels and descriptions,

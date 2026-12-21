@@ -48,8 +48,10 @@
         "**/*.test.ts",
         // conflicts/README.md gives its commands.
         "conflicts/measure.ts",
-        // dispatch/README.md gives its command.
+        // dispatch/README.md gives their commands.
         "dispatch/comment-delivery/report.ts",
+        "dispatch/cross-project-basis-census.ts",
+        "dispatch/display-read-census.ts",
         // Each proof of e2e/ runs its client: handoff-records.sh, dispatch-broker.sh,
         // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
         // verification-results.sh and codegraph-text.sh.
