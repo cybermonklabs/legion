@@ -141,6 +141,17 @@ type searchItemSource struct {
 // search_vector would then keep only the markdown's first half. A strict function is never handed
 // a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
 // the empty vector.
+//
+// The document source also reads an uploaded text file (INFRA-9261): an artifact of kind file
+// whose file_text row (migration 20261221053011) is in state text is a document item, its text the
+// file's name, its slug and its file text, and its vector search_vector over search_document_text
+// of the file text, the function and bound a document's markdown goes through
+// (artifact_versions_search). Its time is its version's. One source holds both, so the fill's
+// cursor keeps one kind (searchItemSourceOf). The kind = 'file' test stays though a file that
+// becomes a document loses its row: the release before this one does not delete it during a roll.
+// The file text goes through search_document_text once, in the lateral join ft, for the item's
+// text and its vector both: that function costs in proportion to the text, up to 1 MiB, and the
+// worker's batch runs it under the lock every search write waits for (lockSearchItemsQuery).
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -157,15 +168,18 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "document",
 		selected: `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, coalesce(d.created_at, fv.created_at), 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
-		       coalesce(d.search, ''::tsvector)::text
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || coalesce(ft.text, search_document_text(coalesce(v.markdown, ''))),
+		       coalesce(d.search, search_vector('', coalesce(ft.text, search_document_text(''))), ''::tsvector)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
-		  join document_search d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
-		filter: `a.kind = 'doc'`,
+		  left join document_search d on a.kind = 'doc' and d.artifact_id = a.id
+		  left join artifact_versions v on v.artifact_id = a.id and v.number = d.number
+		  left join file_text f on a.kind = 'file' and f.artifact_id = a.id and f.state = 'text'
+		  left join artifact_versions fv on fv.artifact_id = a.id and fv.number = f.number
+		  left join lateral (select search_document_text(f.text) as text where f.text is not null) ft on true`,
+		filter: `(a.kind = 'doc' and d.artifact_id is not null or a.kind = 'file' and f.artifact_id is not null)`,
 		key:    "a.id", keyType: "uuid",
 		nameParts: SearchNameOfDocument,
 	},
@@ -473,6 +487,20 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("commit a search items worker batch: %w", err)
 	}
 	return taken, nil
+}
+
+// DocumentItemsQueued answers whether search_items_queue still holds a document item of any of
+// ids: whether the search items worker has yet to write it. api's file text extractor reads it
+// before each batch of its backlog lane, for the file its last batch wrote, so the backlog keeps
+// at most one item of its own in the queue, whatever the people's writes beside it. The queue has
+// no index on item_id, and the worker empties it every second, so this reads the few rows it holds.
+func (s *Store) DocumentItemsQueued(ctx context.Context, ids []string) (bool, error) {
+	var queued bool
+	if err := s.Pool.QueryRow(ctx,
+		`select exists (select 1 from search_items_queue where kind = 'document' and item_id = any($1))`, ids).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether the search items queue holds the backlog's last items: %w", err)
+	}
+	return queued, nil
 }
 
 // ErrSearchItemsFillGone is the row 20261201082431 creates for the fill to record its place in

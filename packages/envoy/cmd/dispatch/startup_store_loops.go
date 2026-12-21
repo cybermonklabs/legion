@@ -107,13 +107,15 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 	// file_text (migrations 20261221053011 and 20261221053013) holds the file text of each
 	// uploaded file's latest version. An upload writes it in its version's transaction; the
-	// extractor writes the rest - every file stored before the migration, and each version the
-	// release before this one inserts during a roll - every second, in every process with no lease:
-	// each of its batches claims its rows for a minute in one short statement and reads the files,
-	// from their rows or from the file store, holding no connection, so two processes read no file
-	// twice within a minute and no pool's connection waits on the bucket (api.RunFileTextExtractor).
+	// extractor writes the rest - every file stored before the migration, in a backlog lane paced
+	// by the search items queue that starts once no process of another build serves, and each
+	// version the release before this one inserts during a roll, in a fresh lane - in every process
+	// with no lease: each of its batches claims its rows for a minute in one short statement and
+	// reads the files, from their rows or from the file store, holding no connection, so two
+	// processes read no file twice within a minute and no pool's connection waits on the bucket
+	// (api.RunFileTextExtractor).
 	// Timer that stays.
-	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
+	go api.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit)
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index

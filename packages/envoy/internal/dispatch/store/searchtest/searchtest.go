@@ -32,11 +32,15 @@ func DistinctWords(n int, paragraph string) string {
 // two parts the name is made of, which the test makes the name of), text and search (as text).
 // Each search is the vector today's arm of the kind matches: the item's own search column, and
 // for a document the search column of its latest version with markdown, which document_search
-// holds a copy of; a document's name and slug are in its text and not in its vector. It is
-// written apart from the store's own read (store.searchItemSources) so that the two do not share
-// a mistake: an issue's spec by its own join of the primary document's latest version, a
-// document's latest version with markdown by a lateral over artifact_versions rather than through
-// document_search, a project by scalar reads rather than joins.
+// holds a copy of; a document's name and slug are in its text and not in its vector. An uploaded
+// text file (INFRA-9261) is a document item too: an artifact of kind file whose latest version
+// file_text holds in state text, its text the file's name, its slug and the file text, and its
+// vector search_vector over search_document_text of the file text. It is written apart from the
+// store's own read (store.searchItemSources) so that the two do not share a mistake: an issue's
+// spec by its own join of the primary document's latest version, a document's latest version with
+// markdown by a lateral over artifact_versions rather than through document_search, a file's
+// latest version by a lateral and its row of file_text matched to that version's number, a
+// project by scalar reads rather than joins.
 const ExpectedItemsQuery = `
 	select 'issue' as kind, i.key as id, i.project_key as project_key, i.key as issue_key, i.created_by::text as author,
 	       i.created_at as written_at, 'issue' as node_kind, i.key as node_id, i.key as first, i.title as second,
@@ -58,6 +62,18 @@ const ExpectedItemsQuery = `
 	     where v.artifact_id = a.id and v.markdown is not null
 	     order by v.number desc limit 1) latest
 	 where a.kind = 'doc' and a.project_key is not null
+union all
+	select 'document', a.id::text, a.project_key, a.issue_key, a.created_by::text, latest.created_at, 'artifact', a.ref_key,
+	       a.name, a.slug,
+	       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(f.text),
+	       search_vector('', search_document_text(f.text))::text
+	  from artifacts a
+	  cross join lateral (
+	    select v.number, v.created_at from artifact_versions v
+	     where v.artifact_id = a.id
+	     order by v.number desc limit 1) latest
+	  join file_text f on f.artifact_id = a.id and f.number = latest.number and f.state = 'text'
+	 where a.kind = 'file' and a.project_key is not null
 	union all
 	select 'comment', c.id::text,
 	       coalesce((select i.project_key from issues i where i.key = c.issue_key),

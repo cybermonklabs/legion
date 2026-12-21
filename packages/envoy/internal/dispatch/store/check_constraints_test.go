@@ -255,6 +255,7 @@ var checkKinds = map[string]checkClass{
 	"event_horizon.event_horizon_id_check":                                            singleton,
 	"events.events_one_owner":                                                         rowInvariant,
 	"file_text.file_text_state_check":                                                 onlySQL("the trigger and the claim write and read pending in SQL, and store.FileTextColumns answers text or not_text as literals; no Go set governs the stored states"),
+	"file_text_backlog_turn.file_text_backlog_turn_one_check":                         singleton,
 	"file_text.file_text_text_in_state_text":                                          rowInvariant,
 	"github_connections.github_connections_check":                                     rowInvariant,
 	"github_connections.github_connections_check2":                                    rowInvariant,

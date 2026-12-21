@@ -512,11 +512,14 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched,
   -- with the answer read from the ask's node (askSearchTextOf, which says why the vector is the
-  -- row's).
+  -- row's). A document hit that is an uploaded text file (INFRA-9261) has no markdown, and its
+  -- snippet is cut from its file text (file_text, the text its search item holds).
   left join lateral (
     select case r.kind
       when 'issue' then r.issue_title
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+      when 'document' then coalesce(
+        (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1), -- re-resolves the latest version kinds already found once; accepted, bounded by the page size
+        (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
       when 'comment' then (select c.body from comments c where c.id = r.id::uuid)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       when 'message' then (select m.body from messages m where m.id = r.id::uuid)

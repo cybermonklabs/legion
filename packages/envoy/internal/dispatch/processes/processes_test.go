@@ -1158,6 +1158,26 @@ func TestARegistrationOfThisBuildMarksNoEarlierBuild(t *testing.T) {
 	noEarlierBuild("the row written again after a prune")
 }
 
+// TestOtherBuildNamesAProcessOfAnotherCommit: OtherBuild answers the first process serving a
+// commit other than the one given, and nothing where every process serves it, an empty commit
+// counting as one build with every other empty commit.
+func TestOtherBuildNamesAProcessOfAnotherCommit(t *testing.T) {
+	t.Parallel()
+	live := []Process{{ID: "a", Commit: "c1"}, {ID: "b", Commit: "c2"}, {ID: "c", Commit: "c3"}}
+	if peer, other := OtherBuild(live, "c1"); !other || peer.ID != "b" {
+		t.Errorf("OtherBuild(c1) = %q, %v, want process b", peer.ID, other)
+	}
+	if peer, other := OtherBuild(live[:1], "c1"); other {
+		t.Errorf("OtherBuild over c1's process alone = %q, want none", peer.ID)
+	}
+	if peer, other := OtherBuild([]Process{{ID: "d"}}, ""); other {
+		t.Errorf("OtherBuild over an unstamped process for an unstamped build = %q, want none", peer.ID)
+	}
+	if _, other := OtherBuild(nil, "c1"); other {
+		t.Error("OtherBuild over no process found one")
+	}
+}
+
 // The owner lock counts a row of an earlier build in the fleet for store.OwnerLockLegacyWindow
 // after its last heartbeat, which its documents state as until the row is pruned: the two are one
 // duration, declared in two packages only because the store cannot import this one.

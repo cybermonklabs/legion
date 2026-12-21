@@ -178,6 +178,18 @@ func (p Process) PredatesFleetColumns() bool { return p.SchemaVersion == 0 }
 // Build names the build p serves: "commit " and its commit, "unstamped" for an unstamped build.
 func (p Process) Build() string { return "commit " + cmp.Or(p.Commit, "unstamped") }
 
+// OtherBuild answers the first process of live that serves a commit other than commit, and whether
+// there is one: during a roll, a process of the release before or after. An empty commit is one
+// build with every other empty commit.
+func OtherBuild(live []Process, commit string) (Process, bool) {
+	for _, process := range live {
+		if process.Commit != commit {
+			return process, true
+		}
+	}
+	return Process{}, false
+}
+
 // selectLive reads every row whose heartbeat is within the live window of the database's now(),
 // the oldest process first, with its keyword registration (missing reads as 0) and whether it
 // registered a row in server_process_excerpts_owed_by_document.

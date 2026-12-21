@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -235,9 +234,7 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 	if err != nil {
 		return false, objectPassDebt{}, err
 	}
-	tick.AnotherBuild = slices.ContainsFunc(live, func(process processes.Process) bool {
-		return process.Commit != s.buildCommit
-	})
+	_, tick.AnotherBuild = processes.OtherBuild(live, s.buildCommit)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return false, objectPassDebt{}, err

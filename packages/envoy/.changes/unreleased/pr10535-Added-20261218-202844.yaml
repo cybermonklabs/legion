@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch search finds the text of an uploaded text file of an issue or a project (a `.sql`, `.txt` or `.json` file or a log), from the first 1 MiB of its latest version, as a `document` hit with the file's name and link and a snippet of its text. The file text extractor reads newly owed versions in a lane of their own, and reads the backlog of files stored before one at a time, each once the search table holds the one before and after a pause by the size of its text, so a write made while the backlog is read reaches search within the search table's latency. This replaces the extractor's single loop, which ran every second and claimed up to 16 owed rows at a time. Now the fresh lane runs every 250 ms and claims up to 16 rows owed since the process started, and the backlog lane runs every 250 ms and claims one row at a time, on a turn every process's backlog lane shares, 30 s after each MiB of text it wrote.
+time: 2026-12-18T20:28:44.838636262Z
+custom:
+    Issue: pr10535

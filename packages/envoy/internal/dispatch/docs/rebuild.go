@@ -374,10 +374,8 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
 	}
-	for _, process := range live {
-		if process.Commit != s.buildCommit {
-			return roomOtherBuild, nil
-		}
+	if _, other := processes.OtherBuild(live, s.buildCommit); other {
+		return roomOtherBuild, nil
 	}
 	if len(live) > len(members) {
 		return roomUnanswered, nil
