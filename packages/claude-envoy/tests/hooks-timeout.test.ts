@@ -33,15 +33,19 @@ test("each hook runs its own bundle, with the timeout its work needs: 20 s for t
   ])
 })
 
-// Codex's session-start hook records the thread under a 3 s gate and then resolves Dispatch and
-// reads the open asks as open-asks does, so it gets open-asks' 20 s; its session-end hook only
-// marks the thread ended, and its tool hook reads the session's inbox from files.
+// Codex's admission hook claims a Send's marker in its SQLite store before Codex records the
+// prompt, waiting up to 5 s on a busy store (`busy_timeout` in src/codex/codex-admission.ts), so it
+// gets 10 s, room for that wait and Bun's start-up. Its session-start hook records the thread under
+// a 3 s gate and then resolves Dispatch and reads the open asks as open-asks does, so it gets
+// open-asks' 20 s; its session-end hook only marks the thread ended, and its tool hook reads the
+// session's inbox from files.
 test("each Codex hook runs its own bundle, with the timeout its work needs", () => {
   const commands = Object.values(codexHooks.hooks).flatMap((matchers) =>
     matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.command, hook.timeout])),
   )
   const bundle = (name: string) => `bun "\${PLUGIN_ROOT}/dist/${name}.js"`
   expect(commands).toEqual([
+    [bundle("codex-admission-hook"), 10],
     [`${bundle("codex-hook")} session-start`, 20],
     [`${bundle("session-hook")} dispatch-first --host codex`, 20],
     [`${bundle("session-hook")} answers --host codex`, 5],
