@@ -158,14 +158,19 @@
   },
   "theorems": [
     {
-      "name": "Workflow.ChildStart.truth_table",
+      "name": "Workflow.ChildStart.first_start_iff_admitted",
       "module": "Cores.Workflow.ChildStart",
-      "test": "TestLean_ChildStart_truth_table"
+      "test": "TestLean_ChildStart_first_start_iff_admitted"
     },
     {
       "name": "Workflow.ChildStart.replay_after_start",
       "module": "Cores.Workflow.ChildStart",
       "test": "TestLean_ChildStart_replay_after_start"
+    },
+    {
+      "name": "Workflow.ChildStart.architect_keeps_or_observes",
+      "module": "Cores.Workflow.ChildStart",
+      "test": "TestLean_ChildStart_architect_keeps_or_observes"
     },
     {
       "name": "Workflow.ChildStart.scheduling_checks_separate",
@@ -8395,22 +8400,22 @@
   ],
   "faults": [
     {
-      "id": "child-first-start-ignores-status",
+      "id": "child-todo-treats-architect-as-person",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ChildStart",
-      "refutes": "Workflow.ChildStart.truth_table",
-      "witness": "Workflow.ChildStart.Faults.refutes_ignore_status",
-      "test": "TestLean_ChildStart_refutes_ignore_status",
-      "valid_test": "TestChildFirstStartAgreesWithLean"
+      "refutes": "Workflow.ChildStart.architect_keeps_or_observes",
+      "witness": "Workflow.ChildStart.Faults.refutes_architect_as_person",
+      "test": "TestLean_ChildStart_refutes_architect_as_person",
+      "valid_test": "TestChildTodoAgreesWithLean"
     },
     {
-      "id": "child-first-start-ignores-phase",
+      "id": "child-todo-ignores-phase",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ChildStart",
-      "refutes": "Workflow.ChildStart.truth_table",
+      "refutes": "Workflow.ChildStart.first_start_iff_admitted",
       "witness": "Workflow.ChildStart.Faults.refutes_ignore_phase",
       "test": "TestLean_ChildStart_refutes_ignore_phase",
-      "valid_test": "TestChildFirstStartAgreesWithLean"
+      "valid_test": "TestChildTodoAgreesWithLean"
     },
     {
       "id": "go-unrelated-task-moot",

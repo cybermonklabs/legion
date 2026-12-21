@@ -59,13 +59,13 @@ def childrenReturnPlace (t : Task) : Int64 := Id.run do
 /-! ## The words -/
 
 def statusNotTakenYet : String :=
-  "Read the child in Dispatch for its status and any start wait."
+  "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started."
 
-def endChildRule : String :=
+def childStatusRule : String :=
   "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " ++
-  "Only a person or the project's controller can park, resume a paused child, or close it by hand."
+  "Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
 
-def endChildWords : String := statusNotTakenYet ++ " " ++ endChildRule
+def childStatusWords : String := statusNotTakenYet ++ " " ++ childStatusRule
 
 def heldParentRetroStarts : String :=
   "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " ++
@@ -79,7 +79,7 @@ def otherProjectChild : String :=
   "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
 
 def childrenLeave : String :=
-  otherProjectChild ++ " " ++ endChildRule
+  otherProjectChild ++ " " ++ childStatusRule
 
 def waitingOnChildren : String := "WAITING_ON_CHILDREN"
 
@@ -107,7 +107,7 @@ def retroHeldWords (parent : String) (hold : RetroHold) : String := Id.run do
     s!"{parent} passed its last step, and Legion holds it before {hold.before} while {holding ++ ": " ++ hold.names}. " ++
       String.ofList (fillFirst parent.toList retro.toList) ++ s!" {heldParentRetroStarts}"
   if childRules then
-    words := words ++ " " ++ endChildWords
+    words := words ++ " " ++ childStatusWords
   return words
 
 def stepsPhrase (steps : List String) : String :=

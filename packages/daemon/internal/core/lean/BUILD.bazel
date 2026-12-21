@@ -50,9 +50,9 @@ lean_cores(
 )
 
 sh_binary(
-    name = "child_first_start_compare",
+    name = "child_todo_compare",
     testonly = True,
-    srcs = ["child-first-start-compare.sh"],
+    srcs = ["child-todo-compare.sh"],
     args = ["$(rlocationpath :step_workflow_go_tests)"],
     data = [":step_workflow_go_tests"],
 )

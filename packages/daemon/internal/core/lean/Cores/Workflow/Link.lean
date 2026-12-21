@@ -54,13 +54,19 @@ def readAnswerBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
   let t ← s.tasks.find? (·.id == id)
   pure (encode (Progress.answeredTask s t inputs digest compared))
 
-/-- The round-trip calling convention also carries a query: two strings in, one Boolean out. -/
-@[export cores_workflow_child_first_start]
-def childFirstStartBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
+/-- The round-trip convention carries a phase and two booleans in, and the decision word out. -/
+@[export cores_workflow_child_todo]
+def childTodoBytes (_kind : UInt32) (b : ByteArray) : Option ByteArray := do
   let (phase, bs) ← Wire.get (α := String) b.data.toList
-  let (status, bs) ← Wire.get (α := String) bs
+  let (byArchitect, bs) ← Wire.get (α := Bool) bs
+  let (inWorkflow, bs) ← Wire.get (α := Bool) bs
   guard bs.isEmpty
-  pure (encode (ChildStart.childFirstStartPending phase status))
+  let result := match ChildStart.childTodoOf phase byArchitect inWorkflow with
+    | .firstStart => "first_start"
+    | .keep => "keep"
+    | .observe => "observe"
+    | .reenter => "reenter"
+  pure (encode result)
 
 /-- The type numbers of `leancopy`'s `KindState` to `KindAgentWaitIdentity`. -/
 @[export cores_workflow_roundtrip]

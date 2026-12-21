@@ -14,57 +14,58 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-func TestChildFirstStartAgreesWithLean(t *testing.T) {
+func TestChildTodoAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	start := time.Now()
 	planted := os.Getenv("LEANCOMPARE_PLANT") == "1"
 	cases, differences := 0, 0
-	statusWitness, phaseWitness := false, false
-	for _, current := range phase.All {
+	phaseWitness, authorWitness := false, false
+	for _, current := range append([]phase.Phase{""}, phase.All...) {
 		p := workflow.Phase(current)
-		for _, status := range []string{"todo", "backlog", "in_progress", "icebox", "done", "", "TODO"} {
-			var w leancodec.Writer
-			w.String(string(p))
-			w.String(status)
-			b, err := leancopy.ChildFirstStart.RoundTrip(0, w.Bytes())
-			if err != nil {
-				t.Fatalf("Lean child first start (%q, %q): %v", p, status, err)
-			}
-			r := leancodec.NewReader(b)
-			want := r.Bool()
-			if err := r.Done(); err != nil {
-				t.Fatalf("decode Lean child first start (%q, %q): %v", p, status, err)
-			}
-			cases++
-			compare := func(name string, got bool) {
-				if got != want {
-					differences++
-					t.Errorf("%s (%q, %q): Go %t, Lean %t", name, p, status, got, want)
+		for _, byArchitect := range []bool{false, true} {
+			for _, inWorkflow := range []bool{false, true} {
+				var w leancodec.Writer
+				w.String(string(p))
+				w.Bool(byArchitect)
+				w.Bool(inWorkflow)
+				b, err := leancopy.ChildTodo.RoundTrip(0, w.Bytes())
+				if err != nil {
+					t.Fatalf("Lean child todo (%q, architect=%t, inWorkflow=%t): %v", p, byArchitect, inWorkflow, err)
 				}
-			}
-			compare("unchanged", workflow.ChildFirstStartPending(p, status))
+				r := leancodec.NewReader(b)
+				want := workflow.ChildTodo(r.String())
+				if err := r.Done(); err != nil {
+					t.Fatalf("decode Lean child todo (%q, architect=%t, inWorkflow=%t): %v", p, byArchitect, inWorkflow, err)
+				}
+				cases++
+				compare := func(name string, got workflow.ChildTodo) {
+					if got != want {
+						differences++
+						t.Errorf("%s (%q, architect=%t, inWorkflow=%t): Go %q, Lean %q", name, p, byArchitect, inWorkflow, got, want)
+					}
+				}
+				compare("unchanged", workflow.ChildTodoOf(p, byArchitect, inWorkflow))
 
-			ignoreStatus := p == workflow.Admitted
-			ignorePhase := status == "todo"
-			if p == workflow.Admitted && status == "backlog" {
-				statusWitness = ignoreStatus && !want
-			}
-			if p == workflow.Planning && status == "todo" {
-				phaseWitness = ignorePhase && !want
-			}
-			if planted {
-				compare("ignore dispatch status", ignoreStatus)
-				compare("ignore phase", ignorePhase)
+				ignorePhase := workflow.ChildTodoFirstStart
+				architectAsPerson := workflow.ChildTodoOf(p, false, inWorkflow)
+				if p == workflow.Planning && byArchitect && inWorkflow {
+					phaseWitness = ignorePhase != want
+					authorWitness = architectAsPerson == workflow.ChildTodoReenter && architectAsPerson != want
+				}
+				if planted {
+					compare("ignore phase", ignorePhase)
+					compare("treat architect as person", architectAsPerson)
+				}
 			}
 		}
 	}
-	if !statusWitness || !phaseWitness {
-		t.Errorf("missing plant witness: ignores status=%t, ignores phase=%t", statusWitness, phaseWitness)
+	if !phaseWitness || !authorWitness {
+		t.Errorf("missing plant witness: ignores phase=%t, treats architect as person=%t", phaseWitness, authorWitness)
 	}
 	if cases == 0 {
-		t.Error("no child first-start cases ran")
+		t.Error("no child todo cases ran")
 	}
 	// The counted runner takes this line as its case count, independently of the test exit code.
-	fmt.Printf("leancompare: target=child_first_start_compare seeds=%d differences=%d first_seed=none last_seed=none seconds=%.3f\n",
+	fmt.Printf("leancompare: target=child_todo_compare seeds=%d differences=%d first_seed=none last_seed=none seconds=%.3f\n",
 		cases, differences, time.Since(start).Seconds())
 }
