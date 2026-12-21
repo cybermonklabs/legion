@@ -43,7 +43,7 @@ theorem broken_other {s : State} {e : Event} (h : ¬ (s = twoTasks ∧ e = e0)) 
 
 theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
-  have hc := h.at twoTasks 200 stillB
+  have hc := h.at twoTasks 200 stillB (by decide +kernel)
   have hb : broken twoTasks (NewReport 200 stillB) =
       ({ (step twoTasks e0).1 with mergerOwed := false }, (step twoTasks e0).2) := by
     simp only [broken, e0, and_self, ↓reduceIte]

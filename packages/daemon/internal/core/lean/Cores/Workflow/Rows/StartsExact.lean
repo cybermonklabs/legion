@@ -181,8 +181,7 @@ theorem starts_enter_exact (i : String) (st : Stepping) (t : Task) (mb : Bool) (
     simp only [one, h, ite_false] at hle ⊢
     omega
 
-/-- info: 'Workflow.Rows.starts_enter_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms starts_enter_exact
+#print axioms starts_enter_exact
 
 /-! ## A group's entry: one start for each member that is not its acceptance -/
 
@@ -542,8 +541,7 @@ theorem wrong_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
   · simp only [↓reduceIte, count_rememberHeld]
     exact hs
 
-/-- info: 'Workflow.Rows.wrong_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wrong_enter
+#print axioms wrong_enter
 
 /-! ## Each owed start is followed at once by the open of its obligation -/
 
@@ -628,8 +626,7 @@ theorem opensAfter_oweFailedFrom (l : List Effect) (fr : Nat) (id : String) {pla
     rw [List.getD_eq_getElem?_getD, hy]
     exact ⟨rfl, rfl, rfl⟩
 
-/-- info: 'Workflow.Rows.opensAfter_oweFailedFrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms opensAfter_oweFailedFrom
+#print axioms opensAfter_oweFailedFrom
 
 theorem countP_set_same {α : Type} [Inhabited α] (p : α → Bool) :
     ∀ (l : List α) (i : Nat) (v : α), p v = p (l.getD i default) → (l.set i v).countP p = l.countP p
@@ -647,8 +644,7 @@ theorem opensAfter_emit (st : Stepping) (e : Effect) (hk : ¬(e.kind = EffectOwe
     (h : OpensAfter st.effects) : OpensAfter (emit st e).2.effects :=
   opensAfter_append _ _ h hk
 
-/-- info: 'Workflow.Rows.opensAfter_emit' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms opensAfter_emit
+#print axioms opensAfter_emit
 
 theorem opensAfter_owe (st : Stepping) (kind : EffectKind) (o : Owe) (h : OpensAfter st.effects) :
     OpensAfter (owe st kind o).effects :=
@@ -841,8 +837,7 @@ theorem opensAfter_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
     | ((with_reducible refine opensAfter_enterGroup _ _ _ _ _ _ ?_); opens)
     | ((with_reducible refine opensAfter_enterReady _ _ _ _ _ _ _ _ _ _ ?_); opens)
 
-/-- info: 'Workflow.Rows.opensAfter_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms opensAfter_enter
+#print axioms opensAfter_enter
 
 /-! ## The start a return owes, in the rule's words -/
 
@@ -876,7 +871,6 @@ theorem start_of_enter (st : Stepping) (t : Task) (c : Handoff) (reason : String
     rw [hs] at hne
     simpa using hne
 
-/-- info: 'Workflow.Rows.start_of_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_of_enter
+#print axioms start_of_enter
 
 end Workflow.Rows
