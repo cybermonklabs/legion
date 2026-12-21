@@ -279,7 +279,7 @@ function dispatchError(text: string): string {
  * git worktree) or `.jj`. The nearest existing ancestor of `target` is resolved through its
  * symbolic links first, as rig.sh resolves SKILL_SCENARIOS_WORK with `realpath -m`.
  */
-function checkoutAbove(target: string): string | undefined {
+export function checkoutAbove(target: string): string | undefined {
   let current = resolveExisting(path.resolve(target));
   for (;;) {
     if (existsSync(path.join(current, ".git")) || existsSync(path.join(current, ".jj"))) {

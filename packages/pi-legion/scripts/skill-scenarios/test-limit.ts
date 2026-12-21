@@ -167,3 +167,9 @@ export const VCS_COMMAND: Wait = { part: "a git or jj command", boundMs: 60_000 
  * 8.2 s at a load of 268, and a row of score.test.ts that runs it took 37 s at a load of 410.
  */
 export const SCRIPT_RUN: Wait = { part: "a bun script", boundMs: 120_000 };
+
+/**
+ * One run of label-checkouts.sh: a clone of the fixture repository for the head and one for each
+ * label, each with a `bun install`. Its slowest row, of four clones, took 19.4 s at a load of 372.
+ */
+export const LABEL_CHECKOUTS: Wait = { part: "label-checkouts.sh", boundMs: 120_000 };

@@ -1,13 +1,30 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
-import { type DispatchCredentials, type Fetch, ProductionDispatch } from "./production-dispatch";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  checkoutAbove,
+  type DispatchCredentials,
+  type Fetch,
+  ProductionDispatch,
+} from "./production-dispatch";
 import { fileRowLimit } from "./test-limit";
 
-// Each row reads in this process, against a fake Dispatch, which a loaded machine stretches: each
-// test and hook gets the limit test-limit.ts computes from the bounds of what they wait for.
+// Each row reads and writes its files in this process, against a fake Dispatch, which a loaded
+// machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
+// what they wait for.
 setDefaultTimeout(fileRowLimit());
+
+const scratch = temporaryDirectory("production-dispatch");
+
+function dir(name: string): string {
+  const made = path.join(scratch, name);
+  mkdirSync(made, { recursive: true });
+  return made;
+}
 
 interface Sent {
   readonly url: URL;
@@ -88,4 +105,17 @@ test("a redirect is refused once without sending a request to its destination", 
   } finally {
     server.stop(true);
   }
+});
+
+test("a path below a git or jj checkout names the checkout; a path outside names none", () => {
+  const git = dir("git-checkout");
+  mkdirSync(path.join(git, ".git"));
+  const jj = dir("jj-checkout");
+  mkdirSync(path.join(jj, ".jj"));
+  const worktree = dir("git-worktree");
+  writeFileSync(path.join(worktree, ".git"), "gitdir: /elsewhere\n");
+  expect(checkoutAbove(path.join(git, "a", "b"))).toBe(git);
+  expect(checkoutAbove(jj)).toBe(jj);
+  expect(checkoutAbove(path.join(worktree, "out"))).toBe(worktree);
+  expect(checkoutAbove(path.join(dir("plain"), "out"))).toBeUndefined();
 });
