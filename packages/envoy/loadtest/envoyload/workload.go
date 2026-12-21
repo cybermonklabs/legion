@@ -976,7 +976,7 @@ func (w *loadWorkload) startBroker() (*http.Server, net.Listener, error) {
 		repositories[workloadProject] = append(repositories[workloadProject], audiences...)
 		w.native.ledger = newNativeLedger(repositories)
 	}
-	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: repositories})
+	w.broker, err = NewBrokerStandIn(BrokerStandInConfig{BearerToken: w.apiToken, Identities: identities, ProjectRepos: repositories, PublicProjects: []string{workloadProject}})
 	if err != nil {
 		return nil, nil, err
 	}

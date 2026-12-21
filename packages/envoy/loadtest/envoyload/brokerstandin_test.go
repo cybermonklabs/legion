@@ -30,8 +30,42 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+// Fan-out's own reader of Dispatch's membership route (store.DispatchVisibility) reads each
+// project the stand-in names public as public under the stand-in's bearer, and reads no
+// visibility of a project the stand-in does not name, or under another bearer.
+func TestFanoutsVisibilityReaderReadsTheStandInsPublicProjects(t *testing.T) {
+	t.Parallel()
+	standIn, err := NewBrokerStandIn(BrokerStandInConfig{BearerToken: standInBearer(), PublicProjects: []string{"LOAD"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(standIn)
+	t.Cleanup(server.Close)
+	reader := func(bearer string) *store.DispatchVisibility {
+		file := filepath.Join(t.TempDir(), "dispatch-bearer")
+		if err := os.WriteFile(file, []byte(bearer), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return store.NewDispatchVisibility(server.URL, ciphertoken.NewAccountToken("ENVOY_FANOUT_DISPATCH_TOKEN_FILE", file), nil)
+	}
+	ctx := testwait.Context(t)
+	read, err := reader(standInBearer()).Visibility(ctx, "LOAD")
+	if err != nil || read.Visibility != native.ProjectVisibilityPublic {
+		t.Fatalf("the reader read LOAD as %+v, %v; want public", read, err)
+	}
+	if read, err := reader(standInBearer()).Visibility(ctx, "OTHER"); err == nil {
+		t.Errorf("the reader read OTHER, which the stand-in names no visibility for, as %+v", read)
+	}
+	if read, err := reader("another-bearer").Visibility(ctx, "LOAD"); err == nil {
+		t.Errorf("the reader read LOAD under another bearer as %+v", read)
+	}
+}
 
 // captureFixtures is this package's one -capture flag: a test that captures a real system's
 // answers writes its fixtures under it, and otherwise holds the committed fixtures to that system.

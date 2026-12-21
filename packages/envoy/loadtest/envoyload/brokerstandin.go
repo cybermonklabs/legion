@@ -14,6 +14,10 @@ package envoyload
 // broker answers a token it never issued, one it revoked and one that expired alike
 // (internal/cipher/api's handlers_introspect.go). An outage answers 503, as the broker answers a
 // storage it cannot read. A held membership is an identity whose answer holds `held`.
+//
+// A native run's fanoutproto reads each project's visibility from the stand-in as from Dispatch
+// (internal/fanout/store's DispatchVisibility, GET /api/v2/projects/<KEY>/membership), and the
+// stand-in answers each project it names public as public.
 
 import (
 	"context"
@@ -34,6 +38,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -42,6 +47,10 @@ const (
 	// brokerRepositoriesPath is the broker's route an edge listener reads a project's
 	// repositories on (cmd/listener's edgeRepositoriesPath).
 	brokerRepositoriesPath = "/v1/project-repositories"
+	// dispatchMembershipPrefix and dispatchMembershipSuffix bound Dispatch's membership route of a
+	// project, which fanoutproto's visibility reader asks (internal/fanout/store's membershipPath).
+	dispatchMembershipPrefix = "/api/v2/projects/"
+	dispatchMembershipSuffix = "/membership"
 	// brokerMaxFormBytes caps an introspection's form, as the broker caps an OAuth form.
 	brokerMaxFormBytes = 64 << 10
 	// brokerStandInShutdown is how long the command waits for requests in flight at its end.
@@ -64,6 +73,8 @@ type BrokerStandInConfig struct {
 	Revoked map[string]bool `json:"revoked,omitempty"`
 	// ProjectRepos are the repositories, each owner/name, of each project an edge serves.
 	ProjectRepos map[string][]string `json:"project_repositories,omitempty"`
+	// PublicProjects are the projects Dispatch's membership route answers as public.
+	PublicProjects []string `json:"public_projects,omitempty"`
 }
 
 // validate refuses a config no stand-in can serve: no bearer, an empty token, and a repository
@@ -104,6 +115,7 @@ type BrokerStandIn struct {
 	revoked    map[string]bool
 	outage     bool
 	repos      map[string][]string
+	public     map[string]bool
 }
 
 // NewBrokerStandIn is a stand-in serving cfg, which it copies.
@@ -132,6 +144,10 @@ func (b *BrokerStandIn) Replace(cfg BrokerStandInConfig) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.bearer, b.identities, b.revoked, b.outage, b.repos = cfg.BearerToken, identities, maps.Clone(cfg.Revoked), cfg.Outage503, repos
+	b.public = map[string]bool{}
+	for _, project := range cfg.PublicProjects {
+		b.public[project] = true
+	}
 	if b.revoked == nil {
 		b.revoked = map[string]bool{}
 	}
@@ -175,15 +191,49 @@ func (b *BrokerStandIn) Answer(token string) (oauthwire.Introspection, bool) {
 	return cloneIntrospection(answer), true
 }
 
-// ServeHTTP answers the broker's two routes and refuses every other path 404.
+// ServeHTTP answers the broker's two routes and Dispatch's membership route, and refuses every
+// other path 404.
 func (b *BrokerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case brokerIntrospectPath:
+	switch path := r.URL.Path; {
+	case path == brokerIntrospectPath:
 		b.introspect(w, r)
-	case brokerRepositoriesPath:
+	case path == brokerRepositoriesPath:
 		b.repositories(w, r)
+	case strings.HasPrefix(path, dispatchMembershipPrefix) && strings.HasSuffix(path, dispatchMembershipSuffix):
+		b.membership(w, r, strings.TrimSuffix(strings.TrimPrefix(path, dispatchMembershipPrefix), dispatchMembershipSuffix))
 	default:
-		writeStandInError(w, http.StatusNotFound, "NOT_FOUND", "the broker stand-in serves "+brokerIntrospectPath+" and "+brokerRepositoriesPath+" alone")
+		writeStandInError(w, http.StatusNotFound, "NOT_FOUND", "the broker stand-in serves "+brokerIntrospectPath+", "+brokerRepositoriesPath+" and "+dispatchMembershipPrefix+"<KEY>"+dispatchMembershipSuffix+" alone")
+	}
+}
+
+// membership is Dispatch's GET /api/v2/projects/<KEY>/membership asked with no person, under the
+// caller's bearer: {"project","visibility","visibility_revision"} for a project the stand-in names
+// public, and Dispatch's 404 for any other. A project's visibility never changes here, so every
+// answer names revision 1. An outage answers 503.
+func (b *BrokerStandIn) membership(w http.ResponseWriter, r *http.Request, project string) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		writeStandInError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", dispatchMembershipPrefix+"<KEY>"+dispatchMembershipSuffix+" takes GET")
+		return
+	}
+	if !b.authorized(r) {
+		writeStandInError(w, http.StatusUnauthorized, "STANDIN_BEARER_REFUSED", "the caller presented no bearer the broker stand-in takes")
+		return
+	}
+	b.mu.Lock()
+	public, out := b.public[project], b.outage
+	b.mu.Unlock()
+	switch {
+	case out:
+		writeStandInError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "the project record of "+project+" could not be read")
+	case !public:
+		writeStandInError(w, http.StatusNotFound, "PROJECT_NOT_FOUND", "project "+project+" not found")
+	default:
+		writeStandInJSON(w, http.StatusOK, struct {
+			Project            string `json:"project"`
+			Visibility         string `json:"visibility"`
+			VisibilityRevision uint64 `json:"visibility_revision"`
+		}{project, string(native.ProjectVisibilityPublic), 1})
 	}
 }
 

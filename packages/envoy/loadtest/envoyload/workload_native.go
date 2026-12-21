@@ -302,23 +302,29 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 	return nil
 }
 
-// nativeFanoutEnv names the run's servers, fan-out's isolated account user, its holder and broker,
-// its arm, and the measured version's native inputs.
+// nativeFanoutEnv names the run's servers, fan-out's isolated account user, its holder, the broker
+// stand-in as its Cipher and its Dispatch, its arm, and the measured version's native inputs.
 func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, error) {
 	seed := filepath.Join(w.oc.WorkDir, "fanout-credentials")
 	if err := os.WriteFile(seed, []byte(w.native.fanout.seed), 0o600); err != nil {
 		return nil, err
 	}
+	dispatchToken := filepath.Join(w.oc.WorkDir, "dispatch-bearer")
+	if err := os.WriteFile(dispatchToken, []byte(w.apiToken), 0o600); err != nil {
+		return nil, err
+	}
 	setup := w.native.run.Setup
 	env := map[string]string{
-		"ENVOY_FANOUT_LAYOUT":            setup.Layout,
-		"ENVOY_FANOUT_NATS_URLS":         strings.Join(w.nativeURLs(), ","),
-		"ENVOY_FANOUT_CREDENTIALS_FILE":  seed,
-		"ENVOY_FANOUT_HOLDER":            instanceID,
-		"ENVOY_FANOUT_PARTITIONS":        strconv.FormatUint(uint64(setup.Partitions), 10),
-		"ENVOY_FANOUT_PROJECTS":          workloadProject,
-		"ENVOY_FANOUT_CIPHER_URL":        w.brokerURL,
-		"ENVOY_FANOUT_CIPHER_TOKEN_FILE": w.brokerFile,
+		"ENVOY_FANOUT_LAYOUT":              setup.Layout,
+		"ENVOY_FANOUT_NATS_URLS":           strings.Join(w.nativeURLs(), ","),
+		"ENVOY_FANOUT_CREDENTIALS_FILE":    seed,
+		"ENVOY_FANOUT_HOLDER":              instanceID,
+		"ENVOY_FANOUT_PARTITIONS":          strconv.FormatUint(uint64(setup.Partitions), 10),
+		"ENVOY_FANOUT_PROJECTS":            workloadProject,
+		"ENVOY_FANOUT_CIPHER_URL":          w.brokerURL,
+		"ENVOY_FANOUT_CIPHER_TOKEN_FILE":   w.brokerFile,
+		"ENVOY_FANOUT_DISPATCH_URL":        w.brokerURL,
+		"ENVOY_FANOUT_DISPATCH_TOKEN_FILE": dispatchToken,
 	}
 	maps.Copy(env, nativeInputEnv(w.native.run.Settings))
 	return env, nil

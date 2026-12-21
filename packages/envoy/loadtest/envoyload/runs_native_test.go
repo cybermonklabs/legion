@@ -11,6 +11,46 @@ import (
 	"testing"
 )
 
+// The driver sets every setting cmd/fanoutproto's settings table requires always on each replica,
+// each to a value, and the settings it sets are fanoutDriverSettings, which a fanoutproto build
+// may not set; each setting that names a file names one the replica can read.
+func TestTheNativeDriverSetsEverySettingFanoutprotoRequires(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	broker := filepath.Join(dir, "broker-bearer")
+	if err := os.WriteFile(broker, []byte("bearer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := &loadWorkload{
+		oc: &ObserverContext{WorkDir: dir}, apiToken: "bearer", brokerURL: "http://127.0.0.1:1", brokerFile: broker,
+		native: &nativeWorkload{
+			run:    &EffectiveNative{Setup: NativeSetup{Layout: NativeLayoutScan, Partitions: 4}, Settings: NativeSettings{ContextCap: 4}},
+			fanout: nkeyUser{seed: "SUSEED"},
+		},
+	}
+	env, err := w.nativeFanoutEnv(fanoutInstanceID(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"ENVOY_FANOUT_LAYOUT", "ENVOY_FANOUT_NATS_URLS", "ENVOY_FANOUT_CREDENTIALS_FILE", "ENVOY_FANOUT_HOLDER",
+		"ENVOY_FANOUT_PARTITIONS", "ENVOY_FANOUT_CONTEXT_CAP", "ENVOY_FANOUT_PROJECTS", "ENVOY_FANOUT_CIPHER_URL",
+		"ENVOY_FANOUT_CIPHER_TOKEN_FILE", "ENVOY_FANOUT_DISPATCH_URL", "ENVOY_FANOUT_DISPATCH_TOKEN_FILE",
+	} {
+		if _, set := env[name]; !set {
+			t.Errorf("the driver sets no %s, which fanoutproto requires", name)
+		}
+	}
+	if got, want := slices.Sorted(maps.Keys(env)), slices.Sorted(slices.Values(fanoutDriverSettings)); !slices.Equal(got, want) {
+		t.Errorf("the driver sets %v, want fanoutDriverSettings %v", got, want)
+	}
+	for _, name := range []string{"ENVOY_FANOUT_CREDENTIALS_FILE", "ENVOY_FANOUT_CIPHER_TOKEN_FILE", "ENVOY_FANOUT_DISPATCH_TOKEN_FILE"} {
+		if _, err := os.ReadFile(env[name]); err != nil {
+			t.Errorf("%s names %q, which the replica cannot read: %v", name, env[name], err)
+		}
+	}
+}
+
 // Generate with:
 // go test -run '^TestWriteNativeRunFiles$' ./loadtest/envoyload -args -write-native-runs
 var writeNativeRuns = flag.Bool("write-native-runs", false, "write runs/native/ from nativeRunFiles")

@@ -4,8 +4,6 @@ package envoyload
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -189,15 +187,16 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 
 func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
 	t.Helper()
-	cipher := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/project-repositories" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"project": r.URL.Query().Get("project"), "repositories": []string{}})
-	}))
-	t.Cleanup(cipher.Close)
+	standIn, err := NewBrokerStandIn(BrokerStandInConfig{
+		BearerToken:    "fanout",
+		ProjectRepos:   map[string][]string{nativeTestProject: {}},
+		PublicProjects: []string{nativeTestProject},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := httptest.NewServer(standIn)
+	t.Cleanup(broker.Close)
 	dir := t.TempDir()
 	seed, token := filepath.Join(dir, "seed"), filepath.Join(dir, "token")
 	for name, value := range map[string]string{seed: rig.Fanout.Seed, token: "fanout"} {
@@ -215,8 +214,10 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
 		"ENVOY_FANOUT_PARTITIONS=" + strconv.FormatUint(uint64(setup.Partitions), 10),
 		"ENVOY_FANOUT_CONTEXT_CAP=8",
 		"ENVOY_FANOUT_PROJECTS=" + nativeTestProject,
-		"ENVOY_FANOUT_CIPHER_URL=" + cipher.URL,
+		"ENVOY_FANOUT_CIPHER_URL=" + broker.URL,
 		"ENVOY_FANOUT_CIPHER_TOKEN_FILE=" + token,
+		"ENVOY_FANOUT_DISPATCH_URL=" + broker.URL,
+		"ENVOY_FANOUT_DISPATCH_TOKEN_FILE=" + token,
 	}
 	cmdtest.Start(t, "fanoutproto", cmd)
 }
