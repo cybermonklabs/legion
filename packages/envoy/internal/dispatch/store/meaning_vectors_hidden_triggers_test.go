@@ -2,12 +2,12 @@ package store
 
 import "testing"
 
-// The hiding trigger migrations: 20261215200438 creates the functions and alters the owner repair
-// queue alone, and 20261215200439 to 20261215200444 create the hiding triggers of issues,
+// The hiding trigger migrations: 20261221014941 creates the functions and alters the owner repair
+// queue alone, and 20261221014942 to 20261221014947 create the hiding triggers of issues,
 // artifacts, comments, messages, asks and artifact_deletions, one table each.
 const (
-	hidingTriggersFirstVersion = 20261215200438
-	hidingTriggersLastVersion  = 20261215200444
+	hidingTriggersFirstVersion = 20261221014941
+	hidingTriggersLastVersion  = 20261221014947
 	hidingTriggersCount        = 7
 )
 
@@ -26,9 +26,9 @@ const (
 // most the runner's lock_timeout, the structure store/issue_resolved_test.go states for its own
 // migrations.
 //
-// Negative control: the six triggers back in one migration (20261215200439 to 20261215200444's
-// statements moved into 20261215200438 and those files removed, hidingTriggersCount 1, the last
-// version 20261215200438). The two-table check fails it on every machine, naming 20261215200438,
+// Negative control: the six triggers back in one migration (20261221014942 to 20261221014947's
+// statements moved into 20261221014941 and those files removed, hidingTriggersCount 1, the last
+// version 20261221014941). The two-table check fails it on every machine, naming 20261221014941,
 // comments and issues (and asks and issues), since it reads the migration's statements and no
 // timing.
 func TestTheHidingTriggerMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {

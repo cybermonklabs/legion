@@ -79,7 +79,7 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 				"meaning_vectors_message_insert":  {"AFTER INSERT ON public.messages", "meaning_vectors_owner_changed()"},
 				"meaning_vectors_message_deleted": {"AFTER DELETE ON public.messages", "meaning_vectors_owner_changed()"},
 				// The hiding triggers are deferred constraint triggers of a soft delete and a hard
-				// delete alone (migration 20261215200442): no route moves a message between projects,
+				// delete alone (migration 20261221014945): no route moves a message between projects,
 				// so a change of issue_key hides nothing and stays the owner repair's
 				// (meaning_vectors_message_changed).
 				"meaning_vectors_message_hidden":        {"AFTER UPDATE OF deleted_at ON public.messages DEFERRABLE INITIALLY DEFERRED", "meaning_vectors_owner_hidden()"},

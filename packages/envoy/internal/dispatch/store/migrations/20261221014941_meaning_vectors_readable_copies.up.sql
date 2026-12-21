@@ -82,7 +82,7 @@ $$;
 -- them (split_part(window id, '#', 1): an issue's key, a document's id, comment/<id>,
 -- message/<id>, ask/<id>), in the order of p_owners.
 --
--- Migration 20261219021500 replaces it with one that also counts the copies it deletes
+-- Migration 20261221014950 replaces it with one that also counts the copies it deletes
 -- (meaning_vectors_count_removal), once the index upkeep's tables it reads exist.
 create function public.meaning_vectors_delete_copies(p_project text, p_kind text, p_owners text[], p_owner_keys text[])
 returns void
@@ -149,12 +149,12 @@ end;
 $$;
 
 -- The hiding writes' triggers - each hard delete, and a post's soft delete - are created in the six
--- migrations after this one, one existing table each (20261215200439 to 20261215200444), so that
+-- migrations after this one, one existing table each (20261221014942 to 20261221014947), so that
 -- no migration holds SHARE ROW EXCLUSIVE on one owner table while it waits for another, and a
 -- write waits behind a migration for at most its lock_timeout
 -- (TestTheHidingTriggerMigrationsApplyBesideWritesInBothLockOrders). A hide that commits after
 -- this migration and before its table's trigger deletes no copy here; the repair that
--- meaning_vectors_owner_changed still queues for it until migration 20261216122528 deletes its
+-- meaning_vectors_owner_changed still queues for it until migration 20261221014948 deletes its
 -- copies.
 
 

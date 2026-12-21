@@ -36,7 +36,7 @@ func dropLabelDelete(t *testing.T, db *Store) {
 // the copies go when the statement that removes the windows commits: a post soft-deleted and then
 // stripped of its windows in one transaction (api/post_history.go's order), and a document moved
 // to another project in the transaction that deletes its windows. A soft delete queues no repair
-// (its own trigger deletes its copies, migration 20261215200441); a move queues one. The control
+// (its own trigger deletes its copies, migration 20261221014944); a move queues one. The control
 // removes the delete by project_key, and for a post also its hiding trigger: the copies then stay
 // at the commit, a moved document's until the owner repair its move queued, and a post's for good,
 // since nothing queued a repair for it.

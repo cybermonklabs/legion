@@ -8,8 +8,8 @@ body: |-
   hard delete of a post, a hard delete of an issue,
   document or ask, and a document's deleted mark, which no route of this build writes and which
   guards a mark an earlier build left) deletes the owner's copies in its own transaction, at its
-  commit, through the owner index; the functions are migration 20261215200438's, and each owner
-  table's triggers a migration of its own (20261215200439 to 20261215200444), so no migration locks
+  commit, through the owner index; the functions are migration 20261221014941's, and each owner
+  table's triggers a migration of its own (20261221014942 to 20261221014947), so no migration locks
   two owner tables. A committed hide of 1,000 copies took 33.8 ms and of 10,000 took 209 ms, and
   production's largest owner holds 1,834 windows.
   No route moves an item between projects, and no searchable kind holds
@@ -20,7 +20,7 @@ body: |-
   (order_at), and its wait for older transactions of the dispatch login leaves out every
   maintenance backend and any VACUUM, CREATE INDEX CONCURRENTLY or REINDEX CONCURRENTLY. A
   background sweep (store.SweepStaleMeaningVectorCopies, progress in meaning_vectors_stale_sweep,
-  migration 20261216122529) deletes the copies an earlier release left unreadable, 2,000 copies a
+  migration 20261221014949) deletes the copies an earlier release left unreadable, 2,000 copies a
   batch and 10 batches a maintenance pass, each batch a transaction of its own; one statement over
   the table took 15.3 s on 350,809 copies with nothing to delete, about 290 s at production's 6.6M.
 
@@ -30,7 +30,7 @@ body: |-
   walked through its HNSW graph, 3,000 windows deep and re-ranked by each window's full half-precision
   vector, once a prewarm pass has read the partition into shared buffers with pg_prewarm (a startup
   pass bounded at 10 minutes, then every minute), recorded in the unlogged meaning_vectors_residency
-  (migration 20261215174226) by its files under the epoch of the server's start. A larger one whose
+  (migration 20261221014940) by its files under the epoch of the server's start. A larger one whose
   graph is not recorded so - in the seconds after a server starts, after a database restart, and
   until the pass after a rebuild of the graph - is skipped, and the search's answer is marked
   degraded: meaning_partial. No path walks a graph of every project's vectors for documents or

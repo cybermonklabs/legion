@@ -111,7 +111,7 @@ const MeaningVectorExactWindows = 10000
 // removals a finished rebuild has not covered (meaning_vectors_hidden_since_rebuild), at which the
 // removing transaction asks the index upkeep (INFRA-8789) to rebuild that partition's graph
 // (meaning_vectors_count_removal, called by meaning_vectors_delete_copies and
-// meaning_vectors_embedding_delete_stmt, migration 20261215200438). It is the count at which a walk
+// meaning_vectors_embedding_delete_stmt, migration 20261221014941). It is the count at which a walk
 // near the removed copies' content was measured to collapse, not a safety margin: on the
 // production-shaped seeded corpus's INFRA windows (149,457, graph m 48, ef_construction 400, the
 // arm's walk), 100 and 110 dead copies of one owner nearer the queries than every readable window
@@ -134,7 +134,7 @@ const MeaningVectorRemovalMinimumCopies = 10
 
 // MeaningVectorShrinkObservedCopies is the net windows a statement must remove from an owner that
 // is still of its partition for the statement-level delete to write one meaning_vectors_shrink_seen
-// row (migration 20261219021500): an observation, not a count. A surviving owner's large shrink
+// row (migration 20261221014950): an observation, not a count. A surviving owner's large shrink
 // leaves its old entries dead with no live near-duplicate beside them, the shape that traps a walk
 // (store README "Dead graph entries and recall"), but how often it happens could not be read from
 // production within its read bound on 2026-12-19, so the write path records it instead. Which

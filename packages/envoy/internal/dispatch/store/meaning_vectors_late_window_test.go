@@ -9,7 +9,7 @@ import (
 )
 
 // A window created after repair locks its source set belongs to its own writer,
-// not to a later owner-wide rescan by the repair. Since migration 20261215200438 the
+// not to a later owner-wide rescan by the repair. Since migration 20261221014941 the
 // repair also skips a window whose current copy already holds its vector, which on its
 // own keeps a rescan off the new window while the window's copy holds its committed
 // vector, so the first control takes out both. In the last two cases the new window's
@@ -60,7 +60,7 @@ func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
      and e.embedding is not null and e.model is not null`
 			if control {
 				// The repair's skip of a window already copied with its vector
-				// (meaning_vectors_window_copied, migration 20261215200438).
+				// (meaning_vectors_window_copied, migration 20261221014941).
 				const copiedFilter = `
      and not public.meaning_vectors_window_copied(v_metadata.project_key, e.kind, e.id, e.model, e.embedding)`
 				if strings.Count(definition, lockedFrom+copiedFilter) != 1 {

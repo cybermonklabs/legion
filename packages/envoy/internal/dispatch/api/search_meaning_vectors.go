@@ -19,7 +19,7 @@ import (
 // named project's partition with an HNSW index of its own over the first 1,024 dimensions of each
 // window's vector (store.BuildMeaningVectorIndexes). A partition holds only copies every reader of
 // its project may read: a write that hides an owner deletes its copies in its own transaction
-// (migration 20261215200438), and no searchable kind's window covers a block only some readers
+// (migration 20261221014941), and no searchable kind's window covers a block only some readers
 // may see (TestNoMeaningVectorKindCoversANodeReservedForItsAuthor). So no reader's walk passes a
 // vector that reader may not read, and rows outside a reader's access change none of that
 // reader's results (TestAHiddenRowChangesNoReadersMeaningResults).

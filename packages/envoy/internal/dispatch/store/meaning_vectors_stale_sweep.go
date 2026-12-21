@@ -28,7 +28,7 @@ const meaningVectorStaleSweepBatches = 10
 // delete mark an earlier build wrote). It answers the copies it deleted and whether the sweep is
 // done.
 //
-// It reads its progress row first (meaning_vectors_stale_sweep, migration 20261216122529), and a
+// It reads its progress row first (meaning_vectors_stale_sweep, migration 20261221014949), and a
 // done sweep returns there, after one read. Otherwise each batch, a transaction of its own, reads
 // the next owners after the cursor in (kind, owner_id) order through the owner index, up to
 // meaningVectorStaleSweepCopies copies, takes each owner's advisory key exclusively (the key the

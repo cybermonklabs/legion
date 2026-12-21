@@ -1,6 +1,6 @@
--- 20261216122528_meaning_vectors_hides_queue_no_repair.up.sql: meaning_vectors_owner_changed, as
+-- 20261221014948_meaning_vectors_hides_queue_no_repair.up.sql: meaning_vectors_owner_changed, as
 -- 20261215213326 left it, queues no repair for a hiding write, whose own trigger deletes the
--- owner's copies at its commit (meaning_vectors_owner_hidden, 20261215200438 to 20261215200444).
+-- owner's copies at its commit (meaning_vectors_owner_hidden, 20261221014941 to 20261221014947).
 -- It comes after 20261215213326, which replaces the same function, so this text is the one that
 -- stands. It replaces one function and locks no table.
 
