@@ -1780,6 +1780,12 @@ func wtobV3TestWB42(t *testing.T) {
 	own := []r4TableRow{treeRow(sum, 0, 8, at)}
 	recorded := build(own, nil, nil)
 	wtobFxExpect(t, "the version's tree on W alone", true, wtobFxEffects(compareWToB, recorded, wtobWB42Answer))
+	// refusal-build's r01-post-api-v1-projects-key-artifacts-* uploads, as the pairing census's
+	// r01-post-3 shard recorded them: B's capture read text_trees and its window changed no row.
+	// W keeps the table with its tree taken out, so the two tables' presence compares equal.
+	readEmpty := build(own, []r4TableRow{}, nil)
+	wtobFxExpect(t, "the version's tree on W beside B's read table that holds no row", true, wtobFxEffects(compareWToB, readEmpty, wtobWB42Answer))
+	wtobV3ExpectNamed(t, "B's read table without the rule", "table:text_trees", wtobFxEffects(compareWToB, readEmpty))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB42Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
 	wtobFxExpect(t, "another table", false, wtobFxEffects(compareWToB, build(own, nil,
