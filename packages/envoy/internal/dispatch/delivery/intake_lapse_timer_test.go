@@ -626,7 +626,7 @@ func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (
 // the renewal is sent even when the set failed, so the hold sees only its renewal's own answer.
 func (r *holdRenewals) leadRenewal(ctx context.Context, lead time.Duration, sql string, arguments []any) (leadSeen, pgconn.CommandTag, error) {
 	var seen leadSeen
-	if err := r.DurableLeases.QueryRow(ctx, `update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1 returning expires_at`,
+	if err := r.DurableLeases.QueryRow(ctx, `update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1 returning expires_at_control_missing`, // CONTROL ONLY: the lead's set fails
 		intakeHold, lead.Seconds()).Scan(&seen.expiry); err != nil {
 		seen.err = fmt.Errorf("set the hold's row to lapse %s on before the renewal: %w", lead, err)
 	}
