@@ -774,7 +774,7 @@ def engineByReport (st : Stepping) (ti : Nat) (row : Row) : Option Stepping :=
   let named := failedInputs st.s t t.«at» entry
   let passes := engineReportPasses row.verdict named
   let goesOn := engineJoinGoesOn st.s t [(t.«at», entry, true)]
-  if !named.isEmpty && row.decision.state == DecisionChangesRequested then some (engineWait st ti)
+  if !implements t && !named.isEmpty && row.decision.state == DecisionChangesRequested then some (engineWait st ti)
   else if !passes && (engineJoinNamed st.s t t.«at» entry).isEmpty then some st
   else if engineReportStale st.s t (!passes && goesOn) then some (engineWait st ti)
   else if passes then
