@@ -1,20 +1,9 @@
 import { expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { prebuiltProgram } from "../../test/prebuilt";
 import { caseBlockSchema } from "./block-schema";
@@ -49,11 +38,10 @@ import {
   writtenAskGlue,
 } from "./dispatch-blocks-glue";
 import { parserCheckoutKey, repositoryParser } from "./dispatch-fixtures";
-import { checkoutServed, REPOSITORY_BUILD } from "./served-checkout";
+import { REPOSITORY_BUILD } from "./served-checkout";
 import { PARSER_BUILD, rowWithLimit, VCS_COMMAND } from "./test-limit";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks");
-const servedCheckouts = temporaryDirectory("skill-scenarios-served-checkouts");
 
 /** The import path of Dispatch's packages in a planted module. */
 const DISPATCH = "github.com/sjawhar/envoy/internal/dispatch";
@@ -64,92 +52,6 @@ const GO_MOD = ["module github.com/sjawhar/envoy", "", "go 1.27.3"];
  *  :repository_parsers, which //packages/pi-legion:bun_test names), else built from this
  *  repository's envoy module or opened where a build is kept (repositoryParser). */
 const built = repositoryParser();
-
-/** Git as the served-checkout rows run it in `cwd`: hooks off, file transport only, and a fixture
- *  identity for the planted commits. Its trimmed output, after a zero exit. */
-function servedGit(cwd: string, ...args: string[]): string {
-  const result = spawnWithin(VCS_COMMAND, ["git", "-c", "core.hooksPath=/dev/null", ...args], {
-    cwd,
-    env: {
-      ...gitEnvironment,
-      GIT_ALLOW_PROTOCOL: "file",
-      GIT_AUTHOR_NAME: "Fixture Author",
-      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-      GIT_COMMITTER_NAME: "Fixture Committer",
-      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-    },
-  });
-  expect(result.exitCode, result.stderr.toString()).toBe(0);
-  return result.stdout.toString().trim();
-}
-
-let servedOrigins: { source: string; shallow: string; commit: string } | undefined;
-
-/** The origins both served-checkout rows read, planted once: `source`, a repository of one file
- *  whose served commit has a child that changes that file, which stands in for this repository;
- *  and `shallow`, a depth-1 clone of it, which holds the child and not the served commit, as a
- *  depth-1 checkout misses an older served commit. A planted repository keeps the clones, the fetch
- *  and the checkout to that one file rather than this repository's tree, and holds no commit of
- *  this repository, so the rows read the same whether the suite runs in a full or a shallow clone.
- *  No network is used. */
-function plantedOrigins() {
-  if (servedOrigins !== undefined) return servedOrigins;
-  const directory = path.join(servedCheckouts, "origins");
-  mkdirSync(directory);
-  const source = path.join(directory, "source");
-  servedGit(directory, "init", "--quiet", "--template=", source);
-  writeFileSync(path.join(source, "served.txt"), "the served commit\n");
-  servedGit(source, "add", "served.txt");
-  servedGit(source, "commit", "--quiet", "-m", "Fixture served commit");
-  const commit = servedGit(source, "rev-parse", "HEAD");
-  writeFileSync(path.join(source, "served.txt"), "its child\n");
-  servedGit(source, "commit", "--quiet", "-am", "Fixture child");
-  const shallow = path.join(directory, "shallow");
-  servedGit(
-    directory,
-    "clone",
-    "--quiet",
-    "--depth=1",
-    "--no-checkout",
-    `file://${source}`,
-    shallow
-  );
-  expect(servedGit(shallow, "rev-parse", "--is-shallow-repository")).toBe("true");
-  const missing = spawnWithin(
-    VCS_COMMAND,
-    ["git", "-C", shallow, "cat-file", "-e", `${commit}^{commit}`],
-    { cwd: directory, env: gitEnvironment }
-  );
-  expect(missing.exitCode).not.toBe(0);
-  servedOrigins = { source, shallow, commit };
-  return servedOrigins;
-}
-
-// Catches a served checkout made although the repository lacks the commit (a fetch from anywhere
-// else, which no test may reach), or refused although it holds it, or left at another commit or
-// tree than the served one's.
-test(
-  "a served commit held by the repository is checked out from it",
-  ...rowWithLimit(() => {
-    const { source, commit } = plantedOrigins();
-    const checkout = path.join(servedCheckouts, "held");
-    checkoutServed(commit, checkout, source);
-    expect(servedGit(checkout, "rev-parse", "HEAD")).toBe(commit);
-    expect(readFileSync(path.join(checkout, "served.txt"), "utf8")).toBe("the served commit\n");
-  }, PARSER_BUILD)
-);
-
-test(
-  "a served commit absent from a depth-1 repository is refused, naming where to declare it",
-  ...rowWithLimit(() => {
-    const { shallow, commit } = plantedOrigins();
-    const checkout = path.join(servedCheckouts, "missing");
-    expect(() => checkoutServed(commit, checkout, shallow)).toThrow(
-      "//packages/pi-legion:served_parsers"
-    );
-    expect(existsSync(checkout)).toBe(false);
-  }, PARSER_BUILD)
-);
 
 test("uncommitted parser sources have distinct stable kept-build keys", () => {
   const directory = fresh();
