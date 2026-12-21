@@ -4,6 +4,12 @@ import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 // the editor is built stands in the editor's own boxes, which only this stylesheet lays out as the
 // editor does (`MarkdownBody`'s `editor` variant).
 import "@legion/proof-editor/style.css";
+import {
+  drawReferenceTitle,
+  type ReferenceTarget as EditorReferenceTarget,
+  type ReferenceTitles,
+  serializeWithTitles,
+} from "@legion/proof-editor/reference-titles";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -27,7 +33,7 @@ import { createDoc, type EditorHandle } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { editorMarkdownPaint, MarkdownBody } from "../refs/MarkdownBody";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -49,6 +55,29 @@ const DESCRIPTION_BOX = dispatchWritingBox("priority-description", "priority-des
  *  does not take the description whole. */
 const NOT_MARKDOWN =
   "Dispatch cannot read this description as markdown, so it cannot be edited on this page.";
+
+/** Draw the titles the description read already holds, before its editor is built. Insert
+ *  the editor's own title links after the body removes ordinary Dispatch links. */
+function descriptionPaint(titles: ReferenceTitles | undefined) {
+  return editorMarkdownPaint((tree, { renderSpec, serializer }, beforeAttach) => {
+    if (titles === undefined) {
+      const fragment = serializer.serializeFragment(tree.content);
+      beforeAttach?.(fragment);
+      return fragment;
+    }
+    const slots: [HTMLElement, EditorReferenceTarget][] = [];
+    const fragment = serializeWithTitles(tree, serializer, renderSpec, titles, document, (target) => {
+      const slot = document.createElement("span");
+      slots.push([slot, target]);
+      return slot;
+    });
+    beforeAttach?.(fragment);
+    for (const [slot, target] of slots) {
+      slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
+    }
+    return fragment;
+  });
+}
 
 /** The editor a description is drawn in, and where it stands against the server's text
  *  (`FieldStand`). */
@@ -414,6 +443,7 @@ export function PriorityDescription({
   // The titles the read answered for the references the description cites, drawn before the
   // editor is built and over it alike.
   const seed = useMemo(() => referenceSeed(references), [references]);
+  const initialPaint = useMemo(() => descriptionPaint(seed?.titles), [seed?.titles]);
   const failed = failure?.text === description ? failure.reason : undefined;
   // A reader who may not write it has nothing to read in an empty editor.
   const drawn = failed === undefined && (canWrite || !none);
@@ -644,11 +674,11 @@ export function PriorityDescription({
             // draws over it, and each other as its words, as the editor draws one until its title
             // is read, so no reference is read for this.
             <MarkdownBody
+              editorPaint={initialPaint}
               markdown={description}
               resolveReferences={false}
               surface="priority-description"
               taskComments={WHOLE_TEXT}
-              titles={seed?.titles}
               tree={descriptionTree}
               variant="editor"
             />
