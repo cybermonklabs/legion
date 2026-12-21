@@ -14,18 +14,19 @@ The plant puts s2's rule back as a whole step. It copies, word for word from 324
 changed on the report's path: `onMainFailure` (with `failedOnceKept`) and `attestationOf` (s2's, also without the fix's
 refusals of a failure of the task's own merged work and of an implementation with no pull request, which `b1` does not
 reach), `tellLateReview`, `rejectedAttestation`, and `settleRound`'s silence after a rejection that returns nothing.
-`report` is their only caller (`Step.lean:679`, `:729`, `:754`; `settleRound` is the only caller of
-`rejectedAttestation` and `tellRejection`, `:452`, `:455`), so this module copies #10082's `report` (`Step.lean:601-767`)
-and `settleRound` (`:446-467`) over those functions as parameters (`reportWith`, `settleRoundWith`) and `step` over its
+`report` is their only caller (`Step.lean:840`, `:893`, `:920`; `settleRound` is the only caller of
+`rejectedAttestation` and `tellRejection`, `:462`, `:465`), so this module copies #10082's `report` (`Step.lean:765-933`)
+and `settleRound` (`:456-477`) over those functions as parameters (`reportWith`, `settleRoundWith`) and `step` over its
 `report` (`stepRep`); over the copy's functions they are the copy's (`reportWith_copy`, `settleRoundWith_copy`,
 `stepRep_copy`), and the plant `stepWith` is `stepRep` over s2's. The fix's other changes (`settleAttestations`' and
 `pullRequestEvent`'s guards on a task whose own pull request merged to main) are left as the copy has them: they read
-only such a task, which `c` is not.
+only such a task, which `c` is not. The testing decision (`decideTesting`, which `report` and `testingEvent` call) calls
+none of the planted functions, so the plant's `report` and `step` call the copy's.
 
 On b66fed97 the plant's run from (b1) looped and did not stall: the stale-evidence rerun (a SHARED fix, LEGION
 2026-12-18 07:39Z) rejoined `c` after each fresh fail, so every state of the loop had a next move and that module
 witnessed the loop (`round1`, `round2`, `each_round_has_a_move`). #10082's settle has no stale-evidence rerun
-(`Step.lean:469-509` rejoins a waiting attester only where its row failed or its join is stale), so the report's
+(`Step.lean:505-555` rejoins a waiting attester only where its row failed or its join is stale), so the report's
 settle leaves `c` waiting at its merge's gate with its read due, never in the loop's rejoined state (`Rejoined 1`):
 those theorems are dropped, and the run stalls, as on the copy before the rerun. The facts are row8-check.md's from
 case (b1) (`b1`, its fixture with the running steps known and `c`'s reviewer's run open): the reviewer's report
@@ -149,7 +150,7 @@ def rejectedAttestationS2 (st : Stepping) (t : Task) (row : Row) : Bool × Stepp
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
-/-- `settleRound` (`Step.lean:446-467`) over the rejection's judge `rejected` and what a rejection that returns nothing
+/-- `settleRound` (`Step.lean:456-477`) over the rejection's judge `rejected` and what a rejection that returns nothing
 tells, `tell`: the copy's are `rejectedAttestation` and `tellRejection` (`settleRoundWith_copy`); s2's (324e7d84) are
 `rejectedAttestationS2` and nothing (its `return st`). Every exit that moves no task opens the round (`openRound`,
 LEGION 2026-12-17 23:07Z, case (ii)), a later rule than row 8's, which the plant keeps. -/
@@ -186,7 +187,7 @@ theorem settleRoundWith_copy : settleRoundWith rejectedAttestation tellRejection
   funext st ti row before at_ carried ended worked
   rfl
 
-/-- `report` (`Step.lean:601-767`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
+/-- `report` (`Step.lean:765-933`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
 `settleRound` (`reportWith_copy`). -/
 def reportWith (attOf : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
     (tellLate : Stepping → Nat → Int64 → Handoff → Row → Stepping)
@@ -285,6 +286,9 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
+  let statesRecord := statesDecide r && reported == Testing
+  let (recorded, kept) := testerRecord t r reported row kept
+  row := recorded
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -333,7 +337,9 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if r.verdict == VerdictPass then
+    if stands == Testing && statesRecord then
+      st := (decideTesting st ti testingCauseReport).2
+    else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
@@ -360,7 +366,7 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:1024-1035`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
+/-- `step` (`Step.lean:1190-1202`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
 and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=
@@ -374,6 +380,7 @@ def stepRep (rep : State → Core.Time → Report → State × List Effect) (s :
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventTesting then testingEvent s e.«at» e.testing
   else (s, [])
 
 theorem stepRep_copy : stepRep report = step := by

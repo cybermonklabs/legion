@@ -711,6 +711,31 @@
       "test": "TestLean_TestingRules_serial_report_keeps_no_verdict"
     },
     {
+      "name": "Workflow.TestingRules.report_holds_bound",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_report_holds_bound"
+    },
+    {
+      "name": "Workflow.TestingRules.no_head_marks_bound",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_no_head_marks_bound"
+    },
+    {
+      "name": "Workflow.TestingRules.wait_bound_drops_its_wait",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_wait_bound_drops_its_wait"
+    },
+    {
+      "name": "Workflow.TestingRules.task_wait_decides_nothing",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_task_wait_decides_nothing"
+    },
+    {
+      "name": "Workflow.TestingRules.task_wait_bound_marks",
+      "module": "Cores.Workflow.TestingRules",
+      "test": "TestLean_TestingRules_task_wait_bound_marks"
+    },
+    {
       "name": "Workflow.attestationRefused_copy",
       "module": "Cores.Workflow.ProofsBase",
       "test": "TestLean_attestationRefused_copy"
@@ -8683,6 +8708,56 @@
       "test": "TestLean_Faults_TestingNoBound_refutes",
       "valid": "Workflow.Faults.TestingNoBound.controls",
       "valid_test": "TestLean_Faults_TestingNoBound_controls"
+    },
+    {
+      "id": "testing-bound-not-held",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingBoundNotHeld",
+      "refutes": "Workflow.TestingRules.report_holds_bound",
+      "witness": "Workflow.Faults.TestingBoundNotHeld.refutes",
+      "test": "TestLean_Faults_TestingBoundNotHeld_refutes",
+      "valid": "Workflow.Faults.TestingBoundNotHeld.controls",
+      "valid_test": "TestLean_Faults_TestingBoundNotHeld_controls"
+    },
+    {
+      "id": "testing-no-head-unmarked",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingNoHeadUnmarked",
+      "refutes": "Workflow.TestingRules.no_head_marks_bound",
+      "witness": "Workflow.Faults.TestingNoHeadUnmarked.refutes",
+      "test": "TestLean_Faults_TestingNoHeadUnmarked_refutes",
+      "valid": "Workflow.Faults.TestingNoHeadUnmarked.controls",
+      "valid_test": "TestLean_Faults_TestingNoHeadUnmarked_controls"
+    },
+    {
+      "id": "testing-bound-kept",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingBoundKept",
+      "refutes": "Workflow.TestingRules.wait_bound_drops_its_wait",
+      "witness": "Workflow.Faults.TestingBoundKept.refutes",
+      "test": "TestLean_Faults_TestingBoundKept_refutes",
+      "valid": "Workflow.Faults.TestingBoundKept.controls",
+      "valid_test": "TestLean_Faults_TestingBoundKept_controls"
+    },
+    {
+      "id": "testing-task-wait-ignored",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingTaskWaitIgnored",
+      "refutes": "Workflow.TestingRules.task_wait_decides_nothing",
+      "witness": "Workflow.Faults.TestingTaskWaitIgnored.refutes",
+      "test": "TestLean_Faults_TestingTaskWaitIgnored_refutes",
+      "valid": "Workflow.Faults.TestingTaskWaitIgnored.controls",
+      "valid_test": "TestLean_Faults_TestingTaskWaitIgnored_controls"
+    },
+    {
+      "id": "testing-task-wait-untold",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.TestingTaskWaitUntold",
+      "refutes": "Workflow.TestingRules.task_wait_bound_marks",
+      "witness": "Workflow.Faults.TestingTaskWaitUntold.refutes",
+      "test": "TestLean_Faults_TestingTaskWaitUntold_refutes",
+      "valid": "Workflow.Faults.TestingTaskWaitUntold.controls",
+      "valid_test": "TestLean_Faults_TestingTaskWaitUntold_controls"
     },
     {
       "id": "round-stuck-opened",
