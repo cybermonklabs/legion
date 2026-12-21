@@ -674,6 +674,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 		{"member_head_not_group", "member_head", true, false},
 		{"all_proved_pass", "passed", true, true},
 		{"not_selected", "wrong_member", false, true},
+		{"empty_reached_set", "missing", false, true},
 		{"target_only_in_universe", "missing", false, true},
 		{"failed_member_excluded", "failed", true, false},
 		{"failure_comment", "failed", true, false},
@@ -716,7 +717,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			header := citarget.Header{Repository: stagingRepo, Commit: st.SHA, EventName: "push", Ref: "refs/heads/" + push.Ref,
 				RunID: push.Run, RunAttempt: 1, CheckRunID: 9001, Job: "selection-report", Members: members}
 			selected := []citarget.SelectedTarget{{Label: label, Selected: row.reached, Tags: []string{}}}
-			if row.name == "not_selected" {
+			if row.name == "empty_reached_set" {
 				selected = selected[:0]
 			}
 			if _, err := cireports.AppendSelection(t.Context(), r.p, "ACME", header, st.BaseSHA, selected); err != nil {

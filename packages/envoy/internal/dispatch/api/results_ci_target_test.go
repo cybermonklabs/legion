@@ -291,20 +291,34 @@ func TestTheMergeBotGateReadsATargetCheckFromStoredReports(t *testing.T) {
 	defer restore()
 	const branch = "legion/GATE-1-p1"
 	for _, row := range []struct {
-		name    string
-		arrange func(t *testing.T, r gateRig)
-		failing bool
+		name     string
+		arrange  func(t *testing.T, r gateRig)
+		failing  bool
+		recorded bool
 	}{
 		{name: "a target pass", arrange: func(t *testing.T, r gateRig) {
 			if _, err := cireports.AppendTarget(t.Context(), r.served.deps.Store.Pool, "GATE", targetReport(headCommit, "tests", 10, "PASSED", "executed")); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{name: "a target the run did not select", arrange: func(t *testing.T, r gateRig) {
+		{name: "group_only_not_due_at_head", arrange: func(t *testing.T, r gateRig) {
 			gateSelection(t, r, false)
 		}},
 		{name: "a selected target with no report", failing: true, arrange: func(t *testing.T, r gateRig) {
 			gateSelection(t, r, true)
+		}},
+		{name: "agent_recorded_not_group", recorded: true, arrange: func(t *testing.T, r gateRig) {
+			pool := r.served.deps.Store.Pool
+			awaitSettledDocuments(t, r.served.deps.Store)
+			tag, err := pool.Exec(t.Context(), `insert into check_results (issue_key, check_issue_key, check_artifact_id,
+				check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, commit_repo)
+				select $1, $1, b.artifact_id, b.block_id, b.changed_version, b.text_sha256, 'tester', $2,
+					'pass', '{"kind":"session","id":"ses-tester"}', $3
+				from document_blocks b join artifacts a on a.id=b.artifact_id
+				where a.issue_key=$1 and b.block_id='target'`, r.issue, headCommit, r.repo)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("seed the ordinary recorded result: %v, wrote %d rows", err, tag.RowsAffected())
+			}
 		}},
 	} {
 		for _, named := range []bool{false, true} {
@@ -334,8 +348,17 @@ func TestTheMergeBotGateReadsATargetCheckFromStoredReports(t *testing.T) {
 				if failing := slices.Contains(results.Failing, "target"); failing != row.failing || !results.Read {
 					t.Fatalf("the gate answers %+v, want target failing %t", results, row.failing)
 				}
-				if !slices.Equal(results.GroupChecks, []mergebot.GroupTargetCheck{{Block: "target", Target: targetLabel}}) {
+				if row.recorded {
+					if len(results.GroupChecks) != 0 {
+						t.Fatalf("an agent-recorded result must not require staging proof: %+v", results.GroupChecks)
+					}
+				} else if !slices.Equal(results.GroupChecks, []mergebot.GroupTargetCheck{{Block: "target", Target: targetLabel}}) {
 					t.Fatalf("the staging must prove target even when it was not due at the pull request head: %+v", results.GroupChecks)
+				}
+				if !row.failing {
+					if ready := botReadiness(r.issue, headCommit, 70, results); !ready.Ready {
+						t.Fatalf("the member must enter staging: %+v", ready)
+					}
 				}
 			})
 		}
