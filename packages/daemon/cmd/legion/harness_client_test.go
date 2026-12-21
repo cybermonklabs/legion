@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -40,7 +42,7 @@ func TestHarnessClient(t *testing.T) {
 	if _, err := log.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	g, err := gateway.New(ctx, log, gateway.Options{Agent: "default", Version: "test"})
+	g, err := gateway.New(ctx, log, gateway.Options{Agent: "default", Version: "test", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +231,47 @@ func TestHarnessClient(t *testing.T) {
 			t.Fatalf("the state answered session %q, want the one session/new answered, %q", state.SessionID, created.SessionID)
 		}
 	})
+}
+
+// An agent the client started is stopped once peerEndBound has passed since its stdin closed, one
+// bound and no more, and the client says so. The agent is a shell that sends the client a request
+// of its own before it answers initialize, answers the client by the ids it reads, then sleeps with
+// its stdout open, as an agent that does not see its input end does.
+func TestHarnessClientStopsAnAgentThatOutlivesItsInput(t *testing.T) {
+	t.Parallel()
+	const agent = `read -r l; init=$(printf %s "$l" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+printf '%s\n' '{"jsonrpc":"2.0","id":"agent-1","method":"fs/read_text_file","params":{"sessionId":"s","path":"/x"}}'
+read -r got; printf 'the client answered: %s\n' "$got" >&2
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$init"
+read -r l; id=$(printf %s "$l" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+exec sleep 600`
+	start := time.Now()
+	code, stdout, stderr := legionRun(t, "harness", "client", "--agent", agent, "x/y {}")
+	took := time.Since(start)
+	if code != 0 || !strings.Contains(stderr, "so the client stopped it") {
+		t.Fatalf("legion harness client --agent <a shell that sleeps> = %d, stderr %q; want 0 and the stop said", code, stderr)
+	}
+	if took < peerEndBound || took > peerEndBound+5*time.Second {
+		t.Fatalf("the run took %s, want one bound of %s from the close of the agent's stdin, and a few seconds of its own", took, peerEndBound)
+	}
+	_, answered, ok := strings.Cut(stderr, "the client answered: ")
+	if !ok {
+		t.Fatalf("the agent wrote no answer of the client's to stderr: %q", stderr)
+	}
+	answered, _, _ = strings.Cut(answered, "\n")
+	var answer clientMessage
+	decodeInto(t, []byte(answered), &answer)
+	if string(answer.ID) != `"agent-1"` || answer.Error == nil || answer.Error.Code != -32601 {
+		t.Fatalf("the client answered the agent's request with %s, want method not found for id agent-1", answered)
+	}
+	asked := false
+	for _, m := range clientMessages(t, stdout) {
+		asked = asked || (m.Method == "fs/read_text_file" && string(m.ID) == `"agent-1"`)
+	}
+	if !asked {
+		t.Fatalf("stdout does not show the agent's request:\n%s", stdout)
+	}
 }
 
 // clientMessage is one JSON-RPC message, a request, a notification or an answer.

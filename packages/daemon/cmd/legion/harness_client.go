@@ -297,9 +297,9 @@ func atPath(v json.RawMessage, path []string) (json.RawMessage, bool) {
 	return atPath(array[i], path[1:])
 }
 
-// peerEndBound is how long the client waits, once it sent its last request, for the agent to end
-// its side of the connection, and then for an agent it started to exit: `legion harness run
-// --stdio` releases its leases first. An agent still running then is stopped.
+// peerEndBound is how long the client waits, once it sent its last request and closed its side,
+// for the agent to end its side of the connection and for an agent it started to exit: `legion
+// harness run --stdio` releases its leases first. An agent still running then is stopped.
 const peerEndBound = 10 * time.Second
 
 func runHarnessClient(ctx context.Context, flags clientFlags, requests []clientRequest, stdout, stderr io.Writer) int {
@@ -414,6 +414,7 @@ type agentProcess struct {
 	stop    context.CancelFunc
 	killed  func() bool
 	overdue atomic.Bool
+	bound   *time.Timer
 }
 
 func startAgent(ctx context.Context, command string, stderr io.Writer) (*agentProcess, error) {
@@ -437,16 +438,23 @@ func startAgent(ctx context.Context, command string, stderr io.Writer) (*agentPr
 
 func (a *agentProcess) Read(p []byte) (int, error)  { return a.stdout.Read(p) }
 func (a *agentProcess) Write(p []byte) (int, error) { return a.stdin.Write(p) }
-func (a *agentProcess) CloseWrite() error           { return a.stdin.Close() }
+
+// CloseWrite closes the agent's stdin and starts its bound: an agent still running peerEndBound
+// later is stopped.
+func (a *agentProcess) CloseWrite() error {
+	if a.bound == nil {
+		a.bound = time.AfterFunc(peerEndBound, func() {
+			a.overdue.Store(true)
+			a.stop()
+		})
+	}
+	return a.stdin.Close()
+}
 
 func (a *agentProcess) Close() error {
-	_ = a.stdin.Close()
-	bound := time.AfterFunc(peerEndBound, func() {
-		a.overdue.Store(true)
-		a.stop()
-	})
+	_ = a.CloseWrite()
 	err := a.cmd.Wait()
-	bound.Stop()
+	a.bound.Stop()
 	a.stop()
 	switch ending := procgroup.Ended(err); {
 	case a.overdue.Load() && a.killed():
