@@ -7,19 +7,30 @@ It must fail TestEachAuthoritySubjectsFirstRecordInATermNamesTheValidationRecord
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -732,14 +732,14 @@
- 		default:
+@@ -746,12 +746,14 @@
+ 		case err != nil:
+ 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
+ 		case found && refused && validates(msg, refusedExpected):
+-			a.tips[subject] = msg.Sequence
++			// Control record-names-tip-read: the tip is the message the read found, not the
++			// validation record that proved it.
++			a.tips[subject] = refusedExpected
+ 			return refusedLast, nil
+ 		case found:
  			last, expected = &msg, msg.Sequence
  		}
 -		seq, err := a.owner.storeValidation(ctx, subject, expected)
 +		_, err = a.owner.storeValidation(ctx, subject, expected)
  		if errors.Is(err, errValidationRefused) {
+ 			refused, refusedLast, refusedExpected = true, last, expected
  			continue
- 		}
+@@ -759,7 +761,9 @@
  		if err != nil {
  			return nil, err
  		}
 -		a.tips[subject] = seq
++		// Control record-names-tip-read: the tip is the message the read found, not the validation
++		// record that proved it.
 +		a.tips[subject] = expected
  		return last, nil
  	}

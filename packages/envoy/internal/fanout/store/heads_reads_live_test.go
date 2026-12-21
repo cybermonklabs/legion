@@ -217,12 +217,13 @@ func TestAHeadKeyThatAnswersNoMessageIsAbsentOnlyByItsStreamsInformationAtTheHea
 	}
 }
 
-// R6's head-key read under the case "one not found is never absence": a key the stream's
-// information filtered to its subject lists, whose read answers no message, is read once more.
-// Where that read finds nothing too, the adapter answers ErrKeyUnavailable and no record, and logs
-// an error naming the stream, the key and the head's revision; the caller holds the head. Where
-// that read answers the key, the head is decided as any other: the source the lost and kept mark
-// follows is copied, never counted context_lost.
+// R6's head-key read under the case "one not found is never absence": a key whose read answers no
+// message is read through the guard's reads, the stream's information filtered to its subject and,
+// where that lists it, its newest message, each read again where the message is not found. Where
+// every get finds nothing, the adapter answers ErrKeyUnavailable and no record, and logs an error
+// naming the stream, the key and the head's revision; the caller holds the head. Where the guard's
+// get answers the key, the head is decided as any other: the source the lost and kept mark follows
+// is copied, never counted context_lost.
 func TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAnswersNoMessage(t *testing.T) {
 	r := newKeyReads(t)
 	for i, row := range []struct {
@@ -244,8 +245,8 @@ func TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAnswersNoMe
 			if !errors.Is(err, store.ErrKeyUnavailable) {
 				t.Fatalf("the head at revision %d read with %v while every read of %s, which its stream lists, answered no message; want %v", l.revision, err, key, store.ErrKeyUnavailable)
 			}
-			if n := missing.Requests(); n != 2 {
-				t.Fatalf("the adapter read %s %d times, want the read and one read again", key, n)
+			if n := missing.Requests(); n != 3 {
+				t.Fatalf("the adapter read %s %d times, want the read and the guard's two reads of the message", key, n)
 			}
 			alerts := fanouttest.KeyUnavailable(r.logs.Records(), key)
 			if len(alerts) != 1 {

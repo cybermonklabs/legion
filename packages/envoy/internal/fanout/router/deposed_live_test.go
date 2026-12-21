@@ -551,10 +551,11 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 
 // (dl20) A router that drains deletes the router's liveness key, and the bucket keeps the delete
 // marker for the key's age, so the stream's index lists the key while every read of it through the
-// bucket answers not found. A contender that finds the key gone reads the index, finds it listed,
-// reads the key's last message again and finds the delete marker: the key is absent, and it
-// contends with no alert. Replica A runs the router and the partition and drains; replica B reads
-// the marker again, takes the router and the partition over, and alerts on nothing.
+// bucket answers not found. A contender that finds the key gone reads it again through the bucket
+// and, once that read answers not found too, through the guard's reads: the index lists the key,
+// and the key's last message, read at the leader, is the delete marker, so the key is absent, and
+// it contends with no alert. Replica A runs the router and the partition and drains; replica B
+// reads the marker, takes the router and the partition over, and alerts on nothing.
 func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 	for _, operation := range []string{"DEL", "PURGE"} {
 		t.Run(operation, func(t *testing.T) {

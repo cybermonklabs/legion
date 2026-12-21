@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fanout/protocol",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",

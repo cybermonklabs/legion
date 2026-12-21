@@ -1,0 +1,36 @@
+Control reread-stops-at-once of fanout-v-engine: a checkpoint's state batch, a nonce purge or a
+control record under the copy fence that the stream answers as a wrong last sequence (10071 or
+10164) stops the owner at once, with no read of its condition, the owner key or the copy fence, so
+an answer no server version tells apart from a fault ends an owner whose condition still holds.
+It must fail the "the owner key still the owner's" and "the copy fence still the owner's" rows of
+TestACheckpointRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst,
+TestANoncePurgeRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst and
+TestAControlRecordRefusedAsAWrongLastSequenceReadsTheCopyFenceFirst; their "moved" rows fail too,
+at their count of the condition's reads before the stop:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestACheckpointRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst|TestANoncePurgeRefusedAsAWrongLastSequenceReadsTheOwnerKeyFirst|TestAControlRecordRefusedAsAWrongLastSequenceReadsTheCopyFenceFirst)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -422,7 +422,9 @@
+ 		switch {
+ 		case err == nil:
+ 			return nil
+-		case !wrongStateRevision(err):
++		default:
++			// Control reread-stops-at-once: a wrong last sequence stops the owner at once, with no
++			// read of the owner key.
+ 			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("%s: %w", what, err))
+ 		}
+ 		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, stateStream, subject, guardWriter)
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -875,6 +875,9 @@
+ 		if !errors.Is(err, bus.ErrWrongLastSequence) {
+ 			return fence, true, seq, err
+ 		}
++		// Control reread-stops-at-once: a wrong last sequence stops the owner at once, with no read
++		// of the copy fence.
++		return fence, true, 0, o.stopLocked(ErrFenceRefused, err)
+ 		read, readErr := bus.ReadSubjectMessage(ctx, o.h.api, fence.Stream, fence.Subject, guardWriter)
+ 		switch {
+ 		case errors.Is(readErr, bus.ErrUnreadableSubject):

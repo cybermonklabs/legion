@@ -93,9 +93,13 @@ func (o *Owner) nonceFor(id string) (string, bool) {
 // recordNonce records nonce as the nonce of a re-store of id, a copy or marker of the source at
 // source (0 where it names none), by creating its key before it returns, and answers the nonce in
 // force: nonce, or the one a key of id already holds, which another activation of the partition
-// created. Creation commits only when both the key's observed revision and this owner's revision
-// remain current; a read at the stream's leader decides retries, maxAttempts times in all. A stopped
-// owner records nothing and answers its stop.
+// created. Creation goes through the expect-empty guard (bus.CreateIfAbsent), so its batch expects
+// the last sequence envoy_fanout's leader holds on the key, 0 or a purge marker's, and commits only
+// when that and this owner's revision remain current. A value the guard finds is read and taken; a
+// record the leader lists and cannot read writes nothing and answers ErrKeyUnavailable, and the
+// owner goes on; a refused batch reads the owner key and stops the owner where another revision
+// holds it. Each attempt reads again, maxAttempts times in all. A stopped owner records nothing
+// and answers its stop.
 func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64) (string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -111,47 +115,49 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 	if err != nil {
 		return "", err
 	}
-	// last is the key subject's last sequence while the key holds no value: 0 where the subject
-	// holds nothing, else the marker that purged the key.
-	var last uint64
+	ownerSubject := stateSubject(OwnerKey(o.cfg.Partition))
 	for range maxAttempts {
-		_, err := commitBatchSequence(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, []batchEntry{
-			{key: key, value: value, last: &last},
-			{key: key, value: value},
+		_, err := bus.CreateIfAbsent(ctx, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
+			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+				{key: key, value: value, last: &last},
+				{key: key, value: value},
+			})
 		})
-		if err == nil {
+		switch {
+		case err == nil:
 			o.nonces[id] = record
 			o.noteLiveNoncesLocked()
 			return record.nonce, nil
-		}
-		if !wrongStateRevision(err) {
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return "", keyUnavailable(o.log, stateStream, key, err)
+		case errors.Is(err, bus.ErrSubjectExists):
+			msg, found, err := readLast(ctx, o.h, o.log, stateStream, stateSubject(key), key)
+			if err != nil {
+				return "", fmt.Errorf("store: read partition %d's nonce key %s: %w", o.cfg.Partition, key, err)
+			}
+			if !found {
+				continue
+			}
+			held, ok, err := heldNonce(msg)
+			if err != nil {
+				return "", fmt.Errorf("store: partition %d's %w", o.cfg.Partition, err)
+			}
+			if ok {
+				o.nonces[id] = held
+				o.noteLiveNoncesLocked()
+				return held.nonce, nil
+			}
+		case wrongStateRevision(err):
+			owner, found, ownerErr := readLast(ctx, o.h, o.log, stateStream, ownerSubject, OwnerKey(o.cfg.Partition))
+			if ownerErr != nil {
+				return "", ownerErr
+			}
+			if !found || owner.Sequence != o.revision {
+				return "", o.stopLocked(ErrStateWriteRefused, ErrSuperseded)
+			}
+		default:
 			return "", fmt.Errorf("store: create partition %d's nonce key %s: %w", o.cfg.Partition, key, err)
 		}
-		owner, ownerErr := o.h.client.LastBySubject(ctx, stateStream, stateSubject(OwnerKey(o.cfg.Partition)))
-		if ownerErr != nil {
-			return "", ownerErr
-		}
-		if owner.Sequence != o.revision {
-			return "", o.stopLocked(ErrStateWriteRefused, ErrSuperseded)
-		}
-		msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(key))
-		if errors.Is(err, bus.ErrNoMessage) {
-			last = 0
-			continue
-		}
-		if err != nil {
-			return "", fmt.Errorf("store: read partition %d's nonce key %s: %w", o.cfg.Partition, key, err)
-		}
-		held, ok, err := heldNonce(msg)
-		if err != nil {
-			return "", fmt.Errorf("store: partition %d's %w", o.cfg.Partition, err)
-		}
-		if ok {
-			o.nonces[id] = held
-			o.noteLiveNoncesLocked()
-			return held.nonce, nil
-		}
-		last = msg.Sequence
 	}
 	return "", fmt.Errorf("store: create partition %d's nonce key %s: its subject moved under each of %d writes", o.cfg.Partition, key, maxAttempts)
 }
@@ -167,10 +173,11 @@ func (o *Owner) noteLiveNoncesLocked() {
 // purgeSettledNoncesLocked purges each nonce key whose settle_seq the accepted checkpoint reaches,
 // by a marker that leaves the stream nonceMarkerTTL after it is stored, in state batches of at most
 // maxBatchMessages markers, each message conditional on the owner key's revision as every state
-// batch's is, and forgets each key it purged. A batch the stream does not commit stops the owner; a
-// settled key it leaves is purged by the first commit of the owner that reads it at its activation.
-// The keys it holds before, the activation's among them at its first commit, and the markers it
-// stores count towards Peaks.
+// batch's is (commitOwnedLocked), and forgets each key it purged. A batch the stream does not
+// commit stops the owner, but for one answered ErrWriteUnavailable, which leaves its keys and the
+// later chunks to the owner's next commit; a settled key it leaves is purged by the first commit of
+// the owner that reads it at its activation. The keys it holds before, the activation's among them
+// at its first commit, and the markers it stores count towards Peaks.
 func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
 	o.noteLiveNoncesLocked()
 	var settled []string
@@ -185,8 +192,8 @@ func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
 		for i, id := range chunk {
 			entries[i] = batchEntry{key: NonceKey(o.cfg.Partition, id), purgeTTL: nonceMarkerTTL}
 		}
-		if err := commitBatch(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, entries); err != nil {
-			return o.stopLocked(ErrStateWriteRefused, fmt.Errorf("purge the nonce keys the checkpoint at %d settled: %w", o.accepted, err))
+		if err := o.commitOwnedLocked(ctx, fmt.Sprintf("purge the nonce keys the checkpoint at %d settled", o.accepted), entries); err != nil {
+			return err
 		}
 		for _, id := range chunk {
 			delete(o.nonces, id)

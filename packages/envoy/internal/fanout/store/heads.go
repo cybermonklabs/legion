@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -77,44 +78,48 @@ type ContextBucket interface {
 }
 
 // LeaderBucket is the ContextBucket that reads each value at the bucket stream's leader, by a
-// stream message get of the key's subject (bus.Client.LastBySubject), and the source's prefix from
+// stream message get of the key's subject (bus.Client.LastBySubject) and, after a "no message"
+// answer, the expect-empty guard's reads (bus.ReadSubjectMessage), and the source's prefix from
 // ENVOY_NOTIFICATIONS' information at its leader (bus.Client.StreamStatus).
 type LeaderBucket struct {
 	Client *bus.Client
 	// Log takes the alert of a key the bucket's stream lists and does not hand over
 	// (ErrKeyUnavailable); nil is slog.Default.
 	Log *slog.Logger
+	// Unreadable counts each such key, as store.Config.Unreadable does; nil counts nothing.
+	Unreadable *metrics.Counter
 }
 
 // Value reads key's newest message at ContextRecordsStream's leader: a delete or purge marker
 // (KV-Operation DEL or PURGE) is the key absent. A "no message" answer is no proof of absence: a
-// deposed leader's older store or a failed load gives it too. So after one, the stream's
-// information with the key's subject as its filter decides. Where it counts a message of the key,
-// the subject's newest message is read once more: a marker there is the key absent, with no alert,
-// and a second "no message" is ErrKeyUnavailable, logged as an error. Where it counts none, the key
-// is absent only where its last sequence, which a stale server gives only older, reaches revision;
-// otherwise the read is an error, and the head waits for a read that decides it.
+// deposed leader's older store or a failed load gives it too. So after one, the guard's reads
+// decide (bus.ReadSubjectMessage): the stream's information with the key's subject as its filter,
+// and where it counts a message of the key the subject's newest message, each read again where
+// that message is not found. A marker there is the key absent, with no alert, and a record the
+// leader lists and cannot read is ErrKeyUnavailable, logged as an error. Where the information
+// that decided counts no message of the key, the key is absent only where its last sequence, which
+// a stale server gives only older, reaches revision; otherwise the read is an error, and the head
+// waits for a read that decides it.
 func (b LeaderBucket) Value(ctx context.Context, key string, revision uint64) ([]byte, bool, error) {
 	subject := "$KV." + native.ContextRecordsBucket + "." + key
 	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
-		status, statusErr := b.Client.StreamStatus(ctx, ContextRecordsStream, subject)
-		stored := status.Subjects[subject]
+		api := bus.JetStreamAPI{Requests: b.Client.Connection(), Unreadable: b.Unreadable}
+		read, readErr := bus.ReadSubjectMessage(ctx, api, ContextRecordsStream, subject, guardWriter)
 		switch {
-		case statusErr != nil:
-			return nil, false, statusErr
-		case stored == 0 && status.LastSequence >= revision:
-			return nil, false, nil
-		case stored == 0:
-			return nil, false, fmt.Errorf("store: %s answered no message for %s, and its information, at %d below the head's revision %d, does not show the key absent", ContextRecordsStream, key, status.LastSequence, revision)
-		}
-		msg, err = b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
-		if errors.Is(err, bus.ErrNoMessage) {
-			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and two reads of it answered no message", ErrKeyUnavailable, ContextRecordsStream, key, revision)
+		case errors.Is(readErr, bus.ErrUnreadableSubject):
+			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message: %w", ErrKeyUnavailable, ContextRecordsStream, key, revision, readErr)
 			cmp.Or(b.Log, slog.Default()).Error("a key of envoy_context_records that its stream lists answered no message twice; the head that needs it waits for a read that answers it",
 				"stream", ContextRecordsStream, "key", key, "revision", revision, "error", err)
 			return nil, false, err
+		case readErr != nil:
+			return nil, false, readErr
+		case !read.Read.Listed && read.LastSeq >= revision:
+			return nil, false, nil
+		case !read.Read.Listed:
+			return nil, false, fmt.Errorf("store: %s answered no message for %s, and its information, at %d below the head's revision %d, does not show the key absent", ContextRecordsStream, key, read.LastSeq, revision)
 		}
+		msg, err = read.Message, nil
 	}
 	switch {
 	case err != nil:

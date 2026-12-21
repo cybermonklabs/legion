@@ -263,7 +263,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	contender, err := store.NewContender(ctx, conn, store.Config{
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, AfterOwnerKey: cfg.AfterOwnerKey,
+		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
 		p.Close()
@@ -542,7 +542,7 @@ func (p *Partition) readHeads(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log}, epoch)
+	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log, Unreadable: p.cfg.Unreadable}, epoch)
 	return nil
 }
 

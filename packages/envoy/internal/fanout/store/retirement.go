@@ -29,8 +29,9 @@ type retirementKey struct {
 // the owner renews its copy fence and reads again before resending: the first send then either
 // landed before the renewal and is found, or arrives too late and is refused by the new fence.
 // A caller whose context ends can resolve the same request on its next call. A copy-fence
-// refusal stops the owner; any other refusal, a full stream among them, leaves the request for the
-// caller to retry.
+// refusal stops the owner once a read of the fence finds another version (fencedControl); any
+// other refusal, a full stream among them, and one answered ErrWriteUnavailable, leaves the
+// request for the caller to retry.
 func (o *Owner) RequestRetirement(ctx context.Context, sid, cid string, revision uint64) (uint64, error) {
 	if o.cfg.Partition == RouterSlot {
 		return 0, errors.New("store: the router writes no retirement request")

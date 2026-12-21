@@ -6,12 +6,12 @@ It must fail TestAFormerOwnersNonceCreateCommitsNothingAfterOwnerCAS:
 
 --- a/packages/envoy/internal/fanout/store/nonce.go
 +++ b/packages/envoy/internal/fanout/store/nonce.go
-@@ -114,7 +114,7 @@
- 	for range maxAttempts {
- 		_, err := commitBatchSequence(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, []batchEntry{
- 			{key: key, value: value, last: &last},
--			{key: key, value: value},
-+			// Control unfenced-nonce-create: no message of the create names the owner revision.
+@@ -120,7 +120,7 @@
+ 		_, err := bus.CreateIfAbsent(ctx, o.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, last uint64) (uint64, error) {
+ 			return commitBatchSequence(ctx, o.h.js, ownerSubject, o.revision, []batchEntry{
+ 				{key: key, value: value, last: &last},
+-				{key: key, value: value},
++				// Control unfenced-nonce-create: no message of the create names the owner revision.
+ 			})
  		})
- 		if err == nil {
- 			o.nonces[id] = record
+ 		switch {
