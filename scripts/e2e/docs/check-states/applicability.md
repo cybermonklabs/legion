@@ -17,7 +17,7 @@ It first deletes the window reconcile's record of its current five-minute period
 | Row | Input | Assertions |
 | :--- | :--- | :--- |
 | `named` | Open the two named branches in `acme/legion` and `acme/infra`, and the second branch name in `acme/legion`. | The results route compares `k6` only with the first head and `k7` only with the second. Dispatch and the daemon hold sets `[k6]` and `[k7]` respectively; neither holds the other named check's state. The same second branch name in `acme/legion` holds `[k1]`, not `k7`. |
-| `no-branch` | Open and close a third pull request on an unnamed branch. | `k1` compares with that head while it is open and with no head after it closes. The named heads' sets and compared heads do not change. |
+| `no-branch` | Record a pass of `k6` at the first named head and none of `k7` at the second; open and close a third pull request on an unnamed branch. | `k1` compares with that head while it is open and with no head after it closes. The named heads' sets and compared heads do not change, and the results route answers `k6` yes and `k7` no before, while and after the third pull request is open (`named-answers`). |
 | `merge-order` | Record passes for both named heads and an unnamed head; merge the named heads in each order on separate issues. | Both named checks and `k1` retain their heads and passing answers after each merge; the results route identifies each merged head. |
 | `one-function` | Record passes for the named checks at their heads and for `k1` at an unnamed head, then retract each named pass. | The results route and both stores agree on the applicable sets. The real merge bot records each passing pull request as a group member, then leaves each named one out for `issue_results_not_passed` after its pass is retracted. |
 | `no-interim` | Open a third, unnamed branch with no result for `k1`. | Dispatch compares `k1` with that head and answers no for `no_result`. This row does not test the merge bot's interim waiver. |
@@ -32,6 +32,7 @@ Plant each fault alone in product code; do not change the driver or its fixtures
 | Row | Fault | Required failure |
 | :--- | :--- | :--- |
 | `no-branch` | Make applicability depend on the number of open pull requests. | The answer changes when the third pull request opens. |
+| `no-branch` | Flip the results route's answer of a check that names branches while its reader holds three or more open heads of the issue. | The row fails at `named-answers`: the named checks' sets and compared heads hold, and their answers do not. |
 | `merge-order` | Compare a branchless check with no head while another pull request is open. | `k1` loses its compared head or passing answer. |
 | `one-function` | Give the merge bot's gate a different branch rule. | The group's membership or the retraction's `issue_results_not_passed` differs from the state sets. |
 | `named` | Store a named check's state at a head on another branch. | The stored or daemon state at that head contains the foreign check. |

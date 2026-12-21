@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -297,6 +298,20 @@ func (r *statesProof) appRequireCompared(issue *statesIssue, id string, want ...
 	})
 }
 
+// appRequireAnswers waits until the results route answers each check of want as want says
+// (PassStands.Answer).
+func (r *statesProof) appRequireAnswers(issue *statesIssue, want map[string]string) {
+	r.appWait("named-answers", func() (bool, string) {
+		results := r.appResults(issue)
+		got := map[string]string{}
+		for id := range want {
+			check, _ := statesAppCheck(results, id)
+			got[id] = check.PassStands.Answer
+		}
+		return maps.Equal(got, want), fmt.Sprintf("answers %v, want %v", got, want)
+	})
+}
+
 func (r *statesProof) appRequireMerged(issue *statesIssue, id string, p *statesApplicablePull) {
 	r.appWait("merged-head", func() (bool, string) {
 		check, found := statesAppCheck(r.appResults(issue), id)
@@ -421,6 +436,10 @@ func (r *statesProof) appNamed() {
 	r.appRequireCompared(issue, "k7", b.pull.head)
 }
 
+// appNoBranch opens and closes a third pull request on an unnamed branch while the named heads hold
+// contrasting answers: k6 passed at the first part's head, k7 has no result at the second's. Neither
+// the named checks' sets, their compared heads nor their answers change while the third is open or
+// after it closes.
 func (r *statesProof) appNoBranch() {
 	issue := r.issues["no-branch"][0]
 	a, b := r.appPair(issue)
@@ -429,6 +448,9 @@ func (r *statesProof) appNoBranch() {
 	r.appRequireSet(issue, a, "k6")
 	r.appRequireSet(issue, b, "k7")
 	r.appRequireCompared(issue, "k1")
+	r.appResult(issue, "k6", "pass", a.pull.head)
+	answers := map[string]string{"k6": dispatch.PassStandsYes, "k7": dispatch.PassStandsNo}
+	r.appRequireAnswers(issue, answers)
 	c := r.appOpen(issue, "acme/legion", ".other", 3)
 	defer r.appClose(c, false)
 	r.appRequireSet(issue, c, "k1")
@@ -437,12 +459,14 @@ func (r *statesProof) appNoBranch() {
 	r.appRequireSet(issue, b, "k7")
 	r.appRequireCompared(issue, "k6", a.pull.head)
 	r.appRequireCompared(issue, "k7", b.pull.head)
+	r.appRequireAnswers(issue, answers)
 	r.appClose(c, false)
 	r.appRequireCompared(issue, "k1")
 	r.appRequireSet(issue, a, "k6")
 	r.appRequireSet(issue, b, "k7")
 	r.appRequireCompared(issue, "k6", a.pull.head)
 	r.appRequireCompared(issue, "k7", b.pull.head)
+	r.appRequireAnswers(issue, answers)
 }
 
 func (r *statesProof) appMergeOrder() {

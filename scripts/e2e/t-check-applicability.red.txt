@@ -1,3 +1,9 @@
+# Guard, which passes at BASE by design and so is no line of this list:
+# CHECK_STATES_E2E_CASES=ci-results-from-record bash scripts/e2e/check-states.sh, the ci-results-from-record case group, which this
+# change moves into the check-states case registry with its rows and assertions unchanged. It guards that Dispatch takes a CI job's
+# result for a check's state from the listener's CI record of the head and never from GitHub. Its planted fault: a
+# handleChecksEnvelope (internal/dispatch/delivery/intake.go) that marks nothing fails row late-terminal at yes-after-settlement
+# and row recovered-current at current-yes (docs/check-states/ci-results-from-record.md).
 go packages/envoy/internal/dispatch/checkapply ^TestChecksForPRAppliesANamingCheckToItsBranchesAndTheOthersToTheRest$ packages/envoy/internal/dispatch/checkapply/checkapply_test.go
 go packages/envoy/internal/dispatch/checkapply ^TestChecksForPRMatchesAQualifiedBranchInItsRepositoryAlone$ packages/envoy/internal/dispatch/checkapply/checkapply_test.go
 go packages/envoy/internal/dispatch/checkapply ^TestChecksForPRKeepsACheckToItsCIRepository$ packages/envoy/internal/dispatch/checkapply/checkapply_test.go
