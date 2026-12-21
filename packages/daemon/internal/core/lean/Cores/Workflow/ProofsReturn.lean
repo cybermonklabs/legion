@@ -913,8 +913,17 @@ theorem returnLacking_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
+/-- The receipt of a return (`markedReturns`) writes the evidence alone: every other field of its stepping stands. -/
+theorem markedReturns_frame (st : Stepping) (t : Task) (ids : List String) :
+    (markedReturns st t ids).s.tasks = st.s.tasks ∧ (markedReturns st t ids).s.applied = st.s.applied ∧
+      (markedReturns st t ids).s.movedAt = st.s.movedAt ∧ (markedReturns st t ids).s.rows = st.s.rows ∧
+      (markedReturns st t ids).s.runs = st.s.runs ∧ (markedReturns st t ids).s.owed = st.s.owed ∧
+      (markedReturns st t ids).effects = st.effects :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
-not on main (`toldFor`). -/
+not on main (`toldFor`), and then the receipt of that return on the fail of each input it sent back
+(`markedReturns` of `returnableOf`, which writes the evidence alone). -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -924,12 +933,14 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
     let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
     let first := failedTells (waitAttestation st ti) t (toldFor st ti)
     (returnAttested st ti carried).2 =
-      (returnInputTrace first t row carried (failedFor st ti)).2 := by
+      markedReturns (returnInputTrace first t row carried (failedFor st ti)).2 t
+        (returnableOf st.s (failedFor st ti)) := by
   obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
   unfold returnAttested returnInputs
   simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
   unfold failedTells
+  refine congrArg (fun x => markedReturns x (st.s.tasks.getD ti default) (returnableOf st.s (failedFor st ti))) ?_
   refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true

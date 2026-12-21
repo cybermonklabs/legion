@@ -362,6 +362,17 @@ def returnInputs (st : Stepping) (ids : List String) (base : FailedInput) (carri
     st := returnInput st id place { base with input := id, head := input.passedHead } carried
   return st
 
+/-- The failed inputs a return sends back (`returnInputs`): revocable, with an implementing place. Read before the
+return, which makes each of them run again; a repeated input answers the same of both its occurrences, and the receipt
+of a return is the same write twice. -/
+def returnableOf (s : State) (failed : List String) : List String :=
+  failed.filter fun id => revocable (taskOf s.tasks id).1 && lastImplementation (taskOf s.tasks id).1 != 0
+
+/-- The receipt of the return `t`'s step made, kept on the fail of each input it sent back (`markReturnedAll`): a
+write of the evidence alone. -/
+def markedReturns (st : Stepping) (t : Task) (ids : List String) : Stepping :=
+  { st with s.evidence := markReturnedAll st.s.evidence t.id t.«at» ids }
+
 /-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
 (`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
 first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
@@ -384,19 +395,17 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
+  let returned := returnableOf st.s failed
   st := waitAttestation st ti
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
-  -- Each fail of an input the return sends back keeps the receipt of that return (`markReturned`,
+  -- Each fail of an input the return sends back keeps the receipt of that return (`markedReturns`,
   -- `Attestation.returnedFor`), which tells this rejection from fail evidence a request for changes on GitHub wrote
-  -- beside a report that returned nothing (`returnedFailure`). The inputs a return sends back are those `returnInputs`
-  -- sends: revocable, with an implementing place, read before the return makes them run again.
-  let returned := failed.filter fun id =>
-    revocable (taskOf st.s.tasks id).1 && lastImplementation (taskOf st.s.tasks id).1 != 0
+  -- beside a report that returned nothing (`returnedFailure`).
   st := returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
-  st := { st with s.evidence := markReturnedAll st.s.evidence t.id t.«at» returned }
+  st := markedReturns st t returned
   return (true, st)
 
 /-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to: `returnTo` where the report
