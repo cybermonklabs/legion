@@ -284,7 +284,7 @@ function setUpRow(): void {
   resetSessionRoleLoggedForTests();
   process.env.HOME = "/nonexistent-home-for-envoy-tests";
   // Each Bun process a row or the extension starts inherits that HOME, under which Bun would keep
-  // its runtime transpiler cache (docs/testing.md, "Bun tests"): the key turns that cache off.
+  // its runtime transpiler cache (docs/testing/bun-tests.md, "Bun tests"): the key turns that cache off.
   Object.assign(process.env, bunCacheOff);
   delete process.env.TMUX;
   delete process.env.TMUX_PANE;

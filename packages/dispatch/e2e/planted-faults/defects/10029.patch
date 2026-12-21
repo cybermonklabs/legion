@@ -55,10 +55,10 @@ index 3a0c9a9083f99..dc8f675ebb946 100644
  
      await page.goto(`/issues/${issue.key}/comments/${newest.id}`);
 diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
-index 14a5f8d91be46..4c5d760db3609 100644
+index 60cb2f160ecc7..455973283ac06 100644
 --- a/packages/dispatch/web/src/main.tsx
 +++ b/packages/dispatch/web/src/main.tsx
-@@ -20,7 +20,6 @@ import { observeBrowserTimings } from "./lib/browser-timings";
+@@ -21,7 +21,6 @@ import { observeBrowserTimings } from "./lib/browser-timings";
  import { observeFirstLoadPresses } from "./lib/first-load";
  import { observeResourceReads } from "./lib/read-observation";
  import { loadRum, readRumConfig } from "./lib/rum";
@@ -66,9 +66,9 @@ index 14a5f8d91be46..4c5d760db3609 100644
  import "./styles.css";
  
  // TanStack Query tells each query's observers in a timer of its own, so each can force a React
-@@ -39,12 +38,6 @@ if (root === null) {
- 
- installChunkFailureRecovery();
+@@ -44,12 +43,6 @@ installChunkFailureRecovery();
+ // (`moveFormerPriorityLayouts`).
+ moveFormerPriorityLayouts();
  
 -// The page at this address loads beside the sign-in read, after the chunk failure handler is in
 -// place, rather than once the shell first draws it: a page whose code the browser holds then draws
