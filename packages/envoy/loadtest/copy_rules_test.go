@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -128,13 +129,35 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		t.Fatalf("iterate public columns: %v", err)
 	}
 
+	// A partition with no rule of its own takes its partitioned table's, as the copy's own check
+	// does (copyTablesWithNoRule).
+	rootOf := map[string]string{}
+	rootRows, err := database.Pool.Query(ctx, `
+		select c.relname::text, root.relname::text
+		from pg_class c
+		join pg_class root on root.oid = pg_partition_root(c.oid)
+		where c.relnamespace = 'public'::regnamespace and c.relispartition
+	`)
+	if err != nil {
+		t.Fatalf("list public partitions: %v", err)
+	}
+	var partition, root string
+	if _, err := pgx.ForEachRow(rootRows, []any{&partition, &root}, func() error {
+		rootOf[partition] = root
+		return nil
+	}); err != nil {
+		t.Fatalf("list public partitions: %v", err)
+	}
+
 	var failures []string
 	tableSet := map[string]bool{}
 	for _, table := range tables {
 		tableSet[table] = true
 		rule, ok := copyRules[table]
 		if !ok {
-			failures = append(failures, fmt.Sprintf("table %q has no copy rule", table))
+			if _, inherited := copyRules[rootOf[table]]; !inherited {
+				failures = append(failures, fmt.Sprintf("table %q has no copy rule", table))
+			}
 			continue
 		}
 		cols := colsByTable[table]
