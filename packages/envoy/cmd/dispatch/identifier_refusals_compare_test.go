@@ -16732,10 +16732,9 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 	}
 	if spec.Apart {
 		var stray []identifierStrayCall
-		var taken []identifierTakenGrant
+		taken, grantStrays := identifierJudgeGrantReads(calls, spec.Mint, spec.Grant)
 		last := -1
 		answered := map[string]map[string]any{}
-		refused := map[int64][]int{}
 		sharedSeen := make([]bool, len(spec.Shared))
 		for i, call := range calls {
 			path, _ := call["escaped_path"].(string)
@@ -16754,21 +16753,9 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 				if token, _ := call["answered_token"].(string); token != "" {
 					answered[token] = call
 				}
-				if !identifierMintAnswered(call) {
-					installation := identifierMintInstallation(path)
-					refused[installation] = append(refused[installation], i)
-				}
 			case spec.Grant.matches(call):
-				installation := identifierMintInstallation(path)
-				next := slices.IndexFunc(calls[i+1:], func(later map[string]any) bool {
-					laterPath, _ := later["escaped_path"].(string)
-					return spec.Mint.matches(later) && identifierMintInstallation(laterPath) == installation
-				})
-				counted := len(slices.DeleteFunc(slices.Clone(taken), func(grant identifierTakenGrant) bool { return grant.Installation != installation }))
-				if detail := identifierGrantReadOwn(call, installation, len(refused[installation]), counted, next >= 0); detail != "" {
+				if detail, ok := grantStrays[i]; ok {
 					stray = append(stray, identifierStrayCall{i, detail})
-				} else {
-					taken = append(taken, identifierTakenGrant{Index: i, Installation: installation, Refused: refused[installation][counted], Mint: i + 1 + next})
 				}
 			case shared(call) >= 0:
 				sharedSeen[shared(call)] = true
@@ -16873,6 +16860,39 @@ func identifierGrantReadOwn(call map[string]any, installation int64, refused, co
 		return "grant read no mint of its installation follows on its side"
 	}
 	return ""
+}
+
+// identifierJudgeGrantReads is each read of grant in calls, one log in its side's order, that the
+// log's own refused mints explain (identifierGrantReadOwn), each counted against the earliest
+// refused mint of its installation no earlier read is counted against and followed by a mint of
+// its installation, and, by its index in calls, why each other read of grant is not.
+func identifierJudgeGrantReads(calls []map[string]any, mint, grant identifierCallIdentity) ([]identifierTakenGrant, map[int]string) {
+	var taken []identifierTakenGrant
+	strays := map[int]string{}
+	refused := map[int64][]int{}
+	for i, call := range calls {
+		path, _ := call["escaped_path"].(string)
+		switch {
+		case mint.matches(call):
+			if !identifierMintAnswered(call) {
+				installation := identifierMintInstallation(path)
+				refused[installation] = append(refused[installation], i)
+			}
+		case grant.matches(call):
+			installation := identifierMintInstallation(path)
+			next := slices.IndexFunc(calls[i+1:], func(later map[string]any) bool {
+				laterPath, _ := later["escaped_path"].(string)
+				return mint.matches(later) && identifierMintInstallation(laterPath) == installation
+			})
+			counted := len(slices.DeleteFunc(slices.Clone(taken), func(read identifierTakenGrant) bool { return read.Installation != installation }))
+			if detail := identifierGrantReadOwn(call, installation, len(refused[installation]), counted, next >= 0); detail != "" {
+				strays[i] = detail
+			} else {
+				taken = append(taken, identifierTakenGrant{Index: i, Installation: installation, Refused: refused[installation][counted], Mint: i + 1 + next})
+			}
+		}
+	}
+	return taken, strays
 }
 
 // identifierPairMints holds the mints (identifierConcurrentCalls.Mint) of the two sides' logs, as
