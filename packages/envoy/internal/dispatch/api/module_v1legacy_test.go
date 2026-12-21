@@ -713,7 +713,7 @@ var _ = AddAsOfEqualityRows([]asOfRow{
 	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results")},
 	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
-	})},
+	}), window: answersCursorWindow},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 })

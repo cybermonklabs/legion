@@ -479,8 +479,8 @@ theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} 
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
-theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
-    AddsOwes a (rejoinAttester x ti) := by
+theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : AddsOwes a x) :
+    AddsOwes a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
