@@ -10,9 +10,10 @@ body: |-
   blank; the new name wins when both are set. The listener needs one of the two with the GitHub
   route on. A value of `ENVOY_REVIEWER_APP_ID` that is no GitHub App id (a whole number above 0
   with no leading zero), and one of `DISPATCH_REVIEWER_APP_ID` that is no positive decimal number,
-  is logged at WARN and matches no App; such a value of a new name refuses the start. Dispatch no
-  longer refuses to start on a bad `DISPATCH_REVIEWER_APP_ID`. A value with a leading zero is the
-  one the two read apart: Dispatch reads it as the number, the listener as no App id. With this
+  is logged as a warning and matches no App; such a value of a new name refuses the start.
+  Dispatch no longer refuses to start on a bad `DISPATCH_REVIEWER_APP_ID`. A value with a leading
+  zero is the one the two read apart: Dispatch reads it as the number, the listener as no App id.
+  With this
   upgrade, give
   Dispatch the same verdict App id as the listener: a listener that names its App only by
   `ENVOY_REVIEWER_APP_ID` now leaves that App's suites out, and a Dispatch with no verdict App
