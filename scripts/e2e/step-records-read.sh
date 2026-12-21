@@ -15,7 +15,7 @@
 # of kind step and of kind retro names an agent, and every record of kind step names the model
 # that answered. The steps come from the plan of the issue's newest run, as Dispatch holds it, not
 # from the records, so a record lost for the last step fails as one lost for any other. A record
-# of a step counts whatever task it names: a run whose task was stopped and replaced keeps records
+# of a step counts whatever task it names: a run whose task a later version replaced keeps records
 # of its own. A record of kind merge with no agent passes, with one line that says so: GitHub
 # merged the pull request before a merger started, so no merger ran that step, and its record says
 # so. It exits 1 and prints one `FAIL: …` line per fault when the read lists records and one of

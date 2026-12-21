@@ -171,15 +171,13 @@ each issue's pod (every role of it alike) and the image probe's.
     A duplicate is `models names <m> twice`, or `models[<i>] names the model models[<first>] names` for a token-shaped value.
     Indices start at 0.
     Boot and `legion config check` apply the same refusals.
-    No such value is taken with a warning first: the release before refuses the key itself, and a load that left a bad entry out would list fewer models, so its boot would stop the tasks below.
+    No such value is taken with a warning first: the release before refuses the key itself, and a load that left a bad entry out would list fewer models, so the starts below would fail.
 
   `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
-  A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
-  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
-  A root that waits on a person before its first step is stopped when it moves into a step of such a role.
-  A parent that waits in `awaiting_children` is stopped when its return out of `awaiting_children` moves its task onto a step of such a role, or at its later move onto one.
-  A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
-  The owner's next version of the plan, on a listed model, starts the task again, as listing the model again and setting the root back to `todo` does.
+  A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models fails each start of a step whose role of the issue's plan names that model.
+  The start fails when the step is due: the step's claim fails with the cause `launch_refused`, no task and no issue is held, and the project's controller gets one notice with the reason `<KEY> cannot start task <t> at step <n>: the deployment no longer lists model <m> for role <role>`.
+  The owner's next version of the plan, with that role on a listed model, starts the step again.
+  The issue's return from `backlog` also starts it again, once the deployment lists the model again.
   A rollback past the release that adds `models` removes the key from `legion.yaml` first: the release before refuses it at load (`unknown key models`; [Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
   Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
   A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
@@ -495,7 +493,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues run the project's `default_steps`.
   Legion takes from the owner of a `default` issue only a version that changes nothing but the text of its running task `default`.
-  Once the daemon records an issue drawn into `default`, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`.
+  Once the daemon records an issue drawn into `default`, every other `register_plan` of its owner is answered `409 PLAN_NOT_TAKEN`.
   A plan its owner gave before is passed over at the issue's first step and told in a `plan-not-taken` notice.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at most one experiment of a project sets it;
   the loader refuses an arm that names none beside one that does, such an experiment at `unit: tree`, a second experiment of the project that sets it, a word other than those two, and `owner-alone`, the owner doing the whole issue itself in one step, which this release does not carry out.

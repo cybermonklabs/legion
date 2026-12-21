@@ -4,8 +4,7 @@ body: |-
     earlier release cannot read a row at `step` or of a role the deployment defines. Before a
     rollback past this release, with the daemon still running, finish each issue whose plan names
     such a role, or take it out of the workflow with a person's Dispatch status such as `backlog`,
-    which the daemon writes done: a `stop_task` holds the issue from `step`, which the way back
-    refuses.
+    which the daemon writes done.
     The schema's way back is the last paragraph of the header of
     `20261130141605_deployment_roles.up.sql`.
     `docs/rollbacks/20261130141605_deployment_roles.md` gives the queued outbox cleanup required

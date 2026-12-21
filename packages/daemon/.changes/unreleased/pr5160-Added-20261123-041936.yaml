@@ -8,7 +8,7 @@ body: |-
   names the role as it names any other, and the role's agent runs on Oh My Pi with that prompt and
   model. The prompt stands between two lines that name it as the issue owner's text. A later
   version of the plan that changes the role's type, model or prompt changes each task whose steps
-  name the role: Legion takes it for a task that has not started or is stopped, refuses it for a
+  name the role: Legion takes it for a task that has not started, refuses it for a
   running one, and a later start of the role's step uses the new prompt, model and App.
   `register_plan` refuses a role whose name Legion or the deployment already holds,
   a model the deployment does not list, and a key whose steps name roles of two models.
@@ -34,10 +34,9 @@ body: |-
   is not a list, and an entry that is not one model's name, as a missing comma makes, or that
   names a model again, withholding token-shaped runs from refusal text. Removing a model from
   `models` leaves it listed while a role of `roles` still names it. Once the effective list
-  no longer includes it, the next boot stops tasks with remaining plan-role steps on that model
-  where a stop can stand. A root awaiting a person before its first step, a parent awaiting
-  children, or an issue outside the workflow stops when it moves onto such a step instead.
-  A `task-stopped` notice gives the reason.
+  no longer includes it, each start of a plan-role step on that model fails: the claim fails with
+  the cause `launch_refused`, the project's controller gets one notice that gives the reason, and
+  no task or issue is held.
 
   A merge forward asks the agent of the task's step of the type implementation, whatever its role
   is called. While the task stands at that step itself, a step of a role of the plan that runs as

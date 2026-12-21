@@ -13,7 +13,7 @@
 #   - control-client-plan-version-absent, client-register-plan: planRegister with the architect's
 #     grant (mintClaimGrant) answers 200 with the plan; the same call naming a version Dispatch does
 #     not hold fails the same check;
-#   - client-phase-worker-refused: planRegister and taskStop with the implementer's grant throw
+#   - client-phase-worker-refused: planRegister with the implementer's grant throws
 #     LegionDaemonApiError 403 ARCHITECT_REQUIRED; the architect's answer fails the same check;
 #   - client-return-to: the phase op handoff_complete {verdict fail, return_to 1} of a tester
 #     (executePhaseOp) is taken and returns task a to its step 1;
@@ -22,14 +22,11 @@
 #   - older-client-reads: a tester's claim whose recorded contract is set to the release before's
 #     while no daemon runs (a pane registered under that release that outlives the upgrade, within
 #     its turn; this daemon refuses a new registration at any other contract and relaunches such a
-#     pane when its turn ends) reads, through that release's client, state(), TASK_STOPPED after its
-#     owner's stop, and its own registration at its contract, refused 409. Its read of the issue held
-#     task-stopped must parse in that release's own schema and carry no hold reason that release
-#     does not know: the daemon serves each client the shape of the contract its request states;
-#   - client-stop-task: taskStop of task a with the architect's grant answers 200 {} and the issue
-#     stands held task-stopped; a task the plan does not hold fails the same check;
-#   - client-stopped-report-refused: the stopped task's tester's handoff_complete throws 409
-#     TASK_STOPPED; the taken pass above fails the same check.
+#     pane when its turn ends) reads, through that release's client, state() and its own
+#     registration at its contract, refused 409. Its read of the issue in testing must parse in
+#     that release's own schema and carry no hold, and its client has planRegister exactly when
+#     that release speaks api.OwnerPlanContract or a later contract: the daemon serves each client
+#     the shape of the contract its request states.
 #
 # Run it from a checkout on a Linux host with what scripts/e2e/owner-steps.sh needs (go, git, jj,
 # bun after `bun install`, awk, python3, a loopback LEGION_TEST_PG_DSN), and tar, as

@@ -19,7 +19,7 @@ A run's line may end, after its 16 words, with ` profile <profile>`, then its co
 The profile is printable ASCII with no space, at most 128 characters.
 Valid older lines without a profile still parse; a missing profile word, a duplicate profile, a profile after the commits or any other malformed tail is no run.
 The steps it wants come from the plan of the issue's newest run, as Dispatch holds it, not from the records, so a record lost for the last step fails as one lost for any other.
-A record of a step counts whatever task it names: a run whose task was stopped and replaced keeps records of its own.
+A record of a step counts whatever task it names: a run whose task a later version of the plan replaced keeps records of its own.
 It runs where the operator runs `dispatch` by hand, with the operator's own credential: the `dispatch` command on PATH, the session the operator's shell names (`DISPATCH_HOST`, `DISPATCH_SESSION_ID`) and the deployed Dispatch and token the operator's `envoy.json`, or `DISPATCH_URL` and `DISPATCH_TOKEN`, name.
 It sets none of those, reads no credential of its own, writes nothing and starts nothing.
 It reads an issue that is done, so every step of it has ended.
