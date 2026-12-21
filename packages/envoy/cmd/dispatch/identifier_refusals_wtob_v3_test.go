@@ -132,7 +132,48 @@ func wtobWB24Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-func wtobWB24Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+// wtobWB24Observation permits the same two headers and name-ordered query on each row of an R4
+// observation's github_wire table, the GitHub stand-in's record of the requests it received, where
+// B's rows carry go-github's User-Agent and W's net/http's: at a row's headers, and at its target,
+// the request URI the stand-in received. The rows pair by keys that write each query's members in
+// name order (r4NativeWireKeyTarget), so the target holds the order compared.
+func wtobWB24Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	agent := func(want string) func(r4TableRow) bool {
+		return func(row r4TableRow) bool {
+			headers, _ := row.Columns["headers"].(map[string]any)
+			values, _ := wtobFxStrings(headers["User-Agent"])
+			return slices.Equal(values, []string{want})
+		}
+	}
+	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
+		if name != "github_wire" && !strings.HasSuffix(name, "|github_wire") {
+			continue
+		}
+		if !slices.ContainsFunc(c.B.Tables[name], agent(wtobWB24AgentB)) || !slices.ContainsFunc(c.W.Tables[name], agent(wtobWB24AgentW)) {
+			continue
+		}
+		out.Paths = append(out.Paths,
+			wtobFxPath("WB-24", "table:"+name+"[*].headers", wtobFxGitHubHeaders),
+			wtobFxPath("WB-24", "table:"+name+"[*].target", wtobFxTargetInNameOrder))
+	}
+	return nil
+}
+
+// wtobFxTargetInNameOrder is wtobFxQueryInNameOrder's request URI rule for a URI held as text.
+func wtobFxTargetInNameOrder(left, right any) (any, any, bool, error) {
+	l, lok := left.(string)
+	r, rok := right.(string)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	lOut, rOut, unwrapped, err := wtobFxQueryInNameOrder(true)([]byte(l), []byte(r))
+	if err != nil {
+		return nil, nil, false, err
+	}
+	lb, _ := identifierEffectBytes(lOut)
+	rb, _ := identifierEffectBytes(rOut)
+	return string(lb), string(rb), unwrapped, nil
+}
 
 // wtobFxGitHubHeaders permits a call's headers that differ only as WB-24 states: User-Agent W
 // Go-http-client/1.1 and B go-github/v93.0.0, and X-Github-Api-Version absent on W and
