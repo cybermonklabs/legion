@@ -68,7 +68,16 @@ var wovWitnesses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.
 	"Workflow.Witnesses.WorkOnMainVerdict.guard_push_after_approval_holds_github_decided",
 	"Workflow.Witnesses.WorkOnMainVerdict.control_no_push_moves_github_decided",
 	"Workflow.Witnesses.WorkOnMainVerdict.case_push_after_report_sends_back_to_review",
-	"Workflow.Witnesses.WorkOnMainVerdict.control_no_push_keeps_report_decided_at_gate")
+	"Workflow.Witnesses.WorkOnMainVerdict.control_no_push_keeps_report_decided_at_gate",
+	"Workflow.Witnesses.WorkOnMainVerdict.case_report_reviewed",
+	"Workflow.Witnesses.WorkOnMainVerdict.control_report_reviewed")
+
+func TestLean_Witnesses_WorkOnMainVerdict_case_report_reviewed(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.case_report_reviewed")
+}
+func TestLean_Witnesses_WorkOnMainVerdict_control_report_reviewed(t *testing.T) {
+	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.control_report_reviewed")
+}
 
 func TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request(t *testing.T) {
 	wovWitnesses.Check(t, "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request")

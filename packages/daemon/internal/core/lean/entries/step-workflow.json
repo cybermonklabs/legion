@@ -8520,6 +8520,16 @@
       "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request"
     },
     {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.case_report_reviewed",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_case_report_reviewed"
+    },
+    {
+      "name": "Workflow.Witnesses.WorkOnMainVerdict.control_report_reviewed",
+      "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
+      "test": "TestLean_Witnesses_WorkOnMainVerdict_control_report_reviewed"
+    },
+    {
       "name": "Workflow.Witnesses.WorkOnMainVerdict.control_pass_beside_own_request",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
       "test": "TestLean_Witnesses_WorkOnMainVerdict_control_pass_beside_own_request"

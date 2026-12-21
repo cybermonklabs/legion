@@ -1019,4 +1019,32 @@ info: 'Workflow.Witnesses.WorkOnMainVerdict.control_no_push_keeps_report_decided
 -/
 #guard_msgs in #print axioms control_no_push_keeps_report_decided_at_gate
 
+/-! ## A report-decided review records the commit it read (INFRA-6532 t-g1-wom phase 2, Go ab3771a5)
+
+Go's `TestAReportDecidedReviewRecordsTheCommitItRead` (`core/workflow/report_reviewed_test.go`): `m` implements and then
+reviews, at its review, its reviewer's run given at entry 1 under claim `v`, on a plan that does not attest. -/
+
+/-- `m`'s reviewer's completion at `m2`, with no verdict, after `start` with the ancestry fact `onMain` on `m`. -/
+def reportedReview (onMain : Bool) : State × List Effect :=
+  step (start implReview Reviewer "v" default [] false onMain) (reviewOf "m" "m2" "" [])
+
+/-- **The case.** `m`'s work on main: the report alone decides its review step, so it is the review the history holds
+as read: the commit it names, `m2`, is the row's reviewed commit, filed in its reviews under the run's claim and entry,
+and the report moves `m` on. Before ab3771a5 the report moved `m` and recorded no reviewed commit. The control is
+`control_report_reviewed`. -/
+theorem case_report_reviewed :
+    (rowAt (reportedReview true).1.rows "m" 2 Reviewer).reviewedHead = "m2" ∧
+    (rowAt (reportedReview true).1.rows "m" 2 Reviewer).reviews = [{ claim := "v", head := "m2", entry := 1 }] ∧
+    (reportedReview true).2.all (·.kind != EffectRefuse) ∧
+    ¬ ((outcome (reportedReview true)).place = 2 ∧ (outcome (reportedReview true)).state = TaskRunning) := by
+  decide +kernel
+
+/-- **The control.** `m`'s work off main: GitHub decides, the completion meets an undecided round and moves nothing, and
+no reviewed commit is written (the reviewer's own review on GitHub records it in the engine). -/
+theorem control_report_reviewed :
+    (rowAt (reportedReview false).1.rows "m" 2 Reviewer).reviewedHead = "" ∧
+    (rowAt (reportedReview false).1.rows "m" 2 Reviewer).reviews = [] ∧
+    (outcome (reportedReview false)).place = 2 := by
+  decide +kernel
+
 end Workflow.Witnesses.WorkOnMainVerdict
