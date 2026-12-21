@@ -21,12 +21,7 @@ import {
   openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
-import {
-  DOCUMENT_TEXT_GLUE,
-  type ParserBuildForms,
-  SOURCE_FILES,
-  selectParserBuild,
-} from "./dispatch-blocks-glue";
+import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";
@@ -88,21 +83,6 @@ export function checkoutParser(
 function prebuiltRepository(): RepositoryBuilds | undefined {
   const given = prebuiltProgram("SKILL_SCENARIOS_REPOSITORY_PARSERS");
   return given === undefined ? undefined : repositoryBuilds(given);
-}
-
-/** The tests' parser (repositoryParser) built with the document-text glue's undeclared form, so a
- *  markdown upload's refusal comes from the upload handler rather than documentTextRefusal: the
- *  build repository_parsers made where the run names it, else one built in `directory` from this
- *  repository's packages/envoy with the forms repositoryParser's commit selects. */
-export function undeclaredDocumentTextParser(directory: string): DispatchBlocks {
-  const prebuilt = prebuiltRepository();
-  if (prebuilt !== undefined) return openDispatchBlocks(prebuilt.undeclaredDocumentText);
-  const { commit } = repositoryParser();
-  const selection = selectParserBuild(ENVOY_MODULE, commit);
-  return buildDispatchBlocks(ENVOY_MODULE, commit, path.join(directory, "dispatch-blocks"), {
-    ...selection,
-    forms: { ...selection.forms, documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source },
-  });
 }
 
 /** The captured-ask tests' oracle of this checkout in its `nodes` form (ask-oracle.ts): the build

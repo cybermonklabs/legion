@@ -50,7 +50,8 @@ func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 
 // twoBuildsOn is the pair of build and this tree's server on database, and fails the test unless
 // build booted on database first (requireEarlierBuildFirst). This tree's server carries the
-// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
+// commit of this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel
+// target declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
 // servers would register one commit, each would count the other as its own build (docs'
 // tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
 // reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
@@ -58,11 +59,11 @@ func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
 func twoBuildsOn(t *testing.T, build previousBuild, database *store.Store) *twoBuilds {
 	t.Helper()
 	var current twoBuildExecutable
-	if build.commit != defectsCheckoutCommit(t) {
+	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
 		current = currentTwoBuildExecutable(t)
 	} else {
 		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
+		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
 	}
 	b := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: current}
 	requireEarlierBuildFirst(t, b)

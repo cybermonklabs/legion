@@ -1,6 +1,8 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "dispatch",
     srcs = [
