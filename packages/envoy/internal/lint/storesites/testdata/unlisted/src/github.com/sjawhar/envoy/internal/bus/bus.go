@@ -39,6 +39,9 @@ type answer struct {
 }
 
 func built(cfg *nats.KeyValueConfig) answer {
+	if cfg.Bucket == "" {
+		return answer{stream: nil}
+	}
 	stream := &nats.StreamConfig{Name: "KV_" + cfg.Bucket}
 	return answer{stream: stream}
 }

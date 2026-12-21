@@ -391,6 +391,10 @@ func (s *scope) foldPath(e ast.Expr, path []string) []template {
 		return unknownValue
 	}
 	e = ast.Unparen(e)
+	// A nil configuration or message is a path that sends nothing: it holds no value.
+	if tv, ok := s.info().Types[e]; ok && tv.IsNil() {
+		return nil
+	}
 	switch x := e.(type) {
 	case *ast.UnaryExpr:
 		if x.Op == token.AND {
