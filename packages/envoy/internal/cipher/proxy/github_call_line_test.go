@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -159,6 +160,51 @@ func TestAnOwnerLookupLineNamesItsCallerRouteAndRate(t *testing.T) {
 		if !counted || used < 1 || remaining+used != 5000 {
 			t.Errorf("owner lookup %d's ratelimit_remaining %v and ratelimit_used %v; want the stand's count of its installation's calls, which sums to 5000", i, lookup.fields["ratelimit_remaining"], lookup.fields["ratelimit_used"])
 		}
+	}
+}
+
+// TestANodesLookupLineNamesItsCallerRouteAndRate: the nodes(ids:) read the chooser sends under a
+// stored token for its write (TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes) is a call
+// GitHub counts too, so its owner_lookup line names the caller the proxy user names, the route
+// graphql, method POST, path /graphql, and the rate resource, remaining and used GitHub answered
+// the read with, as an owner lookup's line does; the comment's own line names its route. Here a
+// comment on upstream/u's pull request through a proxy user naming S, M and I. The named revert:
+// proxy-owner-nodes-lookup-rateless.
+func TestANodesLookupLineNamesItsCallerRouteAndRate(t *testing.T) {
+	rr := tokenGrantRig(t)
+	const session, machine, invocation = "nodes-session", "nodes-machine", "0123456789abcdef"
+	client := rr.clientAs(rr.addr, cipheraddr.AirlockProxyUserFor(session, machine, invocation), rr.password)
+	comment := graphQL(`mutation($id:ID!){addComment(input:{subjectId:$id,body:"x"}){clientMutationId}}`, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 303, 1)+`"}`)
+	answer, body := rr.do(client, http.MethodPost, "https://"+boundHost+"/graphql", comment, "Authorization", "token "+rr.holder(routedPublic, ""))
+	if strings.HasPrefix(body, "airlock:") {
+		t.Fatalf("the comment answered %d %s; want it carried to GitHub", answer.StatusCode, body)
+	}
+	var nodes []logLine
+	for _, line := range rr.logs.ownerLookups() {
+		if _, named := line.fields["node_ids"]; named {
+			nodes = append(nodes, line)
+		}
+	}
+	if len(nodes) != 1 {
+		t.Fatalf("%d nodes(ids:) lookup lines; want 1: %v", len(nodes), rr.logs.ownerLookups())
+	}
+	line := nodes[0]
+	for name, want := range map[string]any{
+		"session": session, "machine": machine, "invocation": invocation,
+		"route": "graphql", "method": http.MethodPost, "path": "/graphql", "ratelimit_resource": "graphql",
+	} {
+		if got := line.fields[name]; got != want {
+			t.Errorf("the nodes(ids:) lookup line's %s = %#v; want %#v (line %v)", name, got, want, line.fields)
+		}
+	}
+	remaining, counted := line.fields["ratelimit_remaining"].(int64)
+	used, _ := line.fields["ratelimit_used"].(int64)
+	if !counted || used < 1 || remaining+used != 5000 {
+		t.Errorf("the nodes(ids:) lookup line's ratelimit_remaining %v and ratelimit_used %v; want the stand's count, which sums to 5000", line.fields["ratelimit_remaining"], line.fields["ratelimit_used"])
+	}
+	calls := rr.logs.callsAtLeast(t, 1)
+	if got := calls[len(calls)-1].fields["route"]; got != "graphql mutation addComment" {
+		t.Errorf("the comment's own line names the route %#v; want graphql mutation addComment", got)
 	}
 }
 
