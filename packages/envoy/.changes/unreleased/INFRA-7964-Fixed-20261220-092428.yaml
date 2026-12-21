@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge bot journals a group's first unit that it finds merged on the commit it read before its
+  post, the merge's parent, instead of the staging's base. Before, where main had moved to another
+  commit holding the staging's tree, the confirmed row named a `main_before` that its merge does not
+  stand on.
+time: 2026-12-20T09:24:28Z
+custom:
+  Issue: INFRA-7964

@@ -277,15 +277,23 @@ func promotedChild(t *testing.T, rig *waitRig) string {
 
 // handOverFence is the rig's hand-over of the child as the close of its tree's linger at the rig's
 // generation leaves it waiting: the fence of that hand-over (record.Handover) and the hand-over's
-// status row, queued over the status Dispatch shows. A valid fence is one the linger still holds:
-// a person closed the root, whose tree lingers at that generation. A stale one is one a reopen of
-// the root cancelled.
+// status row, queued over the status Dispatch shows. A valid fence is one no reopen has cancelled:
+// a person closed the root, its linger at that generation has ended, and it still lingers at that
+// generation (record.Issue.LingersAt). A stale one is one a reopen of the root cancelled: the
+// reopen moves the root on to its next generation with its linger cleared, in the transaction
+// that cancels the fence (admit's readmit and endTreeGeneration).
 func (r *waitRig) handOverFence(stale bool) record.Handover {
 	r.t.Helper()
 	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
-	if !stale {
-		root := r.issue(waitRoot)
-		until := r.now.Add(time.Hour)
+	root := r.issue(waitRoot)
+	if stale {
+		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
+		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
+		seedAt(r.t, r.pool, root, phase.Admitted)
+	} else {
+		// The hand-over row stands only once the root's linger has ended (workflow's
+		// lingerExpired), so the deadline is the engine's clock, not after it.
+		until := r.now
 		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
 		seedIssue(r.t, r.pool, root)
 	}
@@ -341,12 +349,12 @@ func (r *waitRig) reasserts(key string) int {
 }
 
 // A hand-over row of the child waits, queued while its change's todo row was unfinished, with its
-// fence: one the linger of the child's tree still holds, and one a reopen of the root cancelled.
-// The event of the change's own todo write then comes back, labelled, as a hand-over's own todo
-// comes. It moves nothing, the fence stands and nothing is re-asserted: the event is not the
-// hand-over's. Read as the hand-over's todo, a stale fence was deleted and the child's status
-// re-asserted over the todo (rejectStaleHandover), and the hand-over's own event then found no
-// fence.
+// fence: one that stands at the end of the linger of the child's tree, and one a reopen of the
+// root cancelled. The event of the change's own todo write then comes back, labelled, as a
+// hand-over's own todo comes. It moves nothing, the fence stands and nothing is re-asserted: the
+// event is not the hand-over's. Read as the hand-over's todo, a stale fence was deleted and the
+// child's status re-asserted over the todo (rejectStaleHandover), and the hand-over's own event
+// then found no fence.
 func TestTheMarkedEventLeavesAWaitingHandOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
