@@ -1,0 +1,20 @@
+{
+  "route": "dispatch-outbox",
+  "event": {
+    "id": 203,
+    "issue_key": "TS-1",
+    "artifact_id": null,
+    "project": "TS",
+    "seq": 3,
+    "type": "artifact.version",
+    "actor": { "kind": "session", "id": "ses_architect" },
+    "notify": true,
+    "created_at": "2026-12-21T06:23:39.228716Z",
+    "payload": {
+      "artifact_id": "9d0e1f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a",
+      "name": "spec.md",
+      "version": { "number": 2, "named": false, "summary": null, "authors": [], "created_at": "2026-12-21T06:23:39.228716Z" },
+      "blocks": { "requirement": 2, "check": 0, "plan_task": 0, "decision": 0, "ask": 0 }
+    }
+  }
+}

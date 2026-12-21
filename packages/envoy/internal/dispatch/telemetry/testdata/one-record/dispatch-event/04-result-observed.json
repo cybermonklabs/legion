@@ -1,0 +1,27 @@
+{
+  "route": "dispatch-outbox",
+  "event": {
+    "id": 201,
+    "issue_key": "TS-1",
+    "artifact_id": null,
+    "project": "TS",
+    "seq": 1,
+    "type": "result.recorded",
+    "actor": { "kind": "session", "id": "ses_tester" },
+    "notify": true,
+    "created_at": "2026-12-21T06:21:39.228716Z",
+    "payload": {
+      "result_id": "0b6f1c1e-6d2b-4d55-9b0e-7a2f3c4d5e6f",
+      "issue": "TS-1",
+      "check_issue": "TS-1",
+      "check_artifact_id": "5c1d9f2a-3b4e-4f60-8a7b-9c0d1e2f3a4b",
+      "check_block_id": "k1",
+      "check_version": 2,
+      "when": "before_merge",
+      "verdict": "pass",
+      "role": "tester",
+      "commit_sha": "1111111111111111111111111111111111111111",
+      "observed": "carried: the head passed every check"
+    }
+  }
+}
