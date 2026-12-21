@@ -27,7 +27,7 @@ const (
 	// and a separate alpha plane. Their bounds differ from native YCbCr.
 	maxNativeYCbCrPixels     = 50_000_000
 	maxProgressiveJPEGPixels = 16_000_000
-	maxOtherJPEGPixels       = 16_000_000
+	maxOtherJPEGPixels       = 10_000_000
 	maxLosslessWebPPixels    = 16_000_000
 	maxAlphaWebPPixels       = 12_000_000
 )
@@ -77,15 +77,16 @@ func checkImage(mediaType, data string) error {
 
 func rasterLimit(format string, model color.Model, raw []byte) (string, int) {
 	if format == "jpeg" {
+		if model != color.YCbCrModel && model != color.GrayModel {
+			return "JPEG with color conversion", maxOtherJPEGPixels
+		}
 		switch jpegFrameMarker(raw) {
 		case 0xc2:
 			return "progressive JPEG", maxProgressiveJPEGPixels
 		case 0xc0, 0xc1:
-			if model == color.YCbCrModel || model == color.GrayModel {
-				return "sequential JPEG", maxNativeYCbCrPixels
-			}
+			return "sequential JPEG", maxNativeYCbCrPixels
 		}
-		return "JPEG with color conversion", maxOtherJPEGPixels
+		return "JPEG", maxOtherJPEGPixels
 	}
 	_, r, err := riff.NewReader(bytes.NewReader(raw))
 	if err != nil {
