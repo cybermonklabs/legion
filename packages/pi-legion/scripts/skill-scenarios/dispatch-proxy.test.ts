@@ -1,7 +1,3 @@
-// dispatch-proxy.ts as the rig runs it: a real process between a client and a stub of the run's
-// Dispatch, serving a planted recording of the plans read. The recording has the shape of the
-// body the plan ratings proof keeps (`plan_ratings_live_test.go`'s capture): the project key and
-// each issue key stand in `project`, `issues[i].issue` and `issues[i].plan.issue`.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";

@@ -20,7 +20,6 @@ import {
   type TurnedTask,
 } from "./owner-cases-contracts";
 import {
-  LABEL_FEATURES_FIXTURE,
   LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
   OWNER_CASES_B3_FIXTURE,
   RUN_FEATURES_FIXTURE,
@@ -35,16 +34,11 @@ import { OWNER_CASES } from "./run-names";
 import { clauseOf, planOf } from "./scored-run-fixtures";
 import {
   type ApprovalPath,
-  type BrokenPointer,
   type CellLine,
-  type ClausePass,
   type DispatchCodeRefusal,
-  type DispatchCodeRefusedWrite,
   type Judgment,
   type ParserBuilt,
   type PlanAnswer,
-  type RefusedPlan,
-  type RefusedWrite,
   RunRow,
   runPass,
 } from "./scored-runs-contracts";
@@ -981,95 +975,58 @@ describe("the two panels", () => {
   });
 });
 
-/** The records plantRows gives the k-th run of an arm. */
-interface RowRecords {
-  planned?: (k: number) => number;
-  /** The planned issues whose newest plan Legion's daemon refuses whole, each with its cause (the
-   * row's `refused`). */
-  refusedPlans?: (k: number) => RefusedPlan[];
-  uncaptured?: (k: number) => string[];
-  uncapturedWrites?: (k: number) => RefusedWrite[];
-  refused?: (k: number) => RefusedWrite[];
-  dispatchRefusals?: (k: number) => DispatchCodeRefusedWrite[];
-  withheld?: (k: number) => string[];
-  noRoute?: (k: number) => string[];
-  ownerTextReads?: (k: number) => string[];
-  brokenPointers?: (k: number) => BrokenPointer[];
-  uncheckedFilings?: (k: number) => number;
-  uncheckedCheckBlockWrites?: (k: number) => number;
-  untypedBodyWrites?: (k: number) => number;
-  capturedBlockReads?: (k: number) => number;
-}
-/** What plantRows plants beside each run's verdicts: the runs of `cases`, the tests' case list
- * unless given; each row naming `source`, the planted label record unless given, as the original
- * source head's record; and the records RowRecords gives the k-th run. */
-interface RowOptions extends RowRecords {
-  cases?: readonly OwnerCase[];
-  source?: typeof LABEL_FEATURES_FIXTURE | LabelFeatures;
-}
-/** Plants row.json for each run of `arm` of the cases (RowOptions), the k-th run (from 0, in the
- * order of the cases, their families and their numbers) giving `item` the verdict `verdict(item,
- * k)`, with the records the options give it (by default a plan written and nothing met). Answers
- * each run's name, the k-th the k-th. */
-function plantRows(
-  runs: string,
-  arm: OwnerCasesArm,
-  verdict: (item: string, k: number) => ClausePass,
-  { cases = OWNER_CASES, source = LABEL_FEATURES_FIXTURE, ...records }: RowOptions = {}
-): string[] {
-  const none = () => [];
-  const names: string[] = [];
-  for (const kase of cases)
-    for (const { runCase, runs: count } of runCasesOf(kase).filter(
-      (each) => each.runCase.arm === arm
-    ))
+function plantHeadRows(runs: string, cases: readonly OwnerCase[]) {
+  for (const kase of cases) {
+    const clauses = itemsOf("h", kase.set).map((item) => ({
+      id: item.id,
+      clause: item.sentence,
+      pass: true,
+      evidence: `${item.id}: planted`,
+      counts: {},
+    }));
+    for (const { runCase, runs: count } of runCasesOf(kase)) {
+      if (runCase.arm !== "h") continue;
+      const caseName = ownerCasesCaseName(runCase);
+      const { label } = ARMS.h;
       for (let n = 1; n <= count; n += 1) {
-        const k = names.length;
-        const name = `owner-cases-${ownerCasesCaseName(runCase)}-${ARMS[arm].label}-${n}`;
-        const clauses = itemsOf(arm, kase.set).map((item) => ({
-          id: item.id,
-          clause: item.sentence,
-          pass: verdict(item.id, k),
-          evidence: `${item.id}: planted`,
-          counts: {},
-        }));
+        const name = `owner-cases-${caseName}-${label}-${n}`;
         mkdirSync(path.join(runs, name), { recursive: true });
         const row = RunRow.parse({
           ...RUN_FEATURES_FIXTURE,
-          sourceFeatures: source,
+          sourceFeatures: UNLAUNCHED_ROLES_FEATURES_FIXTURE,
           outcome: "scored",
           run: name,
           scenario: "owner-cases",
-          label: ARMS[arm].label,
-          case: ownerCasesCaseName(runCase),
-          pass: runPass(clauses),
+          label,
+          case: caseName,
+          pass: true,
           clauses,
           reach: [],
-          planned: (records.planned ?? (() => 1))(k),
-          refused: (records.refusedPlans ?? none)(k),
-          uncaptured: (records.uncaptured ?? none)(k),
-          uncapturedWrites: (records.uncapturedWrites ?? none)(k),
+          planned: 1,
+          refused: [],
+          uncaptured: [],
+          uncapturedWrites: [],
           approvalPaths: [],
-          withheld: (records.withheld ?? none)(k),
-          noRoute: (records.noRoute ?? none)(k),
-          refusedWrites: (records.refused ?? none)(k),
-          dispatchRefusals: (records.dispatchRefusals ?? none)(k),
+          withheld: [],
+          noRoute: [],
+          refusedWrites: [],
+          dispatchRefusals: [],
           commit: PARSER_COMMIT,
           parser: PARSER_COMMIT,
           glue: GLUE,
           docsGlue: DOCS_GLUE,
           declares: DECLARES,
-          ownerTextReads: (records.ownerTextReads ?? none)(k),
-          brokenPointers: (records.brokenPointers ?? none)(k),
-          uncheckedFilings: (records.uncheckedFilings ?? (() => 0))(k),
-          uncheckedCheckBlockWrites: (records.uncheckedCheckBlockWrites ?? (() => 0))(k),
-          untypedBodyWrites: (records.untypedBodyWrites ?? (() => 0))(k),
-          capturedBlockReads: (records.capturedBlockReads ?? (() => 0))(k),
+          ownerTextReads: [],
+          brokenPointers: [],
+          uncheckedFilings: 0,
+          uncheckedCheckBlockWrites: 0,
+          untypedBodyWrites: 0,
+          capturedBlockReads: 0,
         });
         writeFileSync(path.join(runs, name, "row.json"), `${JSON.stringify(row)}\n`);
-        names.push(name);
       }
-  return names;
+    }
+  }
 }
 
 /** score.ts run on the case list `list` in place of the tests' own: `score`, its exit status and
@@ -1101,8 +1058,6 @@ describe("B3", () => {
   const B3_LIST = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_B3_FIXTURE, "utf8")));
   /** score.ts on the tests' list of B3 (scoreOn). */
   const { score, cellsOf } = scoreOn(OWNER_CASES_B3_FIXTURE);
-  /** The cases of B3_LIST that `sets` holds, in its order. */
-  const casesIn = (...sets: string[]) => B3_LIST.filter((each) => sets.includes(each.set));
   const roleCase = B3_LIST.find((each) => each.case === "infra1476b3");
   if (roleCase === undefined) throw new Error("the tests' list of B3 holds no infra1476b3");
   // Catches: a B3 the source head cannot launch whose run cases stay in the cells of h and r,
@@ -1110,10 +1065,10 @@ describe("B3", () => {
   // line of h leaves out.
   test("where the source head cannot launch B3's roles, no B3 run case is in a cell, set:b3 is UNKNOWN, and h's line says why", () => {
     const runs = fresh();
-    plantRows(runs, "h", () => true, {
-      cases: casesIn("twelve"),
-      source: UNLAUNCHED_ROLES_FEATURES_FIXTURE,
-    });
+    plantHeadRows(
+      runs,
+      B3_LIST.filter((each) => each.set === "twelve")
+    );
     const cells = cellsOf(runs);
     expect(cells.find((each) => each.cell === "item:h/review-step")).toMatchObject({
       count: 2,

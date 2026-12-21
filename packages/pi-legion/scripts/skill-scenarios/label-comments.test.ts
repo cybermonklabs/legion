@@ -207,6 +207,43 @@ function io(fetch: (input: string, init: RequestInit) => Promise<Response>) {
   };
 }
 
+test("a 408, a 429, a 5xx or a reply that skips a question is asked again", async () => {
+  const out = path.join(dir("retried"), "labels");
+  const { fetch } = world((comment, attempt) => {
+    if (comment === "Too long." && attempt < 4) {
+      return new Response("overloaded", { status: [529, 429, 408][attempt - 1] });
+    }
+    if (comment === "What is a <widget> & why?") {
+      // The first reply answers one question only. The second answers each in another layout.
+      if (attempt === 1) return reply("jargon: yes");
+      return reply(
+        QUESTIONS.map(({ key }) =>
+          ["needless_ask", "jargon"].includes(key) ? `- \`${key}\`: Yes.` : `${key} = no`
+        ).join("\n")
+      );
+    }
+    return answerWith(comment);
+  });
+  const run = io(fetch);
+  const code = await main(
+    ["--since", SINCE, "--until", UNTIL, "--out", out, "--key-file", keyFile()],
+    run.io
+  );
+  expect(run.stderr).toEqual([]);
+  expect(code).toBe(0);
+  const rows = readFileSync(path.join(out, "labels.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(rows.map((row) => row.comment_id)).toEqual(["c1", "c7", "c4", "c6"]);
+  const c6 = rows[3];
+  // Yes in the order of QUESTIONS: jargon comes before needless_ask.
+  expect(QUESTIONS.filter(({ key }) => c6.yes[key]).map(({ key }) => key)).toEqual([
+    "jargon",
+    "needless_ask",
+  ]);
+});
+
 test("a comment with no label fails the run, and an earlier labels.jsonl keeps its bytes", async () => {
   const failing = (answer: () => Response) =>
     world((comment) => (comment === "That is wrong." ? answer() : answerWith(comment))).fetch;

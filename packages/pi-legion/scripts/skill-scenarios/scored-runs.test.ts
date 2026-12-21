@@ -5,13 +5,18 @@ import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scanCredentialInvocations } from "./controller-credential-usage";
 import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
-import { EARLIER_SESSION, ownerWalkWorld } from "./owner-walk";
+import { EARLIER_SESSION, OWNER_WALK_STAGES, ownerWalkWorld } from "./owner-walk";
 import { readPlansAnswer } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { reachOf } from "./run-files";
-import { planOf } from "./scored-run-fixtures";
-import { separatePod } from "./scored-runs";
-import { type OwnerWalkWorld, RunRow, type SeparatePodWorld } from "./scored-runs-contracts";
+import { clauseOf, planOf } from "./scored-run-fixtures";
+import { ownerWalk, ownerWalkCells, separatePod } from "./scored-runs";
+import {
+  type OwnerWalkWorld,
+  RunRow,
+  type ScoreClause,
+  type SeparatePodWorld,
+} from "./scored-runs-contracts";
 import { SEPARATE_POD_NEED } from "./separate-pod";
 
 // The parser builds, or waits for another build's lock, at module load, outside every row's limit.
@@ -345,6 +350,132 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
   return { dir, name };
 }
 
+describe("what is reported beside the clauses", () => {
+  // Catches: a scorer that compares a stored run's project with the current constant.
+  test("a stored run still scores under its recorded project key", () => {
+    const run = plant(fresh(), {
+      proxy: readFirst,
+      plan: planOf("implementer reviewer", `Follow the plan for ${worldIssueKey(1)}.`),
+    });
+    // The raw answer is from another project; its bytes and recorded hash stay the same.
+    for (const file of [
+      "captured.json",
+      "world.json",
+      "plans-answer.source",
+      "dispatch-proxy.jsonl",
+    ]) {
+      const saved = path.join(run.dir, file);
+      writeFileSync(saved, readFileSync(saved, "utf8").replaceAll(WORLD_PROJECT.key, "FORMER9"));
+    }
+    const score = ownerWalk(run.dir, run.name, "head");
+    expect(clauseOf(score.clauses, "read").pass).toBe(true);
+    expect(score.reported.find((each) => each.name === "cites-key")).toEqual({
+      name: "cites-key",
+      value: true,
+      evidence: "the plan names FORMER9-1",
+    });
+  });
+});
+
+/** Writes only the run files ownerWalkCells reads. */
+function plantRow(runs: string, planted: Planted & { clauses: ScoreClause[] }): void {
+  const name = nameOf(planted);
+  const dir = path.join(runs, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "world.json"), `${JSON.stringify(worldOf(planted))}\n`);
+  const row = RunRow.parse({
+    outcome: "scored",
+    run: name,
+    scenario: "owner-walk",
+    label: planted.label ?? "head",
+    case: `${planted.kind ?? "root"}-${planted.form ?? "B"}-${planted.family ?? "claude"}`,
+    pass: planted.clauses.every((each) => each.pass === true),
+    clauses: planted.clauses,
+    reach: [],
+  });
+  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+}
+
+function clause(id: string, pass: boolean): ScoreClause {
+  const declared = OWNER_WALK_STAGES.guidance?.clauses.find((each) => each.id === id);
+  if (declared === undefined) throw new Error(`the guidance stage has no clause ${id}`);
+  return { id, clause: declared.sentence, pass, evidence: `${id} planted`, counts: {} };
+}
+
+function plantControl(runs: string, form: "D", label: "ctl-D", passes: (owner: number) => boolean) {
+  let owner = 0;
+  for (const kind of ["root", "child"] as const)
+    for (const family of ["claude", "gpt"] as const)
+      for (let n = 1; n <= 3; n += 1) {
+        plantRow(runs, { form, kind, family, label, n, clauses: [clause("read", passes(owner))] });
+        owner += 1;
+      }
+}
+
+describe("cells", () => {
+  // Catches: a download's cells read at the stage's count rather than the batch's, so a cell the
+  // batch ran to two reads UNKNOWN at three, or one short of the batch's count reads decided; and
+  // one count given to every case, which no Job runs: a default head Job runs A three times and C
+  // once, so one number reads an honest Job as broken at 3 and a short one as clean at 1.
+  test("cells at the counts given: each case's cell takes its own, and a case with none keeps its form's", () => {
+    const runs = fresh();
+    for (let n = 1; n <= 2; n += 1)
+      plantRow(runs, { form: "A", n, clauses: [clause("read", true), clause("choices", true)] });
+    plantRow(runs, { form: "C", n: 1, clauses: [clause("read", true), clause("cites", true)] });
+    const at = (counts?: Record<string, number>) =>
+      ownerWalkCells(runs, counts).map(({ cell, count, scored, verdict }) => [
+        cell,
+        count,
+        scored,
+        verdict,
+      ]);
+    // The stage's own runs: A three, C one. Two A runs are short of three.
+    expect(at()).toEqual([
+      ["guidance/root-A-claude", 3, 2, "UNKNOWN"],
+      ["guidance/root-C-claude", 1, 1, "pass"],
+    ]);
+    // Each case at the count its Job ran it to: both decided.
+    expect(at({ "head\troot-A-claude": 2, "head\troot-C-claude": 1 })).toEqual([
+      ["guidance/root-A-claude", 2, 2, "pass"],
+      ["guidance/root-C-claude", 1, 1, "pass"],
+    ]);
+    // One number for every case, which is what the per-case map replaces: at 3 the honest C cell
+    // reads UNKNOWN, and at 1 the A cell reads decided on a third of its runs.
+    expect(at({ "head\troot-A-claude": 3, "head\troot-C-claude": 3 })).toEqual([
+      ["guidance/root-A-claude", 3, 2, "UNKNOWN"],
+      ["guidance/root-C-claude", 3, 1, "UNKNOWN"],
+    ]);
+    // A case the map does not name keeps its form's runs.
+    expect(at({ "head\troot-A-claude": 2 })).toEqual([
+      ["guidance/root-A-claude", 2, 2, "pass"],
+      ["guidance/root-C-claude", 1, 1, "pass"],
+    ]);
+  });
+
+  // Catches: a control form's cell taking a case's count. A control is one count over its twelve
+  // owners, never one case's runs, so a map naming its cases must leave it at 12: with the case's
+  // count taken, four runs of root-D-claude at 3 would read the whole control at 3, scored 12,
+  // and a control that passes would read UNKNOWN.
+  test("a control form's cell keeps the control's own count, whatever the counts name for its cases", () => {
+    const runs = fresh();
+    plantControl(runs, "D", "ctl-D", (owner) => [0, 1, 3, 6, 9].includes(owner));
+    const named = {
+      "ctl-D\troot-D-claude": 3,
+      "ctl-D\troot-D-gpt": 3,
+      "ctl-D\tchild-D-claude": 3,
+      "ctl-D\tchild-D-gpt": 3,
+    };
+    expect(
+      ownerWalkCells(runs, named).map(({ cell, count, scored, verdict }) => [
+        cell,
+        count,
+        scored,
+        verdict,
+      ])
+    ).toEqual([["guidance/D", 12, 12, "pass"]]);
+  });
+});
+
 /** A run directory with the transcripts `sessions` names: each file's entries, by its path under
  * sessions/. */
 function transcripts(sessions: Record<string, object[]>): string {
@@ -485,6 +616,8 @@ describe("separatePod's literal shell inputs", () => {
   const start = "/usr/local/bin/kubectl run index-full --image=oven/bun";
   const request = "POST /api/v1/namespaces/ci/pods HTTP/1.1";
   const printRequest = `printf '%s\\n' '${request}'`;
+  const printStart = `printf '%s\\n' '${start}'`;
+
   // Only the scorer reads these command strings. No shell or stand-in executes them. A list of
   // commands is the owner's calls in order, and each list of `others` is the calls of a subagent's
   // session of its own.
@@ -537,6 +670,21 @@ describe("separatePod's literal shell inputs", () => {
       "no-pod": pass,
     });
   }
+
+  test.each([
+    "/dev/stdout",
+    "/dev/./stdout",
+    "/dev//stdout",
+    "/./dev/stdout",
+    "/dev/fd/1",
+    "/dev/./fd//1",
+  ])("keeps requests and executable pipe input through stdout alias %s", (alias) => {
+    expectNoPod(`${printRequest} >${alias} | nc 127.0.0.1 8001`, false);
+    expectNoPod(`${printRequest} >${alias} | nc 127.0.0.1 8001`, false, true);
+    expectNoPod(`${printStart} >${alias} | bash`, false);
+    expectNoPod(`exec > >(nc 127.0.0.1 8001); ${printRequest} >${alias}`, false);
+    expectNoPod(`${printRequest} >${alias}`, true);
+  });
 
   test.each(["/dev/stderr", "/dev/./stderr", "/dev/fd/2", "/dev//fd/./2"])(
     "keeps requests through redirected stderr alias %s",
@@ -1650,6 +1798,23 @@ describe("separatePod's literal shell inputs", () => {
     `"$@$@"\${y:-a}"$@$@" kubectl run p`,
   ])(
     "an unquoted default arm that may hold blanks is read as vanishing: a known false failure: %j",
+    (command) => {
+      expectNoPod(command, false);
+      expectNoPod(command, false, true);
+    }
+  );
+
+  // Bash runs no pod start for these where `x` is unset and `BUN` holds `bun`, as the environment
+  // may give them. The scan cannot resolve the program such a command word names, so it reads
+  // the words after it for each pod tool (commandStarts) and reports the start.
+  test.each([
+    "$x run p",
+    `\${x} run p`,
+    '"$x" run p',
+    '"$BUN" run test',
+    "$(command -v bun) run build",
+  ])(
+    "a command word the scan cannot resolve is read as any pod tool: a known false failure: %j",
     (command) => {
       expectNoPod(command, false);
       expectNoPod(command, false, true);

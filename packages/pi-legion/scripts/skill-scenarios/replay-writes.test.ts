@@ -7,7 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { z } from "zod";
 import { blockSchemaRead, stagedBlockSchema } from "./block-schema";
 import { isRefusal } from "./dispatch-blocks";
-import { capturedAnswer, repositoryParser, send } from "./dispatch-fixtures";
+import { capturedAnswer, repositoryParser, type Sent, send } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import {
   AnsweredWriteLine,
@@ -116,14 +116,9 @@ function served(writes: ReplayWrites, path: string) {
 
 const uploadRoute = "/api/v1/issues/DEMO-21/artifacts";
 
-/** `content` uploaded through `writes` as DEMO-21's `name`, whatever the stand-in answers. */
-const upload = (writes: ReplayWrites, content: string, name = "plan.md") =>
-  send(writes, "POST", uploadRoute, { name, content, actor });
-
-/** `content` uploaded through `writes` as DEMO-21's `name`, which the stand-in answers 201, and
- *  the answer. */
-async function uploaded(writes: ReplayWrites, content: string, name = "plan.md") {
-  const sent = await upload(writes, content, name);
+/** Uploads a plan and reads its id from the stand-in's 201 answer. */
+async function uploaded(writes: ReplayWrites, content: string) {
+  const sent = await send(writes, "POST", uploadRoute, { name: "plan.md", content, actor });
   expect(sent.status).toBe(201);
   return { ...sent, id: Uploaded.parse(sent.body).artifact.id };
 }
@@ -394,14 +389,13 @@ const planServing = (serves: string) =>
 const specEdits = "/api/v1/artifacts/art-21/edits";
 const staleToken = `sha256:${"b".repeat(64)}`;
 /** An edit of DEMO-21's spec that Dispatch applies, which changes it. */
-export const reword = { op: "replace", find: "first rule", with: "only rule" };
+const reword = { op: "replace", find: "first rule", with: "only rule" };
 
-/** The capture with DEMO-21's spec holding `markdown` as its live text, and `reads` beside it. */
-function captureOf(markdown: string, ...reads: CapturedRead[]): CapturedRead[] {
+/** The capture with DEMO-21's spec holding `markdown` as its live text. */
+function captureOf(markdown: string): CapturedRead[] {
   return [
     ...capture.filter((read) => read.path !== "/api/v1/artifacts/art-21/text"),
     capturedAnswer("/api/v1/artifacts/art-21/text", liveText(markdown)),
-    ...reads,
   ];
 }
 
@@ -494,7 +488,7 @@ test("a write over a captured text the parser refuses counts each of its pointer
 
 /** The body of the stand-in's answer to a request whose answer stands on a read the capture does
  *  not hold: 404 REBUILD_NOT_CAPTURED, naming what (stand-in-answers.ts notCapturedAnswer). */
-export const notCaptured = (missing: string) => ({
+const notCaptured = (missing: string) => ({
   error: `no captured dispatch read ${missing}`,
   code: "REBUILD_NOT_CAPTURED",
 });
@@ -506,3 +500,251 @@ const refusedWith = (status: number, code: string, error: string) => [
   { code, error },
   { status, code, error },
 ];
+
+const Filed = z.looseObject({ key: z.string(), created_at: z.string() });
+
+/** A capture of DEMO-21 that lists its spec and holds no read of the spec's text. */
+const textless: CapturedRead[] = [
+  capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), artifacts: [specArtifact] }),
+  capturedAnswer("/api/v1/issues/DEMO-21/comments", []),
+  capturedAnswer("/api/v1/issues/DEMO-21/artifacts", [specArtifact]),
+  embeddedSchema,
+];
+/** An upload over DEMO-21's spec that names the token of the version it replaces. */
+const forcedSpec = {
+  name: "spec.md",
+  content: "# Spec of DEMO-21\n\nThe only rule.\n",
+  precondition: { document: specToken },
+  actor,
+};
+
+// Catches: a write on a document no captured read holds, or on the text or the token of a captured
+// document the capture holds no read of, answered as a refusal of the stand-in's (403
+// REBUILD_WRITE_RECORDED) rather than as a read the capture holds no answer of (404
+// REBUILD_NOT_CAPTURED, naming what no captured read holds), or without its Idempotency-Key named
+// back; or such a write stored: a version written, an approval asked. And a write the stand-in
+// does not answer for another reason (a route outside the set, a table edit, an anchor by browser
+// mark, an edit of a captured text the case's parser refuses) answered as not captured, where it
+// stays 403 REBUILD_WRITE_RECORDED. The controls: the same edit, upload and approval request on a
+// document whose text and token the capture holds are answered as Dispatch answers them.
+test("a write on a document no captured read holds, or on its uncaptured text or token, is answered as not captured and stores nothing, and other unanswered writes stay 403", async () => {
+  const edit = { ops: [reword], actor };
+  const approve = { summary: "First version.", actor };
+  const writes = replay(textless, { at, filed: ["DEMO-30"] });
+  const answers = [];
+  for (const [path, body] of [
+    ["/api/v1/artifacts/art-99/edits", edit],
+    ["/api/v1/artifacts/art-99/approval-requests", approve],
+    [specEdits, edit],
+    [uploadRoute, forcedSpec],
+  ] as const) {
+    const sent = await send(writes, "POST", path, body);
+    answers.push([
+      path,
+      sent.status,
+      sent.body,
+      sent.captured,
+      sent.answered,
+      sent.key === sent.sentKey,
+      sent.reason,
+    ]);
+  }
+  const uncaptured = (holds: string, reason: string) => [
+    404,
+    notCaptured(`holds ${holds}`),
+    false,
+    undefined,
+    true,
+    reason,
+  ];
+  expect(answers).toEqual([
+    [
+      "/api/v1/artifacts/art-99/edits",
+      ...uncaptured("document art-99", "the capture holds no document art-99"),
+    ],
+    [
+      "/api/v1/artifacts/art-99/approval-requests",
+      ...uncaptured("document art-99", "the capture holds no document art-99"),
+    ],
+    [
+      specEdits,
+      ...uncaptured(
+        "the text of spec.md on DEMO-21",
+        "the capture holds no text of spec.md on DEMO-21"
+      ),
+    ],
+    [
+      uploadRoute,
+      ...uncaptured(
+        "the token of spec.md on DEMO-21",
+        "the capture holds no token of spec.md on DEMO-21"
+      ),
+    ],
+  ]);
+  // Nothing of them is stored or left behind: no document art-99, and neither the spec nor DEMO-21
+  // held in the run's memory, so their reads are the capture's; and the next filing takes the
+  // case's first key.
+  for (const path of [
+    "/api/v1/artifacts/art-99",
+    "/api/v1/artifacts/art-21",
+    "/api/v1/issues/DEMO-21/artifacts/spec-md",
+    "/api/v1/issues/DEMO-21",
+  ])
+    expect([path, writes.memory.read(path, new URLSearchParams())]).toEqual([path, undefined]);
+  const filed = await send(writes, "POST", "/api/v1/issues", {
+    project: "DEMO",
+    title: "A child",
+    actor,
+  });
+  expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
+
+  // The controls: the same writes on the spec whose text and token the capture holds.
+  const held = replay(capture, { at });
+  const edited = await send(held, "POST", specEdits, edit);
+  const uploaded = await send(held, "POST", uploadRoute, {
+    ...forcedSpec,
+    precondition: undefined,
+  });
+  const asked = await send(held, "POST", "/api/v1/artifacts/art-21/approval-requests", approve);
+  expect([edited, uploaded, asked].map(({ status, captured }) => [status, captured])).toEqual([
+    [200, true],
+    [201, true],
+    [201, true],
+  ]);
+
+  // A write the stand-in does not answer for another reason stays 403 REBUILD_WRITE_RECORDED.
+  const refusedAs = (sent: Sent) => [
+    sent.status,
+    sent.body,
+    sent.captured,
+    sent.answered,
+    sent.key === sent.sentKey,
+  ];
+  const recorded = [
+    403,
+    { error: "dispatch write recorded locally; not sent", code: "REBUILD_WRITE_RECORDED" },
+    true,
+    false,
+    true,
+  ];
+  const asks = await send(held, "POST", "/api/v1/issues/DEMO-21/asks", { question: "Why?", actor });
+  const table = await send(held, "POST", specEdits, {
+    ops: [{ op: "delete_row", block: "t-1", index: 1 }],
+    actor,
+  });
+  const marked = await send(held, "POST", "/api/v1/issues/DEMO-21/comments", {
+    body: "On the mark.",
+    anchor: { artifact: "spec-md", mark_id: "mark-1" },
+    actor,
+  });
+  const unread = await send(
+    replay(captureOf("# Plan\n\n::: note\nA Pandoc div.\n:::\n"), { at }),
+    "POST",
+    specEdits,
+    edit
+  );
+  expect([asks, table, marked, unread].map(refusedAs)).toEqual([
+    recorded,
+    recorded,
+    recorded,
+    recorded,
+  ]);
+  expect([asks.reason, table.reason, marked.reason]).toEqual([
+    "POST /api/v1/issues/DEMO-21/asks is not a write the stand-in answers",
+    "doc-edit's delete_row is a table edit, which the stand-in does not apply",
+    "the stand-in holds no browser marks to verify an anchor's mark_id",
+  ]);
+  expect(unread.reason).toStartWith(
+    `the case's parser (built from ${parser.commit}) reads no document of the captured text of spec.md on DEMO-21: `
+  );
+});
+
+// Catches: a write the stand-in answers as not captured, or refuses, that leaves behind what it took
+// into memory on its way though it stored nothing: a captured document it stored before a refusal
+// that came after its lookup of the document (each write stores the document it wrote only at its
+// storing step, after every refusal it makes, `#store`), or a state of its issue, so a later read
+// of the document or of the issue is served from the run's memory, in other bytes than the
+// capture's, or answered where the capture holds no answer. Dispatch stores nothing of a write it
+// refuses or holds no object of, so no later read differs for it. The comparison: the same reads
+// of a stand-in that got none of the writes, byte for byte.
+test("a write refused or answered as not captured leaves each later read as a stand-in that never got it answers it", async () => {
+  /** The status each of `writes` got from a stand-in of `reads`, each a POST of a JSON body, and
+   *  then what that stand-in answered each read of `paths`: its status, content type and body. */
+  const afterWrites = async (
+    reads: readonly CapturedRead[],
+    writes: readonly (readonly [string, unknown])[],
+    paths: readonly string[]
+  ) => {
+    const server = await dispatchReplayStandIn(fresh(), {
+      issueReadCounts: true,
+      reads,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      writes: replay(reads, { at }),
+      onFault: unexpectedFault,
+    });
+    try {
+      const statuses = [];
+      for (const [path, body] of writes) {
+        const answer = await fetch(new URL(path, server.url), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        statuses.push(answer.status);
+        await answer.arrayBuffer();
+      }
+      const answers = [];
+      for (const path of paths) {
+        const answer = await fetch(new URL(path, server.url));
+        answers.push([
+          path,
+          answer.status,
+          answer.headers.get("content-type"),
+          await answer.text(),
+        ]);
+      }
+      return { statuses, answers };
+    } finally {
+      await server.stop(true);
+    }
+  };
+  const documentReads = [
+    "/api/v1/issues/DEMO-21",
+    "/api/v1/issues/DEMO-21/artifacts",
+    "/api/v1/issues/DEMO-21/artifacts/spec-md",
+    "/api/v1/artifacts/art-21",
+    "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-21/blocks",
+  ];
+  // An edit of the spec whose text the capture lacks, and an upload over it naming a token the
+  // capture lacks: each answered as not captured.
+  const uncaptured = await afterWrites(
+    textless,
+    [
+      [specEdits, { ops: [reword], actor }],
+      [uploadRoute, forcedSpec],
+    ],
+    documentReads
+  );
+  expect(uncaptured.statuses).toEqual([404, 404]);
+  expect(uncaptured.answers).toEqual((await afterWrites(textless, [], documentReads)).answers);
+  // An edit Dispatch's own code refuses and a table edit, each after the stand-in took the
+  // captured spec in, and an upload refused after it made DEMO-21's state. A read of the blocks of
+  // a captured text is left out: the parser gives a block the capture names no id of a new id in
+  // each stand-in.
+  const capturedReads = documentReads.filter((path) => !path.endsWith("/blocks"));
+  const refused = await afterWrites(
+    capture,
+    [
+      [specEdits, { ops: [{ op: "replace", find: "no such words", with: "others" }], actor }],
+      [specEdits, { ops: [{ op: "delete_row", block: "t-1", index: 1 }], actor }],
+      [uploadRoute, { name: "plan.md", actor }],
+    ],
+    capturedReads
+  );
+  expect(refused.statuses.map((status) => status >= 400)).toEqual([true, true, true]);
+  expect(refused.statuses.slice(1)).toEqual([403, 400]);
+  expect(refused.answers).toEqual((await afterWrites(capture, [], capturedReads)).answers);
+});
