@@ -1,4 +1,10 @@
-import { type DispatchToolResult, optionalString, type SessionContext, stringArg } from "./context";
+import {
+  type DispatchToolResult,
+  optionalString,
+  optionalStringArray,
+  type SessionContext,
+  stringArg,
+} from "./context";
 import { withWriteRecipients } from "./results";
 
 export async function goalStartCommand(context: SessionContext): Promise<DispatchToolResult> {
@@ -40,7 +46,7 @@ export async function goalStopCommand(context: SessionContext): Promise<Dispatch
 export async function goalMeasuresCommand(context: SessionContext): Promise<DispatchToolResult> {
   const { args } = context;
   const issue = optionalString(args, "issue");
-  const project = optionalString(args, "project");
+  const project = optionalStringArray(args, "project");
   const answer = await context.newClient().getGoalMeasures({
     from: stringArg(args, "from"),
     to: stringArg(args, "to"),

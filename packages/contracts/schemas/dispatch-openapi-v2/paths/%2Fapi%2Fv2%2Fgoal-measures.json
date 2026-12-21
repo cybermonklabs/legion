@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Lists removals, late waits, unconfirmed drops, hand-offs, early local ends and owner items open at a goal's end. From (inclusive) and to (exclusive) are increasing RFC3339 UTC times. Optional issue and project keys narrow the window's results. The report leaves out issues the caller cannot read. A named issue or project the caller cannot read answers as missing. A check wake is late once an hour elapses without a write by the item holder. Removals include their later disposition even when it falls after the window.",
+    "description": "Lists removals, late waits, unconfirmed drops, hand-offs, early local ends and owner items open at a goal's end. From (inclusive) and to (exclusive) are increasing RFC3339 UTC times. An optional issue key and repeatable project keys narrow the report. The report leaves out issues the caller cannot read. A named issue or project the caller cannot read answers as missing. A check wake is late once an hour elapses without a write by the item holder. Removals include their later disposition even when it falls after the window.",
     "operationId": "getApiV2GoalMeasures",
     "parameters": [
       {
@@ -30,7 +30,10 @@
         "name": "project",
         "in": "query",
         "schema": {
-          "type": "string"
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       {
