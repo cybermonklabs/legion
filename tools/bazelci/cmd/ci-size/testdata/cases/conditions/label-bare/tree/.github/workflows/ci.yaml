@@ -1,0 +1,7 @@
+on: [pull_request, merge_group]
+jobs:
+  gate:
+    if: github.event.label.name == 'merge-window:held'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo gate
