@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // KeptCounts is one process's worker of the ask's kept count. Each unit of its work is one
@@ -331,7 +332,9 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 }
 
 // count counts each of asks in tx's snapshot under the storage identity that snapshot reads,
-// writes each ask's row, and deletes the marks of those asks the snapshot holds.
+// writes each ask's row, and deletes the marks of those asks the snapshot holds. An ask here can
+// be a mark's target_id, a link row's to_id that nothing holds to a uuid, so its errors and
+// keptAskParts' and keptAskCountAs' name the ask through lonecr.Diagnostic.
 func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error {
 	storage, err := w.trustedStorage(ctx, tx)
 	if err != nil {
@@ -350,7 +353,7 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 			on conflict (target_kind, target_id) do update set definition = excluded.definition, storage = excluded.storage,
 				count = excluded.count, keys = excluded.keys, deltas = excluded.deltas, counted_at = excluded.counted_at`,
 			ask, definition, storage, count, keys, deltas); err != nil {
-			return fmt.Errorf("store the kept backlink count of ask %s: %w", ask, err)
+			return fmt.Errorf("store the kept backlink count of ask %s: %w", lonecr.Diagnostic(ask), err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from backlink_marks where target_kind = 'ask' and target_id = any($1)`, asks); err != nil {
@@ -368,11 +371,11 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 func keptAskParts(ctx context.Context, q store.Queryer, statement, ask string) (count int64, keys []string, deltas []int64, err error) {
 	rows, err := q.Query(ctx, keptCountKeysSQL, ask, credentialComparedKinds)
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("read the reader keys of ask %s: %w", ask, err)
+		return 0, nil, nil, fmt.Errorf("read the reader keys of ask %s: %w", lonecr.Diagnostic(ask), err)
 	}
 	candidates, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("read the reader keys of ask %s: %w", ask, err)
+		return 0, nil, nil, fmt.Errorf("read the reader keys of ask %s: %w", lonecr.Diagnostic(ask), err)
 	}
 	if count, err = keptAskCountAs(ctx, q, statement, ask, nil); err != nil {
 		return 0, nil, nil, err
@@ -410,7 +413,7 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 	var count int64
 	err := q.QueryRow(ctx, `select coalesce(sum(n), 0) from (`+statement+`) counted (id, n)`, ask, nodeKinds, bound, AskBacklinkExclusions).Scan(&count)
 	if err != nil {
-		return 0, fmt.Errorf("count the backlinks of ask %s: %w", ask, err)
+		return 0, fmt.Errorf("count the backlinks of ask %s: %w", lonecr.Diagnostic(ask), err)
 	}
 	return count, nil
 }
