@@ -397,3 +397,31 @@ func TestAFailingDeliveryIsAskedForAgainOnItsBackoff(t *testing.T) {
 		t.Fatalf("requests made %v after the first sweep, want %v: each at the first sweep at or after nine tenths of its backoff", asked, want)
 	}
 }
+
+// A sweep the cap cuts short leaves the rest of its listing to the next sweep, and the next sweep
+// reads it even when the head it reads first holds more than a cap of failures: while a backlog is
+// held, the head and the OK attempts take at most half the cap, and the backlog the rest. The head
+// after a cut reads again every failure newer than the cut sweep's start less cursorOverlap, so
+// without that a burst could fill the cap with failures already asked for, and the backlog would
+// wait until the burst left the head. Here 400 failed attempts of four deliveries, a hundred each,
+// come within a second, six seconds before a sweep capped at three pages, which asks for the three
+// deliveries on its pages; the sweep two minutes on, the burst still inside its head, asks for the
+// fourth, and GitHub is asked for each delivery once.
+func TestABacklogIsReadUnderACapABurstInTheHeadWouldFill(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep()
+	var newest []githubtest.Delivery
+	for i, guid := range []string{"guid-burst-oldest", "guid-burst-older", "guid-burst-newer", "guid-burst-newest"} {
+		var last githubtest.Delivery
+		for j := range 100 {
+			last = h.fail(guid, http.StatusBadGateway, 6*time.Second-time.Duration(i*100+j)*2*time.Millisecond)
+		}
+		newest = append(newest, last)
+	}
+	h.cappedSweep(3)
+	h.requireAskedFor("the sweep the cap cut", newest[3], newest[2], newest[1])
+	h.clock.Advance(redeliver.Interval)
+	h.cappedSweep(3)
+	h.requireAskedFor("the sweep after the cut", newest[3], newest[2], newest[1], newest[0])
+}
