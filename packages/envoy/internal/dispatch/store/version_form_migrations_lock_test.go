@@ -22,9 +22,9 @@ import (
 // processes of the release before them still read and write artifact_versions and
 // server_processes.
 var versionFormMigrations = []string{
-	"20261220135955_artifact_versions_text_form.up.sql",
-	"20261220135956_artifact_version_text_functions.up.sql",
-	"20261220135957_server_processes_version_forms.up.sql",
+	"20261221050724_artifact_versions_text_form.up.sql",
+	"20261221050725_artifact_version_text_functions.up.sql",
+	"20261221050726_server_processes_version_forms.up.sql",
 }
 
 // heldTables are the tables the previous release's processes read and write while a deploy
