@@ -799,6 +799,11 @@ func setupGitProbe() {
 		first, err := os.OpenFile(filepath.Join(plan.Dir, setupFirstFetchFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		switch {
 		case errors.Is(err, fs.ErrExist):
+			// A retry after the first fetch: the failing cases refuse every fetch.
+			if plan.Fetch != fetchPasses {
+				fmt.Fprintln(os.Stderr, setupProbeFailure)
+				os.Exit(1)
+			}
 		case err != nil:
 			refuse("record the setup's first fetch", err)
 		default:

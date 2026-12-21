@@ -1072,19 +1072,21 @@ const MaxWorkspaceWorkCommits = 20
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
 // many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
-// asked for, and is set only on a read that succeeded; a launcher that predates the field answers
-// the ordinary read without it, and the daemon takes that answer to an all-head request as a read
-// that could not be made. It always fits one line, so it crosses the shim's lane with no
+// asked for. SideHeads says the ordinary read counts side heads a role left. Each is set only on a
+// successful read; a reader built before SideHeads can answer clean without having counted them.
+// A daemon that requires that coverage refuses such an answer unless AllHeads is set. It always
+// fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
-	ID       string   `json:"id"`
-	OK       bool     `json:"ok"`
-	Error    string   `json:"error,omitempty"`
-	Head     string   `json:"head,omitempty"`
-	Changed  bool     `json:"changed"`
-	Commits  []string `json:"commits,omitempty"`
-	Count    int      `json:"count"`
-	AllHeads bool     `json:"allHeads,omitempty"`
+	ID        string   `json:"id"`
+	OK        bool     `json:"ok"`
+	Error     string   `json:"error,omitempty"`
+	Head      string   `json:"head,omitempty"`
+	Changed   bool     `json:"changed"`
+	Commits   []string `json:"commits,omitempty"`
+	Count     int      `json:"count"`
+	AllHeads  bool     `json:"allHeads,omitempty"`
+	SideHeads bool     `json:"sideHeads,omitempty"`
 }
 
 // StartAtBranch asks the shim to start the working copy of the workspace it runs in at Bookmark,
