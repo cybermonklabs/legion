@@ -256,8 +256,10 @@ done
 
 # sample PHASE appends one line to samples.jsonl: Dispatch's metrics, dispatch-ci's state, the
 # stream's state and, in the live phase, the age of the oldest live CI send Dispatch has neither
-# applied nor parked, read in one repeatable-read snapshot. A read that fails stops the sampler
-# rather than writing a zero.
+# applied nor parked, read in one repeatable-read snapshot. The snapshot's transaction is not read
+# only, since it loads the sends into a temporary table, which Postgres refuses in a read-only
+# transaction; it writes nothing else, and the table is dropped at its commit. A read that fails
+# stops the sampler rather than writing a zero.
 : > "$OUT/samples.jsonl"
 sample() {
   local phase=$1 ts metrics consumer stream live=null
@@ -279,7 +281,7 @@ with open(sys.argv[1]) as src, open(sys.argv[2], 'w') as dst:
 PY
     if [ -s "$DATA/live.tsv" ]; then
       live=$(psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 << SQL
-BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
 \copy live_sends FROM '$DATA/live.tsv'
 SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NOT done),
