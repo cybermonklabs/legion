@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // These tests hold what ci_repair_needs owes and when the step reads it (dueNeeds, choose), from
@@ -580,6 +582,58 @@ func TestMarkersUnresolvedRunsAndCompletedJobsAreOwedTheirReads(t *testing.T) {
 	w.wantDue(mins(10), "check_run 501 need 5", "check_suite 550 need 5", "status 0 ci/marked need 5", "check_run 502 need 4")
 	w.wantDue(mins(12), "check_run 501 need 5", "check_suite 550 need 5", "status 0 ci/marked need 5", "check_run 502 need 4",
 		"check_run 503 need 6")
+}
+
+// A failed read never moves a completion's proof time (plan ledger rows 15, 19, 20). Attempt 1's
+// suite completes at T0; a re-run's attempt 2 completes at T1 = T0 + 30 h, its check_suite delivery
+// lost and its workflow_run delivered; need 2 reads the suite, 200, completed by attempt 2, so need
+// 3 owes the listing from T1; then page 1 answers 502, which the suite records as its newest read.
+// Need 3's origin stays T1's read, it has not given up, and it is due at its read plus
+// max(W, read − origin). Mutant: the proof time taken from the newest read whatever its status
+// (origin T0, given up at once; fails).
+func TestAFailedListingPageKeepsTheCompletionsProofTime(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	w := &world{t: t, pool: pool}
+	sha := headSHA(91)
+	w.openHead(testRepo, 91, sha)
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	t1 := t0.Add(30 * time.Hour)
+	var seq sequence
+	publishedAt := func(msg Message, when time.Time) Message {
+		msg.PublishedAt = when
+		return msg
+	}
+	one := newTestAttempt(9101, 1, 9100, sha, t0.Add(-10*time.Minute))
+	applyEach(t, pool, publishedAt(one.delivery(t, seq.take()), t0.Add(-time.Minute)))
+	suite := newTestSuite(9100, sha, 2, t0)
+	applyEach(t, pool, publishedAt(suite.delivery(t, seq.take()), t0))
+	two := newTestAttempt(9101, 2, 9100, sha, t1.Add(-time.Hour))
+	two.updated = t1
+	applyEach(t, pool, publishedAt(two.delivery(t, seq.take()), t1))
+	suite.count, suite.updated = 3, t1
+	read := t1.Add(5 * time.Minute)
+	applyEach(t, pool, publishedAt(suite.answer(t, "2", read, seq.take()), read))
+	failed := read.Add(5 * time.Minute)
+	applyEach(t, pool, publishedAt(repairOf(t, contracts.RepairInput{
+		Kind: contracts.GithubCheckSuite, Repo: testRepo, ObjectID: 9100, Need: "3", HeadSHA: sha, Attempt: 2,
+		Reason: contracts.RepairOverdue, BoundaryEpoch: testEpoch, ReadAt: failed, Status: 502, Phase: contracts.RepairPhaseObject,
+	}, seq.take()), failed))
+	var origin time.Time
+	var gaveUp *time.Time
+	if err := pool.QueryRow(t.Context(), `select origin, gave_up_at from ci_repair_needs where need = 3 and object_id = 9100`).Scan(&origin, &gaveUp); err != nil {
+		t.Fatalf("need 3 of suite 9100: %v", err)
+	}
+	if !origin.Equal(read) || gaveUp != nil && !gaveUp.After(failed) {
+		t.Fatalf("need 3's origin %s, gave up at %v; want the 200 read %s and a give-up after the failed page %s", origin, gaveUp, read, failed)
+	}
+	due := failed.Add(DefaultWaits.W)
+	if got := w.due(due.Add(-time.Second)); slices.Contains(got, "suite_runs 9100/2 need 3") {
+		t.Errorf("need 3 is due before its read plus W: %v", got)
+	}
+	if got := w.due(due.Add(time.Second)); !slices.Contains(got, "suite_runs 9100/2 need 3") {
+		t.Errorf("need 3 is not due at its read plus W: %v", got)
+	}
 }
 
 // A status context is keyed by its repository, commit and context: every status object's id is 0,
