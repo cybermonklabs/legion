@@ -13,6 +13,7 @@ go_library(
     srcs = [
         "airlock.go",
         "end_pending.go",
+        "event_subscriptions.go",
         "github_app.go",
         "hide.go",
         "kindreach.go",
@@ -92,6 +93,7 @@ go_test(
         "dormant_approval_test.go",
         "edge_audience_test.go",
         "end_pending_test.go",
+        "event_subscriptions_test.go",
         "expired_listed_test.go",
         "export_give_back_test.go",
         "github_app_project_test.go",

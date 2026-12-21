@@ -516,6 +516,13 @@ passed. The GitHub stand serves git over HTTP for each bare repository under
 at write, redirects a job's log to S by its address for a token of `actions` at read, and answers
 every call it took at `AIRLOCK_GITHUB_CALLS_URL`, each credential named by its SHA-256 alone.
 
+The `bound-github` check uses the App fixture `GITHUB_ROUTED_TEST`. It holds installations 7
+(`acme-org`) and 9 (`beta-org`). The separate `GITHUB_PUBLIC_TEST` fixture grants a stored
+token for `upstream/u`. A GitHub request cannot select that token by carrying the App's
+placeholder. The stand records each call at `AIRLOCK_GITHUB_CALLS_URL`. To simulate a lost
+comment response, POST to `AIRLOCK_GITHUB_DROP_URL`; the stand writes the comment but cuts
+the response.
+
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
@@ -528,7 +535,8 @@ work directories under `TMPDIR`, two brokers with the whole airlock block on one
 database, each taking its intermediate from the `ca` stand on the one clock file, the stand's
 policy given before the brokers start, the file of both roots, the profiles file in the kinds form
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
-the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
+the spec writes it and its two secrets tagged and bound, the two explicitly requested GitHub
+fixtures and their stand exports, one front over each pair of ports, the
 options reaching the brokers, the enrolment written beside the session key, the session's renewer,
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it as `//packages/envoy/scripts:dev_airlock_test` in the
@@ -616,7 +624,7 @@ head does not build (no pass), and last `check <id>: passed`, `check <id>: faile
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/airlock-check.sh k3
 ```
 
-`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15` or `k47`.
+`<id>` is `k1`, `k2`, `k3`, `k4`, `k5`, `k6`, `k7`, `k8`, `k9`, `k15`, `k47` or `bound-github`.
 `--keep-stack` leaves the stack and the run's work directory up to look at a failure
 with, `--help` prints the usage, and a usage error exits 2. `k9` is a long run — ten
 minutes of connections and two stacks, about twenty-five minutes in all; `k47` builds
@@ -656,6 +664,12 @@ decision and the minter's lifetime bound out, started beside the stack's with it
 fronts pointed at them. It judges whether the command's environment holds the placeholder
 in `ANTHROPIC_ADMIN_TOKEN`. Every call names the stand's loopback address with curl's
 `--resolve`, so no call reaches Anthropic.
+
+`bound-github` uses stock GitHub CLI 2.104.0, checked against its pinned archive digest.
+It points GitHub's names at the local stand with `DEV_AIRLOCK_PROXIED_GITHUB=1`. With one
+App slot placeholder, it checks REST reads under installations 7 and 9 and a GraphQL node ID
+under installation 9. It verifies that the separate stored token works only when explicitly
+presented and that requests with no repository or no matching App slot do not reach the stand.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16
 hex digits) and its length, and every line that compares one says so, which is a rule
@@ -765,7 +779,8 @@ It needs bash, curl, jq, go, python3, openssl, node and psql; `k2` and `k7` also
 script, which `AIRLOCK_OLD_CLI_TAG` overrides, and `k7`'s consumer files come from
 `sjawhar/dotfiles`), `k6` and `k7` need `bun`,
 `wget`, `git`, `uv` and the clients `airlock-clients.sh` installs, `k9` needs `git`,
-and `k15` needs `lake` from the Lean toolchain the environment names. Each bound host
+and `k15` needs `lake` from the Lean toolchain the environment names; `bound-github` fetches its gh from
+github.com. Each bound host
 listens on one loopback address and port 443, so only one stack runs on a machine at a
 time.
 
