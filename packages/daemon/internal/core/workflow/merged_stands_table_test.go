@@ -378,13 +378,14 @@ func TestMergedStandsTable(t *testing.T) {
 			want:  []string{"task x: at=1 state=running wait=join pass=1 pull=merged joinAttempt=1", "effect join task=x attempt=1"}},
 		// Go only: site 1's third clause (the copy's Step.lean): x implements and waits for
 		// attestation at its review, approved at another head than its merged pull request's: its wait is not
-		// held for the review, and it moves on.
+		// held for the review, and it moves on. The settle's next pass finds x passed and asks the ancestry
+		// read of its head (finishAttested).
 		{name: "site1_go_only_review_hold_merged",
 			start: msWaitingAt("x", []LineStep{msImplStep("i"), msReviewStep}, 2, "x2",
 				Row{Task: "x", Place: 2, Role: Reviewer, Claim: "v", Commit: "x1", Completed: 250, Decision: msDecision(DecisionApproved, "x1")}),
 			event: NewSettle(300),
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "effect notice",
-				"effect end_step task=x result=passed returnedTo=0"}},
+				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"}},
 		// Go only: the same for x whose line merges (the copy's Step.lean:479-482 and its mergeAttested,
 		// merged-gate item 3): x moves on, its gate opens on its own merge, and its merge takes the merge
 		// already made (the state's pull request is x's own, merged to main). No read of x's head is asked
