@@ -4,7 +4,7 @@
 // race detector testing.AllocsPerRun no longer counts only the function under test, as the test
 // says below.
 
-package bus_test
+package holdsseedallocs_test
 
 import (
 	"os"
@@ -18,17 +18,20 @@ import (
 // HoldsSeed allocates at most one decoded copy per decoding, at most three in all, and nothing for
 // the window check, so however deep a value's encoding its memory and its decoding work are
 // bounded. Allocations are counted, not timed, so this does not depend on the machine's load.
-// testing.AllocsPerRun counts every malloc in the process, so the test measures in a process of its
-// own, the test binary again running only this test. In the package's process, a drain test whose
-// connection closes while nats.go drains it leaves nats.go's drain goroutine running after the test
-// ends: it waits for the connection's subscriptions to fall to its one request subscription, which
-// the close removes too, so on a connection that has made a request it waits out its 30 s
-// DrainTimeout, then marks the closed connection draining again and waits 5 s for a PONG
-// (Client.Drain says why). It allocates as it ends, and those allocations would count as
-// HoldsSeed's. This file's //go:build !race keeps the test out of the race build, as the standard
-// library keeps its allocation tests out of it: the race runtime allocates on its own and disables
-// the tiny allocator, so AllocsPerRun would count those allocations as HoldsSeed's. Its cost
-// counterpart, TestHoldsSeedCostIsLinear, still runs there.
+//
+// testing.AllocsPerRun counts every malloc in the process, so the process must run nothing else
+// that allocates. That is why the test is in a package of its own: this package imports bus and the
+// standard library alone, so its test binary links no nats-server. The internal/bus test binary
+// links nats-server's server package through internal/testnats, and that package's server/pse
+// starts a sampler from its init that reads /proc/<pid>/stat once a second and allocates about
+// eight objects each time (pse_linux.go, periodic); a tick inside the measured runs would count as
+// HoldsSeed's. The same constraint applies to bus's non-test imports: an init that starts an
+// allocating goroutine would also enter this binary.
+//
+// This file's //go:build !race keeps the test out of the race build, as the standard library keeps
+// its allocation tests out of it: the race runtime allocates on its own and disables the tiny
+// allocator, so AllocsPerRun would count those allocations as HoldsSeed's. Its cost counterpart,
+// TestHoldsSeedCostIsLinear (internal/bus), still runs there.
 func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 	// Not parallel: it counts every allocation of the process (testing.AllocsPerRun), which a
 	// test beside it would be counted into.
@@ -63,3 +66,6 @@ func TestHoldsSeedAllocatesAtMostOneCopyPerDecoding(t *testing.T) {
 // allocsChildEnv marks the child process TestHoldsSeedAllocatesAtMostOneCopyPerDecoding measures
 // in: set, the test measures in its own process instead of starting one.
 const allocsChildEnv = "ENVOY_BUS_HOLDSSEED_ALLOCS_CHILD"
+
+// fill is unit repeated to exactly n bytes.
+func fill(unit string, n int) string { return strings.Repeat(unit, n/len(unit)+1)[:n] }
