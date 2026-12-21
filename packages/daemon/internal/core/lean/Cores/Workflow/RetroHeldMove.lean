@@ -1,7 +1,7 @@
 import Cores.Workflow.Step
 
 /-!
-# The move a retro hold was entered by, kept for each tell of the same hold (INFRA-6532 S6, LEGION 2026-12-18)
+# The move a retro hold was entered by, kept for each tell of the same hold
 
 The engine words each notice of a parent held for its children before its retro by the move that entered the hold:
 the pass of its task's last step or a move back out of merging (`retroHeldNotice`, `workflow/retro_hold.go:56-68`), and

@@ -35,7 +35,7 @@ theorem merged_refused :
 /-- Task `a`'s passed head on main by the loader's ancestry fact, its own pull request not merged. -/
 def outsideAt3 : State := { at_ 3 with tasks := [{ task with «at» := 3, passedHeadOnMain := true }] }
 
-/-- #10082's one predicate of "on main" (`onMain`, LEGION 2026-12-18 00:51Z) on the move back: a task whose passed head
+/-- The copy's one predicate of "on main" (`onMain`) on the move back: a task whose passed head
 a person merged outside its own pull request is refused as a merged change and moves nothing. -/
 theorem outside_refused :
     (backAt outsideAt3 testerBack).2.map (·.refuse.code) = ["BACKWARD_REFUSED"] ∧
@@ -204,7 +204,7 @@ def heldA : State := (step StartHandedOff.busy StartHandedOff.handOff).1
 
 def implementerRetry : Retry := { (default : Retry) with role := Implementer, claim := "i", reason := "again" }
 
-/-- A fresh retry of a held start holds it again fresh (LEGION's answer to Q5): the earlier wait ended, one
+/-- A fresh retry of a held start holds it again fresh: the earlier wait ended, one
 `await_agent` whose start is fresh, one open; a plain retry of it changes nothing. -/
 theorem retry_holds_fresh :
     (retryAt heldA { implementerRetry with fresh := true }).2.map (fun f => (f.kind, f.owe.fresh)) =
@@ -218,7 +218,7 @@ theorem retry_holds_fresh :
 /-- Task `a` at its tester's step, place 3, no run of which was ever entered (a store from before runs). -/
 def unentered : State := { at_ 3 with runs := (at_ 3).runs.take 2 }
 
-/-- `step_s6_test.go` `TestStepRetryOfAStepNoRunEnteredOwesItsStart` (LEGION's decision of 2026-12-18 08:56Z): the
+/-- `step_s6_test.go` `TestStepRetryOfAStepNoRunEnteredOwesItsStart`: the
 retry of a step no run entered owes the step's start as a move's entry does: the tester's step 3 owed at a new entry 1,
 fresh as the retry asks, with its open, and the tester's run of entry 1 entered. -/
 theorem retry_enters_unentered :
@@ -238,7 +238,7 @@ theorem retry_enters_unentered :
 
 def lostTester : WorkerLost := { claim := "t", role := Tester }
 
-/-- LEGION 2026-12-17 23:11Z: the tester's session ended with its entry delivered: its entry is owed again, with its
+/-- The tester's session ended with its entry delivered: its entry is owed again, with its
 open, owned by the issue's owner; where the core owes it already, nothing changes. -/
 theorem worker_lost_owes :
     (step (at_ 3) (NewWorkerLost 200 lostTester)).2.map (fun f => (f.kind, f.owe.entry, f.open.owner)) =
@@ -382,7 +382,7 @@ theorem fail_names_acceptance :
 /-! ## A retry of a parent held for its children
 
 A parent held for its children waits before its retro on either line, so a retry reads it as the retro's, the
-implementer's (`retryRole`, LEGION 2026-12-18): the implementer is told its hold, and every other role that its step is
+implementer's (`retryRole`): the implementer is told its hold, and every other role that its step is
 not its own. -/
 
 /-- The runs of task `a`'s steps before its retro, each entered once. -/

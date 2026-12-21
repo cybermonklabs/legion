@@ -2,7 +2,7 @@ import Cores.Workflow.S6Bound
 import Cores.Workflow.S6Cases
 
 /-!
-# Fault: a bound that a ready agent clears (INFRA-6532)
+# Fault: a bound that a ready agent clears
 
 The plant is the copy's `step` where a ready agent (`agentAvailable`) also clears the kept points of lost workers, so
 the count `lostAtRun` reads starts again from none after each ready. Go's judge clears no point on a retry, a ready agent

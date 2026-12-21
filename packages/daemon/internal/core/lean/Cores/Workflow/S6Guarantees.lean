@@ -5,15 +5,15 @@ import Cores.Workflow.RevokeRules
 /-!
 # The guarantees of the S6 requests, over every step
 
-INFRA-6532 S6 (LEGION's decisions of 2026-12-17 23:01Z, 23:11Z and 23:49Z) makes the move back (`backward`), the one
+The move back (`backward`), the one
 restart of a step's worker (`retry`) and the lost worker (`worker_lost`) rules of the workflow core. Each guarantee is a
 property of a step function, so a planted fault can be refuted against it (`Faults/S6*.lean`), and each holds of the
 copy's `step` over every state it names:
 
-- G1 `OnMainUnchanged` (LEGION 2026-12-17 22:52Z): no move back, lost worker, or retry that neither enters its step nor
+- G1 `OnMainUnchanged`: no move back, lost worker, or retry that neither enters its step nor
   holds its start for the children (`entersOrHolds`), changes a task whose work is on main (`onMain`, the copy's one
-  predicate of it since LEGION's decision of 2026-12-18 00:51Z: its own pull request merged to main, or its passed head
-  merged outside it); `retry_entry_writes`: a retry of a step no run of it has entered (LEGION 2026-12-18 08:56Z, Go's
+  predicate of it: its own pull request merged to main, or its passed head
+  merged outside it); `retry_entry_writes`: a retry of a step no run of it has entered (Go's
   `restartEnter`), or of a step an open child holds, writes no other task, and its own only as an entry's outcomes do
   (`EntryOutcome`): at its place, entered as it was, waiting for its busy agent, verifying where it takes a merge
   already made, held at its retro or awaiting its children.
@@ -22,8 +22,8 @@ copy's `step` over every state it names:
   fresh, owes the start of the step it enters fresh, or finds it held fresh already; or its entry or its hold for the
   children holds the task, at its retro or for its children, or enters the owner's acceptance or a merge), and
   `heldAs_fresh` with `held_starts_kept`: a held start keeps its Fresh until a step ends it.
-- G4 `LostWorkerOwed` (LEGION 2026-12-17 23:11Z, INFRA-6532 R7 row 179): a failed claim's task always has an owner
-  told: the entry owed again below the lost worker's bound, and at the bound `LostWorkerStopped` (INFRA-3570 S6): no owe,
+- G4 `LostWorkerOwed`: a failed claim's task always has an owner
+  told: the entry owed again below the lost worker's bound, and at the bound `LostWorkerStopped`: no owe,
   the architect told that the restarts stopped, the end's point kept.
 - G5 `ReturnCountedOnce`: an S6 event raises a task's count of returns by at most one, and by one only as a move back
   that ends the task's run failed and returned.
@@ -149,7 +149,7 @@ def entersOrHolds : Restart → Bool
   | .awaitChildren .. => true
   | _ => false
 
-/-- G1 over a step function (LEGION, 2026-12-17 22:52Z: no step changes a task whose work is on main, except to close
+/-- G1 over a step function (no step changes a task whose work is on main, except to close
 it): from a state of distinct task ids, a move back, a lost worker, or a retry that neither enters its step nor holds
 its start for the children (`entersOrHolds`, whose writes `retry_entry_writes` states) leaves every task whose work is
 on main (`onMain`) as it was. -/
@@ -282,7 +282,7 @@ theorem set_self_stepping (B : Stepping) {i : Nat} (hi : i < B.s.tasks.length) :
     ({ B with s.tasks := B.s.tasks.set i (B.s.tasks.getD i default) } : Stepping) = B := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some, List.set_getElem_self]
 
-/-- G1 at a retry that enters its step (LEGION's decision of 2026-12-18 08:56Z, Go's `restartEnter`) or holds its
+/-- G1 at a retry that enters its step (Go's `restartEnter`) or holds its
 start for the children (the engine's retry of a phase an open child holds): from a state of distinct task ids, it
 writes no task but the one it retries, and that one only as an entry's own outcomes do (`EntryOutcome`): at its place,
 with its count of returns, entered as it was, waiting for its busy agent, verifying where it takes a merge already
@@ -347,11 +347,11 @@ abbrev EntryOwesNoStart (s : State) (r : Retry) (out : State) : Prop :=
       Accepting ∨
     (stepAt (s.tasks.getD (retryScope s r) default) (s.tasks.getD (retryScope s r) default).«at»).1.phase = Merging
 
-/-- G3 over a step function (LEGION, 2026-12-17 09:15Z, and its answer to Q5 at 23:01Z): a fresh retry nothing refuses
+/-- G3 over a step function: a fresh retry nothing refuses
 reaches the start of the task it retries: it re-sends or owes that step's entry fresh, holds its start fresh, or owes
 the start of the step it enters fresh, each an `owe_entry`, an `await_agent` or an `owe_task` whose owe is fresh; or it
-changes nothing because that start is held fresh already; or it enters a step no run of it has entered (LEGION
-2026-12-18 08:56Z) or holds the start for the open children of the issue (`entersOrHolds`), whose outcome, over tasks
+changes nothing because that start is held fresh already; or it enters a step no run of it has entered
+or holds the start for the open children of the issue (`entersOrHolds`), whose outcome, over tasks
 of distinct ids, holds the task or is the owner's acceptance or a merge (`EntryOwesNoStart`). -/
 def FreshRetryReachesStart (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (r : Retry), r.fresh = true →
@@ -557,11 +557,11 @@ def lostOwe (s : State) (w : WorkerLost) (run : Run) : Owe :=
     phase := (stepAt (s.tasks.getD (taskIndex s.tasks run.task).1 default) run.place).1.phase,
     entry := run.entry, movedBack := run.movedBack }
 
-/-- G4 over a step function (LEGION, 2026-12-17 23:11Z; INFRA-6532 R7, row "a task owed to a desired worker with no
+/-- G4 over a step function (the rule row "a task owed to a desired worker with no
 running session"): where the session of the claim whose latest run of a role is the entry a task's step stands on
 ended with none running, and the task runs free at that step, the step leaves that entry owed to the claim, and where
 the core did not owe it, opens its step obligation, owned by the issue's owner (the architect); where the core did not
-owe it, the end reaches no bound (INFRA-3570 S6, `lostAtBound`; `LostWorkerStopped` states the end at the bound). -/
+owe it, the end reaches no bound (`lostAtBound`; `LostWorkerStopped` states the end at the bound). -/
 def LostWorkerOwed (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (w : WorkerLost) (run : Run), lostRun s w = some run → s.lingers = false →
     s.outOfWorkflow = false → w.claim ≠ "" → run.entry ≠ 0 →
@@ -573,7 +573,7 @@ def LostWorkerOwed (stepFn : State → Event → State × List Effect) : Prop :=
     (owes s.owed w.claim run = false → ∃ f ∈ (stepFn s (NewWorkerLost t w)).2,
       f.kind = EffectOpen ∧ f.open.kind = ObligationStep ∧ f.open.owner = s.owner)
 
-/-- G4 at the bound (INFRA-3570 S6): where the lost worker's entry would be owed again, but its ends at that claim's
+/-- G4 at the bound: where the lost worker's entry would be owed again, but its ends at that claim's
 run, this one counted, reach its limit (`lostAtBound`), the step owes nothing new, tells the issue's
 owner (the architect) in its one effect that the restarts stopped, naming the entry and the bound, and keeps the end's
 point. -/

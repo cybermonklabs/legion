@@ -204,14 +204,14 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
-/-- A move back enters a task of the input at an earlier place of its line (INFRA-6532 S6, LEGION 2026-12-17
-23:01Z): the place of the step `returnTo` names, or the one earlier place that runs as the phase it names. -/
+/-- A move back enters a task of the input at an earlier place of its line: the place of the step `returnTo` names, or
+the one earlier place that runs as the phase it names. -/
 def BackwardEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ 0 < place ∧ place < t.«at»
 
 /-- A retry enters a task of the input that runs at its place: a fresh retry holds again the start of the task that
-waits for its agent there (INFRA-6532 S6, LEGION's answer to Q5), and a retry of a step no run of it has entered enters
-the task that waits for nothing there (LEGION's decision of 2026-12-18 08:56Z). -/
+waits for its agent there, and a retry of a step no run of it has entered enters the task that waits for nothing
+there. -/
 def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = "")
 

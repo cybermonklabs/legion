@@ -230,7 +230,7 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
     merge := { repo := t.pullRepo, number := t.pullNumber } }).2
 
 /-- Go's `enterReady`. `fresh` is the Fresh of the held start a release owes (`agentAvailable`, `awaitAgent`): a start
-held fresh is owed fresh (LEGION's answer to Q5, 2026-12-17 23:01Z); every move's own entry passes false. -/
+held fresh is owed fresh; every move's own entry passes false. -/
 def enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
     (carried : Handoff) (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput)
     (fresh : Bool := false) : Stepping := Id.run do
@@ -924,10 +924,10 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   st := waitAgent st t step start since
   return (st.s, st.effects)
 
-/-! ## The move back, the retry and the lost worker (INFRA-6532 S6)
+/-! ## The move back, the retry and the lost worker
 
-Go's `requests.go`: the three requests the workflow core takes since LEGION's decisions of 2026-12-17 23:01Z and
-23:11Z, each a rule of the core and no hold. A move back (`backward`) is a return of the task its requester works:
+Go's `requests.go`: the three requests the workflow core takes, each a rule of the core and no hold. A move back
+(`backward`) is a return of the task its requester works:
 it is judged by the report's place check and moves by the report's return, and a move by an attesting step returns its
 own task alone. A retry (`retry`) is the one restart of a step's worker: it re-sends the entry the step stands on, or
 keeps the start held for a busy agent, fresh where it asks for a fresh session. A lost worker (`workerLost`) owes the
@@ -1013,8 +1013,8 @@ def backwardReturnFits (t : Task) (n : Int64) : Bool :=
   t.id != "" && t.«at» != 0 && (stepAt t t.«at»).2 && !(n > stepCount t) && n < t.«at»
 
 /-- Go's `backwardReturnRefusal`: the report's place check (`returnRefusal`) of a move back that names step `n`, read
-at the place `t` stands at, in the move's own words: "" where `n` is an earlier step of `t` (LEGION's answer to Q3,
-2026-12-17 23:01Z). A task of a plan at no act stands at no step. Each step is named as the engine's `returnStep`
+at the place `t` stands at, in the move's own words: "" where `n` is an earlier step of `t`.
+A task of a plan at no act stands at no step. Each step is named as the engine's `returnStep`
 names it: by its plan's word (`stepWord`), and in the list of the task's steps as its plan writes it, with its key
 (`stepListWord`, `plan.Words`). -/
 def backwardReturnRefusal (issue : String) (t : Task) (stands : Phase) (n : Int64) : String := Id.run do
@@ -1044,7 +1044,7 @@ def backwardReturnRefusal (issue : String) (t : Task) (stands : Phase) (n : Int6
   return ""
 
 /-- Go's `moveBack`: the move back of the task at `ti` to `target`, as the end of a failed step's return moves it
-(`returnWork`), with no return of the inputs (LEGION's answer to Q3, 2026-12-17 23:01Z): its count of returns raised
+(`returnWork`), with no return of the inputs: its count of returns raised
 once, the place entered moved back with the move's reason, and the run it left ended failed, returned to `target`. -/
 def moveBack (st : Stepping) (ti : Nat) (target : Int64) (reason : String) (ended : Notice) (worked : StepRecord) :
     Stepping := Id.run do
@@ -1083,9 +1083,9 @@ def backwardWorker (s : State) (t : Task) (role : String) : String :=
 /-- Go's `backwardGuard`: the guard of a move back of the task at `ti` to `target`, `two` the two nearest earlier
 places that run as step where `to` is step and is no one place, in the engine's order (`backwardRefusal`, then
 `backward`'s own refusals): a target named; two earlier steps that run as step; an earlier place that serves the move;
-the requester running the task's step; the task's work not on main (LEGION, 2026-12-17 22:52Z: no step changes a task
-whose work is on main, except to close it; read by the copy's one predicate of it, `onMain`, which since LEGION's
-decision of 2026-12-18 00:51Z is also true of a task whose passed head a person merged outside its pull request, so
+the requester running the task's step; the task's work not on main (no step changes a task
+whose work is on main, except to close it; read by the copy's one predicate of it, `onMain`, which is also true of a
+task whose passed head a person merged outside its pull request, so
 `MergedNeverBack.NoneSentBack` holds of the move back too); the tree not lingering; a worker's move of the entry its
 role stands on, by the claim that works the step. The two earlier steps are named by their plans' words (`stepWord`),
 as the engine's `backwardRefusal` names them. -/
@@ -1112,9 +1112,9 @@ def backwardGuard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : 
   else .applied ti target
 
 /-- Go's `backwardJudge`: what a move back (`request_backward_move`) decides. The architect's is fenced on the
-generation and the run of accepting its route read; its ownership is the runner's common fence (LEGION's answer to
-Q10, 2026-12-17 23:01Z). Then the task is read (`backwardScope`), a parent waiting on its children refused, and the
-step `returnTo` names judged by the report's place check (LEGION's answer to Q3), else the one earlier place that runs
+generation and the run of accepting its route read; its ownership is the runner's common fence.
+Then the task is read (`backwardScope`), a parent waiting on its children refused, and the
+step `returnTo` names judged by the report's place check, else the one earlier place that runs
 as `to`; then the guard (`backwardGuard`). The step `returnTo` names is named by its plan's word (`stepWord`), as the
 engine's `backwardReturn` names it. -/
 def backwardJudge (s : State) (b : Backward) : BackwardJudged :=
@@ -1139,11 +1139,11 @@ def backwardJudge (s : State) (b : Backward) : BackwardJudged :=
     else backwardGuard s b ti (backwardPlace t stands b.to).1 (backwardPlace t stands b.to).2
 
 /-- Go's `applyBackward`: a move back of the task at `ti` to `target` that nothing refuses. A move out of the retro or
-the merge first carries the open defects of the task's generation (`carry_defects`, before the start that names them;
-LEGION's answer to Q11, accepted 2026-12-17 23:49Z); the task returns to the place (`moveBack`), its owner is told the
+the merge first carries the open defects of the task's generation (`carry_defects`, before the start that names them);
+the task returns to the place (`moveBack`), its owner is told the
 phase-finished notice in the move's words, and the reason is posted on the issue, but where the move holds the start
 for the issue's open children: there the wait, named by the move's words, stands in for the move. A move back out of
-the merge ends no retro beside it (LEGION's answer to Q9, R13). -/
+the merge ends no retro beside it. -/
 def applyBackward (st : Stepping) (ti : Nat) (target : Int64) (b : Backward) : Stepping :=
   let s := st.s
   let t := s.tasks.getD ti default
@@ -1173,7 +1173,7 @@ def backward (s : State) («at» : Core.Time) (b : Backward) : State × List Eff
 
 /-- Go's `retryRole`: the role a retry reads as the one working `t`'s `step`: the retro's role, the implementer, for a
 parent held for its children, which waits before its retro on either line (the retro at its own place, and beside the
-merge, where it stands at its merge); else the step's own role (LEGION, 2026-12-18). -/
+merge, where it stands at its merge); else the step's own role. -/
 def retryRole (t : Task) (step : LineStep) : String :=
   if t.state == TaskHeldForChildren then Implementer else step.role
 
@@ -1308,8 +1308,8 @@ def retryOwe (s : State) (t : Task) (step : LineStep) (r : Retry) : Owe :=
     entry := (entryRun s.runs t.id t.«at» r.role).1.entry, movedBack := (entryRun s.runs t.id t.«at» r.role).1.movedBack,
     reason := r.reason, fresh := r.fresh }
 
-/-- Go's `retryJudge`: what the one restart of the worker of a step decides (LEGION's answers to Q1, Q5 and Q6,
-2026-12-17 23:01Z). The role must work the task's step (`PHASE_NOT_RESTARTED`), as `retryRole` reads it; a parent held
+/-- Go's `retryJudge`: what the one restart of the worker of a step decides.
+The role must work the task's step (`PHASE_NOT_RESTARTED`), as `retryRole` reads it; a parent held
 before its retro is refused as its hold says, to the implementer, on either line; a lingering tree moves nothing; a retry
 asked for one claim is refused where another claim
 works the step now. A start held for a busy agent stays held: a fresh retry holds it again fresh, from the time it waits
@@ -1318,8 +1318,8 @@ nothing. A task that runs free at its step has the entry its step stands on owed
 entry: re-sent where the core owes it already, so one owe stands for it, else owed with its open, fresh where the retry
 asks for a fresh session (`Owe.fresh`, which the sessions core reads at the start). Where no run of that step was ever
 entered (a store from before runs), the retry owes the step's start as a move's entry does (`enter`: a new entry, its
-owe with its open, fresh as the retry asks), as the engine's restart of the phase did (LEGION's decision of 2026-12-18
-08:56Z). An open child that holds the step's phase holds the retried start for the children first (`childrenHold`,
+owe with its open, fresh as the retry asks), as the engine's restart of the phase did.
+An open child that holds the step's phase holds the retried start for the children first (`childrenHold`,
 `awaitChildren`), its reason the retry's, as the engine's retry of the phase did. A task that waits for its join or its
 attestation is refused. -/
 def retryJudge (s : State) («at» : Core.Time) (r : Retry) : Restart :=
@@ -1358,10 +1358,10 @@ def lostRun (s : State) (w : WorkerLost) : Option Run := Id.run do
       latest := some run
   return latest
 
-/-- Go's `workerLostJudge`: the session of a step's worker ended with none running at `at` (LEGION, 2026-12-17
-23:11Z): where its claim's run is the one the step stands on, at a place of that role where the task runs free, and the
+/-- Go's `workerLostJudge`: the session of a step's worker ended with none running at `at`:
+where its claim's run is the one the step stands on, at a place of that role where the task runs free, and the
 core owes no task for that entry, the entry is owed again to the claim with its open, so the obligation of a task owed
-to a desired worker with no running session stands, told to the issue's architect (INFRA-6532 R7). Each such end is a
+to a desired worker with no running session stands, told to the issue's architect. Each such end is a
 point the core keeps (`State.lostWorkers`): once `w.limit` of them, this one counted, fall at that claim's run,
 whenever each fell, the entry is not owed again, and the architect is told that the restarts stopped. A limit of 0 bounds
 nothing. Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of the workflow nothing at

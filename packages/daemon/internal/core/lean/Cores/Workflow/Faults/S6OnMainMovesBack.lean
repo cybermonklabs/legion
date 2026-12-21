@@ -8,8 +8,8 @@ import Cores.Workflow.MergedNeverBack
 merged change, the shape a move back takes if its read of `onMain` is lost. `fires` is the plant on a task whose own
 pull request merged: it moves the task back. `control` is the copy on the same move: it refuses.
 
-`ownPullOnly` is the guard as S6 wrote it before #10082's one predicate of "on main" (LEGION's decision of 2026-12-18
-00:51Z): it refused only a task whose own pull request merged (`onMainByOwnPullRequest`), so it judges the move as if
+`ownPullOnly` is the guard that refuses by the own pull request alone, before the copy's one predicate of "on main":
+it refused only a task whose own pull request merged (`onMainByOwnPullRequest`), so it judges the move as if
 no passed head were on main (`clearOutside`). `outside_fires` is that plant on a task whose passed head a person merged
 outside its pull request: it moves the task back. `outside_control` is the copy on the same move: it refuses
 (`S6Cases.outside_refused`). The plant is refuted twice: by G1 (`outside_refutes`), and by guarantee 3, work on main is
@@ -91,7 +91,7 @@ theorem outside_contract : Rows.Contract outsideAt3 := by
   unfold Rows.Contract Rows.ImplementsAtSteps
   decide +kernel
 
-/-- CLOSED: guarantee 3 (`StepMergedNeverBack`, LEGION 2026-12-18 00:51Z) refuses the plant: it sends back a task whose
+/-- CLOSED: guarantee 3 (`StepMergedNeverBack`) refuses the plant: it sends back a task whose
 passed head is on main. -/
 theorem outside_sent_back : ¬ MergedNeverBack.StepMergedNeverBack ownPullOnly := by
   intro h

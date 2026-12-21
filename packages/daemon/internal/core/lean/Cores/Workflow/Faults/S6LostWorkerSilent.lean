@@ -4,8 +4,8 @@ import Cores.Workflow.S6Cases
 # S6LostWorkerSilent: a failed claim leaves its task with nobody told
 
 `workerLost` here changes nothing: today's rule, where a claim that failed after its task was delivered opens no
-obligation, so the task stays at its step with no work point and no controller point (the rule sheet's G-C3; LEGION
-2026-12-17 23:11Z names it the fault). `fires` is the plant on the tester's delivered entry: nothing is owed. `control`
+obligation, so the task stays at its step with no work point and no controller point. `fires` is the plant on the
+tester's delivered entry: nothing is owed. `control`
 is the copy: it owes the entry again with its open.
 -/
 

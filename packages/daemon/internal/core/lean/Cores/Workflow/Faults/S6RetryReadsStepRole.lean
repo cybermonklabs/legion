@@ -3,7 +3,7 @@ import Cores.Workflow.S6Cases
 /-!
 # S6RetryReadsStepRole: a retry of a held parent that reads its step's own role
 
-The copy's retry before `retryRole` (LEGION, 2026-12-18): its scope and its works check read the role of the step the
+The copy's retry before `retryRole`: its scope and its works check read the role of the step the
 task stands at, so a parent held for its children at its merge beside the retro reads as the merger's, and the
 implementer, whose retro the hold holds, is told the step is not its own. `fires` is the plant on that parent: the
 merger is refused `HELD_FOR_CHILDREN` and the implementer `PHASE_NOT_RESTARTED`. `control` is the copy on the same

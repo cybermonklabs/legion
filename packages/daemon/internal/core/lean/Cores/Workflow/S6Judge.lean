@@ -3,10 +3,9 @@ import Cores.Workflow.C5Frames
 /-!
 # What the S6 requests decide, read once for every statement over them
 
-The move back, the retry and the lost worker (INFRA-6532 S6, LEGION's decisions of 2026-12-17 23:01Z, 23:11Z and
-23:49Z) are each a decision (`backwardJudge`, `retryJudge`, `workerLostJudge`) and its effect (`applyBackward`,
-`restartOut`). The lemmas here state what a decision that moves or owes reads of its input; each whole-step statement
-reads them, so none of them unfolds a decision again.
+The move back, the retry and the lost worker are each a decision (`backwardJudge`, `retryJudge`, `workerLostJudge`)
+and its effect (`applyBackward`, `restartOut`). The lemmas here state what a decision that moves or owes reads of its
+input; each whole-step statement reads them, so none of them unfolds a decision again.
 -/
 
 namespace Workflow.S6Judge

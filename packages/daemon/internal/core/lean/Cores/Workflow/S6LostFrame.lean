@@ -1,7 +1,7 @@
 import Cores.Workflow.StartRunFrame
 
 /-!
-# Only a lost worker writes the kept points of lost workers (INFRA-6532, INFRA-3570 S6)
+# Only a lost worker writes the kept points of lost workers
 
 The copy writes `State.lostWorkers` in one place, `keepLost`, which a lost worker's re-owe and stop call
 (`restartOut`); a retry's decision carries no point (`retryJudge_no_point`). `step_lostWorkers`: every event that is no

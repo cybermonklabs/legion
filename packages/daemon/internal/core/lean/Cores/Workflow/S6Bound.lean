@@ -1,7 +1,7 @@
 import Cores.Workflow.S6LostFrame
 
 /-!
-# A lost worker's restarts of one run stay below the deployment's limit (INFRA-6532, INFRA-3570 S6)
+# A lost worker's restarts of one run stay below the deployment's limit
 
 Go's `workerLostJudge` keeps a point for each end of a step's worker's session (`State.lostWorkers`, `keepLost`), and
 owes the step's entry again only while fewer than `launch_failure_limit` of them, this one counted, fall at that claim's

@@ -3,8 +3,8 @@ import Cores.Workflow.Tree
 /-!
 # `Workflow` request words: the exact copy of `internal/core/workflow/words_request.go`
 
-The words of the three requests between cores and from people that the workflow core takes since INFRA-6532 S6 (LEGION's
-decisions of 2026-12-17 23:01Z and 23:11Z): the move back (`request_backward_move`), the retry of a step's worker
+The words of the three requests between cores and from people that the workflow core takes: the move back
+(`request_backward_move`), the retry of a step's worker
 (`legion claims retry`) and the scope of an owner's act. Each is today's sentence of the engine, word for word: the
 engine's `backwardRefusal`, `backwardReturn`, `returnStep`, `staleBackwardMove`, `backward`'s merged and lingering
 refusals and `backwardMoveReason` (`workflow/engine_backward.go`, `line.go`, `effects_notices.go`), its
@@ -99,7 +99,7 @@ def backwardNotTheWorkerWords (by_ role issue worker : String) : String :=
 
 /-- Go's `backwardMoveReason`: the move back as the issue shows it, posted on the issue: the phase it left, the one it
 went to, the role that asked and that role's own words, or that it gave none. The route trims the reason before the
-fact (its bounds are Dispatch's, refused there, LEGION's answer to Q12). -/
+fact: its bounds are Dispatch's, and Dispatch refuses a reason past them. -/
 def backwardMoveReason («from» to : Phase) (role reason : String) : String :=
   let asked := s!"Legion moved this issue from {«from»} back to {to} at the {role}'s request"
   if reason == "" then asked ++ ", which gave no reason."

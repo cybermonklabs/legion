@@ -6,7 +6,7 @@ import Cores.Workflow.S6Judge
 /-!
 # A move back, a retry and a lost worker keep the invariant within a fact
 
-INFRA-6532, the events of INFRA-3570's S6 (LEGION's decisions of 2026-12-17 23:01Z, 23:11Z and 23:49Z): `EventKeeps
+The events of the core's S6 requests: `EventKeeps
 step k` (`Progress.lean`) for `EventBackward`, `EventRetry` and `EventWorkerLost`, each reduced to what a move or an owe
 keeps (`ProgressEntry`, `ProgressEntryMoves`). Guarantee 1 reads them as it reads every other event: the event keeps
 `InvAt` within its fact, and the fact's close leaves each open task its next move (`Close.closeProgress_step`).

@@ -2,7 +2,7 @@ import Cores.Workflow.S6Bound
 import Cores.Workflow.S6Cases
 
 /-!
-# Fault: a lost worker's entry owed again however often its sessions end (INFRA-6532)
+# Fault: a lost worker's entry owed again however often its sessions end
 
 The plant is the copy's `step` with the lost worker judged as `workerLostJudge` judges it but with its bound removed
 (`unbounded`: a stop is a re-owe of the same entry, as Go's judge without its `w.Limit > 0 && lostAtRun(...) + 1 >=

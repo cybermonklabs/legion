@@ -4,7 +4,7 @@ import Cores.Workflow.S6Cases
 # S6FreshDropped: a fresh retry of a held start is dropped
 
 `retry` here keeps a start held for a busy agent as it is, fresh or not: the shape today's hand-off takes, where a start
-held already opens no second wait, so a later fresh-session retry of it is lost (LEGION's answer to Q5(c)). `fires` is
+held already opens no second wait, so a later fresh-session retry of it is lost. `fires` is
 the plant on task `a` holding its start: a fresh retry changes nothing and the start stays plain. `control` is the copy:
 it holds the start again fresh.
 -/

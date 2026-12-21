@@ -355,8 +355,8 @@ structure Owe where
   resent : Bool
   fromAgentWait : Bool := false
   /-- Go's `Fresh`: the start this owe makes retries its claim in a fresh session, as a retry a person or the
-  controller asks for says (LEGION, 2026-12-17 09:15Z). A start held for a busy agent keeps it, its release owes it so,
-  and the sessions core reads it when it starts the agent (LEGION's answer to Q5, 2026-12-17 23:01Z). -/
+  controller asks for says. A start held for a busy agent keeps it, its release owes it so,
+  and the sessions core reads it when it starts the agent. -/
   fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -467,16 +467,15 @@ structure State where
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
   /-- Go's `OpenStep`: the open run of a step of the event's task (`record.Store.OpenStep`), which the architect's
-  move back is fenced on (LEGION's answer to Q10, 2026-12-17 23:01Z). -/
+  move back is fenced on. -/
   openStep : StepEntry := default
   /-- Go's `LostWorkers`: the points the core keeps of the lost workers of the issue's generation (`workerLostJudge`),
   in the order the core kept them. -/
   lostWorkers : List LostWorker := []
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
-deletes the boot's replay of it into every subject the runner holds (`restartCore`,
-`internal/daemon/workflow_boot.go:292-311` at 0d2156a2; LEGION, 2026-12-18 23:32Z). -/
+/-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core has no case for it, and the
+daemon replays no such event into the subjects the runner holds. -/
 abbrev EventKind := String
 
 def EventReport : EventKind := "report"
@@ -514,8 +513,7 @@ structure AttestationRead where
 /-- `workflow.Report` (`core/workflow/types.go:361-388` at 1b239bf6) but its `Write`: no rule of the core reads it. Go
 sets it in the runner alone (`corerun/workflowcore/report.go:23`: `WriteWritten` where the fact carries a handoff record,
 else `WriteNone`, `types.go:354-358`), and the core's step reads none of it since the refusals of `key_reused` and
-`failed` went (LEGION, 2026-12-18 23:12Z, INFRA-6532 (b)), so the copy holds no field for it (Review10082Quality's N2,
-LEGION 2026-12-19 06:22Z). -/
+`failed` went, so the copy holds no field for it. -/
 structure Report where
   key : String
   claim : String
@@ -575,7 +573,7 @@ structure Backward where
 
 /-- `workflow.Retry`: a retry of the worker of `role`'s step (`legion claims retry`, the controller's and the agent
 door's retry), of `task` where it names one, by `claim` where it names one, `fresh` where it asks for a fresh session,
-with its reason. The one restart of a step (LEGION's answers to Q1 and Q6, 2026-12-17 23:01Z). -/
+with its reason. The one restart of a step. -/
 structure Retry where
   task : String
   role : String
@@ -585,7 +583,7 @@ structure Retry where
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.WorkerLost`: the session of `claim`, working `role`, ended with no running session (a failed claim, and
-later the sessions core's failed to start): a request between cores, no hold (LEGION, 2026-12-17 23:11Z). -/
+later the sessions core's failed to start): a request between cores, no hold. -/
 structure WorkerLost where
   claim : String
   role : String
@@ -691,8 +689,7 @@ def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start
-of the place it reaches names: the carrier records them before it carries that start (LEGION's answer to Q11,
-2026-12-17 23:01Z). -/
+of the place it reaches names: the carrier records them before it carries that start. -/
 def EffectCarryDefects : EffectKind := "carry_defects"
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
