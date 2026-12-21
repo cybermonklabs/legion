@@ -375,7 +375,7 @@ if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
     fi
     model_env+=("$name=$value")
   done
-elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
+elif [ "${DISPATCH_E2E_MODELS:-}" != real ] && [ -n "${FAKE_MODEL_PORT:-}" ]; then
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
@@ -387,10 +387,16 @@ fi
 
 case "${DISPATCH_E2E_MODELS:-}" in
   "") ;;
+  # The stand-in URL is global to all model groups. A fake card cannot share a
+  # process with a caller-supplied Rewrite and Define endpoint, or vice versa.
   fake)
     : "${FAKE_MODEL_PORT:?fake command bar needs the stand-in model}"
+    if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+      printf 'The fake command bar cannot run with a real Rewrite and Define model group.\n' >&2
+      exit 2
+    fi
     model_env+=(
-      DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
+      # The Rewrite and Define stand-in above already sets DISPATCH_TEST_MODEL_URL.
       DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic
       DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=stand-in-command-bar
       DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=1000000
