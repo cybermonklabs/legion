@@ -15,17 +15,23 @@
 -- (NamedFailedTasks), and reads the row as one of no record otherwise. The release before names
 -- neither column: its insert leaves both null, and its update leaves them as they stand.
 --
--- A fail of an attestation marks whether the work it failed went back for it (returned,
--- record.Attestation.Returned): the receipt the settle reads to tell a rejection that returned an
+-- A fail of an attestation keeps the receipt of the return it made (returned_for,
+-- record.Attestation.ReturnedFor), which the settle reads to tell a rejection that returned an
 -- input from fail evidence a request for changes on GitHub wrote beside a report that returned
--- nothing (core/workflow's returnedFailure). The release before names no returned: its insert
--- leaves the default, false, and its update leaves it as it stands.
+-- nothing (core/workflow's returnedFailure). It names the fail the return was of, the evidence
+-- row's entry and join attempt as they stood (record.ReturnKey, "<entry>:<attempt>"), and is empty
+-- on a fail that returned nothing, so a daemon of the release before, whose upsert writes another
+-- entry, attempt and report over the row and keeps the receipt, leaves one that names the fail it
+-- was of and no other. It is null on every row the release before wrote, which keeps no record of
+-- a return: such a row reads by the rule of that release, where the fail evidence alone counts. The
+-- release before names no returned_for: its insert leaves it null, and its update leaves it as it
+-- stands.
 --
 -- begin;
 -- alter table phases drop column if exists failed_tasks_report;
 -- alter table phases drop column if exists failed_tasks;
 -- drop index if exists defects_failure_key;
--- alter table task_attestations drop column if exists returned;
+-- alter table task_attestations drop column if exists returned_for;
 -- alter table defects drop column if exists failure_key;
 -- delete from schema_version where version = 20261221115904;
 -- commit;
@@ -38,4 +44,4 @@ alter table phases add column failed_tasks text[];
 
 alter table phases add column failed_tasks_report text;
 
-alter table task_attestations add column returned boolean not null default false;
+alter table task_attestations add column returned_for text;

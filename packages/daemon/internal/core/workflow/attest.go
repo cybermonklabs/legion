@@ -12,20 +12,23 @@ import (
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
 // it: the input Task, the Attester task and the Position of its step, the Entry and join Attempt it
 // was read on, the input's SourceHead, the ReadHead the step read, its Verdict and its Report, and
-// Returned, whether the work this fail names went back for it (returnAttested), the receipt that
-// tells a rejection that sent an input back from fail evidence a request for changes on GitHub
-// wrote beside a report that returned nothing (returnedFailure).
+// the receipt of the return this fail made (returnAttested): ReturnedFor names the fail that return
+// was of, the row's entry and join attempt as they stood then (returnKey), and is empty on a pass,
+// a read and a fail that returned nothing. ReturnedKnown is false for a row that keeps no record of
+// a return, one a release before 20261221115904 wrote, which reads by the rule of that release
+// (returnedFailure).
 type Attestation struct {
-	Task       string
-	Attester   string
-	Position   int64
-	Entry      int64
-	Attempt    int64
-	SourceHead string
-	ReadHead   string
-	Verdict    string
-	Report     string
-	Returned   bool
+	Task          string
+	Attester      string
+	Position      int64
+	Entry         int64
+	Attempt       int64
+	SourceHead    string
+	ReadHead      string
+	Verdict       string
+	Report        string
+	ReturnedFor   string
+	ReturnedKnown bool
 }
 
 // Input is one key of a map of heads and the head it names: a task's joined inputs, a completion's
@@ -563,18 +566,32 @@ func failedInputs(s State, t Task, place, entry int64) []string {
 	return failed
 }
 
+// returnKey names a fail of an attestation by the entry and join attempt it was of, the receipt a
+// return of that fail keeps (Attestation.ReturnedFor; record.ReturnKey writes the same key).
+func returnKey(entry, attempt int64) string {
+	return fmt.Sprintf("%d:%d", entry, attempt)
+}
+
 // returnedFailure says whether an input the step at place of t failed on this attempt (failedInputs
-// of entry) went back for that failure, which its fail keeps the receipt of
-// (Attestation.Returned, written with the return by returnAttested here and by the engine's
-// returnAttested). The receipt alone ties the return to this failure: an input that went back for an
-// earlier review of the same task stands passed again by the time this one reads it, at the head
-// this one read, and carries no other mark of it. A request for changes on GitHub beside fail
-// evidence of a round that returned nothing therefore joins no attester again: the evidence is
-// GitHub's own, and the report that decided the step stands (LEGION 2026-12-21). Evidence a release
-// before 20261221115904 wrote carries no receipt and reads as a failure that returned nothing.
+// of entry) went back for that failure. A fail keeps the receipt of the return it made
+// (Attestation.ReturnedFor, written by returnAttested here and by the engine's returnAttested),
+// which names the fail that return was of: the receipt counts only where it names the row's entry
+// and join attempt as they stand, since a daemon of the release before writes another entry,
+// attempt and report over the row and keeps the receipt. The receipt alone ties a return to this
+// failure: an input that went back for an earlier review of the same task stands passed again by
+// the time this one reads it, at the head this one read, and carries no other mark of it. A request
+// for changes on GitHub beside fail evidence of a round that returned nothing therefore joins no
+// attester again: the evidence is GitHub's own, and the report that decided the step stands
+// (LEGION 2026-12-21). A row that keeps no record of a return (ReturnedKnown false: one a release
+// before 20261221115904 wrote, whose real returns left no receipt) reads by the rule of that
+// release, where the fail evidence of this attempt alone joins the task again.
 func returnedFailure(s State, t Task, place, entry int64) bool {
 	for _, id := range failedInputs(s, t, place, entry) {
-		if a, ok := evidenceOf(s.Evidence, id, t.ID, place); ok && a.Returned {
+		a, ok := evidenceOf(s.Evidence, id, t.ID, place)
+		if !ok {
+			continue
+		}
+		if !a.ReturnedKnown || a.ReturnedFor == returnKey(a.Entry, a.Attempt) {
 			return true
 		}
 	}
@@ -1085,12 +1102,13 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	return true
 }
 
-// markReturned marks the evidence of input by attester at place as the fail of a return that was
-// made (Attestation.Returned), leaving every other field of it as it stands.
+// markReturned keeps on the evidence of input by attester at place the receipt of the return made
+// for it (Attestation.ReturnedFor, the row's entry and join attempt as they stand, returnKey),
+// leaving every other field of it as it stands.
 func (st *stepping) markReturned(input, attester string, place int64) {
 	for i, a := range st.s.Evidence {
-		if a.Task == input && a.Attester == attester && a.Position == place && !a.Returned {
-			a.Returned = true
+		if a.Task == input && a.Attester == attester && a.Position == place {
+			a.ReturnedFor, a.ReturnedKnown = returnKey(a.Entry, a.Attempt), true
 			st.s.Evidence[i] = a
 			return
 		}

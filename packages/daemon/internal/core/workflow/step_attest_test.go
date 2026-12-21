@@ -217,7 +217,8 @@ func attestSequences() []sequence {
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Number: 12, Task: "c"},
 		MovedAt:     150,
-		Evidence:    []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail}},
+		Evidence: []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1",
+			Verdict: VerdictFail, ReturnedFor: returnKey(1, 1), ReturnedKnown: true}},
 		Tasks: []Task{
 			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskRunning, Pass: 1, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1, State: TaskRunning, Wait: WaitAttestation,
@@ -272,7 +273,8 @@ func attestSequences() []sequence {
 				Session: "s-tester", Completed: 200, FailedTasks: []string{"a"}}}
 			s.MovedAt = 200
 			s.Evidence = []Attestation{
-				{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail},
+				{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictFail,
+					ReturnedFor: returnKey(1, 1), ReturnedKnown: true},
 				{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass},
 			}
 			s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
