@@ -27,7 +27,7 @@ var alice = model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session:
 var bob = model.Actor{Kind: "user", ID: "bob", Proven: true}
 
 // commitOf is a commit id of 40 hexadecimal digits that repeats digit.
-func commitOf(digit string) string { return strings.Repeat(digit, 40) }
+func commitOf(digit string) string { return strings.Repeat(digit, 64) }
 
 // testerOfA is the attestation step 1 of task c gives on task a of LEG-1's generation 1: it read
 // a's head aaaa… at cccc… and failed it, the run's entry and attempt 1.
