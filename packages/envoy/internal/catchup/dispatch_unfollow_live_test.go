@@ -833,7 +833,7 @@ func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T
 		{"the first part", func(catchuptest.StoredHead) uint64 { return 1 }},
 	} {
 		t.Run(run.name, func(t *testing.T) {
-			d := newDispatchCase(t, rigConfig{}, recoveryReplicaConfig())
+			d := newDispatchCase(t, rigConfig{}, unlandedReplicaConfig())
 			c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 			c1.registered(alphaTopic)
 			c2.registered(alphaTopic)

@@ -33,6 +33,8 @@ type resolutionState struct {
 	registration  listenerwire.CatchupRegisterRequest
 	want          contextstate.Resolution
 	expireThrough uint64
+	// unlanded is a fixture whose head source stays paused, so its readers' landing waits run out.
+	unlanded bool
 }
 
 func (s resolutionState) expireRecords(t *testing.T, r *rig) {
@@ -381,6 +383,7 @@ func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
 		// With no record of the new epoch's source to anchor it, a scan of the head subject cannot
 		// prove its end, so the read is incomplete before any row decides.
 		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
+		state.unlanded = true
 	case "24h partial head-subject read":
 		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
 	case "24h restore across the reads":

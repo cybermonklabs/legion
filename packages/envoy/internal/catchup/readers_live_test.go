@@ -336,7 +336,11 @@ func everyReaderAnswers(t *testing.T, cases []resolutionCase) {
 				owed = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: c.sid, ContextID: c.ctx})
 				prior = r.writer.Head(c.sid, c.ctx).Value.Registration
 			}
-			a := r.start("reader", 2, recoveryReplicaConfig())
+			config := recoveryReplicaConfig()
+			if state.unlanded {
+				config = unlandedReplicaConfig()
+			}
+			a := r.start("reader", 2, config)
 			revision, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			what := "the tail check of " + row.name
 			answer := readerTail(t, r, a, row.name, c)

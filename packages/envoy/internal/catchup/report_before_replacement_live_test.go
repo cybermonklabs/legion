@@ -69,11 +69,8 @@ func collectHead(t *testing.T, r *rig, c *contextClient, ttl string) {
 // of the challenge that state gives, equal in every field but at, the context's own ckey included,
 // with at at most 72 hours before step 2's read: each row is a schedule of case (25), on a rig and a
 // session of its own, with a test client sending what a library sends and no library running.
-func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
-	rows := []struct {
-		name string
-		run  func(t *testing.T, r *rig)
-	}{
+func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25aTo25e(t *testing.T) {
+	replacesARecoveryState(t, []replacementRow{
 		{"(25a) and (25b) a registration that resolves unknown", func(t *testing.T, r *rig) {
 			c := r.contextOf(1, rigSession, 0)
 			unresolvedRegistration(t, r, c)
@@ -170,6 +167,11 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 				t.Errorf("the acknowledgement of %+v was answered %+v, want the same binding read more than 72 hours later", held.Challenge, fresh.Challenge)
 			}
 		}},
+	})
+}
+
+func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases24hAnd25h(t *testing.T) {
+	replacesARecoveryState(t, []replacementRow{
 		{"(24h) an equal registration over (24d) with the records above 33 expired", equalRegistrationOver("24h unknown expired above 33")},
 		{"(24h) an equal registration over an excluded expiry-fallback birth pair", equalRegistrationOver("24h unknown excluded fallback")},
 		{"(24h) an equal registration over an unreached expiry-fallback birth pair", equalRegistrationOver("24h unknown unreached fallback")},
@@ -226,6 +228,11 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 			acknowledged = acknowledging(again, second.Challenge)
 			replacedBy(t, r, c, "the registration again acknowledging the second binding", acknowledged, admitted(t, "the registration again", c.registerWith(acknowledged)))
 		}},
+	})
+}
+
+func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryStateInCases25fTo25n(t *testing.T) {
+	replacesARecoveryState(t, []replacementRow{
 		{"(25f) an owner's retirement lands between the first request and step 2", func(t *testing.T, r *rig) {
 			heldRegistration(t, r, native.ContextChallengeRetired, func(c *contextClient, h catchuptest.StoredHead) {
 				v := *h.Value
@@ -324,7 +331,17 @@ func TestOnlyAnAcknowledgedRegistrationReplacesARecoveryState(t *testing.T) {
 				t.Errorf("the second context was answered %+v, want its own challenge of no head key", own.Challenge)
 			}
 		}},
-	}
+	})
+}
+
+// replacementRow is one schedule of case (25), run on a rig of its own. The rows run as three tests
+// of their own, so the shards of catchup_natslive_test share the slowest of them out.
+type replacementRow struct {
+	name string
+	run  func(t *testing.T, r *rig)
+}
+
+func replacesARecoveryState(t *testing.T, rows []replacementRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			row.run(t, newRig(t, rigConfig{}))

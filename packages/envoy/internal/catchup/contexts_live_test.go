@@ -2254,7 +2254,7 @@ func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T)
 // the counts the requests are checked against.
 func TestAChangeAgainstAnUnlandedRetirementIsRefusedAtOnce(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, recoveryReplicaConfig())
+	a := r.start("a", 0, unlandedReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	f2 := newChangeID()

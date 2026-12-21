@@ -27,10 +27,19 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const recoveryLandingWait = 500 * time.Millisecond
+// unlandedLandingWait is the landing_wait of a replica whose test needs a landing wait to run out:
+// the answer it checks is the one a wait that ends unlanded gives.
+const unlandedLandingWait = 500 * time.Millisecond
 
+// recoveryReplicaConfig starts a replica on the service's default landing_wait, so a test whose
+// answer needs a head value to land does not depend on how soon a loaded machine copies the record.
 func recoveryReplicaConfig() replicaConfig {
-	return replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + recoveryLandingWait.String(), catchup.ClockSkewSetting + "=0s"}}
+	return replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}}
+}
+
+// unlandedReplicaConfig starts a replica whose landing waits end after unlandedLandingWait.
+func unlandedReplicaConfig() replicaConfig {
+	return replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + unlandedLandingWait.String(), catchup.ClockSkewSetting + "=0s"}}
 }
 
 func pauseHeadSource(t *testing.T, r *rig, epoch uint64) {
@@ -557,7 +566,7 @@ func landingUnavailable(t *testing.T, what string, result asked[changeReply]) {
 
 func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, recoveryReplicaConfig())
+	a := r.start("a", 0, unlandedReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	pauseHeadSource(t, r, 1)
@@ -589,11 +598,11 @@ func TestLandingWaitKeepsBothChangesUntilTheSourceResumes(t *testing.T) {
 	if got := counter(t, a.service, landingSecondsSeries+"_count") - observations; got < 2 {
 		t.Fatalf("landing duration observations increased by %d, want both waits", got)
 	}
-	if got := landingSample(t, a.service, landingSecondsSeries+"_sum") - seconds; got < 2*recoveryLandingWait.Seconds() {
-		t.Fatalf("landing duration increased by %g seconds, want at least %g", got, 2*recoveryLandingWait.Seconds())
+	if got := landingSample(t, a.service, landingSecondsSeries+"_sum") - seconds; got < 2*unlandedLandingWait.Seconds() {
+		t.Fatalf("landing duration increased by %g seconds, want at least %g", got, 2*unlandedLandingWait.Seconds())
 	}
-	if got, n := landingSample(t, a.service, landingSecondsSeries+"_sum")-seconds, counter(t, a.service, landingSecondsSeries+"_count")-observations; got > float64(n)*(recoveryLandingWait+time.Second).Seconds() {
-		t.Fatalf("landing duration increased by %g seconds over %d waits, want each wait to end once landing_wait %s has passed", got, n, recoveryLandingWait)
+	if got, n := landingSample(t, a.service, landingSecondsSeries+"_sum")-seconds, counter(t, a.service, landingSecondsSeries+"_count")-observations; got > float64(n)*(unlandedLandingWait+time.Second).Seconds() {
+		t.Fatalf("landing duration increased by %g seconds over %d waits, want each wait to end once landing_wait %s has passed", got, n, unlandedLandingWait)
 	}
 	resumeHeadSource(t, r, 1)
 	cut := r.writer.Landed(c.sid, c.ctx, committed.Revision)
@@ -920,7 +929,7 @@ func TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation(t *testing.T) {
 // genuine record lands the head.
 func TestLandingIgnoresUnheaderedMessagesAndTheServerRefusesForgedSources(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, recoveryReplicaConfig())
+	a := r.start("a", 0, unlandedReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	_, revision, _ := unconfirmedRegistration(t, r, c)
 	head := r.writer.Head(c.sid, c.ctx)
@@ -1186,7 +1195,7 @@ func TestPreRestoreHistoryCannotLandANewRegistrationOrCollection(t *testing.T) {
 	for _, collection := range []bool{false, true} {
 		t.Run(fmt.Sprintf("collection-%t", collection), func(t *testing.T) {
 			r, c := restoredHeadHistory(t, true)
-			config := recoveryReplicaConfig()
+			config := unlandedReplicaConfig()
 			var pauseCommit atomic.Bool
 			config.hooks.RecordWriting = func(_ context.Context, subject string) {
 				if subject == c.contextSubject() && pauseCommit.CompareAndSwap(true, false) {
@@ -1269,7 +1278,7 @@ func TestALateEarlierConsumerHashRemainsPreRestoreHistory(t *testing.T) {
 	// Once it has delivered that history, the old consumer must not source later syncs as well:
 	// two live sources would race to put the newest sync record.
 	pauseHeadSource(t, r, 1)
-	a := r.start("a", 2, recoveryReplicaConfig())
+	a := r.start("a", 2, unlandedReplicaConfig())
 	seq, stale, err := catchup.AwaitHeadLandingForTest(testnats.Context(t), a.service, c.sid, c.ctx)
 	if err == nil || stale || seq != 0 {
 		t.Fatalf("late old-epoch message became a current record: seq %d stale %v error %v", seq, stale, err)
@@ -1397,12 +1406,12 @@ func TestAStep2NeitherConfirmsNorLandsOnAnEarlierEpochsRecord(t *testing.T) {
 		confirmation.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: stream}
 		confirmation.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: confirmation.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: cut, Stream: stream}}
 		confirmed := r.writer.WriteHead(c.sid, c.ctx, confirmation, h.Revision)
-		r.start("a", 2, recoveryReplicaConfig())
+		r.start("a", 2, unlandedReplicaConfig())
 		before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 		sent := time.Now()
 		tailUnavailable(t, "the tail check whose landing wait syncs", c.tailCheck())
-		if waited := time.Since(sent); waited < recoveryLandingWait {
-			t.Errorf("the tail check answered unavailable after %s, before landing_wait %s passed", waited, recoveryLandingWait)
+		if waited := time.Since(sent); waited < unlandedLandingWait {
+			t.Errorf("the tail check answered unavailable after %s, before landing_wait %s passed", waited, unlandedLandingWait)
 		}
 		if now := r.writer.Head(c.sid, c.ctx); now.Revision != confirmed {
 			t.Errorf("the tail check moved the head from the confirmation at %d to %+v", confirmed, now)

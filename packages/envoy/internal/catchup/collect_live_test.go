@@ -2340,7 +2340,7 @@ func fillToTheSoftLimit(t *testing.T, r *rig) {
 func TestAPassWaitsAtMostTwiceAndGoesOnAfterAWaitTimesOut(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
 	proved := r.contextOf(1, rigSession, 0)
 	proved.registered(alphaTopic)
 	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.waits.orphan")
@@ -2454,7 +2454,7 @@ func TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff(t *
 func TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
 	proved := r.contextOf(1, rigSession, 0)
 	proved.registered(alphaTopic)
 	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.outage.orphan")
@@ -3056,7 +3056,7 @@ func TestAPassCreatesTheCurrentGenerationsKeyOnceAndNeverWritesOrCollectsIt(t *t
 func TestACollectionRecordOnALostHeadDoesNotLandUntilTheNewEpochsRecord(t *testing.T) {
 	r, c := restoredHeadHistory(t, true)
 	clock := &collectionClock{}
-	a := r.start("a", 2, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	a := r.start("a", 2, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
 	first := orphanText(t, r, c.ctx, "notifications.test.collect.lost.first")
 	clock.advance(73 * time.Hour)
 	collector := passCollector(a)
