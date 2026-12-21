@@ -32,7 +32,7 @@ const test = stubbed(async () => {
   return { comment, issue: issue.key };
 });
 
-test("a comment's ask block shows the decision card @pr", async ({ page, scene }) => {
+test("a comment's ask block shows the decision card", async ({ page, scene }) => {
   await page.goto(`/issues/${scene.issue}/conversation`);
 
   // The thread, where the comment's body is drawn whole: a collapsed turn shows a two-line
