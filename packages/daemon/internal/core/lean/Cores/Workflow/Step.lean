@@ -1695,16 +1695,18 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     st := (emit st { (default : Effect) with
       kind := EffectReadMergeState
       read := { repo := pr.repo, number := pr.number } }).2
-  st := settleAttestations st
-  if answeredRound != 0 then
-    st := (emit st { (default : Effect) with
-      kind := EffectClose
-      close := { kind := ObligationRound, subject := roundSubject s.issue t.id, episode := answeredRound,
-                 outcome := Core.Answered } }).2
-  return (st.s, st.effects)
+  return settleAnsweredRound st (roundSubject s.issue t.id) answeredRound
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestations st
+    (st.s, st.effects)
+
+  settleAnsweredRound (st : Stepping) (subject : String) (answeredRound : Core.EffectID) : State × List Effect :=
+    let st := settleAttestations st
+    let st := if answeredRound == 0 then st else
+      (emit st { (default : Effect) with
+        kind := EffectClose
+        close := { kind := ObligationRound, subject, episode := answeredRound, outcome := Core.Answered } }).2
     (st.s, st.effects)
 
 /-- One pass of the held starts from the stepping `st` (Go's start loop of `agentAvailable`, `agent_wait.go:245-285` on

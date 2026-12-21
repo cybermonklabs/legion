@@ -777,7 +777,36 @@ theorem RoundSet.trans {a b c : List Task} {ti : Nat} (h1 : RoundSet a b ti) (h2
     simp [List.getD_eq_getElem?_getD, h]
   · simp only [List.set_eq_of_length_le (Nat.le_of_not_lt h)]
 
-theorem clearRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (clearRound st ti).s.tasks ti := ⟨0, rfl⟩
+theorem clearRound_tasks (st : Stepping) (ti : Nat) :
+    RoundSet st.s.tasks (clearRound st ti).2.s.tasks ti := by
+  unfold clearRound
+  dsimp only
+  split
+  · exact RoundSet.refl _ _
+  · exact ⟨0, rfl⟩
+
+/-- The close carries the previous episode; clearing never allocates an effect. -/
+theorem clearRound_episode (st : Stepping) (ti : Nat) :
+    (clearRound st ti).1 = (st.s.tasks.getD ti default).round ∧
+      (clearRound st ti).2.s.lastEffect = st.s.lastEffect ∧ (clearRound st ti).2.effects = st.effects := by
+  unfold clearRound
+  dsimp only
+  split
+  · rename_i h
+    exact ⟨(beq_iff_eq.mp h).symm, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl⟩
+
+theorem settleAnsweredRound_none (st : Stepping) (subject : String) :
+    report.settleAnsweredRound st subject 0 = report.settleStep st := rfl
+
+/-- The answered close follows all settle effects and changes only the effect allocator. -/
+theorem settleAnsweredRound_last (st : Stepping) (subject : String) (episode : Core.EffectID) (h : episode ≠ 0) :
+    let done := settleAttestations st
+    report.settleAnsweredRound st subject episode =
+      ({ done.s with lastEffect := done.s.lastEffect + 1 },
+        done.effects ++ [{ (default : Effect) with id := done.s.lastEffect + 1, kind := EffectClose,
+          close := { kind := ObligationRound, subject, episode, outcome := Core.Answered } }]) := by
+  simp [report.settleAnsweredRound, h, emit]
 
 theorem endRound_tasks (st : Stepping) (ti : Nat) : RoundSet st.s.tasks (endRound st ti).s.tasks ti := by
   unfold endRound
@@ -825,7 +854,7 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | rerunPassed {st : Stepping} (ti : Nat) (place : Int64) (w : StepRecord) : Reach s t r st →
       Reach s t r (rerunPassed st ti place w)
   | clearReruns {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearReruns st ti)
-  | clearRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearRound st ti)
+  | clearRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (clearRound st ti).2
   | endRound {st : Stepping} (ti : Nat) : Reach s t r st → Reach s t r (endRound st ti)
   | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Reach s t r st →
       Reach s t r (tellLateReview st ti entry c row)
@@ -910,7 +939,6 @@ elab "reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply Reach.settleRound)
     | some ``Workflow.rerunPassed => `(tactic| apply Reach.rerunPassed)
     | some ``Workflow.clearReruns => `(tactic| apply Reach.clearReruns)
-    | some ``Workflow.clearRound => `(tactic| apply Reach.clearRound)
     | some ``Workflow.endRound => `(tactic| apply Reach.endRound)
     | some ``Workflow.tellLateReview => `(tactic| apply Reach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply Reach.pullRequest)
@@ -921,8 +949,11 @@ elab "reach_step" : tactic => do
       let inner := match x with
         | .proj _ _ e => e
         | _ => x.appArg!
-      let f ← Term.exprToSyntax inner.appArg!
-      `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
+      if inner.getAppFn.constName? == some ``Workflow.clearRound then
+        `(tactic| apply Reach.clearRound)
+      else do
+        let f ← Term.exprToSyntax inner.appArg!
+        `(tactic| refine Reach.plain' (f := $f) ?_ (quiet_of rfl))
     | some ``Workflow.Stepping.mk => `(tactic| apply Reach.rows)
     | _ => throwError "reach_step: no constructor for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic ctor
