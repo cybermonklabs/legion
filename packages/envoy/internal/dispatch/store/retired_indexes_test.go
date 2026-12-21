@@ -322,26 +322,88 @@ func TestRetireIndexesWaitsForMaintenanceNoLongerThanItsBoundWhileWritesGoOn(t *
 // the maintenance has ended. So RetireIndexes answers ErrIndexRetirementDeferred joined to the
 // deadlock, and the server logs the try at WARN, not ERROR (api.RunIndexRetirement).
 //
-// The test plants the cycle. A session holds SHARE UPDATE EXCLUSIVE on embeddings, and a
-// maintenance session (MaintenanceReindexApplication, holding the give-way's key) starts REINDEX
-// CONCURRENTLY of an index of embeddings, which queues for that lock; pg_stat_progress_create_index
-// lists the REINDEX only once it holds it, so the retirement's last check finds no build and sends
-// its drop, which queues behind the REINDEX. The holder then ends its transaction: the REINDEX
-// builds its small index and, at its wait for older snapshots, waits for the drop's transaction,
-// which waits for the REINDEX's table lock. The drop's deadlock check, one deadlock_timeout (1 s)
-// after it began to wait, finds the cycle and ends the drop with SQLSTATE 40P01. The store's clock
-// is a fake the test never moves, so its lock watch never reads and never cancels the REINDEX
-// first, and its lock bound is a minute, well past that check.
+// The test plants the cycle (plantRetirementDeadlock). Postgres runs a backend's deadlock check once
+// for each lock wait, deadlock_timeout (1 s) after the wait began, and ends that backend if the check
+// finds a cycle. The drop is that backend only where the REINDEX reaches its wait for older
+// snapshots within 1 s of the drop's own wait; where it reaches it later, the REINDEX's own check
+// finds the cycle and ends the REINDEX, and the drop goes ahead. So where a plant ends the REINDEX,
+// the test builds the graph again and plants again, up to three plants, as case g's deadlockArm
+// does (upkeeptest/cases_release.go). Three plants that each end the REINDEX fail the test as one
+// it could not judge, never as a pass. The store's clock is a fake the test never moves, so its
+// lock watch never reads and never cancels the REINDEX first, and its lock bound is a minute, well
+// past either check.
 func TestRetireIndexesDefersADropThatDeadlockedWithAMaintenanceRebuild(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	store := openGiveWayStore(t, openTestStore(t), &gaveWays{})
 	underLocking(store, time.Minute)
 	store.locking.IndexBuildTimeout = time.Minute
-	graph := requireRetiredGraphStands(t, store, "before the retirement")
 	if _, err := store.Pool.Exec(ctx, "create index embeddings_deadlock_probe on embeddings (content_hash)"); err != nil {
 		t.Fatal(err)
 	}
+	const plants = 3
+	for plant := 1; ; plant++ {
+		graph := requireRetiredGraphStands(t, store, fmt.Sprintf("before plant %d", plant))
+		run := plantRetirementDeadlock(t, ctx, store)
+		var deadlock *pgmigrate.DeadlockWithMaintenanceError
+		if errors.As(run.err, &deadlock) {
+			if deadlock.PID != run.reindex {
+				t.Fatalf("plant %d: RetireIndexes answered %q, %v; want its drop ended in a deadlock with the REINDEX's backend %d", plant, run.dropped, run.err, run.reindex)
+			}
+			if !errors.Is(run.err, ErrIndexRetirementDeferred) || len(run.dropped) != 0 {
+				t.Fatalf("plant %d: RetireIndexes after a deadlock with a maintenance rebuild answered %q, %v; want nothing dropped and "+
+					"ErrIndexRetirementDeferred, which the server logs at WARN, not ERROR", plant, run.dropped, run.err)
+			}
+			if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
+				t.Fatalf("plant %d: after the deferred retirement the graph is %+v; want it as it was, %+v", plant, still, graph)
+			}
+			if run.reindexed != nil {
+				t.Fatalf("plant %d: the REINDEX ended with %v; want it done once the drop's transaction ended", plant, run.reindexed)
+			}
+			if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
+				t.Fatalf("RetireIndexes once the REINDEX ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
+			}
+			return
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(run.reindexed, &pgErr) || pgErr.Code != "40P01" || run.err != nil || !slices.Equal(run.dropped, []string{retiredGraph}) {
+			t.Fatalf("plant %d: RetireIndexes answered %q, %v, and the REINDEX ended with %v; want either the drop ended by a deadlock "+
+				"with the REINDEX, or the REINDEX ended by one (SQLSTATE 40P01) and the graph dropped", plant, run.dropped, run.err, run.reindexed)
+		}
+		if plant == plants {
+			t.Fatalf("cannot judge: in each of %d plants Postgres's deadlock check ended the REINDEX, not the retirement's drop, so no plant "+
+				"showed how RetireIndexes answers a drop that deadlocked with a maintenance rebuild", plants)
+		}
+		t.Logf("plant %d: Postgres's deadlock check ended the REINDEX (%v) and the drop went ahead; building the graph again to plant again", plant, run.reindexed)
+		for _, statement := range RetiredIndexRebuildsForTest() {
+			if _, err := store.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("rebuild %q: %v", statement, err)
+			}
+		}
+	}
+}
+
+// retirementDeadlockRun is one plant of plantRetirementDeadlock: what RetireIndexes answered, the
+// REINDEX's backend, and the error the REINDEX ended with.
+type retirementDeadlockRun struct {
+	dropped   []string
+	err       error
+	reindex   uint32
+	reindexed error
+}
+
+// plantRetirementDeadlock plants, once, the cycle of a retirement's drop with a maintenance REINDEX
+// CONCURRENTLY of embeddings_deadlock_probe, an index of embeddings the caller made. A session holds
+// SHARE UPDATE EXCLUSIVE on embeddings, and a maintenance session (MaintenanceReindexApplication,
+// holding the give-way's key) starts the REINDEX, which queues for that lock;
+// pg_stat_progress_create_index lists the REINDEX only once it holds it, so the retirement's last
+// check finds no build and sends its drop, which queues behind the REINDEX. The holder then ends its
+// transaction: the REINDEX builds its small index and, at its wait for older snapshots, waits for the
+// drop's transaction, which waits for the REINDEX's table lock. It answers once RetireIndexes and
+// the REINDEX have both ended and the maintenance session is closed, so a next plant can take the
+// key.
+func plantRetirementDeadlock(t *testing.T, ctx context.Context, store *Store) retirementDeadlockRun {
+	t.Helper()
 	holder, err := connectForTest(t, ctx, store).Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -360,7 +422,7 @@ func TestRetireIndexesDefersADropThatDeadlockedWithAMaintenanceRebuild(t *testin
 		maintenance.Close(context.Background())
 		t.Fatalf("take the maintenance key: %v", err)
 	}
-	reindex := maintenance.PgConn().PID()
+	run := retirementDeadlockRun{reindex: maintenance.PgConn().PID()}
 	reindexed := make(chan error, 1)
 	done := make(chan struct{})
 	go func() {
@@ -369,16 +431,22 @@ func TestRetireIndexesDefersADropThatDeadlockedWithAMaintenanceRebuild(t *testin
 		reindexed <- err
 	}()
 	// A pgx.Conn serves one goroutine, so the close waits for the REINDEX, which the cancel ends
-	// where the test failed before it did.
-	t.Cleanup(func() {
-		_, _ = store.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", reindex)
+	// where the test failed before it did. It runs once: at the plant's end, or the test's.
+	closed := false
+	closeMaintenance := func() {
+		if closed {
+			return
+		}
+		closed = true
+		_, _ = store.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", run.reindex)
 		testwait.Receive(t, "the REINDEX to end, before its session closes", done)
 		maintenance.Close(context.Background())
-	})
+	}
+	t.Cleanup(closeMaintenance)
 	testwait.Until(t, "the REINDEX to queue for embeddings' lock", func() (struct{}, bool) {
 		var queued bool
 		err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks
-			where pid = $1 and relation = 'public.embeddings'::regclass and not granted)`, reindex).Scan(&queued)
+			where pid = $1 and relation = 'public.embeddings'::regclass and not granted)`, run.reindex).Scan(&queued)
 		return struct{}{}, err == nil && queued
 	})
 	type answer struct {
@@ -400,23 +468,10 @@ func TestRetireIndexesDefersADropThatDeadlockedWithAMaintenanceRebuild(t *testin
 		t.Fatal(err)
 	}
 	got := testwait.Receive(t, "the retirement's answer", answered)
-	var deadlock *pgmigrate.DeadlockWithMaintenanceError
-	if !errors.As(got.err, &deadlock) || deadlock.PID != reindex {
-		t.Fatalf("RetireIndexes answered %q, %v; want its drop ended in a deadlock with the REINDEX's backend %d", got.dropped, got.err, reindex)
-	}
-	if !errors.Is(got.err, ErrIndexRetirementDeferred) || len(got.dropped) != 0 {
-		t.Fatalf("RetireIndexes after a deadlock with a maintenance rebuild answered %q, %v; want nothing dropped and "+
-			"ErrIndexRetirementDeferred, which the server logs at WARN, not ERROR", got.dropped, got.err)
-	}
-	if still := requireRetiredGraphStands(t, store, "after the deferred retirement"); still != graph {
-		t.Fatalf("after the deferred retirement the graph is %+v; want it as it was, %+v", still, graph)
-	}
-	if err := testwait.Receive(t, "the REINDEX to end once the drop's transaction ended", reindexed); err != nil {
-		t.Fatalf("the REINDEX ended with %v; want it done", err)
-	}
-	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
-		t.Fatalf("RetireIndexes once the REINDEX ended answered %q, %v; want [%s]", dropped, err, retiredGraph)
-	}
+	run.dropped, run.err = got.dropped, got.err
+	run.reindexed = testwait.Receive(t, "the REINDEX to end", reindexed)
+	closeMaintenance()
+	return run
 }
 
 // A drop that a stop of its process or a restart of the database cuts short, once it has marked

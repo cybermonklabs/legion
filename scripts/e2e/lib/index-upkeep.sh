@@ -246,11 +246,13 @@ case "$mode" in
       [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
       return "$stored"
     }
-    # measure <label> <binary> runs the same copy against a wrong build whose cycle is a measurement,
-    # not a control: it runs within the head's limit, and its verdict and its cycle's duration, from
-    # its due time to its cleanup's end, are recorded in measurements/<label>.json whatever they are.
-    # Only lost evidence fails it.
-    measure() {
+    # copy_measure <label> <binary> runs the same copy against a wrong build whose cycle is a
+    # measurement, not a control: it runs within the head's limit, and its verdict, its cycle's
+    # duration from its due time to its cleanup's end, and whether that cleanup completed are recorded
+    # in measurements/<label>.json whatever they are. A cleanup that did not complete within the wait
+    # leaves the duration a lower bound. It fails where the run recorded no cycle (cycle.json), so a
+    # run with no measurement never passes, or where evidence was lost.
+    copy_measure() {
       local label=$1 binary=$2 dir="$output/measurements/$1" evidence stored=0 store_rc verdict=null cycle=null
       mkdir -p "$output/measurements"
       run_stage "measurement-$label" "$output/measurements-$label.log" copy_run_unstored "$binary" "$dir" "$cycle_limit" || :
@@ -265,13 +267,14 @@ case "$mode" in
         verdict=$(jq -c '{pass, predicate, error}' "$dir/cycle-copy/verdict.json")
       fi
       if [ -f "$dir/cycle-copy/cycle.json" ]; then
-        cycle=$(jq -c '{cycle_seconds, due, cleanup_ended, rebuilt, cleanup}' "$dir/cycle-copy/cycle.json")
+        cycle=$(jq -c '{cycle_seconds, cleanup_completed, due, cleanup_ended, rebuilt, cleanup}' "$dir/cycle-copy/cycle.json")
       fi
       jq -n --argjson exit "$stage_exit" --argjson verdict "$verdict" --argjson cycle "$cycle" \
         '{exit: $exit, verdict: $verdict, cycle: $cycle}' > "$output/measurements/$label.json"
       store_rc=0
       checkpoint "$output/measurements/$label.json" "measurements/$label.json" || store_rc=$?
       if [ "$stored" -eq 0 ]; then stored=$store_rc; fi
+      [ "$cycle" != null ] || { echo "the $label run recorded no cycle (exit $stage_exit), so it measured nothing" >&2; return 1; }
       [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
       return "$stored"
     }
@@ -297,12 +300,12 @@ case "$mode" in
     copy_control cycle-skips-smallest "$output/bin/cycle-skips-smallest" smallest-not-rebuilt || failed_controls+=(cycle-skips-smallest)
     copy_control main "$output/bin/dispatch-main" "the cycle's first statement" || failed_controls+=(main)
     measured_rc=0
-    measure cleanup-first "$output/bin/cleanup-first" || measured_rc=$?
+    copy_measure cleanup-first "$output/bin/cleanup-first" || measured_rc=$?
     if [ "${#failed_controls[@]}" -gt 0 ]; then
       printf 'control did not fail as named: %s\n' "${failed_controls[@]}" >&2
       exit 1
     fi
-    [ "$measured_rc" -eq 0 ] || { echo "the cleanup-first measurement lost evidence (exit $measured_rc)" >&2; exit "$measured_rc"; }
+    [ "$measured_rc" -eq 0 ] || { echo "the cleanup-first measurement recorded no cycle or lost evidence (exit $measured_rc)" >&2; exit "$measured_rc"; }
     [ "$head_rc" -eq 0 ] || { echo "the head's cycle did not pass (exit $head_rc)" >&2; exit "$head_rc"; }
     jq -e --arg version "$pgvector_version" '.pass == true and .pgvector_version == $version' \
       "$output/run/cycle-copy/verdict.json" > /dev/null

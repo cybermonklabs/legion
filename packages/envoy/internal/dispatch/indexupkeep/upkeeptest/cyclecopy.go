@@ -36,13 +36,15 @@ const WarmUp = 2 * time.Minute
 // embeddings table (BuildCopy with Migrated), starts the writer and the sampler, then a server that
 // names public.embeddings, whose option the copy leaves off, with the fixed gauge passing every
 // guard, and judges the server's own cycle: each HNSW index the retired-index list does not name
-// (cycleWants) rebuilt and the cleanup completed within CycleLimit of the cycle's due time
-// (cycle_within_limit), with the writer committing every row it offered over the run
-// (writer_rates). Each rebuild's and the cleanup's line, the indexes judged and the retired ones
-// left out, the smallest judged index at the cycle's first statement (smallestWanted), the cycle's
-// duration, the sizes before and after, and the database's and the write-ahead log's growth are
-// recorded. A server whose cycle starts with its cleanup, such as the wrong build cleanup-first,
-// is judged and recorded the same way.
+// (copyWants, which refuses a copy that still holds one the list names) rebuilt and the cleanup
+// completed within CycleLimit of the cycle's due time (cycle_within_limit), with the writer
+// committing every row it offered over the run (writer_rates). Each rebuild's and the cleanup's
+// line, the indexes judged, the smallest of them at the cycle's first statement (smallestWanted),
+// the cycle's duration and whether its cleanup completed, the sizes before and after, and the
+// database's and the write-ahead log's growth are recorded. A cleanup that has not completed when
+// the wait gives up, CycleLimit and 30 minutes after the server starts, leaves the duration a lower
+// bound, ending at that give-up. A server whose cycle starts with its cleanup, such as the wrong
+// build cleanup-first, is judged and recorded the same way.
 func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) {
 	if !o.Copy.Migrated {
 		return errors.New("cf-cycle-copy builds its copy in the migrated embeddings table")
@@ -64,9 +66,9 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	if err != nil {
 		return err
 	}
-	want, retired := cycleWants(hnsw)
-	if len(want) == 0 {
-		return fmt.Errorf("every HNSW index of the migrated table is retired (%q), so the copy has no graph for the cycle to rebuild", retired)
+	want, err := copyWants(hnsw)
+	if err != nil {
+		return err
 	}
 	before, err := h.copyReading(ctx)
 	if err != nil {
@@ -137,7 +139,8 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	afterCycle, readErr := h.copyReading(ctx)
 	recordErr := h.record("cycle", map[string]any{
 		"due": due, "cleanup_ended": ended, "cycle_seconds": ended.Sub(due).Seconds(), "cycle_limit": o.CycleLimit.String(),
-		"rebuilt": rebuilt, "wanted": want, "retired_not_wanted": retired, "smallest_wanted": smallest,
+		"cleanup_completed": cleanup.Field("outcome") == string(indexupkeep.OutcomeCompleted),
+		"rebuilt":           rebuilt, "wanted": want, "smallest_wanted": smallest,
 		"indexes_at_first_statement": atFirst, "cleanup": cleanup,
 		"rebuild_lines": after(p, 0, indexupkeep.LineRebuild, "public.embeddings"),
 		"refusals":      len(after(p, 0, indexupkeep.LineRefused, "public.embeddings")),
@@ -223,7 +226,7 @@ func migratedHNSW(setupJSON string) ([]string, error) {
 // server's cycle must rebuild and those the retired-index list names (store.IndexRetired, asked of
 // each as public.<name>), which the server never rebuilds (spec R7) and drops once it serves. Each
 // keeps hnsw's order, and each is an empty list, not nil, where it holds no name, so the cycle's
-// record writes [] for it.
+// record writes [] for an empty wanted set.
 func cycleWants(hnsw []string) (wanted, retired []string) {
 	wanted, retired = []string{}, []string{}
 	for _, name := range hnsw {
@@ -234,6 +237,20 @@ func cycleWants(hnsw []string) (wanted, retired []string) {
 		}
 	}
 	return wanted, retired
+}
+
+// copyWants is the HNSW indexes of the copy that the server's cycle must rebuild (cycleWants). It
+// refuses a copy whose setup.json records an index the retired-index list names, naming each: the
+// driver drops those after its migrations (store.RetireIndexes), as a server does once it serves,
+// so the copy starts as production stands when a deployment names embeddings. One still standing
+// means that step did not run, and the copy would start from another state, a graph the setup built
+// that the server drops during the cycle and whose drop can cancel the cycle's cleanup.
+func copyWants(hnsw []string) ([]string, error) {
+	want, retired := cycleWants(hnsw)
+	if len(retired) > 0 {
+		return nil, fmt.Errorf("setup.json recorded the retired indexes %q of the migrated table: the driver did not retire them before the copy (store.RetireIndexes), so the copy does not start as production stands when a deployment names it", retired)
+	}
+	return want, nil
 }
 
 // smallestWanted is the index of want the cycle rebuilds first, the smallest of indexes (by name
