@@ -148,6 +148,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
         "//packages/envoy/cievidence",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
