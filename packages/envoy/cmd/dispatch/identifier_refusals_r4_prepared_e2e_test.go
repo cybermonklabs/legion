@@ -16,6 +16,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -524,11 +525,13 @@ func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observat
 }
 
 // r4PreparedOwnReading is what one observed answer binds through its own side alone: the start
-// reading of the Dispatch process whose GET /healthz it is (health), or, for a native listener's
-// answer, each time it reports, inside the answer's window (listener).
+// reading of the Dispatch process whose GET /healthz it is (health), for a native listener's
+// answer each time and count it reports (listener), and the live frame an answer holds whole,
+// whose revisions bind through its own bytes (frame).
 type r4PreparedOwnReading struct {
 	health   *dispatchHealthzSnapshot
 	listener bool
+	frame    *identifierLiveFrame
 }
 
 var r4PreparedOwnReadings sync.Map
@@ -583,7 +586,9 @@ func r4PreparedObserveHealthzAnswer(t *testing.T, obs *r4Observation, name strin
 
 // r4PreparedObserveListenerAnswer adds ans, a native listener's answer to method that ended at
 // end, to obs as name whole, its window from obs's start to end: the sessions it holds were
-// registered, and the reads it reports made, after the case began.
+// registered, and the reads it reports made, after the case began. Each session it holds names its
+// last_seen's source as the binder's catalog names a native session's (r4PreparedSourceCatalog), so
+// both sides hold one whatever the listener's later reads find.
 func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, method string, ans httpAnswer, end time.Time) {
 	t.Helper()
 	obs.Answers[name] = identifierObservedAnswer{
@@ -591,21 +596,46 @@ func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, met
 		Window: identifierTimeWindow{Start: obs.Window.Start, End: end},
 	}
 	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{listener: true})
+	body, err := decodeStrictJSON(ans.body)
+	if err != nil {
+		return
+	}
+	var walk func(path string, node any)
+	walk = func(path string, node any) {
+		switch v := node.(type) {
+		case map[string]any:
+			if v["session_id"] != nil && v["last_seen"] != nil {
+				catalog := r4PreparedSourceCatalog{"native_sessions": {v}}
+				r4PreparedRememberSource(obs, path+".last_seen", r4PreparedSource{Value: v["last_seen"], Source: catalog.identity("native_sessions", v) + ".last_seen"})
+			}
+			for member, value := range v {
+				walk(path+"."+member, value)
+			}
+		case []any:
+			for index, element := range v {
+				walk(fmt.Sprintf("%s[%d]", path, index), element)
+			}
+		}
+	}
+	walk("answer:"+name+":$", body)
 }
 
-// r4PreparedListenerTimes is each member a native listener's answer reports a time in: a session's
-// updated_at and last_seen in epoch milliseconds (listenerwire.SessionInfo), and the role claim
-// watcher's last read on /healthz, its completed_at in RFC 3339 and its age in seconds
-// (listenerwire.RoleClaimRepair).
+// r4PreparedListenerTimes is each member a native listener's answer reports a time or a run's
+// count in: a session's updated_at and last_seen in epoch milliseconds (listenerwire.SessionInfo),
+// the role claim watcher's last read on /healthz, its completed_at in RFC 3339 and its age in
+// seconds (listenerwire.RoleClaimRepair), and the durable consumer's lag as its last info read gave
+// it, which moves with the deliveries in flight when the read ran (listenerwire.DurableLag).
 var r4PreparedListenerTimes = map[string]string{
 	"updated_at": "epoch-ms", "last_seen": "epoch-ms", "completed_at": "rfc3339", "age_seconds": "age",
+	"num_pending": "count", "num_ack_pending": "count",
 }
 
 // r4PreparedBindOwnReadings adds to cfg, which compares left with right, the bindings of each
 // answer both sides kept an own reading for (r4PreparedRememberReading): a GET /healthz's commit,
 // fleet commit and schema to its own process's start reading and each GitHub read's time to its
-// answer's window (r4NativeHealthzConfig); a native listener's every time it reports
-// (r4PreparedListenerTimes) inside its own answer's window.
+// answer's window (r4NativeHealthzConfig); a native listener's every time and count it reports
+// (r4PreparedListenerTimes) inside its own answer's window; and each revision of a live frame
+// through its own bytes (r4PreparedLiveRevisionsConfig).
 func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observation) {
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
@@ -622,14 +652,155 @@ func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observati
 			r4NativeHealthzConfig(cfg, name, lw, rw, [2]dispatchHealthzSnapshot{*l.health, *r.health})
 		case l.listener && r.listener:
 			r4PreparedListenerTimesConfig(cfg, name, la, ra)
+		case l.frame != nil && r.frame != nil:
+			r4PreparedLiveRevisionsConfig(cfg, name, l.frame, r.frame)
 		}
 	}
 }
 
+// r4PreparedLiveRevisionsConfig binds, in cfg's comparison of the snapshot frames held whole as
+// answer name, each revision the left frame carries through each side's own frame bytes, never by
+// comparing the two hashes, whose inputs compare at their own paths under their own bindings: a
+// whole field's is the native revision of its bytes less the subfields its kind leaves out, a list
+// item's and a map entry's the revision of its bytes, and a count's the revision of its encoding
+// (api/delivery_live_diff.go, encodeDeliveryLive), as identifierLiveRevisionBinding binds a clock
+// field's. A revision one side alone carries differs as its path's absence.
+func r4PreparedLiveRevisionsConfig(cfg *r4ComparisonConfig, name string, left, right *identifierLiveFrame) {
+	var revs struct {
+		Revs struct {
+			Items  map[string]map[string]any            `json:"items"`
+			Maps   map[string]map[string]any            `json:"maps"`
+			Counts map[string]map[string]map[string]any `json:"counts"`
+			Fields map[string]any                       `json:"fields"`
+		} `json:"revs"`
+	}
+	if json.Unmarshal(left.Raw, &revs) != nil {
+		return
+	}
+	answerCfg := cfg.AnswerConfigs[name]
+	answerCfg.TimestampPaths = maps.Clone(answerCfg.TimestampPaths)
+	if answerCfg.TimestampPaths == nil {
+		answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	bind := func(path string, revision r4PreparedLiveRevision) {
+		answerCfg.TimestampPaths[path] = identifierTimestampBinding{Derived: func(path string, lv, rv any, _ func(left, right any) error, res *identifierComparisonResult) {
+			bound := true
+			for _, side := range []struct {
+				name  string
+				value any
+				frame *identifierLiveFrame
+			}{{"left", lv, left}, {"right", rv, right}} {
+				want, err := revision.of(side.frame)
+				printed, _ := side.value.(string)
+				if err == nil && printed != want {
+					err = fmt.Errorf("revision %s is not %s, the native revision of its own frame's bytes", printed, want)
+				}
+				if err != nil {
+					res.differ(path+" "+side.name+" "+err.Error(), identifierGeneratedFact("live-revision", path, side.name+" "+err.Error(), lv, rv))
+					bound = false
+				}
+			}
+			if bound {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "live-revision",
+					Source: "api/live_frames.go deliveryLiveRevision of each side's own frame bytes"})
+			}
+		}}
+	}
+	for field := range revs.Revs.Fields {
+		bind("$.revs.fields."+field, r4PreparedLiveRevision{class: "fields", name: field})
+	}
+	for list, items := range revs.Revs.Items {
+		for id := range items {
+			bind("$.revs.items."+list+"."+id, r4PreparedLiveRevision{class: "items", name: list, key: id})
+		}
+	}
+	for mapName, entries := range revs.Revs.Maps {
+		for key := range entries {
+			bind("$.revs.maps."+mapName+"."+key, r4PreparedLiveRevision{class: "maps", name: mapName, key: key})
+		}
+	}
+	for countName, facets := range revs.Revs.Counts {
+		for facet, values := range facets {
+			for value := range values {
+				bind("$.revs.counts."+countName+"."+facet+"."+value, r4PreparedLiveRevision{class: "counts", name: countName, key: facet, value: value})
+			}
+		}
+	}
+	cfg.AnswerConfigs[name] = answerCfg
+}
+
+// r4PreparedLiveRevision names one revision of a snapshot frame: its class (fields, items, maps or
+// counts), the field it revises, and the item's id, the entry's key or the count's facet and value.
+type r4PreparedLiveRevision struct {
+	class, name, key, value string
+}
+
+// of is the revision frame's own body bytes give it (api/delivery_live_diff.go, encodeDeliveryLive):
+// a whole field's revision less the subfields its kind leaves out (identifierLiveRevisedFields), an
+// item's or an entry's revision of its bytes, an item found by its id as deliveryLiveItemID reads
+// it, and a count's revision of its decimal encoding.
+func (r r4PreparedLiveRevision) of(frame *identifierLiveFrame) (string, error) {
+	var snapshot struct {
+		Body map[string]json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(frame.Raw, &snapshot); err != nil {
+		return "", fmt.Errorf("the frame does not decode: %w", err)
+	}
+	value, ok := snapshot.Body[r.name]
+	if !ok {
+		return "", fmt.Errorf("the frame's body holds no %s", r.name)
+	}
+	switch r.class {
+	case "fields":
+		return identifierLiveRevisionWithout(value, identifierLiveRevisedFields[frame.View.Kind][r.name])
+	case "items":
+		var items []json.RawMessage
+		if err := json.Unmarshal(value, &items); err != nil {
+			return "", fmt.Errorf("the body's %s is no list: %w", r.name, err)
+		}
+		for _, item := range items {
+			var keyed struct {
+				ID json.RawMessage `json:"id"`
+			}
+			if json.Unmarshal(item, &keyed) != nil {
+				continue
+			}
+			id := string(keyed.ID)
+			var text string
+			if json.Unmarshal(keyed.ID, &text) == nil {
+				id = text
+			}
+			if id == r.key {
+				return identifierLiveRevision(item), nil
+			}
+		}
+		return "", fmt.Errorf("the body's %s holds no item %s", r.name, r.key)
+	case "maps":
+		var entries map[string]json.RawMessage
+		if err := json.Unmarshal(value, &entries); err != nil {
+			return "", fmt.Errorf("the body's %s is no map: %w", r.name, err)
+		}
+		entry, ok := entries[r.key]
+		if !ok {
+			return "", fmt.Errorf("the body's %s holds no entry %s", r.name, r.key)
+		}
+		return identifierLiveRevision(entry), nil
+	}
+	var facets map[string]map[string]int
+	if err := json.Unmarshal(value, &facets); err != nil {
+		return "", fmt.Errorf("the body's %s is no counts: %w", r.name, err)
+	}
+	count, ok := facets[r.key][r.value]
+	if !ok {
+		return "", fmt.Errorf("the body's %s holds no count %s.%s", r.name, r.key, r.value)
+	}
+	return identifierLiveRevision(strconv.AppendInt(nil, int64(count), 10)), nil
+}
+
 // r4PreparedListenerTimesConfig binds, in cfg's comparison of the native listener answers named
-// name, each time the left answer reports at a member r4PreparedListenerTimes names: an RFC 3339
-// time and an epoch-millisecond time each inside its own answer's window, and an age each no
-// longer than its own window. Any other member compares as it stands.
+// name, each value the left answer reports at a member r4PreparedListenerTimes names: an RFC 3339
+// time and an epoch-millisecond time each inside its own answer's window, an age each no longer
+// than its own window, and a lag count each a whole number. Any other member compares as it stands.
 func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra identifierObservedAnswer) {
 	body, err := decodeStrictJSON(la.Body)
 	if err != nil {
@@ -656,6 +827,8 @@ func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra 
 		case kind == "epoch-ms":
 			at := time.UnixMilli(int64(f))
 			return !at.Before(win.Start.Truncate(time.Millisecond)) && !at.After(win.End)
+		case kind == "count":
+			return f >= 0 && f == float64(int64(f))
 		}
 		return f >= 0 && f <= win.End.Sub(win.Start).Seconds()
 	}
@@ -668,13 +841,13 @@ func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra 
 				switch {
 				case kind == "rfc3339" && value != nil:
 					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{SourceColumn: "the listener's own clock inside its answer's window"}
-				case (kind == "epoch-ms" || kind == "age") && value != nil:
+				case (kind == "epoch-ms" || kind == "age" || kind == "count") && value != nil:
 					answerCfg.TimestampPaths[path+"."+member] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
 						if inside(kind, l, la.Window) && inside(kind, r, ra.Window) {
-							res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: "the listener's " + kind + " time inside its own answer's window"})
+							res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "run-scoped", Source: "the listener's " + kind + " read inside its own answer's window"})
 							return
 						}
-						res.differ(path+" is outside its own answer's window", identifierGeneratedFact("timestamp", path, "listener time outside its own answer's window", l, r))
+						res.differ(path+" is not a listener "+kind+" read inside its own answer's window", identifierGeneratedFact("run-scoped", path, "listener "+kind+" outside its own answer's window", l, r))
 					}}
 				default:
 					walk(path+"."+member, value)
@@ -2034,6 +2207,58 @@ func TestPreparedListenerAnswersBindTheirTimesInsideTheirWindows(t *testing.T) {
 		"a-member-one-side-carries": {body(hStart.Add(time.Second), hStart.Add(2*time.Second), `,"plugin":"p"`), "$.plugin"},
 	} {
 		if res := compare(observe("H", hStart, c.answer)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
+			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
+		}
+	}
+}
+
+// TestPreparedLiveFrameRevisionsBindThroughTheirOwnBytes holds a snapshot frame observed whole as
+// an answer (r4PreparedLiveRevisionsConfig) to binding each revision through its own side's bytes:
+// two frames that differ in one component title differ at that title alone, not at the revision of
+// the component's entry, and a revision that is not its own frame's, or one the other side does not
+// carry, differs at that revision.
+func TestPreparedLiveFrameRevisionsBindThroughTheirOwnBytes(t *testing.T) {
+	start := time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC)
+	const pr, waiting = `{"id":"acme/widgets#1","title":"feat: R4 delivery"}`, `[]`
+	engine := func(title string) string {
+		quoted, _ := json.Marshal(title)
+		return `{"title":` + string(quoted) + `}`
+	}
+	frame := func(title, engineRev, extraField string) []byte {
+		revs := fmt.Sprintf(`{"items":{"prs":{"acme/widgets#1":%q}},"maps":{"components":{"engine":%q}},"counts":{},"fields":{"waiting":%q%s}}`,
+			identifierLiveRevision([]byte(pr)), engineRev, identifierLiveRevision([]byte(waiting)), extraField)
+		return []byte(`{"type":"snapshot","sub":"r4-prepared-fixed-window","seq":"1","changed_at":null,"body":{"components":{"engine":` +
+			engine(title) + `},"prs":[` + pr + `],"waiting":` + waiting + `},"revs":` + revs + `}`)
+	}
+	ownRev := func(title string) string { return identifierLiveRevision([]byte(engine(title))) }
+	observe := func(role string, from time.Time, raw []byte) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		obs.Window = identifierTimeWindow{Start: from, End: from.Add(time.Minute)}
+		obs.Answers["live timeline"] = identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: raw,
+			Window: identifierTimeWindow{Start: from, End: from.Add(time.Second)}}
+		r4PreparedRememberReading(t, obs, "live timeline", r4PreparedOwnReading{frame: &identifierLiveFrame{View: identifierLiveView{Kind: "timeline"}, Raw: raw}})
+		return obs
+	}
+	b := observe("B", start, frame("R4ATA\rR4ATB", ownRev("R4ATA\rR4ATB"), ""))
+	compare := func(raw []byte) identifierComparisonResult {
+		cfg := r4Control(r4ComparisonConfig{})
+		h := observe("H", start.Add(time.Hour), raw)
+		r4PreparedBindOwnReadings(&cfg, b, h)
+		return compareR4BToH(*b, *h, cfg)
+	}
+	res := compare(frame("R4ATA\nR4ATB", ownRev("R4ATA\nR4ATB"), ""))
+	if !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "$.body.components.engine.title") }) ||
+		slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "$.revs") }) {
+		t.Fatalf("a changed title must differ at the title alone, its entry's revision bound through each side's bytes: %v", res.Differences)
+	}
+	for name, c := range map[string]struct {
+		raw []byte
+		at  string
+	}{
+		"a-revision-not-its-own-frame's": {frame("R4ATA\nR4ATB", ownRev("R4ATA\rR4ATB"), ""), "$.revs.maps.components.engine"},
+		"a-revision-one-side-carries":    {frame("R4ATA\rR4ATB", ownRev("R4ATA\rR4ATB"), `,"measures":"0"`), "$.revs.fields"},
+	} {
+		if res := compare(c.raw); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, c.at) }) {
 			t.Errorf("%s: no difference at %s: %v", name, c.at, res.Differences)
 		}
 	}
