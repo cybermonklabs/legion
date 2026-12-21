@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The agent stream's views grow by optional fields an older viewer ignores. A to-do update's
+  result view carries `changes`, each entry the update added, moved or removed, named by its
+  words, with `changesOmitted` past `planEntries`, built by `agentStreamPlanUpdate`. A subagent
+  call's result view carries `started`, each child it started as its row shows it (title, kind,
+  state and transcript cursor), built by `agentStreamChildrenView(ids, startedOf)`. A runtime
+  event (`AgentStreamMessage`) carries `subagentIds`, the children it is about, read by
+  `readAgentStreamSubagentIds`. `readAgentStreamToolResultView` drops a malformed `changes`,
+  `changesOmitted` or `started` alone and keeps the view. `agentStreamPlanDone` and
+  `agentStreamSubagentPinned` give every publisher one rule for what leaves the `plan` and
+  `subagents` frames when the session's next turn starts.
+time: 2026-12-21T02:00:00Z
+custom:
+    Issue: LINUX-2501

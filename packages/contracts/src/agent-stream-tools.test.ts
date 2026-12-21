@@ -3,12 +3,16 @@ import { describe, expect, test } from "bun:test";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamDiffLine,
+  type AgentStreamPlan,
   type AgentStreamSubagentState,
   agentStreamChildrenView,
   agentStreamFirstLine,
+  agentStreamPlanDone,
+  agentStreamPlanUpdate,
   agentStreamQuestion,
   agentStreamQuestionView,
   agentStreamSubagentEnded,
+  agentStreamSubagentPinned,
   agentStreamSubagentToEvict,
   capAgentStreamDiff,
   capAgentStreamLine,
@@ -19,6 +23,7 @@ import {
   readAgentStreamOmitted,
   readAgentStreamPlan,
   readAgentStreamRunningOmitted,
+  readAgentStreamSubagentIds,
   readAgentStreamSubagents,
   readAgentStreamToolCallView,
   readAgentStreamToolResultView,
@@ -302,19 +307,19 @@ describe("a plan and the subagents", () => {
     expect(readAgentStreamSubagents([child])).toEqual([child]);
     expect(readAgentStreamSubagents([{ ...child, toolCallId: undefined }])).toBeUndefined();
     expect(readAgentStreamSubagents([{ ...child, state: "sleeping" }])).toBeUndefined();
-    expect(
-      readAgentStreamSubagents([
-        {
-          ...child,
-          recentCalls: [
-            { toolName: "Bash" },
-            { toolName: "Bash" },
-            { toolName: "Read" },
-            { toolName: "Read" },
-          ],
-        },
-      ])
-    ).toBeUndefined();
+    // An older publisher's final words and last calls are fields this build does not read, so
+    // they refuse nothing, past the three calls an older build kept too.
+    const older = {
+      ...child,
+      outcome: "Done.",
+      recentCalls: [
+        { toolName: "Bash" },
+        { toolName: "Bash" },
+        { toolName: "Read" },
+        { toolName: "Read" },
+      ],
+    };
+    expect(readAgentStreamSubagents([older])).toEqual([older]);
   });
 
   test("a subagents frame's count of running children left out is a count no greater than its omitted", () => {
@@ -325,5 +330,188 @@ describe("a plan and the subagents", () => {
     expect(readAgentStreamRunningOmitted("1", 5)).toBeUndefined();
     expect(readAgentStreamRunningOmitted(1.5, 5)).toBeUndefined();
     expect(readAgentStreamRunningOmitted(1, undefined)).toBeUndefined();
+  });
+});
+
+describe("a to-do update's changes", () => {
+  const plan = (...entries: [string, AgentStreamPlan["entries"][number]["status"]][]) =>
+    capAgentStreamPlan(entries.map(([content, status]) => ({ content, status })));
+
+  test("name each entry the update added, moved or removed by its words, and a renamed entry as removed and added", () => {
+    const before = plan(
+      ["Read the notes", "in_progress"],
+      ["Count", "pending"],
+      ["Old", "pending"]
+    );
+    const after = plan(["Read the notes", "completed"], ["Count", "pending"], ["New", "pending"]);
+    const view = agentStreamPlanUpdate(before, after);
+    expect(view).toEqual({
+      changes: [
+        { content: "Read the notes", from: "in_progress", to: "completed" },
+        { content: "New", to: "pending" },
+        { content: "Old", from: "pending" },
+      ],
+      kind: "plan",
+      plan: after,
+    });
+    expect(readAgentStreamToolResultView(view)).toBe(view);
+  });
+
+  test("match entries of the same words in their order, add every entry of a first list, and say an update that changed nothing changed nothing", () => {
+    const twice = plan(["Test", "completed"], ["Test", "pending"]);
+    expect(
+      agentStreamPlanUpdate(twice, plan(["Test", "completed"], ["Test", "in_progress"]))
+    ).toMatchObject({ changes: [{ content: "Test", from: "pending", to: "in_progress" }] });
+    expect(agentStreamPlanUpdate(undefined, twice).changes).toEqual([
+      { content: "Test", to: "completed" },
+      { content: "Test", to: "pending" },
+    ]);
+    expect(agentStreamPlanUpdate(twice, twice).changes).toEqual([]);
+  });
+
+  test("keep the first changes within the plan's cap and count the rest", () => {
+    const { planEntries } = AGENT_STREAM_TOOL_LIMITS;
+    const many = (prefix: string) =>
+      plan(
+        ...Array.from(
+          { length: planEntries },
+          (_, index) => [`${prefix}${index}`, "pending"] as [string, "pending"]
+        )
+      );
+    const view = agentStreamPlanUpdate(many("a"), many("b"));
+    expect(view.changes).toHaveLength(planEntries);
+    expect(view.changesOmitted).toBe(planEntries);
+    expect(readAgentStreamToolResultView(view)).toEqual(view);
+  });
+
+  test("a malformed change list, or a count of changes left out with no list, is dropped and the list kept", () => {
+    const after = plan(["Count", "pending"]);
+    const view = { kind: "plan", plan: after };
+    for (const changes of [
+      [{ content: "Count" }],
+      [{ content: "Count", from: "pending", to: "pending" }],
+      [{ content: "Count", to: "deleted" }],
+      [{ content: 7, to: "pending" }],
+      "Count",
+      Array.from({ length: AGENT_STREAM_TOOL_LIMITS.planEntries + 1 }, () => ({
+        content: "Count",
+        to: "pending",
+      })),
+    ]) {
+      expect<unknown>(
+        readAgentStreamToolResultView({ ...view, changes, changesOmitted: 3 })
+      ).toEqual(view);
+    }
+    const changes = [{ content: "Count", to: "pending" }];
+    expect<unknown>(readAgentStreamToolResultView({ ...view, changes, changesOmitted: 0 })).toEqual(
+      {
+        ...view,
+        changes,
+      }
+    );
+    expect<unknown>(readAgentStreamToolResultView({ ...view, changesOmitted: 2 })).toEqual(view);
+  });
+});
+
+describe("a done list and the children a turn keeps", () => {
+  test("a list is done once every entry is completed or abandoned and none was left out", () => {
+    expect(agentStreamPlanDone({ entries: [] })).toBe(true);
+    expect(
+      agentStreamPlanDone({
+        entries: [
+          { content: "a", status: "completed" },
+          { content: "b", status: "abandoned" },
+        ],
+      })
+    ).toBe(true);
+    for (const status of ["pending", "in_progress", "blocked"] as const) {
+      expect(agentStreamPlanDone({ entries: [{ content: "a", status }] })).toBe(false);
+    }
+    expect(
+      agentStreamPlanDone({ entries: [{ content: "a", status: "completed" }], omitted: 1 })
+    ).toBe(false);
+  });
+
+  test("a turn keeps each child that runs and each whose end it took, and no child an earlier turn ended", () => {
+    const turn = 1_000;
+    expect(agentStreamSubagentPinned({ state: "running" }, turn)).toBe(true);
+    expect(agentStreamSubagentPinned({ state: "pending" }, turn)).toBe(true);
+    expect(agentStreamSubagentPinned({ endedAt: turn - 1, state: "completed" }, turn)).toBe(false);
+    expect(agentStreamSubagentPinned({ endedAt: turn - 1, state: "incomplete" }, turn)).toBe(false);
+    expect(agentStreamSubagentPinned({ endedAt: turn, state: "failed" }, turn)).toBe(true);
+    expect(agentStreamSubagentPinned({ endedAt: turn + 1, state: "completed" }, turn)).toBe(true);
+    expect(agentStreamSubagentPinned({ endedAt: turn - 1, state: "completed" }, undefined)).toBe(
+      true
+    );
+    expect(agentStreamSubagentPinned({ state: "completed" }, turn)).toBe(true);
+  });
+});
+
+describe("a subagent call's started children and a notice's children", () => {
+  const known = (id: string) =>
+    id === "lost"
+      ? undefined
+      : {
+          agent: "general-purpose",
+          id,
+          state: "running" as const,
+          title: `${id} ${"t".repeat(AGENT_STREAM_TOOL_LIMITS.entryChars * 2)}`,
+          transcript: `cursor-${id}`,
+        };
+
+  test("list each child the publisher knows, in the children's order, cut as the children are", () => {
+    const view = agentStreamChildrenView(["a", "lost", "b"], known);
+    expect(view.children).toEqual(["a", "lost", "b"]);
+    expect(view.started?.map(({ id }) => id)).toEqual(["a", "b"]);
+    expect(view.started?.[0]).toMatchObject({
+      agent: "general-purpose",
+      state: "running",
+      transcript: "cursor-a",
+    });
+    expect(view.started?.[0]?.title.length).toBeLessThan(known("a")?.title.length ?? 0);
+    expect(readAgentStreamToolResultView(view)).toBe(view);
+    expect(agentStreamChildrenView(["lost"], known)).toEqual({
+      children: ["lost"],
+      kind: "subagent",
+    });
+    const { subagentTasks } = AGENT_STREAM_TOOL_LIMITS;
+    const capped = agentStreamChildrenView(
+      Array.from({ length: subagentTasks + 2 }, (_, index) => `c${index}`),
+      known
+    );
+    expect(capped.started).toHaveLength(subagentTasks);
+    expect(capped.omitted).toBe(2);
+  });
+
+  test("a started list that names a child the call did not start, out of order or in a malformed shape, is dropped and the children kept", () => {
+    const child = { id: "a", state: "running", title: "Count" };
+    const view = { children: ["a", "b"], kind: "subagent" };
+    expect<unknown>(readAgentStreamToolResultView({ ...view, started: [child] })).toEqual({
+      ...view,
+      started: [child],
+    });
+    for (const started of [
+      [{ ...child, id: "c" }],
+      [{ ...child, id: "b" }, child],
+      [child, child],
+      [{ ...child, state: "sleeping" }],
+      [{ ...child, transcript: "" }],
+      [{ ...child, title: undefined }],
+      child,
+    ]) {
+      expect<unknown>(readAgentStreamToolResultView({ ...view, started })).toEqual(view);
+    }
+  });
+
+  test("a notice names its children by a list of ids within the cap, or names none", () => {
+    expect(readAgentStreamSubagentIds(["a", "b"])).toEqual(["a", "b"]);
+    expect(readAgentStreamSubagentIds([])).toBeUndefined();
+    expect(readAgentStreamSubagentIds("a")).toBeUndefined();
+    expect(readAgentStreamSubagentIds(["a", 7])).toBeUndefined();
+    expect(
+      readAgentStreamSubagentIds(
+        Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents + 1 }, (_, index) => `${index}`)
+      )
+    ).toBeUndefined();
   });
 });

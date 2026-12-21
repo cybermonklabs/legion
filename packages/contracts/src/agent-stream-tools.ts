@@ -95,10 +95,6 @@ export const AGENT_STREAM_TOOL_LIMITS = {
   diffChars: 16_000,
   /** Subagents in one `subagents` frame, and those a session's adapter keeps. */
   subagents: 64,
-  /** A subagent's last tool calls, as Happy shows them. */
-  recentCalls: 3,
-  /** A subagent's final words, which its starting call's result holds whole. */
-  outcomeChars: 2_000,
   /** A subagent's latest activity. */
   activityChars: 500,
   /** The tasks one subagent call starts. */
@@ -202,11 +198,45 @@ export type AgentStreamToolCallView =
 export type AgentStreamToolResultView =
   | { readonly kind: "execute"; readonly exitCode?: number }
   | { readonly kind: "edit"; readonly diff: AgentStreamDiff }
-  /** The whole list after this update. */
-  | { readonly kind: "plan"; readonly plan: AgentStreamPlan }
+  /** The whole list after this update, and what changed against the list before it, so a page
+   *  that lacks the earlier list still says what the update did: its first `planEntries` changes,
+   *  and the count of the rest left out (`agentStreamPlanUpdate`). */
+  | {
+      readonly kind: "plan";
+      readonly plan: AgentStreamPlan;
+      readonly changes?: readonly AgentStreamPlanChange[];
+      readonly changesOmitted?: number;
+    }
   /** The ids of the children this call started (`AgentStreamSubagent.id`), with the count of
-   *  those past `subagentTasks` left out. */
-  | { readonly kind: "subagent"; readonly children: readonly string[]; readonly omitted?: number };
+   *  those past `subagentTasks` left out, and, in their order, the title, kind, state and
+   *  transcript cursor of each kept child the publisher still knows (`agentStreamChildrenView`),
+   *  which the publisher sends again with each change of the child, its final state included, so
+   *  its row keeps them once the child leaves the `subagents` frame. */
+  | {
+      readonly kind: "subagent";
+      readonly children: readonly string[];
+      readonly omitted?: number;
+      readonly started?: readonly AgentStreamStartedChild[];
+    };
+
+/** One entry's change in a to-do update, the entry named by its words: `from` absent, an entry
+ *  the update added; `to` absent, one it removed. An entry whose words the update changed reads
+ *  as its old words removed and its new words added. */
+export interface AgentStreamPlanChange {
+  readonly content: string;
+  readonly from?: AgentStreamPlanStatus;
+  readonly to?: AgentStreamPlanStatus;
+}
+
+/** A child a subagent call started, as that call's row shows it, the child named by its runtime's
+ *  own id (`AgentStreamSubagent.id`). */
+export interface AgentStreamStartedChild {
+  readonly id: string;
+  readonly title: string;
+  readonly agent?: string;
+  readonly state: AgentStreamSubagentState;
+  readonly transcript?: string;
+}
 
 /** An image a message or a result holds. Its bytes stay off the stream: the viewer asks for them
  *  with the existing history request, `before` set to `cursor`, and each answer
@@ -238,19 +268,11 @@ export interface AgentStreamImagePiece {
  *  picture reads (`PICTURE_SHOWN_MAX_BYTES`). A larger one shows its type and size. */
 export const AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES = 3_750_000;
 
-/** One of a subagent's last tool calls. */
-export interface AgentStreamSubagentCall {
-  readonly toolName: string;
-  readonly kind?: AgentStreamToolKind;
-  readonly title?: string;
-  readonly status?: AgentStreamToolStatus;
-}
-
 /** A subagent the session started, keyed by its runtime's own id (Oh My Pi's job or agent id,
  *  Claude Code's agent id, Codex's thread id), with the call that started it as a link: one Oh My
  *  Pi `task` call starts several children, and a Codex child outlives its `spawn_agent` call. Its
- *  state, outcome, times, tool count, latest activity and last calls come from the runtime's
- *  lifecycle records for that child, never from the starting call's status or result. */
+ *  state, times, tool count and latest activity come from the runtime's lifecycle records for that
+ *  child, never from the starting call's status or result. */
 export interface AgentStreamSubagent {
   readonly id: string;
   readonly toolCallId: string;
@@ -259,14 +281,11 @@ export interface AgentStreamSubagent {
   /** The kind of agent, where the runtime names one (`general-purpose`, `task`, a nickname). */
   readonly agent?: string;
   readonly state: AgentStreamSubagentState;
-  /** Its final words, folded by the view. */
-  readonly outcome?: string;
   readonly startedAt?: number;
   readonly endedAt?: number;
   readonly toolCount?: number;
   /** What it does now, in one line. */
   readonly activity?: string;
-  readonly recentCalls?: readonly AgentStreamSubagentCall[];
   /** Its own to-do list, where its runtime keeps one apart from the session's (Oh My Pi, Codex). */
   readonly plan?: AgentStreamPlan;
   /** A history cursor for the child's own rows, where the runtime records them. */
@@ -397,6 +416,58 @@ function isPositive(value: unknown): value is number {
   return isCount(value) && value > 0;
 }
 
+/** A history cursor a publisher minted, which no reader looks inside. */
+function isCursor(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isPlanChange(value: unknown): value is AgentStreamPlanChange {
+  if (!isObject(value)) return false;
+  const { content, from, to } = value;
+  const status = (v: unknown): v is AgentStreamPlanStatus =>
+    isMember(AGENT_STREAM_PLAN_STATUSES, v);
+  return (
+    isText(content, AGENT_STREAM_TOOL_LIMITS.planEntryChars) &&
+    optional(from, status) &&
+    optional(to, status) &&
+    from !== to
+  );
+}
+
+function isStartedChild(value: unknown): value is AgentStreamStartedChild {
+  return (
+    isObject(value) &&
+    isLine(value["id"]) &&
+    isText(value["title"], AGENT_STREAM_TOOL_LIMITS.entryChars) &&
+    optional(value["agent"], isLine) &&
+    isMember(AGENT_STREAM_SUBAGENT_STATES, value["state"]) &&
+    optional(value["transcript"], isCursor)
+  );
+}
+
+/** Whether `value` lists children of `children`, each once, in their order. */
+function isStartedList(value: unknown, children: readonly unknown[]): boolean {
+  if (!Array.isArray(value)) return false;
+  let next = 0;
+  for (const child of value) {
+    const at = isStartedChild(child) ? children.indexOf(child.id, next) : -1;
+    if (at === -1) return false;
+    next = at + 1;
+  }
+  return true;
+}
+
+/** `value` without the fields `unread` names, or `value` itself where it names none. */
+function dropFields(
+  value: Record<string, unknown>,
+  unread: readonly string[]
+): Record<string, unknown> {
+  if (unread.length === 0) return value;
+  const kept = { ...value };
+  for (const field of unread) delete kept[field];
+  return kept;
+}
+
 /** The view a call's part holds, or undefined for a shape this build does not know. */
 export function readAgentStreamToolCallView(value: unknown): AgentStreamToolCallView | undefined {
   if (!isObject(value)) return undefined;
@@ -455,7 +526,9 @@ export function readAgentStreamToolCallView(value: unknown): AgentStreamToolCall
   }
 }
 
-/** The view a result holds, or undefined for a shape this build does not know. */
+/** The view a result holds, or undefined for a shape this build does not know. An optional field
+ *  of the view that does not check out (`changes`, `changesOmitted`, `started`) is dropped alone,
+ *  and the view kept. */
 export function readAgentStreamToolResultView(
   value: unknown
 ): AgentStreamToolResultView | undefined {
@@ -467,18 +540,33 @@ export function readAgentStreamToolResultView(
         : undefined;
     case "edit":
       return isDiff(value["diff"]) ? (value as AgentStreamToolResultView) : undefined;
-    case "plan":
-      return readAgentStreamPlan(value["plan"]) === undefined
-        ? undefined
-        : (value as AgentStreamToolResultView);
+    case "plan": {
+      if (readAgentStreamPlan(value["plan"]) === undefined) return undefined;
+      const { changes, changesOmitted } = value;
+      const changesRead =
+        Array.isArray(changes) &&
+        changes.length <= AGENT_STREAM_TOOL_LIMITS.planEntries &&
+        changes.every(isPlanChange);
+      const unread = [
+        ...(changes === undefined || changesRead ? [] : ["changes"]),
+        ...(changesOmitted === undefined || (changesRead && isPositive(changesOmitted))
+          ? []
+          : ["changesOmitted"]),
+      ];
+      return dropFields(value, unread) as AgentStreamToolResultView;
+    }
     case "subagent": {
-      const children = value["children"];
-      return Array.isArray(children) &&
-        children.length <= AGENT_STREAM_TOOL_LIMITS.subagentTasks &&
-        children.every(isLine) &&
-        optional(value["omitted"], isCount)
-        ? (value as AgentStreamToolResultView)
-        : undefined;
+      const { children, started } = value;
+      if (
+        !Array.isArray(children) ||
+        children.length > AGENT_STREAM_TOOL_LIMITS.subagentTasks ||
+        !children.every(isLine) ||
+        !optional(value["omitted"], isCount)
+      ) {
+        return undefined;
+      }
+      const unread = started === undefined || isStartedList(started, children) ? [] : ["started"];
+      return dropFields(value, unread) as AgentStreamToolResultView;
     }
     default:
       return undefined;
@@ -544,44 +632,21 @@ export function readAgentStreamRunningOmitted(
   return isCount(value) && value <= (omitted ?? 0) ? value : undefined;
 }
 
-function isSubagentCall(value: unknown): value is AgentStreamSubagentCall {
-  return (
-    isObject(value) &&
-    isLine(value["toolName"]) &&
-    optional(
-      value["kind"],
-      (v): v is AgentStreamToolKind => readAgentStreamToolKind(v) !== undefined
-    ) &&
-    optional(value["title"], isLine) &&
-    optional(
-      value["status"],
-      (v): v is AgentStreamToolStatus => readAgentStreamToolStatus(v) !== undefined
-    )
-  );
-}
-
 function isSubagent(value: unknown): value is AgentStreamSubagent {
   if (!isObject(value)) return false;
-  const outcome = (v: unknown): v is string => isText(v, AGENT_STREAM_TOOL_LIMITS.outcomeChars);
   const activity = (v: unknown): v is string => isText(v, AGENT_STREAM_TOOL_LIMITS.activityChars);
-  const calls = value["recentCalls"];
   return (
     isLine(value["id"]) &&
     isLine(value["toolCallId"]) &&
     isText(value["title"], AGENT_STREAM_TOOL_LIMITS.entryChars) &&
     optional(value["agent"], isLine) &&
     isMember(AGENT_STREAM_SUBAGENT_STATES, value["state"]) &&
-    optional(value["outcome"], outcome) &&
     optional(value["startedAt"], isTime) &&
     optional(value["endedAt"], isTime) &&
     optional(value["toolCount"], isCount) &&
     optional(value["activity"], activity) &&
-    (calls === undefined ||
-      (Array.isArray(calls) &&
-        calls.length <= AGENT_STREAM_TOOL_LIMITS.recentCalls &&
-        calls.every(isSubagentCall))) &&
     (value["plan"] === undefined || readAgentStreamPlan(value["plan"]) !== undefined) &&
-    optional(value["transcript"], (v): v is string => typeof v === "string" && v.length > 0)
+    optional(value["transcript"], isCursor)
   );
 }
 
@@ -592,6 +657,17 @@ export function readAgentStreamSubagents(
   return Array.isArray(value) &&
     value.length <= AGENT_STREAM_TOOL_LIMITS.subagents &&
     value.every(isSubagent)
+    ? value
+    : undefined;
+}
+
+/** The children a runtime event names (`AgentStreamMessage.subagentIds`), or undefined for any
+ *  other value, an empty list included. */
+export function readAgentStreamSubagentIds(value: unknown): readonly string[] | undefined {
+  return Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= AGENT_STREAM_TOOL_LIMITS.subagents &&
+    value.every(isLine)
     ? value
     : undefined;
 }
@@ -663,6 +739,53 @@ export function capAgentStreamPlan(entries: readonly AgentStreamPlanEntry[]): Ag
   };
 }
 
+/** Whether `plan` is done: every entry completed or abandoned, and none left out, whose status
+ *  is not known. An empty list is done. The publisher removes a done list from the `plan` frame
+ *  when the session's next turn starts. */
+export function agentStreamPlanDone(plan: AgentStreamPlan): boolean {
+  return (
+    plan.omitted === undefined &&
+    plan.entries.every(({ status }) => status === "completed" || status === "abandoned")
+  );
+}
+
+/**
+ * A to-do update's result view: the whole list after it (`plan`, as `capAgentStreamPlan` cut it),
+ * and what changed against the list before it (`previous`, absent before the session's first
+ * update). Entries are matched by their words, the n-th entry of some words before with the n-th
+ * of the same words after: each entry of `plan` that is new reads as added, one whose status moved
+ * as moved, and each entry of `previous` left unmatched as removed, after the others, so an entry
+ * whose words changed reads as removed and added. An update that changed nothing has no change.
+ * The changes past `planEntries` are left out and counted.
+ */
+export function agentStreamPlanUpdate(
+  previous: AgentStreamPlan | undefined,
+  plan: AgentStreamPlan
+): Extract<AgentStreamToolResultView, { kind: "plan" }> {
+  const earlier = new Map<string, AgentStreamPlanStatus[]>();
+  for (const { content, status } of previous?.entries ?? []) {
+    const statuses = earlier.get(content);
+    if (statuses === undefined) earlier.set(content, [status]);
+    else statuses.push(status);
+  }
+  const changes: AgentStreamPlanChange[] = [];
+  for (const { content, status } of plan.entries) {
+    const from = earlier.get(content)?.shift();
+    if (from === undefined) changes.push({ content, to: status });
+    else if (from !== status) changes.push({ content, from, to: status });
+  }
+  for (const [content, statuses] of earlier) {
+    for (const from of statuses) changes.push({ content, from });
+  }
+  const kept = capAgentStreamList(changes, AGENT_STREAM_TOOL_LIMITS.planEntries);
+  return {
+    changes: kept.items,
+    kind: "plan",
+    plan,
+    ...(kept.omitted === undefined ? {} : { changesOmitted: kept.omitted }),
+  };
+}
+
 /** One question of a form: its words and each choice cut to `entryChars`, and its choices past
  *  `questionChoices` left out and counted. */
 export function agentStreamQuestion(asked: {
@@ -698,15 +821,34 @@ export function agentStreamQuestionView(
 }
 
 /** The children a call started, by id, as its result's view: each id cut to `lineChars`, and the
- *  children past `subagentTasks` left out and counted. */
+ *  children past `subagentTasks` left out and counted; and, in their order, each kept child
+ *  `startedOf` knows, as its row shows it, its title cut to `entryChars` and its kind to
+ *  `lineChars`. */
 export function agentStreamChildrenView(
-  ids: readonly string[]
+  ids: readonly string[],
+  startedOf?: (id: string) => AgentStreamStartedChild | undefined
 ): Extract<AgentStreamToolResultView, { kind: "subagent" }> {
   const kept = capAgentStreamList(ids, AGENT_STREAM_TOOL_LIMITS.subagentTasks);
+  const children = kept.items.map(capAgentStreamLine);
+  const started = kept.items.flatMap((id, index): AgentStreamStartedChild[] => {
+    const child = startedOf?.(id);
+    if (child === undefined) return [];
+    const { agent, state, title, transcript } = child;
+    return [
+      {
+        id: children[index] ?? capAgentStreamLine(id),
+        title: capAgentStreamText(title, AGENT_STREAM_TOOL_LIMITS.entryChars),
+        ...(agent === undefined ? {} : { agent: capAgentStreamLine(agent) }),
+        state,
+        ...(transcript === undefined ? {} : { transcript }),
+      },
+    ];
+  });
   return {
-    children: kept.items.map(capAgentStreamLine),
+    children,
     kind: "subagent",
     ...(kept.omitted === undefined ? {} : { omitted: kept.omitted }),
+    ...(started.length === 0 ? {} : { started }),
   };
 }
 
@@ -748,11 +890,30 @@ export function capAgentStreamDiff(
   return omitted === 0 ? { files: kept } : { files: kept, omitted };
 }
 
-/** Whether a subagent in `state` has ended, so the bar no longer pins it. */
+/** Whether a subagent in `state` has ended. */
 export function agentStreamSubagentEnded(
   state: AgentStreamSubagentState
 ): state is Exclude<AgentStreamSubagentState, "pending" | "running"> {
   return state !== "pending" && state !== "running";
+}
+
+/**
+ * Whether the `subagents` frame lists `child` during the session's turn that started at
+ * `turnStartedAt`: a child that has not ended, or whose end that turn took, at or after its
+ * start. A background child's end notice starts a turn of its own, at the time of the end it
+ * reports, so the child stays through that turn and leaves when the next one starts. Before the
+ * session's first turn, and where its end has no time, a child stays.
+ */
+export function agentStreamSubagentPinned(
+  child: { readonly state: AgentStreamSubagentState; readonly endedAt?: number | undefined },
+  turnStartedAt: number | undefined
+): boolean {
+  return (
+    !agentStreamSubagentEnded(child.state) ||
+    turnStartedAt === undefined ||
+    child.endedAt === undefined ||
+    child.endedAt >= turnStartedAt
+  );
 }
 
 /** The child a list of subagents past its cap leaves out first: the oldest that has ended, else

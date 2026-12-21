@@ -300,6 +300,9 @@ export interface AgentStreamMessage {
    *  `compaction`, whose body is the summary the runtime kept, which a viewer draws as a divider,
    *  or a `notice`, the default. A viewer that does not know the field draws the event as before. */
   readonly eventKind?: AgentStreamEventKind;
+  /** On a runtime event about subagents (an end notice), the ids of the children it is about
+   *  (`AgentStreamSubagent.id`), so a viewer ties it to their rows by id, never by its words. */
+  readonly subagentIds?: readonly string[];
 }
 
 export type AgentStreamEventKind = "notice" | "compaction";
@@ -501,8 +504,9 @@ export type AgentStreamFrame =
    * The session's newest to-do list, whole, each time it changes, kept in every replay that names
    * it (`AgentStreamControlMessage.frames`) after `context` and before `commands`, so a viewer pins
    * the current plan after a reload even when the list's last update is older than the replay. An
-   * empty list is the runtime's own clearing of it. An older viewer gets it only live, and drops a
-   * frame of a kind it does not know.
+   * empty list is the runtime's own clearing of it, or the publisher's removal of a done list
+   * (`agentStreamPlanDone`) when the session's next turn starts, so the frame holds only what a
+   * viewer pins. An older viewer gets it only live, and drops a frame of a kind it does not know.
    */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -515,9 +519,11 @@ export type AgentStreamFrame =
   /**
    * The subagents the session started, newest last, each time one changes, kept in every replay
    * that names it, after `plan`: a child that still runs stays pinned after a reload even when
-   * the call that started it is older than the replay. A list past its cap leaves out finished
-   * children, oldest first, before any child that still runs (`capAgentStreamSubagents`), keeps
-   * its order, and counts what it left out in `omitted`.
+   * the call that started it is older than the replay. When the session's next turn starts, the
+   * publisher removes each child whose end an earlier turn took (`agentStreamSubagentPinned`), so
+   * the frame holds only what a viewer pins. A list past its cap leaves out finished children,
+   * oldest first, before any child that still runs (`capAgentStreamSubagents`), keeps its order,
+   * and counts what it left out in `omitted`.
    */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
