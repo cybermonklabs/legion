@@ -1492,8 +1492,12 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, f
 // (searchEndedAt). The names statement is part of the read: it reads the transaction's snapshot,
 // so the ctids it answers name the row versions the read reads (searchBM25FewTitlesScan); it runs
 // under the statement bound the transaction opens with, and fails as the read fails, so a search
-// whose names statement waits on a lock of search_items falls back as one whose read waits does;
-// and its time counts toward the one bound the read and the statements after it share. It plans
+// whose names statement waits on a lock of search_items falls back as one whose read waits does.
+// The two share one deadline, started plus bound, where started is this function's start and bound
+// the caller's bound on the search's statements (searchScanSettings): the transaction holds the
+// names statement to bound, the names statement leaves the read statement_timeout set to what is
+// left of bound (readSearchNames), and readBM25 bounds the statements after the read to what is
+// left of it again (TestTheNamesStatementAndTheReadShareOneBound). It plans
 // the scan of search_items_name_words under the read's plan settings, which turn off sequential
 // scans and bitmap scans alike, so the bitmap scan of that index, the cheaper of the two plans the
 // settings each disable one node of, is what the planner takes
@@ -1504,7 +1508,7 @@ func readSearchBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters,
 	trace := searchTraceOf(ctx)
 	if parameters.engine != nil && parameters.names == nil {
 		step := trace.startNames()
-		names, err := readSearchNames(ctx, tx, parameters, *parameters.engine, parameters.statements().bm25ReadsTitles())
+		names, err := readSearchNames(ctx, tx, parameters, *parameters.engine, parameters.statements().bm25ReadsTitles(), bound)
 		step.finishInside(ctx, searchFailed(ctx, searchEndedAt(err, bound)))
 		if err != nil {
 			return searchBM25Read{}, searchEndedAt(err, bound)
@@ -1556,7 +1560,7 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	if parameters.names != nil {
 		found = *parameters.names
 	} else {
-		names, err := readSearchNames(ctx, tx, parameters, engine, parameters.statements().bm25ReadsTitles())
+		names, err := readSearchNames(ctx, tx, parameters, engine, parameters.statements().bm25ReadsTitles(), bound)
 		if err != nil {
 			return searchBM25Read{}, err
 		}

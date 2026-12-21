@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -101,8 +102,10 @@ const searchKeystrokeTitleDepth = 8
 // (store.SearchNameOfQuery), $2 whether the last of them is read as the start of a word, $3 whether
 // to read the names that match, $4 the last word to complete (empty for none), $5 the projects whose
 // vocabulary completes it (null for every project), $6 the title list's depth
-// (searchNames.titleDepth), $7 whether the query writes a file name. It answers the name's tsquery,
-// the ctids of the rows whose names match it, to one past that depth, and the completions.
+// (searchNames.titleDepth), $7 whether the query writes a file name, $8 the read's bound in
+// milliseconds. It answers the name's tsquery, the ctids of the rows whose names match it, to one
+// past that depth, and the completions, and sets statement_timeout, local to the transaction, to
+// what is left of $8 since the statement began (readSearchNames).
 //
 // The name's tsquery ANDs one clause a word: the word as the simple configuration reads it, the
 // word as typed, or as the english configuration stems it, which the vector of a name holds both
@@ -175,7 +178,10 @@ select q.tsq,
                                          from unnest(array[c.lexeme, c.lexeme || 'e', c.lexeme || 'y', c.lexeme || 's',
                                                            c.lexeme || 'ing', c.lexeme || 'ed']) with ordinality as v(word, at)
                                         where ts_lexize('english_stem', v.word) = array[c.lexeme]
-                                        order by v.at limit 1) s), '')
+                                        order by v.at limit 1) s), ''),
+       set_config('statement_timeout',
+                  greatest(1, $8::bigint - floor(extract(epoch from clock_timestamp() - statement_timestamp()) * 1000)::bigint)::text,
+                  true)
   from name_query q`, searchNameCompletions, store.SearchNameVector("n.name"))
 
 // readSearchNames runs the names statement on querier for parameters' search of the present, whose
@@ -186,7 +192,15 @@ select q.tsq,
 // searchCompletions where it is searchTextCompletable letters or more. A query that writes a file
 // name reads its last word whole. querier is the search's transaction (readSearchBM25), whose
 // snapshot the read reads, or a test's pool.
-func readSearchNames(ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine, titles bool) (searchNames, error) {
+//
+// The names statement and the read after it share one deadline: the statement's start plus bound,
+// the bound the read counts from (readSearchBM25). The transaction holds the statement to bound
+// (searchScanSettings), and the statement ends by setting statement_timeout, local to the
+// transaction, to what is left of bound by Postgres's own clock (searchNamesSQL's $8), so the read
+// that follows runs under the rest of it and not under a fresh bound, with no round trip of its
+// own. Where nothing is left the read gets 1 ms, which Postgres ends as it ends any statement past
+// its bound (searchStatementEnded). The setting opens no subtransaction.
+func readSearchNames(ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine, titles bool, bound time.Duration) (searchNames, error) {
 	words, fileName := store.SearchNameOfQuery(engine.ranked)
 	keystroke := searchKeystroke(parameters, engine)
 	completion, projects := "", []string(nil)
@@ -205,9 +219,9 @@ func readSearchNames(ctx context.Context, querier searchQuerier, parameters sear
 	case fileName:
 		names.byNameKinds = []string{"document"}
 	}
-	var completions string
+	var completions, readBound string
 	if err := querier.QueryRow(ctx, searchNamesSQL, words, keystroke && !fileName, titles,
-		completion, projects, names.titleDepth, fileName).Scan(&names.query, &names.items, &completions); err != nil {
+		completion, projects, names.titleDepth, fileName, bound.Milliseconds()).Scan(&names.query, &names.items, &completions, &readBound); err != nil {
 		return searchNames{}, fmt.Errorf("read the search's names: %w", err)
 	}
 	if len(names.items) > names.titleDepth {

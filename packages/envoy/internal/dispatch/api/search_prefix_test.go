@@ -88,7 +88,7 @@ func namesStatementPlan(t testing.TB, ctx context.Context, database *store.Store
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, pgx.QueryExecModeSimpleProtocol,
-		[]string{"picker", "rou"}, true, true, "", []string(nil), searchKeystrokeTitleDepth, false).Scan(&raw); err != nil {
+		[]string{"picker", "rou"}, true, true, "", []string(nil), searchKeystrokeTitleDepth, false, searchStatementBound.Milliseconds()).Scan(&raw); err != nil {
 		t.Fatalf("explain the names statement: %v", err)
 	}
 	return explaintest.Nodes(t, explaintest.OnePlan(t, raw))

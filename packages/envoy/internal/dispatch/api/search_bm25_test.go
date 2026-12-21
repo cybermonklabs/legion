@@ -1082,7 +1082,7 @@ func namesForTest(t testing.TB, ctx context.Context, querier searchQuerier, para
 	if parameters.names != nil {
 		return *parameters.names
 	}
-	names, err := readSearchNames(ctx, querier, parameters, engine, parameters.statements().bm25ReadsTitles())
+	names, err := readSearchNames(ctx, querier, parameters, engine, parameters.statements().bm25ReadsTitles(), searchStatementBound)
 	if err != nil {
 		t.Fatalf("read the names of %q: %v", parameters.text, err)
 	}
