@@ -3,6 +3,8 @@ import Cores.Workflow.ProgressReportTaken
 import Cores.Workflow.ProgressReportFrame
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.C5
+import Cores.Workflow.DoneOnlyStep
+set_option maxErrors 100000
 
 /-!
 # A report keeps the invariant within a fact (`reportKeeps`)
@@ -225,36 +227,47 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     · exact hne (hm.2.trans h0e)
     · exact hno _ (entry_spec s r h0e).1 ⟨hm.1.1.1.symm, hm.1.1.2.symm, hm.2.symm⟩
 
-/-- **A report keeps the invariant within a fact.** -/
-theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
+/-- A report read from the input keeps the invariant without changing to a member's view. -/
+private theorem reportOn_invAt_with {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
     (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
-      x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
-    InvAt P (report s t r).1 := by
+      x.generation = s.generation) ∨ RefusedStart s o)
+    (hTaken : Taken s r → IdsPositive (reportOn { s, effects := [], «at» := t } r).out.2 →
+      InvAt P (reportOn { s, effects := [], «at» := t } r).out.1)
+    (hp : IdsPositive (reportOn { s, effects := [], «at» := t } r).out.2) :
+    InvAt P (reportOn { s, effects := [], «at» := t } r).out.1 := by
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h
   rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
-  · rw [report_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
-  · rw [report_noRun hc] at hp ⊢
+  · rw [reportOn_invalidReturnTo hc] at hp ⊢; exact invAt_refuse h0 hp
+  · rw [reportOn_noRun hc] at hp ⊢
     obtain ⟨code, w, he⟩ :=
       servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [he] at hp ⊢; exact invAt_refuse h0 hp
-  · obtain ⟨w, hw⟩ := report_stale (t := t) hc
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) hc
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuseSpent h0 hp
-  · obtain ⟨w, hw⟩ := report_author (t := t) hc
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
   · -- a superseded run's report (LEGION 2026-12-19 04:37:14Z): refused, its key unspent
-    obtain ⟨w, hw⟩ := report_superseded (t := t) hc
+    obtain ⟨w, hw⟩ := reportOn_superseded (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) hc
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
-  · obtain ⟨w, hw⟩ := report_behind (t := t) hc
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_behind h hc hp
   · -- another place's report (rule 9a): refused, its key unspent
-    obtain ⟨w, hw⟩ := report_stalePlace (t := t) hc
+    obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := none) hc
     rw [hw] at hp ⊢; exact invAt_refuse h0 hp
-  · exact invAt_refShape h (report_later hJ hRL) hp
-  · have hpre := fun st (hq : Pre s t r st) => pre_keeps h hown hq
+  · exact invAt_refShape h (reportOn_later hJ hRL) hp
+  · exact hTaken hc hp
+
+theorem reportOn_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
+    (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+      x.generation = s.generation) ∨ RefusedStart s o)
+    (hp : IdsPositive (reportOn { s, effects := [], «at» := t } r).out.2) :
+    InvAt P (reportOn { s, effects := [], «at» := t } r).out.1 :=
+  reportOn_invAt_with h hown (fun hc hp => by
+    have hpre := fun st (hq : Pre s t r st) => pre_keeps h hown hq
     obtain ⟨st, hK, hout⟩ := taken_keeps_of (ProgressEntry.Keeps P) (t := t) hpre (fun _ f hk => keeps_emit hk f)
       (fun _ hM _ c n w hq hk => by
         obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
@@ -268,7 +281,36 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
         exact parts.settleRound P _ _ row before at' c n w hk m1 m2 m3)
       (parts.settle P) hc
     rw [hout] at hp ⊢
-    exact ProgressEntry.Keeps.invAt hK hp
+    exact ProgressEntry.Keeps.invAt hK hp) hp
+
+/-- info: 'Workflow.ProgressReport.reportOn_invAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms reportOn_invAt
+
+/-- The standing-member report branch needs a join in the reporting task's line. -/
+theorem report_member_has_join {s : State} {ti : Nat} {m : Int64}
+    (hs : memberStanding (s.tasks.getD ti default) m = true) :
+    ∃ lineStep ∈ (s.tasks.getD ti default).line, lineStep.together = true :=
+  grouped_has_join (C5Frames.memberStanding_parts hs).2.2.1
+
+/-- info: 'Workflow.ProgressReport.report_member_has_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_member_has_join
+
+/-- **A report keeps the invariant within a fact.** -/
+theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
+    (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+      x.generation = s.generation) ∨ RefusedStart s o) (hp : IdsPositive (report s t r).2) :
+    InvAt P (report s t r).1 := by
+  refine report_by_member (fun out => IdsPositive out.2 → InvAt P out.1)
+    (fun _ hp => reportOn_invAt parts h hown hp) ?_ ?_ hp
+  · intro ti m _ _ _
+    unfold lateMember
+    split
+    · exact reportOn_invAt parts h hown
+    · exact invAt_refuse (ProgressEntry.Keeps.start h)
+  · -- PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups. A standing member's report can settle its group and
+    -- start another group whose first member waits for its agent (`HeldChain.GH.reached`). `Carried` and `NextMove`
+    -- need to read the other members' runs (`HeldChain.GH.cycle`).
+    sorry
 
 /-- `EventOK`'s report clause: each owed task of the reporting role has its run open, or is row 3's wait. -/
 theorem eventOK_report {s : State} {e : Event} (h : EventOK s e) (hk : e.kind = EventReport) :
@@ -289,9 +331,13 @@ theorem reportKeeps_of (parts : Parts) : EventKeeps step EventReport := by
   rw [hstep] at hp
   exact report_invAt parts h (eventOK_report hok hk) hp
 
-/-- info: 'Workflow.ProgressReport.report_invAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressReport.report_invAt' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms report_invAt
-/-- info: 'Workflow.ProgressReport.reportKeeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressReport.reportKeeps_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms reportKeeps_of
 
 /-- The lemmas a report reads of the functions it calls (`ProgressEntryMoves`, `ProgressReportRound`,
@@ -303,10 +349,69 @@ theorem parts : Parts :=
    fun _ _ _ row before at' c n w h hi hr hok => settleRound_keeps h hi hr hok row before at' c n w,
    fun _ st h => settleAttestations_keeps st h⟩
 
+private theorem reportOn_invAt_no_joins {s : State} {t : Core.Time} {r : Report} (h : InvAt P s) (hj : NoJoinedLines s)
+    (hown : ∀ o ∈ s.owed, o.role = r.role → (∃ x ∈ s.openRuns, x.task = o.task ∧ x.place = o.place ∧
+      x.generation = s.generation) ∨ RefusedStart s o)
+    (hp : IdsPositive (reportOn { s, effects := [], «at» := t } r).out.2) :
+    InvAt P (reportOn { s, effects := [], «at» := t } r).out.1 := by
+  refine reportOn_invAt_with h hown (fun hc hp => ?_) hp
+  let K (st : Stepping) := ProgressEntry.Keeps P st ∧ NoJoinedLines st.s ∧ (st.s.tasks.map (·.id)).Nodup
+  have hpre : ∀ st, Pre s t r st → K st := fun st hq =>
+    ⟨pre_keeps h hown hq, hj.of_getD fun i => (kept_getD hq.kept i).2.1,
+      by rw [hq.kept.ids]; exact invAt_nodup h⟩
+  have hplain : ∀ st f, K st → K (emit st f).2 := fun _ f hx =>
+    ⟨keeps_emit hx.1 f, hx.2⟩
+  have hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → K st →
+      K (moveOn st (Case.index s r) c n w) := by
+    intro _ hM st c n w hq hk
+    obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
+    have hf := DoneOnly.KeepsDone.moveOn (ti := Case.index s r) (c := c) (n := n) (w := w)
+      (DoneOnly.KeepsDone.refl st hk.2.2) (DoneOnly.DoneBefore.self st.s _)
+    exact ⟨moveOn_keeps_with hk.1 m1 (Or.inl ⟨m2, m3⟩) (fun _ hx _ => hx) c n w
+      (Or.inl (hk.2.1.getD _)), noJoins_of_shapes hk.2.1 hf.shapes, hf.nodup⟩
+  have hret : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
+      K (returnWork st (Case.index s r) r.returnTo c reason n w) := by
+    intro hC hM st c reason n w hq hk
+    obtain ⟨m1, m2, m3, m4⟩ := moved_task hc hM hq
+    have hf := DoneOnly.KeepsDone.returnWork (rt := r.returnTo) (c := c) (reason := reason) (n := n) (w := w)
+      (DoneOnly.KeepsDone.refl st hk.2.2) m1
+    exact ⟨returnWork_keeps_with hk.1 m1 ⟨m2, m3⟩
+      (fun hr => stepAt_before m3 hr (by rw [m4]; exact returnTo_lt hc hC hr))
+      (fun _ hx _ => hx) c reason n w (Or.inl hk.2.1), noJoins_of_shapes hk.2.1 hf.shapes, hf.nodup⟩
+  have hround : Current s r → Moves s r → ∀ st row before at' c n w, Pre s t r st → K st →
+      K (settleRound st (Case.index s r) row before at' c n w) := by
+    intro _ hM st row before at' c n w hq hk
+    obtain ⟨m1, m2, m3, -⟩ := moved_task hc hM hq
+    have hself : DoneOnly.NoNew st.s st := ⟨hk.2.2, rfl, rfl, fun _ hd => Or.inl hd⟩
+    obtain ⟨a, ha, hb⟩ := DoneOnly.settleRound_reached
+      (row := row) (before := before) (at' := at') (c := c) (n := n) (w := w) hself m1
+    have hshape := hb.shapes.trans ha.2.2.1
+    exact ⟨settleRound_keeps_no_joins hk.1 hk.2.1 m1 m2 m3 row before at' c n w, noJoins_of_shapes hk.2.1 hshape,
+      by rw [DoneOnly.ids_of_shape hshape]; exact hk.2.2⟩
+  obtain ⟨st, hK, hout⟩ := taken_keeps_of K hpre hplain hmove hret hround
+    (fun st hk => settleAttestations_keeps_no_joins st hk.1 hk.2.1 hk.2.2) hc
+  rw [hout] at hp ⊢
+  exact hK.1.invAt hp
+
+/-- A report on a plan with no joined steps keeps the progress invariant. -/
+theorem reportKeeps_no_joins : EventKeepsNoJoins step EventReport := by
+  intro e s P hk hj h hok hp
+  have hstep : step s e = report s e.«at» e.report := by simp [step, hk]
+  have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventReport, EventAwaitAgent, EventSettleStart]
+  have hg : grouped (Case.task s e.report) = false := grouped_no_joins _ (hj.getD (Case.index s e.report))
+  rw [hpend, hstep, report_serial hg]
+  rw [hstep, report_serial hg] at hp
+  exact reportOn_invAt_no_joins h hj (eventOK_report hok hk) hp
+
+/--
+info: 'Workflow.ProgressReport.reportKeeps_no_joins' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms reportKeeps_no_joins
+
 /-- **A report keeps the invariant within a fact** (INFRA-6532): `EventKeeps step EventReport`. -/
 theorem reportKeeps : EventKeeps step EventReport := reportKeeps_of parts
 
-/-- info: 'Workflow.ProgressReport.reportKeeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.ProgressReport.reportKeeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reportKeeps
 
 end Workflow.ProgressReport

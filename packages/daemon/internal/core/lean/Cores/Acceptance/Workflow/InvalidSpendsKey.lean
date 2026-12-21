@@ -1,5 +1,6 @@
 import Cores.Workflow.Proofs
 import Cores.Acceptance.Workflow.Transport
+set_option maxErrors 100000
 
 /-!
 # Acceptance (R2): an invalid report's refusal that spends its key, and so refuses its own correction, is refused
@@ -95,7 +96,7 @@ theorem f0_only {f : Effect} (hf : f ∈ (broken (at_ 1) e0).2) : f.kind = Effec
   rw [hf]; exact f0_facts.1
 
 theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro s e
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
@@ -150,9 +151,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   · intro s e hk hw
     rw [broken_kind (by rw [hk]; decide)]
     exact await_agent_held_changes_nothing s e hk hw
-  · intro s e hk hid
+  · intro s e hk hid hruns
     rw [broken_kind (by rw [hk]; decide), broken_kind (by rw [hk]; decide)]
-    exact await_agent_again_changes_nothing s e hk hid
+    exact await_agent_again_changes_nothing s e hk hid hruns
   · intro s e hk
     rw [broken_kind (by rw [hk]; decide)]
     exact settle_run_end_owes s e hk
@@ -188,6 +189,9 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   · intro s e he hN
     rw [broken_kind (by rw [he]; decide)]
     exact settle_passes_step s e he hN
+  · intro s e he
+    rw [broken_kind (by rw [he]; decide)]
+    exact await_agent_opens_at_group_members s e he
 
 /-- After the copy's refusal the key stays unspent and the same report with its body is taken, the planner's task moving
 on; after `broken`'s the key is spent, which the runner reads to answer that correction `Repeat` with no step. -/

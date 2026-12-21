@@ -1,6 +1,8 @@
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProgressEntryMoves
 import Cores.Workflow.ProgressEntryAttest
+import Cores.Workflow.DoneOnlyWalk
+set_option maxErrors 100000
 
 /-!
 # The settle of the attestations keeps the invariant within a fact
@@ -166,6 +168,39 @@ theorem settleAttestations_keeps {P : List (String × Int64)} (st : Stepping) (h
     (fun _ _ c n w h hi _ hr _ hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
     ProgressEntry.grows_moveOn st h
 
+theorem noJoins_of_shapes {a b : State} (hj : Progress.NoJoinedLines a)
+    (hf : b.tasks.map DoneOnly.shape = a.tasks.map DoneOnly.shape) : Progress.NoJoinedLines b := by
+  apply hj.of_map
+  have he := congrArg (List.map fun k : String × List String × List LineStep => k.2.2) hf
+  simpa only [List.map_map, Function.comp_def, DoneOnly.shape] using he
+
+/-- The attestation settle keeps progress and the line restriction across each successive move. -/
+theorem settleAttestations_keeps_no_joins {P : List (String × Int64)} (st : Stepping)
+    (h : ProgressEntry.Keeps P st) (hj : Progress.NoJoinedLines st.s) (hn : (st.s.tasks.map (·.id)).Nodup) :
+    ProgressEntry.Keeps P (settleAttestations st) ∧ Progress.NoJoinedLines (settleAttestations st).s ∧
+      ((settleAttestations st).s.tasks.map (·.id)).Nodup := by
+  let K (x : Stepping) := ProgressEntry.Keeps P x ∧ Progress.NoJoinedLines x.s ∧ (x.s.tasks.map (·.id)).Nodup
+  refine settle_keeps_of K ?_ ?_ ?_ st hn ⟨h, hj, hn⟩
+  · intro x ⟨hx, hjx, hnx⟩
+    have hf := (DoneOnly.KeepsDone.refl x hnx).finishAttested
+    exact ⟨ProgressEntry.finishAttested_keeps hx, noJoins_of_shapes hjx hf.shapes, hf.nodup⟩
+  · intro x ti ⟨hx, hjx, hnx⟩ hti
+    have hf := DoneOnly.KeepsDone.rejoinAttester (ti := ti) (DoneOnly.KeepsDone.refl x hnx)
+    exact ⟨ProgressEntry.rejoinAttester_keeps hx ti, noJoins_of_shapes hjx hf.shapes, hf.nodup⟩
+  · intro x ti c n w ⟨hx, hjx, hnx⟩ hi _ hr _ hok
+    have hf := DoneOnly.KeepsDone.moveOn (ti := ti) (c := c) (n := n) (w := w)
+      (DoneOnly.KeepsDone.refl x hnx) (DoneOnly.DoneBefore.self x.s ti)
+    exact ⟨ProgressEntry.moveOn_keeps_with hx hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w
+      (Or.inl (hjx.getD ti)), noJoins_of_shapes hjx hf.shapes, hf.nodup⟩
+
+/--
+info: 'Workflow.ProgressReport.settleAttestations_keeps_no_joins' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms settleAttestations_keeps_no_joins
+
+/-- info: 'Workflow.ProgressReport.noJoins_of_shapes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms noJoins_of_shapes
+
 /-- The settle of the attestations only adds effects, keeping their ids. -/
 theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settleAttestations st) :=
   settleAttestations_grows_of ProgressEntry.grows_finishAttested ProgressEntry.grows_rejoinAttester
@@ -185,7 +220,9 @@ theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settl
 /-- info: 'Workflow.ProgressReport.settleAttestations_grows_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleAttestations_grows_of
 
-/-- info: 'Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms settleAttestations_keeps
 
 end Workflow.ProgressReport

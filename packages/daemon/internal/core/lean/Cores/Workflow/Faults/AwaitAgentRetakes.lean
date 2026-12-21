@@ -1,4 +1,5 @@
 import Cores.Workflow.AwaitAgentRepeat
+set_option maxErrors 100000
 
 /-!
 # AwaitAgentRetakes: an `AwaitAgent` that takes its start again while it holds it
@@ -27,7 +28,7 @@ def step (s : State) (e : Event) : State × List Effect :=
 theorem refutes : ¬ AwaitAgentAgainChangesNothing step := by
   intro h
   have h1 := h (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart) rfl (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
   have h2 : (step (step (C5Witness.at_ 2) (NewAwaitAgent 300 C5Witness.implStart)).1
       (NewAwaitAgent 300 C5Witness.implStart)).2 ≠ [] := by decide +kernel
   rw [h1] at h2
