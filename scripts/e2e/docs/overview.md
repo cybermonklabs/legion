@@ -24,7 +24,7 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 This file uses semantic line breaks: one sentence per line, and a long sentence may break after a clause.
 A blank line separates list items.
 Add a new item next to the item it belongs with, never at the end of a list unless it belongs there, so two pull requests that add items or change different sentences do not conflict.
-A new script's section, and its item in the index list of [`README.md`](../README.md), go next to the script it is most like, never after the last script or before the first `lib/` section unless that is where it belongs.
+A new script or helper gets a document of its own in [the script documents](./) and adds no entry to the index of [`README.md`](../README.md), so that two changes which add different proofs touch no common line.
 [`bun scripts/semantic-line-breaks.ts scripts/e2e/README.md`](../README.md#the-layout-command) checks the layout, and `--write` fixes it.
 
 Every `docker run` or `docker create` in these scripts or their Go drivers sets a CPU and a memory limit inline, and its container is removed when the run ends (an `EXIT` trap's `docker rm -f -v`, `--rm`, or a surviving reaper):
