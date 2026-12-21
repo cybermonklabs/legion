@@ -1329,6 +1329,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     intro q hq
     obtain ⟨rest, hr⟩ := hq.2.2.2.2
     refine ⟨moots, tells, rest, ?_, hmoots, hseg, hfirst⟩
+    show q.effects = _
     rw [hr]
     change (failedTells _ _ _).effects ++ rest = _
     rw [failedTells, htells, heff]

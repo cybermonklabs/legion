@@ -158,7 +158,10 @@ A fail keeps the record of the return of it (`Attestation.returnedFor`, Go a4c2b
 `ReturnedKnown`, under the identity of the fail it answers since 8fcf4e27), which the record stamps as it writes the
 row and a return writes as returned (`markReturned`); `returnRecordOf` reads a value against the row's entry and
 attempt as a return made, no return, or no record, the last for a row of no record and for a record of another
-identity, both by the rule before the receipt.
+identity, both by the rule before the receipt. Go stamps the negative inside `putAttestation`, which takes the
+input's count for it; the copy stamps it at each site that writes evidence through `putAttestation`, since the copy's
+`putAttestation` is read by proofs of several other modules. The rule and every state either holds are the same, and
+the leancopy comparison is the check of that.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.
