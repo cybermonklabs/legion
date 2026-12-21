@@ -58,7 +58,7 @@ func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testi
 	c := h.stored(reviewer.token)
 	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
 	var snapshot supervise.Claim
-	position, err := s.handoffPosition(h.ctx, reviewer.issue, c.Role, c.Token, nil, &snapshot)
+	position, err := s.handoffPosition(h.ctx, reviewer.issue, c.Role, c.Token, nil, &snapshot, false)
 	if err != nil || position.task != "e" || position.runStep() != 1 {
 		t.Fatalf("the review submission's position is task %q, step %d (%v); want task e's step 1, the run its claim serves",
 			position.task, position.runStep(), err)

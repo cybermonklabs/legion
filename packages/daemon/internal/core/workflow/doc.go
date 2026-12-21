@@ -440,10 +440,10 @@
 // children or another cause), verifying, or done. stoodAt(T) is the phase of its place while held
 // for its children, and phase(T) otherwise, so no role works where a task held for another cause
 // stands. runsAt(p, role) says some running task stands at p with role on its place and runs that
-// step: it does not wait for its agent (a held start raises no run while its agent is busy), and no
-// start of it there is owed above the run of the highest entry Runs holds there (a refused start,
-// whose run the record does not hold; a task with no run and nothing owed still runs its step). So
-// a task whose owed start has no run makes no role current.
+// step (runsStep): it does not wait for its agent (a held start raises no run while its agent is
+// busy), and no start of it there is owed above the run of the highest entry Runs holds there (a
+// refused start, whose run the record does not hold; a task with no run and nothing owed still runs
+// its step). Rule 8 reads it.
 // rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
@@ -496,7 +496,7 @@
 //     r.Entry where r.Entry is above 0, else the first run of r.Claim of the highest entry; the
 //     phase its start recorded, else the phase of its place on its task's line; phase(T) where
 //     r.Claim is "", no run is found, or it records no phase and its place is off the line. current
-//     says reported is phase(T), and at step, runsAt(step, r.Role).
+//     says reported is phase(T). 9a: not Placed (below): refuse 409 HANDOFF_NOT_CURRENT_STEP; unspent.
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
 //     task's step there, or a step held for its children there) and r.Role is none of them; and in
@@ -920,6 +920,24 @@
 //
 // The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
 // (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.
+//
+// # Placed
+//
+// Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an
+// active place of T and of T's own current run there. T's active places are, today, its place on its
+// own line, never 0; a T whose own place is no active place (it stands at no place of its line) is
+// outside rule 9a, which leaves its report to the rules after it. r is Placed where rolePlace(T,
+// r.Role) is an active place, T runs the step its line has there, if any (runsStep at that place:
+// T waiting for its agent has no current run there), and r's run, where it is of r.Role, is at an
+// active place of T (ReportPlaced, which the owed route reads with rule 7a's Superseded through
+// StepStands, so a claim of a plan's task that either rule refuses owes nothing). Every place rule
+// 9a reads goes through ActivePlace(T, task, place), so a task that stands at several places at
+// once widens that one function; T's wait for its agent is the task's (Task.Wait), not its step's.
+// Rule 8 compares r's entry with that place's run of the highest entry only where both are above 0,
+// and lets a report behind it at the pull request's head
+// answer for it (8c). So neither phase alone nor another task running r.Role reads a report of T as
+// current: another place of T in the same phase, a role T's line gives no place, and T waiting for
+// its agent are each refused.
 //
 // # Words
 //
