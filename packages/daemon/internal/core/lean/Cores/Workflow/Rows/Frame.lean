@@ -522,6 +522,79 @@ theorem handMembers_tasks (ti : Nat) (start : Owe) :
         default true start.failed (h p List.mem_cons_self)
       rw [handMembers_tasks ti start ps _ (fun q hq => by rw [hm]; exact h q (List.mem_cons_of_mem _ hq)), hm]
 
+/-- Ending old runs can remove owed steps and open runs, and can append effects. It changes no other fields. -/
+structure EndGroupEntryFrame (a b : Stepping) : Prop where
+  stepping : b = { a with
+    s := { a.s with owed := b.s.owed, openRuns := b.s.openRuns, lastEffect := b.s.lastEffect }
+    effects := b.effects }
+  append : ∃ suffix, b.effects = a.effects ++ suffix
+
+private theorem EndGroupEntryFrame.refl (a : Stepping) : EndGroupEntryFrame a a :=
+  ⟨rfl, ⟨[], (List.append_nil _).symm⟩⟩
+
+private theorem EndGroupEntryFrame.trans {a b c : Stepping}
+    (ab : EndGroupEntryFrame a b) (bc : EndGroupEntryFrame b c) : EndGroupEntryFrame a c := by
+  obtain ⟨es, he⟩ := ab.append
+  obtain ⟨fs, hf⟩ := bc.append
+  exact ⟨bc.stepping.trans (by rw [ab.stepping]), ⟨es ++ fs, by rw [hf, he, List.append_assoc]⟩⟩
+
+private theorem EndGroupEntryFrame.emit (st : Stepping) (e : Effect) :
+    EndGroupEntryFrame st (Workflow.emit st e).2 :=
+  ⟨rfl, ⟨_, rfl⟩⟩
+
+private theorem EndGroupEntryFrame.mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    EndGroupEntryFrame st (Workflow.mootOwed st m by_) := by
+  unfold Workflow.mootOwed
+  simp only [Id.run_bind]
+  split
+  · refine EndGroupEntryFrame.trans ?_ ⟨rfl, ⟨[], (List.append_nil _).symm⟩⟩
+    exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => EndGroupEntryFrame st p.1)
+      (EndGroupEntryFrame.refl st) (fun _ _ h => by
+        split
+        · exact h
+        · exact h.trans (EndGroupEntryFrame.emit _ _))
+  ·
+    exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => EndGroupEntryFrame st p.1)
+      (EndGroupEntryFrame.refl st) (fun _ _ h => by
+        split
+        · exact h
+        · exact h.trans (EndGroupEntryFrame.emit _ _))
+
+private theorem endUnnamedGroupRun_frame (named : Nat) (st : Stepping) (run : OpenRun) :
+    EndGroupEntryFrame st (endUnnamedGroupRun named st run) := by
+  unfold endUnnamedGroupRun
+  split
+  · exact EndGroupEntryFrame.refl st
+  · unfold endRunStopped
+    dsimp only
+    split
+    · exact (EndGroupEntryFrame.mootOwed _ _ _).trans (EndGroupEntryFrame.emit _ _)
+    · exact EndGroupEntryFrame.emit _ _
+
+theorem endGroupEntryRuns_frame (st : Stepping) (t : Task) (last : Int64) :
+    EndGroupEntryFrame st (endGroupEntryRuns st t last) := by
+  have walk : ∀ (rs : List OpenRun) (x : Stepping),
+      EndGroupEntryFrame x (rs.foldl (endUnnamedGroupRun st.effects.length) x) := by
+    intro rs
+    induction rs with
+    | nil => exact EndGroupEntryFrame.refl
+    | cons run rs ih =>
+      intro x
+      exact (endUnnamedGroupRun_frame _ x run).trans (ih _)
+  exact (walk _ st).trans ⟨rfl, ⟨[], (List.append_nil _).symm⟩⟩
+
+theorem endGroupEntryRuns_tasks (st : Stepping) (t : Task) (last : Int64) :
+    (endGroupEntryRuns st t last).s.tasks = st.s.tasks :=
+  congrArg (·.s.tasks) (endGroupEntryRuns_frame st t last).stepping
+
+theorem endGroupEntryRuns_attests (st : Stepping) (t : Task) (last : Int64) :
+    (endGroupEntryRuns st t last).s.attests = st.s.attests :=
+  congrArg (·.s.attests) (endGroupEntryRuns_frame st t last).stepping
+
+theorem endGroupEntryRuns_evidence (st : Stepping) (t : Task) (last : Int64) :
+    (endGroupEntryRuns st t last).s.evidence = st.s.evidence :=
+  congrArg (·.s.evidence) (endGroupEntryRuns_frame st t last).stepping
+
 /-- A group's entry writes the task only to clear what its group took. -/
 theorem enterGroup_tasks (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (ht : isStepPlace t t.«at» = true) :
@@ -529,9 +602,10 @@ theorem enterGroup_tasks (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
       putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } := by
   unfold enterGroup
   dsimp only
-  rw [enterMembers_tasks, mootAgentTask_tasks]
+  rw [enterMembers_tasks, mootAgentTask_tasks, endGroupEntryRuns_tasks]
   intro p hp
-  exact mem_groupOf_isStepPlace (t := { t with groupTaken := [], groupReturnTo := 0 }) ht hp
+  have h := mem_groupOf_isStepPlace (t := t) ht hp
+  exact h
 
 /-- `enter` writes at most the task at its id's index, keeping its key. -/
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
