@@ -333,7 +333,10 @@ live_daemon_proof() {
     note "the caller built $driver with -tags e2e and handed it over; this check builds nothing"
   fi
   if [ -n "${driver_timeout_flag:-}" ]; then
-    timeout=$("$driver" "$driver_timeout_flag") || fail "the driver did not print its deadline ($driver_timeout_flag)"
+    # -test.count=1 comes first, as in the proof's own start below, so the word after the driver's
+    # name is no file a `source` could read (lib/source-scan.ts); the driver parses it and then
+    # exits at the caller's flag, before any test runs.
+    timeout=$("$driver" -test.count=1 "$driver_timeout_flag") || fail "the driver did not print its deadline ($driver_timeout_flag)"
     note "the driver's $driver_timeout_flag gives the deadline $timeout"
   fi
   pass
