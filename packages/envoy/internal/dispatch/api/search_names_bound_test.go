@@ -179,9 +179,12 @@ func TestTheReadLeavesNoSubtransactionOpen(t *testing.T) {
 }
 
 // A keystroke search whose names statement runs past the search's bound answers as a search whose
-// read ran past it: 503 SEARCH_TIMEOUT, naming that bound.
+// read ran past it: 503 SEARCH_TIMEOUT, naming that bound. The bound is 2 s, which the same search
+// answers well inside with nothing holding search_items (as the meaning bound tests set it,
+// endSearchStatementsAt).
 //
-// Control: the same search with the lock released answers 200.
+// Control: the same search with the lock released answers 200 under the same bound, so it is the
+// names statement's wait, and not the bound alone, that ends the first one.
 func TestANamesStatementPastTheBoundEndsTheSearchAsTheReadsTimeoutDoes(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -190,15 +193,15 @@ func TestANamesStatementPastTheBoundEndsTheSearchAsTheReadsTimeoutDoes(t *testin
 	createSearchIssue(t, handler, "PFXO", "Sextant calibration", "The sextant drifts by a degree.")
 	refreshVocabulary(t, ctx, database)
 	served.deps.SearchItemsWorkerRuns = true
-	const short = 300 * time.Millisecond
-	endSearchStatementsAt(t, served, short)
+	const bound = 2 * time.Second
+	endSearchStatementsAt(t, served, bound)
 	release := holdLock(t, database, "lock table search_items in access exclusive mode")
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?q=sextant&keywords_only=true", nil, "alice")
 	release()
 	if body := response.Body.String(); response.Code != http.StatusServiceUnavailable ||
-		!strings.Contains(body, `"SEARCH_TIMEOUT"`) || !strings.Contains(body, store.StatementTimeout(short).String()) {
+		!strings.Contains(body, `"SEARCH_TIMEOUT"`) || !strings.Contains(body, store.StatementTimeout(bound).String()+" bound") {
 		t.Errorf("the search whose names statement waited past its %s bound answered %d %s; want 503 SEARCH_TIMEOUT naming %s",
-			short, response.Code, body, store.StatementTimeout(short))
+			bound, response.Code, body, store.StatementTimeout(bound))
 	}
 	if again := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?q=sextant&keywords_only=true", nil, "alice"); again.Code != http.StatusOK {
 		t.Errorf("control: the same search with the lock released answered %d %s, want 200", again.Code, again.Body.String())

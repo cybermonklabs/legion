@@ -1493,11 +1493,13 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, f
 // so the ctids it answers name the row versions the read reads (searchBM25FewTitlesScan); it runs
 // under the statement bound the transaction opens with, and fails as the read fails, so a search
 // whose names statement waits on a lock of search_items falls back as one whose read waits does.
-// The two share one deadline, started plus bound, where started is this function's start and bound
-// the caller's bound on the search's statements (searchScanSettings): the transaction holds the
-// names statement to bound, the names statement leaves the read statement_timeout set to what is
-// left of bound (readSearchNames), and readBM25 bounds the statements after the read to what is
-// left of it again (TestTheNamesStatementAndTheReadShareOneBound). It plans
+// The two share one deadline, where bound is the caller's bound on the search's statements, the
+// one the transaction opens with (searchScanSettings): the transaction holds the names statement to
+// bound, the names statement leaves the read statement_timeout set to what is left of bound since
+// the transaction began, by Postgres's clock (readSearchNames), and readBM25 bounds the statements
+// after the read to what is left of bound since this function's start, by this process's clock
+// (TestTheNamesStatementAndTheReadShareOneBound). The transaction begins at or before this
+// function starts, so the read's deadline is never later than started plus bound. It plans
 // the scan of search_items_name_words under the read's plan settings, which turn off sequential
 // scans and bitmap scans alike, so the bitmap scan of that index, the cheaper of the two plans the
 // settings each disable one node of, is what the planner takes

@@ -105,7 +105,7 @@ const searchKeystrokeTitleDepth = 8
 // (searchNames.titleDepth), $7 whether the query writes a file name, $8 the read's bound in
 // milliseconds. It answers the name's tsquery, the ctids of the rows whose names match it, to one
 // past that depth, and the completions, and sets statement_timeout, local to the transaction, to
-// what is left of $8 since the statement began (readSearchNames).
+// what is left of $8 since the transaction began (readSearchNames).
 //
 // The name's tsquery ANDs one clause a word: the word as the simple configuration reads it, the
 // word as typed, or as the english configuration stems it, which the vector of a name holds both
@@ -180,7 +180,7 @@ select q.tsq,
                                         where ts_lexize('english_stem', v.word) = array[c.lexeme]
                                         order by v.at limit 1) s), ''),
        set_config('statement_timeout',
-                  greatest(1, $8::bigint - floor(extract(epoch from clock_timestamp() - statement_timestamp()) * 1000)::bigint)::text,
+                  greatest(1, $8::bigint - floor(extract(epoch from clock_timestamp() - now()) * 1000)::bigint)::text,
                   true)
   from name_query q`, searchNameCompletions, store.SearchNameVector("n.name"))
 
@@ -193,13 +193,17 @@ select q.tsq,
 // name reads its last word whole. querier is the search's transaction (readSearchBM25), whose
 // snapshot the read reads, or a test's pool.
 //
-// The names statement and the read after it share one deadline: the statement's start plus bound,
-// the bound the read counts from (readSearchBM25). The transaction holds the statement to bound
-// (searchScanSettings), and the statement ends by setting statement_timeout, local to the
-// transaction, to what is left of bound by Postgres's own clock (searchNamesSQL's $8), so the read
-// that follows runs under the rest of it and not under a fresh bound, with no round trip of its
-// own. Where nothing is left the read gets 1 ms, which Postgres ends as it ends any statement past
-// its bound (searchStatementEnded). The setting opens no subtransaction.
+// The names statement and the read after it share one deadline: the search's transaction's start
+// plus bound, the bound the transaction opens with (searchScanSettings), which holds the names
+// statement to it. The statement ends by setting statement_timeout, local to the transaction, to
+// what is left of bound by Postgres's own clock, from now(), the transaction's start, to
+// clock_timestamp() (searchNamesSQL's $8), so the read that follows runs under the rest of it and
+// not under a fresh bound, with no round trip of its own. It counts from the transaction's start,
+// which is at or before the read's own (readSearchBM25), and not from statement_timestamp(): a
+// names statement that waits on a lock of search_items waits while Postgres plans it, at its Parse
+// or Bind message, and statement_timestamp() is the receipt of its Execute message, after the wait.
+// Where nothing is left the read gets 1 ms, which Postgres ends as it ends any statement past its
+// bound (searchStatementEnded). The setting opens no subtransaction.
 func readSearchNames(ctx context.Context, querier searchQuerier, parameters searchParameters, engine searchEngine, titles bool, bound time.Duration) (searchNames, error) {
 	words, fileName := store.SearchNameOfQuery(engine.ranked)
 	keystroke := searchKeystroke(parameters, engine)
