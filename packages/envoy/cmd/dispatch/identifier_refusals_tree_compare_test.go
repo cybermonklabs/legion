@@ -4,13 +4,10 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math"
-	"os"
-	"path/filepath"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -967,64 +964,6 @@ func identifierTreeAuthorization(value string, minted map[string]int, window ide
 	return scheme + " <App JWT " + header.Alg + " iss=" + string(claims.Iss) + ">"
 }
 
-// identifierTreeFiles is one test's dump files on one side, by their path.
-type identifierTreeFiles struct{ tables, requests string }
-
-// readIdentifierTreeDumpDir is each test's files under root, by the test's name: its path under
-// root without the suffix.
-func readIdentifierTreeDumpDir(root string) (map[string]identifierTreeFiles, error) {
-	out := map[string]identifierTreeFiles{}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		if name, ok := strings.CutSuffix(rel, ".tables.json"); ok {
-			files := out[name]
-			files.tables = path
-			out[name] = files
-		} else if name, ok := strings.CutSuffix(rel, ".requests.json"); ok {
-			files := out[name]
-			files.requests = path
-			out[name] = files
-		}
-		return nil
-	})
-	return out, err
-}
-
-// readIdentifierTreeSide reads one side's files; a test that opened no database wrote no tables
-// file, and its side has no dump and so no run window.
-func readIdentifierTreeSide(role string, files identifierTreeFiles) (identifierTreeSide, error) {
-	side := identifierTreeSide{Role: role}
-	if files.tables != "" {
-		raw, err := os.ReadFile(files.tables)
-		if err != nil {
-			return side, err
-		}
-		if err := json.Unmarshal(raw, &side.Dump); err != nil {
-			return side, fmt.Errorf("%s: %w", files.tables, err)
-		}
-	}
-	if files.requests != "" {
-		raw, err := os.ReadFile(files.requests)
-		if err != nil {
-			return side, err
-		}
-		if err := json.Unmarshal(raw, &side.Requests); err != nil {
-			return side, fmt.Errorf("%s: %w", files.requests, err)
-		}
-		if side.Requests == nil {
-			side.Requests = []githubtest.Exchange{}
-		}
-	}
-	return side, nil
-}
-
 // identifierTreeOwnerLoneCRColumns are the eight stores whose GitHub text or build log line H
 // keeps with each lone CR a line feed (spec v12 R4).
 var identifierTreeOwnerLoneCRColumns = []string{
@@ -1293,90 +1232,6 @@ func identifierTreeStoredCauses(side identifierTreeSide) map[string]any {
 	return nil
 }
 
-// identifierTreeDumpEnv names, for B's run and H's, the directory its owner tests wrote their dumps
-// under: IDENTIFIER_TREE_DUMP_DIR of each test package's run, one subdirectory per package.
-var identifierTreeDumpEnv = [2]string{"IDENTIFIER_TREE_DUMP_B", "IDENTIFIER_TREE_DUMP_H"}
-
-func readIdentifierTreeDumps(t *testing.T) [2]map[string]identifierTreeFiles {
-	t.Helper()
-	b, h := os.Getenv(identifierTreeDumpEnv[0]), os.Getenv(identifierTreeDumpEnv[1])
-	if b == "" && h == "" {
-		t.Skipf("%s and %s name no owner tree dumps", identifierTreeDumpEnv[0], identifierTreeDumpEnv[1])
-	}
-	var dumps [2]map[string]identifierTreeFiles
-	for i, dir := range []string{b, h} {
-		if dir == "" {
-			t.Fatalf("%s is unset beside %s", identifierTreeDumpEnv[i], identifierTreeDumpEnv[1-i])
-		}
-		read, err := readIdentifierTreeDumpDir(dir)
-		if err != nil {
-			t.Fatalf("read %s: %v", dir, err)
-		}
-		if len(read) == 0 {
-			t.Fatalf("%s holds no dump", dir)
-		}
-		dumps[i] = read
-	}
-	return dumps
-}
-
-// Each owner tree test's database and stand-in exchanges on H are B's but where H stores GitHub's
-// text with each lone CR a line feed.
-func TestIdentifierTreeDumpsCompareBToH(t *testing.T) {
-	t.Parallel()
-	dumps := readIdentifierTreeDumps(t)
-	for _, name := range sortedMapKeys(dumps[0], dumps[1]) {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			sides, err := identifierTreePair(name, dumps)
-			if err != nil {
-				t.Fatal(err)
-			}
-			res := compareIdentifierTreeDumps(sides[0], sides[1], identifierTreeOwnerConfig(name, sides[0], sides[1]))
-			res.Bindings = append(res.Bindings, wtobWB43Records(slices.Collect(maps.Keys(sides[0].Dump.Tables)))...)
-			kinds := map[string]int{}
-			for _, binding := range res.Bindings {
-				kinds[binding.Kind]++
-			}
-			t.Logf("tree-compare %s equal=%t bindings=%v differences=%d", name, res.Equal, kinds, len(res.Differences))
-			for _, binding := range res.Bindings {
-				if binding.Kind == "taken-out" || binding.Kind == "w-absence" || strings.HasPrefix(binding.Kind, "r4-") {
-					t.Logf("tree-compare %s %s %s: %s", name, binding.Kind, binding.Path, binding.Source)
-				}
-			}
-			if !res.Equal {
-				t.Errorf("B and H differ beyond R4:\n  %s", strings.Join(res.Differences, "\n  "))
-			}
-		})
-	}
-}
-
-// identifierTreePair reads name's dumps on both sides; a file one side holds and the other lacks is
-// an error naming it.
-func identifierTreePair(name string, dumps [2]map[string]identifierTreeFiles) ([2]identifierTreeSide, error) {
-	var sides [2]identifierTreeSide
-	var missing []string
-	for i, role := range []string{"B", "H"} {
-		files, other := dumps[i][name], dumps[1-i][name]
-		if files.tables == "" && other.tables != "" {
-			missing = append(missing, fmt.Sprintf("%s holds no %s.tables.json", role, name))
-		}
-		if files.requests == "" && other.requests != "" {
-			missing = append(missing, fmt.Sprintf("%s holds no %s.requests.json", role, name))
-		}
-	}
-	if len(missing) > 0 {
-		return sides, errors.New(strings.Join(missing, "; "))
-	}
-	for i, role := range []string{"B", "H"} {
-		var err error
-		if sides[i], err = readIdentifierTreeSide(role, dumps[i][name]); err != nil {
-			return sides, err
-		}
-	}
-	return sides, nil
-}
-
 // identifierTreeControl is a change of a side's dump the comparison must refuse, with the words its
 // difference must hold; apply reports whether the sides held what the change needs. A control with
 // only set changes the owner test whose name ends so alone.
@@ -1577,19 +1432,19 @@ func identifierTreeRunCauseOutsideWindow(_, h *identifierTreeSide) bool {
 	})
 }
 
-// Each control's change of a dump that compares equal to the other side's makes the comparison
-// fail, naming what changed. A control no equal dump can take is a failure.
-func TestIdentifierTreeComparisonControls(t *testing.T) {
-	t.Parallel()
-	dumps := readIdentifierTreeDumps(t)
+// runIdentifierTreeControls runs each control, as a subtest, on the first pair of names, in their
+// order, that compares equal and holds what the control changes: the change must make the
+// comparison fail, naming what changed. A control no equal pair can take is a failure.
+func runIdentifierTreeControls(t *testing.T, names []string, pair func(name string) ([2]identifierTreeSide, error)) {
+	t.Helper()
 	for _, control := range identifierTreeControls {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
-			for _, name := range sortedMapKeys(dumps[0], dumps[1]) {
+			for _, name := range names {
 				if !strings.HasSuffix(name, control.only) {
 					continue
 				}
-				sides, err := identifierTreePair(name, dumps)
+				sides, err := pair(name)
 				if err != nil || !compareIdentifierTreeDumps(sides[0], sides[1], identifierTreeOwnerConfig(name, sides[0], sides[1])).Equal {
 					continue
 				}
@@ -1608,5 +1463,114 @@ func TestIdentifierTreeComparisonControls(t *testing.T) {
 			}
 			t.Fatal("no owner dump that compares equal holds what the control changes")
 		})
+	}
+}
+
+// Each control's change of a synthetic owner dump that compares equal to the other side's makes
+// the comparison fail, naming what changed. The dumps are written here, so the controls need no
+// owner test's run; TestIdentifierTreeDumpsCompareBToH runs them on the owner tests' dumps.
+func TestIdentifierTreeComparisonControls(t *testing.T) {
+	t.Parallel()
+	pairs := identifierTreeSyntheticPairs(t)
+	names := slices.Sorted(maps.Keys(pairs))
+	for _, name := range names {
+		sides := pairs[name]
+		res := compareIdentifierTreeDumps(sides[0], sides[1], identifierTreeOwnerConfig(name, sides[0], sides[1]))
+		kinds := map[string]int{}
+		for _, binding := range res.Bindings {
+			kinds[binding.Kind]++
+		}
+		t.Logf("synthetic %s equal=%t bindings=%v", name, res.Equal, kinds)
+		if !res.Equal {
+			t.Fatalf("the synthetic dumps of %s differ:\n  %s", name, strings.Join(res.Differences, "\n  "))
+		}
+	}
+	runIdentifierTreeControls(t, names, func(name string) ([2]identifierTreeSide, error) { return pairs[name], nil })
+}
+
+// identifierTreeSyntheticPairs are B's and H's dumps of two owner tests, B's run an hour before
+// H's, each pair equal under the owner comparison: one whose rows and stand-in exchanges hold run
+// times, a token mint and its expiry, and a stored text whose lone CR H keeps as a line feed; and
+// the window head repair's guard row, where B writes #44's facts once more than H.
+func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide {
+	t.Helper()
+	text := storetest.DatabaseColumn{Type: "text"}
+	bigint := storetest.DatabaseColumn{Type: "bigint"}
+	jsonb := storetest.DatabaseColumn{Type: "jsonb"}
+	timestamptz := storetest.DatabaseColumn{Type: "timestamp with time zone"}
+	table := func(primaryKey []string, columns map[string]storetest.DatabaseColumn, rows ...map[string]any) storetest.DatabaseTable {
+		dumped := storetest.DatabaseTable{Kind: "r", PrimaryKey: primaryKey, Columns: columns}
+		for _, row := range rows {
+			raw, err := json.Marshal(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dumped.Rows = append(dumped.Rows, raw)
+		}
+		return dumped
+	}
+	starts := map[string]time.Time{"B": time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), "H": time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)}
+	dump := func(role string, tables map[string]storetest.DatabaseTable) storetest.DatabaseDump {
+		return storetest.DatabaseDump{WindowStart: starts[role], WindowEnd: starts[role].Add(5 * time.Minute), Tables: tables}
+	}
+	at := func(role string, offset time.Duration) string {
+		return starts[role].Add(offset).Format(time.RFC3339Nano)
+	}
+
+	ownerRows := func(role string) identifierTreeSide {
+		reason := "GitHub refused the read: 404\rNot Found"
+		if role == "H" {
+			reason = r4StringLoneCRToLF(reason)
+		}
+		return identifierTreeSide{
+			Role: role,
+			Dump: dump(role, map[string]storetest.DatabaseTable{
+				"delivery_pull_requests": table([]string{"repo", "number"},
+					map[string]storetest.DatabaseColumn{"repo": text, "number": bigint, "head_sha": text, "unfetchable_reason": text, "unfetchable_at": timestamptz},
+					map[string]any{"repo": "octo/widgets", "number": 7, "head_sha": "4f2c1e0", "unfetchable_reason": "GitHub refused the read: 502\r\nBad Gateway", "unfetchable_at": at(role, time.Minute+123456*time.Microsecond)},
+					map[string]any{"repo": "octo/widgets", "number": 8, "head_sha": "9b0d3a7", "unfetchable_reason": reason, "unfetchable_at": at(role, 2*time.Minute)},
+				),
+				"merge_bot_run_causes": table([]string{"repo", "number"},
+					map[string]storetest.DatabaseColumn{"repo": text, "number": bigint, "cause": text, "at": timestamptz},
+					map[string]any{"repo": "octo/widgets", "number": 7, "cause": "the staging build failed", "at": at(role, 3*time.Minute)},
+				),
+			}),
+			Requests: []githubtest.Exchange{
+				{Server: 1, Method: "POST", EscapedPath: "/app/installations/11/access_tokens", Status: 201,
+					ResponseBody: []byte(`{"token":"ghs_standin","expires_at":"` + starts[role].Add(time.Hour+time.Minute).Format(time.RFC3339) + `"}`)},
+				{Server: 1, Method: "GET", EscapedPath: "/repos/octo/widgets/pulls/7", Headers: http.Header{"Authorization": {"token ghs_standin"}}, Status: 200,
+					ResponseBody: []byte(`{"number":7,"head":{"sha":"4f2c1e0"}}`)},
+			},
+		}
+	}
+
+	guardRow := func(role string) identifierTreeSide {
+		stored := "the head repair was refused: 403\nForbidden"
+		written := "the head repair was refused: 403\rForbidden"
+		version := func(seq, xid int, cause string) map[string]any {
+			return map[string]any{"seq": seq, "xid": xid, "cause": cause, "causes": map[string]any{"state": cause}}
+		}
+		versions, final := []map[string]any{version(1, 9001, stored)}, stored
+		if role == "B" {
+			versions, final = []map[string]any{version(1, 7001, stored), version(2, 7002, written)}, written
+		}
+		return identifierTreeSide{
+			Role: role,
+			Dump: dump(role, map[string]storetest.DatabaseTable{
+				"pull_request_window_facts": table([]string{"repo", "number"},
+					map[string]storetest.DatabaseColumn{"repo": text, "number": bigint, "unread_causes": jsonb},
+					map[string]any{"repo": "octo/widgets", "number": 44, "unread_causes": map[string]any{"state": final}},
+				),
+				"facts_versions": table([]string{"seq"},
+					map[string]storetest.DatabaseColumn{"seq": {Type: "bigint", Default: "nextval('facts_versions_seq_seq'::regclass)"}, "xid": bigint, "cause": text, "causes": jsonb},
+					versions...,
+				),
+			}),
+		}
+	}
+
+	return map[string][2]identifierTreeSide{
+		"synthetic/owner-rows": {ownerRows("B"), ownerRows("H")},
+		"synthetic/TestWindowReconcileRecordsAndLogsEachUnreadCause" + identifierTreeGuardSkipRow: {guardRow("B"), guardRow("H")},
 	}
 }
