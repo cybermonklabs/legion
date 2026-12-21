@@ -86,6 +86,7 @@ type agentAction struct {
 	did                  string
 	refusesATurn         bool
 	controllerPassesHold bool
+	runnerExitClearance  bool
 	startsTheAgent       bool
 	cutsTheTurn          string
 	reaches              string
@@ -100,12 +101,13 @@ type agentAction struct {
 // carrying the step's standing, which the two recoveries run on (agentDoor, claimFreshSession,
 // claimCompact).
 type claimTarget struct {
-	machine *supervise.Machine
-	token   claim.Token
-	issue   string
-	role    claim.Role
-	by      supervise.SuspendSource
-	request *http.Request
+	machine             *supervise.Machine
+	token               claim.Token
+	issue               string
+	role                claim.Role
+	by                  supervise.SuspendSource
+	request             *http.Request
+	runnerClearanceOnly bool
 }
 
 // agentDoor is the door all six agent actions come through — the two recoveries
@@ -120,17 +122,15 @@ type claimTarget struct {
 // CONTROLLER_REQUIRED before the claim is looked up, so nothing of any claim is read or changed
 // for it.
 //
-// An agent the operator's suspension holds, held for a turn or landed, is refused here before the
-// action asks anything (supervise.Claim.HeldAgainst, refuseHold: SUSPENDED_BY_OPERATOR). So a held
-// suspension and a landed one take one code at every action, where the action's own refusals
-// would give a held one the code of the claim's state (refuseHeldSuspension, refuseClaimInATurn).
+// A held or landed operator suspension returns SUSPENDED_BY_OPERATOR. An explicit controller
+// resume of a landed suspension may reach the machine only to clear an unconfirmed runner exit;
+// the machine returns the same refusal without lifting the suspension.
 // An operator's suspension that lands after this read is still the machine's to refuse, and each
 // action that names its caller to the machine answers that refusal as the hold it is
 // (refuseAgentAction, freshSession). The compaction never meets that refusal: the machine's
 // compaction carries no caller (supervise.RequestCompact), so an agent such a suspension holds is
 // answered by the compaction's own refusals of its claim's state, which name the holder's resume
-// as what starts it (refuseState, holdSentences). The compaction is the one request let past such
-// a suspension at this door (agentAction.controllerPassesHold).
+// as what starts it (refuseState, holdSentences).
 //
 // The controller is refused its own agent here and nowhere else: the token is the claim of the
 // agent that works the role's step of the issue (workerToken), which the issue's role names, or
@@ -209,6 +209,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
+	var runnerClearanceOnly bool
 	if req.Claim != "" || !op.controllerPassesHold {
 		view := m.View()
 		if req.Claim != "" && view.Claim.Role != role {
@@ -218,8 +219,11 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		}
 		if !op.controllerPassesHold {
 			if err := view.HeldAgainst(by); err != nil {
-				s.refuseHold(w, r, token, op, by, err, nothingChanged)
-				return claimTarget{}, false
+				if !op.runnerExitClearance || view.State != supervise.StateSuspended || view.SuspendedBy != supervise.SuspendedByOperator {
+					s.refuseHold(w, r, token, op, by, err, nothingChanged)
+					return claimTarget{}, false
+				}
+				runnerClearanceOnly = true
 			}
 		}
 	}
@@ -227,7 +231,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if token == worker {
 		request = r.WithContext(supervise.Standing(r.Context(), s.worksStep(req.Issue, role, req.PlanTask, token)))
 	}
-	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
+	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request, runnerClearanceOnly: runnerClearanceOnly}, true
 }
 
 // roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'

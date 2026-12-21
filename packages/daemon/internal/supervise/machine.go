@@ -1555,6 +1555,9 @@ type Deps struct {
 	Specs    Specs
 	Clock    Clock
 	Log      *slog.Logger
+	// ClearRunnerExitFence is the authenticated controller's way to acknowledge a missing
+	// runner exit. Store wrappers that prune claim files do not carry this authority.
+	ClearRunnerExitFence func(context.Context, claim.Token) error
 	Limits   Limits
 	Timeouts Timeouts
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
