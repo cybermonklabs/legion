@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The daemon's intake decodes a Dispatch `check.state_changed` whose `head` is the 64 lowercase hex
+  digits of a commit of a SHA-256 repository, as it decodes the 40 of a SHA-1 repository's. GitHub
+  names a pull request's head there in 64 digits, and Dispatch publishes the states at such a head
+  since its check states settler stores them, but the decoder took 40 digits alone as a head, so
+  the consumer terminated each such event as poison and the boot's catch-up of check states passed
+  it over for good. A head of any other length is still poison. An event an earlier release gave
+  up can be replayed once this release runs: the store keeps a state only over a lower sequence, so
+  a replayed event changes nothing a newer one wrote.
+time: 2026-12-20T07:39:58Z
+custom:
+    Issue: check-state-sha256-head

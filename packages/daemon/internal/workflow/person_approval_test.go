@@ -47,9 +47,9 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 	}{
 		{name: "the reviewer completes", then: reviewerCompletesAt(headOne), want: phase.Accepting},
 		{name: "the reviewer requests changes", then: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested",
-			CommitID: headOne, Author: testReviewApp, Body: reviewBody("fix the widget", headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Implementing},
+			CommitID: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Implementing},
 		{name: "the reviewer approves", then: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Accepting},
+			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Accepting},
 		{name: "the pull request merges, then the reviewer completes",
 			waiting: []intake.Fact{intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}},
 			then:    reviewerCompletesAt(headOne), want: phase.Accepting},
@@ -101,13 +101,14 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
 			apply("the push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
 			apply("the new head", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
 			apply("a person's approval of the new head", personApprovalAt(headTwo, submitted))
 			apply("the reviewer's approval of the head it read", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved",
-				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headOne), SubmittedAt: submitted.Add(time.Minute)})
-			apply("the reviewer's completion", reviewerCompletesAt(tc.commit))
+				CommitID: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)})
+			complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(tc.commit))
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the reviewer completed at %q the issue is in %s, want reviewing: the reviewer never read %s", tc.commit, got, headTwo)
 			}
@@ -116,7 +117,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 				t.Fatalf("review-stuck notices %+v, want one naming the person's approval of %s and %q", told, headTwo, tc.told)
 			}
 			apply("the reviewer's approval of the new head", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 3, State: "approved",
-				CommitID: headTwo, Author: testReviewApp, Body: reviewBody("ship it", headTwo), SubmittedAt: submitted.Add(2 * time.Minute)})
+				CommitID: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: submitted.Add(2 * time.Minute)})
 			apply("GitHub's clean read of the new head", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 			if got := issuePhase(t, pool); got != phase.Accepting {
@@ -136,8 +137,9 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 	t.Run("the reviewer completed first", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-		apply("the reviewer's completion", reviewerCompletesAt(headOne))
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		apply := applyFacts(t, pool, engine)
+		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
 		apply("a person's approval", personApprovalAt(headOne, submitted))
 		if got := issuePhase(t, pool); got != phase.Accepting {
 			t.Fatalf("after the completion and then a person's approval the issue is in %s, want accepting", got)
@@ -146,14 +148,15 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 	t.Run("GitHub answers behind while the approval waits", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		apply := applyFacts(t, pool, engine)
 		apply("a person's approval", personApprovalAt(headOne, submitted))
 		apply("GitHub's read of the head", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
 		if told := reviewStuckNotices(t, pool); len(told) != 0 {
 			t.Fatalf("review-stuck notices %+v before the completion, want none: the approval waits for the reviewer", told)
 		}
-		apply("the reviewer's completion", reviewerCompletesAt(headOne))
+		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
 		if got := issuePhase(t, pool); got != phase.Reviewing {
 			t.Fatalf("after the completion the issue is in %s, want reviewing: GitHub answers the head behind", got)
 		}

@@ -38,8 +38,8 @@ const noticeOrigin = "daemon"
 
 // markedNotice is a controller notice as the outbox publishes it:
 // the notice, with `"origin": "daemon"`, its class (record.NoticeClass), and `key`, the outbox key
-// it was published under (record.OutboxKey), at the payload's top level. The class is `wake` or
-// `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
+// it was published under (record.OutboxPublishKey), at the payload's top level. The class is
+// `wake` or `escalation`. Alerts go to the alert route, never the controller; without a topic, they are
 // logged as undelivered (controllerNotice). The controller's plugin shows the delivery to the
 // session as Envoy delivered it, mark included; the mark proves nothing, since a session can write
 // the same shape, and the daemon's read of a published notice (api's controllerNoticeRead) answers
@@ -371,6 +371,14 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // all ask this, so each finds a notice the same architect. project is the tree's claim project
 // token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.Kind == record.CoreObligationOwnerNotice {
+		ownerProject, ok := notice.Claim.Project()
+		_, _, valid := notice.Claim.Cut()
+		if !ok || !valid || ownerProject != project {
+			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+		}
+		return notice.Claim, nil
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}

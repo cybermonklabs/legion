@@ -1,7 +1,9 @@
 package record
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -11,6 +13,42 @@ type NoticeKind string
 // WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+// The notices of the composed core's obligations. An owner notice tells the owner its obligation is
+// open after its work point. A controller notice tells the project's controller that a step's
+// start was refused because the deployment no longer defines its role or model (workflow's
+// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point
+// (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
+// route, keyed by its row so the alert sink posts it once, and never the controller
+// (ObligationAlert writes it beside the issue's message).
+const (
+	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
+	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
+)
+
+// ObligationAlert is what R7's alert point writes for ref, an obligation still open there, as text:
+// the message on its issue (a Dispatch message, which its outbox row posts and retries until
+// Dispatch takes it) and one alert of the deployment's alert route (an alert-class row, which the
+// outbox delivers once, keyed by its row, and never to the controller). No agent carries either.
+// The two rows are queued in one transaction by the step's carrier.
+func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
+	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
+}
+
+// ObligationRef identifies the exact work obligation a carried notice acknowledges.
+type ObligationRef struct {
+	Kind    string `json:"kind"`
+	Subject string `json:"subject"`
+	Episode int64  `json:"episode"`
+}
+
+func (ref *ObligationRef) validate() error {
+	if ref != nil && (strings.TrimSpace(ref.Kind) == "" || strings.TrimSpace(ref.Subject) == "" || ref.Episode <= 0) {
+		return fmt.Errorf("an obligation requires its kind, subject and positive episode")
+	}
+	return nil
+}
+
 // ControllerNotice is a Notice for the project's controller alone, published to the controller's
 // role topic once the registered controller session holds that role live (the daemon's outbox,
 // controllerNotice), in an outbox row of its own, so its publish retries apart from the
@@ -18,6 +56,18 @@ const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 type ControllerNotice Notice
 
 func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNotice }
+
+// validateObligation refuses a controller notice whose obligation is incomplete, and a core
+// obligation controller or alert notice without its obligation.
+func (n ControllerNotice) validateObligation() error {
+	if err := n.Obligation.validate(); err != nil {
+		return err
+	}
+	if (n.Kind == CoreObligationControllerNotice || n.Kind == CoreObligationAlertNotice) && n.Obligation == nil {
+		return fmt.Errorf("a core obligation %s notice requires its obligation", n.Kind)
+	}
+	return nil
+}
 
 // The controller notices, each of a kind this comment names and each in a row of its own
 // (#4065). A triage notice's root is unrecorded, so no architect owns it; a slot-free notice
@@ -277,9 +327,10 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-// PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
-// recorded as the head of another issue's pull request in the same project and repository
-// (validNoticeKinds says when it is written).
+// PRMergedIntoBaseNotice is the architect's notice of a merge into another Legion issue's branch:
+// a non-default branch recorded as the head of another issue's pull request in the same project
+// and repository, or one whose name is another issue's Legion branch (workflow's
+// Engine.OtherIssueBase; validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its

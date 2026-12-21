@@ -453,6 +453,7 @@ const DispatchEventBodyMax = 32000
 // TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
 var DispatchEventTypes = []string{
+	"access_group.changed",
 	"architecture.sync_failed",
 	"architecture.synced",
 	"artifact.approved",
@@ -683,6 +684,14 @@ const StepAnswersMax = 16
 const StepTaskPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
 const StepTaskMax = 64
 const StepTaskRule = "lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes"
+
+// CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
+// hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
+// SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
+// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
@@ -1050,6 +1059,11 @@ const DispatchReadOnlyToken = "READ_ONLY_TOKEN"
 // from DISPATCH_APPROVE_ONLY_TOKEN in packages/contracts so the server's refusal and every
 // client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = "APPROVE_ONLY_TOKEN"
+
+// DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
+// operation, body or project outside its delegation policy. Generated from
+// DISPATCH_DELEGATION_ONLY_TOKEN so the server and its clients share the refusal code.
+const DispatchDelegationOnlyToken = "DELEGATION_ONLY_TOKEN"
 
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
 // carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except

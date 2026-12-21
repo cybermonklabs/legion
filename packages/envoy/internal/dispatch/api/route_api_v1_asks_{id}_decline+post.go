@@ -26,7 +26,9 @@ var _ = declareRoute(routeDecl{
 		"ASK_NOT_DECLINABLE. An ask on a closed issue returns 409 ISSUE_CLOSED. The full resolution reaches " +
 		"ask followers in ask.resolved. A later question opened on the issue can return declined_asks in its " +
 		"advice. GET /api/v1/agents/{session_id}/answers shows declined_your_ask to the asking session and " +
-		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words.",
+		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words. " +
+		"A token the secrets broker minted for a person's pod acts for its person but does not decline for " +
+		"them: it is 403 PERSON_POD_TOKEN and writes nothing.",
 	Handler:     (*server).declineAsk,
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,
