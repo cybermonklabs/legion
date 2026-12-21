@@ -2,9 +2,12 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # Job test-arm64: the live proofs' libraries, the root manifest's test:e2e-lib script (`bun test
-# --parallel=8 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
-# is a target of its own (bun_test_worker_tar). Eight workers. tar-pin-verdict.test.ts parses the
-# worker image's Dockerfile. unread-proc.test.ts uses sudo to make mount and PID namespaces, so the
+# --parallel=4 --timeout 200000 scripts/e2e/lib`) from the root, without worker-tar.test.ts, which
+# is a target of its own (bun_test_worker_tar). Four workers, one for each CPU of a test leg's
+# runner, so the target asks for those four (cpu:4; Bazel 8.9.0 counts a CPU request at 0.6 to
+# admit it, so cpu:4 starts beside at most one running one-CPU action, where cpu:8 waited until
+# the leg ran nothing else, INFRA-6469). tar-pin-verdict.test.ts parses the worker image's
+# Dockerfile. unread-proc.test.ts uses sudo to make mount and PID namespaces, so the
 # target stays outside the sandbox. source-scan.ts fetches its parser, the shfmt release
 # .github/ci-tools.yaml pins, with .github/scripts/fetch-ci-tool.sh, which holds it to the row's
 # sha256, so source-scan.test.ts and start-settings.test.ts need GitHub's release assets or the
@@ -60,7 +63,7 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:e2e-lib",
     tags = [
-        "cpu:8",
+        "cpu:4",
         "no-sandbox",
         "requires-network",
         "requires-userns",
