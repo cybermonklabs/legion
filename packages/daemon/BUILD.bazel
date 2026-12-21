@@ -49,9 +49,10 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
 # own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
 # they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
-# data hold only files the build reads. merge-group-placement: the build ran only in the merge
-# group and the daily run before the graph chose CI's work, as the image job of the suite whose
-# tests need an image built at the head, and keeps that placement, which is no hold.
+# data hold only files the build reads.
+# resources:memory: omp's 588 MB and the image build's buildkitd's 485 MB, 1,073 MB at once, while
+# the progress line named this test (run 50601219288's test-x86_64 (11), its leg's
+# `ci-leg: machine` line at 08:33:39Z), with a tenth more (INFRA-6469).
 # It stays external (no-sandbox, requires-network), for two reasons. Its result is not a function
 # of its data: the build installs the current packages of Debian's and apt.postgresql.org's live
 # archives, which the Dockerfile pins by no version (its paragraph on apt packages), and fetches
@@ -135,9 +136,9 @@ step_test(
         "PI_LEGION_VERSION",
     ],
     tags = [
-        "merge-group-placement",
         "no-sandbox",
         "requires-network",
+        "resources:memory:1200",
         "x86_64",
     ],
     deps = [":worker_image_build"],
@@ -205,6 +206,8 @@ bun_script_test(
 # no compile-only build stands in for it, and no nogo, which would run in every Go compile of every
 # job. The host go reads this module, the envoy module it imports through go.work, the workspace
 # files and the module cache, so its data are both modules' trees and the workspace files.
+# resources:memory: its processes held 1,795 MB at once (run 50592398535's test-arm64 (4), its
+# leg's `ci-leg: machine` line at 06:50:32Z), with a tenth more (INFRA-6469).
 # keep
 step_test(
     name = "go_vet_e2e",
@@ -226,6 +229,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2000",
     ],
 )
 
