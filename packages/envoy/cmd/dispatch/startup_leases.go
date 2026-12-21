@@ -87,11 +87,13 @@ func (startup *startupState) reserveLeases() {
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
 	// The meaning vector fill can run alongside the embeddings fill and holds its own lease.
 	leases.meaningVectorsFill = reserve("meaning vectors fill")
-	// The search items fill (api.RunSearchItemsFill) under the lease search-items-fill: leased
-	// like the embeddings fill above, it holds the connection for the whole of its one pass, so it
-	// reserves a caller of its own here, which goes back for good once its record reads done. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
+	// The search items fill (api.RunSearchItemsFill) and, once its record reads done, the search
+	// items refresh (api.RunSearchItemsRefresh), made one after the other on one goroutine under
+	// the one lease search-items-fill: leased like the embeddings fill above, each holds the
+	// connection for the whole of its one pass, so they reserve a caller of their own here, which
+	// goes back for good once the refresh's record reads done too. The search items worker beside
+	// them takes no lease and so no caller: it writes through the shared pool, its batches
+	// serialised by their own transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
