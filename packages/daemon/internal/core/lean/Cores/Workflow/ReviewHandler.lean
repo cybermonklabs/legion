@@ -747,14 +747,25 @@ def engineRecordReport (st : Stepping) (t : Task) (row : Row) : Stepping × Row 
       recordReview st.s row found.1 row.commit)
   else (st, row)
 
-/-- Go's `settleByReport` past its tell (`review.go` at 8d7b925c), outside a join, which plan validation refuses: the
+/-- Go's `requeueJoin` (`attestation.go:371-379`): the step of the task at `ti`, running, waits for a new join at its
+place (`WaitForJoin`: its wait for the join and its join attempt raised, `record/plan_tasks.go`), and its waited start is
+handed off unchanged through the join (`startWaited`), which writes nothing of the core's (FactNext §5 item 1). A task
+that is not running is refused (`none`), as `WaitForJoin` refuses it. -/
+def engineRequeueJoin (st : Stepping) (ti : Nat) : Option Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.state != TaskRunning then none
+  else some { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitJoin, joinAttempt := t.joinAttempt + 1 } }
+
+/-- Go's `settleByReport` past its tell (`review.go` at 45eb71bf), outside a join, which plan validation refuses: the
 report of the reviewer of the task at `ti` decides its step.
 
-- Fail evidence of this attempt beside a request for changes on the reviewer's row may be GitHub's alone (the core
-  writes it where the request made the report fail, `attestationsKept`, `reportFails`' decision term) and cannot be
-  told from the report's own names: the step of a task that implements nothing waits for its attestation, and the
-  core's settle of the fact joins it again (`rowRejects`, `rejoinAttester`; Go ed817aac, its implementer guard
-  c8743e5c: an implementer is never left in that wait outside its merge gate, `Carried`).
+- Fail evidence of this attempt beside a request for changes on the reviewer's row, with no explicit fail of the report
+  (Go 358d6eb3: a verdict fail is the report's own fail), may be GitHub's alone (the core writes it where the request
+  made the report fail, `attestationsKept`, `reportFails`' decision term) and cannot be told from the report's own
+  names. The step of a task that implements nothing waits for its attestation, and the core's settle of the fact joins
+  it again (`rowRejects`, `rejoinAttester`; Go ed817aac). A task that implements is never left in that wait outside its
+  merge gate (`Carried`; Go c8743e5c): its review starts again at the step it stands at (`engineRequeueJoin`; Go
+  11c8afb9).
 - A report that does not pass (`engineReportPasses`, Go 845d8e1e) and names no task (a step attesting several, none
   named) moves nothing.
 - A stale report decides nothing (`engineReportStale`, Go bc6afda6): the step waits for its attestation, and the core's
@@ -766,15 +777,17 @@ report of the reviewer of the task at `ti` decides its step.
   `joinedFailures`); any other fail returns the work (`TriggerReviewRejected`, `engineReturnWork`).
 
 Go records the defect of each failed task on main and tells the reviewer once (`recordJoinedFailures`), ends the
-reviewer's run failed (`nameJoinEnds`), and binds the slot only for a report that passes (d76ad4ea): the copy's state
-holds neither the defect record, the run's end nor a slot binding. -/
+reviewer's run at the report's head, failed for a fail of work on main (`nameJoinEnds`; 45eb71bf), and binds the slot
+only for a report that passes, from the settlement's reading (d76ad4ea, af0e13b2): the copy's state holds neither the
+defect record, the run's end nor a slot binding. -/
 def engineByReport (st : Stepping) (ti : Nat) (row : Row) : Option Stepping :=
   let t := st.s.tasks.getD ti default
   let entry := (entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer).1.entry
   let named := failedInputs st.s t t.«at» entry
   let passes := engineReportPasses row.verdict named
   let goesOn := engineJoinGoesOn st.s t [(t.«at», entry, true)]
-  if !implements t && !named.isEmpty && row.decision.state == DecisionChangesRequested then some (engineWait st ti)
+  if row.verdict != VerdictFail && !named.isEmpty && row.decision.state == DecisionChangesRequested then
+    if implements t then engineRequeueJoin st ti else some (engineWait st ti)
   else if !passes && (engineJoinNamed st.s t t.«at» entry).isEmpty then some st
   else if engineReportStale st.s t (!passes && goesOn) then some (engineWait st ti)
   else if passes then
