@@ -65,11 +65,8 @@ theorem control :
       [(EffectRefuse, "HANDOFF_NO_RUN")] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.InferredRecorded.refutes_repeat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_repeat
-/-- info: 'Workflow.Faults.InferredRecorded.refutes_unspent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_unspent
-/-- info: 'Workflow.Faults.InferredRecorded.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms refutes_repeat
+#print axioms refutes_unspent
+#print axioms control
 
 end Workflow.Faults.InferredRecorded

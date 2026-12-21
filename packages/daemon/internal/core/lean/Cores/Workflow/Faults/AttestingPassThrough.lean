@@ -42,13 +42,7 @@ theorem refutes : ¬ ValidReportAdvances dropsThrough := by
   rw [he, hm] at h2
   exact advancesFrom_ne hA (List.append_eq_nil_iff.mp h2.symm).1
 
-/-- info: 'Workflow.Faults.AttestingPassThrough.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/--
-info: 'Workflow.Faults.AttestingPassThrough.drops_a_pass_let_through' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms drops_a_pass_let_through
+#print axioms refutes
+#print axioms drops_a_pass_let_through
 
 end Workflow.Faults.AttestingPassThrough

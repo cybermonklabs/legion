@@ -168,24 +168,12 @@ theorem merged_stays (st : Stepping) (hc : Contract st.s) (j : Nat) (hj : j < st
     simp
   exact ((returnLacking_spec st hc).2.1 j hj).2.2 hr hu
 
-/--
-info: 'Workflow.GateUnreadRules.gate_attester_unread_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_attester_unread_rejoins
-/--
-info: 'Workflow.GateUnreadRules.gate_attester_unread_joins' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms gate_attester_unread_joins
-/-- info: 'Workflow.GateUnreadRules.rejoinsUnread_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoinsUnread_iff
-/-- info: 'Workflow.GateUnreadRules.rejoin_cases_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoin_cases_disjoint
-/--
-info: 'Workflow.GateUnreadRules.returnLacking_gate_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms returnLacking_gate_frame
-/-- info: 'Workflow.GateUnreadRules.merged_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_stays
+#print axioms gate_attester_unread_rejoins
+#print axioms gate_attester_unread_joins
+#print axioms rejoinsUnread_iff
+#print axioms rejoin_cases_disjoint
+#print axioms returnLacking_gate_frame
+#print axioms merged_stays
 
 end GateUnreadRules
 

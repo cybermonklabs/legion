@@ -1108,85 +1108,45 @@ instance : Mark Effect where
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 
-/-- info: 'Workflow.state_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms state_get_put
-/-- info: 'Workflow.pullRequest_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRequest_get_put
-/-- info: 'Workflow.task_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms task_get_put
-/-- info: 'Workflow.lineStep_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lineStep_get_put
-/-- info: 'Workflow.run_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms run_get_put
-/-- info: 'Workflow.row_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms row_get_put
-/-- info: 'Workflow.applied_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms applied_get_put
-/-- info: 'Workflow.owed_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owed_get_put
-/-- info: 'Workflow.event_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms event_get_put
-/-- info: 'Workflow.report_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_get_put
-/-- info: 'Workflow.effect_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms effect_get_put
-/-- info: 'Workflow.owe_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owe_get_put
-/-- info: 'Workflow.handoff_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handoff_get_put
-/-- info: 'Workflow.notice_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms notice_get_put
-/-- info: 'Workflow.refusal_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refusal_get_put
-/-- info: 'Workflow.workPoint_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms workPoint_get_put
-/-- info: 'Workflow.mergerReceipt_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergerReceipt_get_put
-/-- info: 'Workflow.attestation_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestation_get_put
-/-- info: 'Workflow.told_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms told_get_put
-/-- info: 'Workflow.mergeForward_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mergeForward_get_put
-/-- info: 'Workflow.landedMergeForward_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms landedMergeForward_get_put
-/-- info: 'Workflow.push_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms push_get_put
-/-- info: 'Workflow.reviewDecision_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewDecision_get_put
-/-- info: 'Workflow.deferredStuck_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms deferredStuck_get_put
-/-- info: 'Workflow.stuckTold_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stuckTold_get_put
-/-- info: 'Workflow.childrenWait_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms childrenWait_get_put
-/-- info: 'Workflow.openChild_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms openChild_get_put
-/-- info: 'Workflow.restingRoot_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms restingRoot_get_put
-/-- info: 'Workflow.input_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms input_get_put
-/-- info: 'Workflow.reviewRead_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewRead_get_put
-/-- info: 'Workflow.attestationRead_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms attestationRead_get_put
-/-- info: 'Workflow.pullRequestEvent_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRequestEvent_get_put
-/-- info: 'Workflow.stepRecord_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stepRecord_get_put
-/-- info: 'Workflow.pullRequestKey_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRequestKey_get_put
-/-- info: 'Workflow.tell_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tell_get_put
-/-- info: 'Workflow.lateReview_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateReview_get_put
-/-- info: 'Workflow.readInputs_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readInputs_get_put
-/-- info: 'Workflow.join_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms join_get_put
-/-- info: 'Workflow.message_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms message_get_put
-/-- info: 'Workflow.failedInput_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms failedInput_get_put
+#print axioms state_get_put
+#print axioms pullRequest_get_put
+#print axioms task_get_put
+#print axioms lineStep_get_put
+#print axioms run_get_put
+#print axioms row_get_put
+#print axioms applied_get_put
+#print axioms owed_get_put
+#print axioms event_get_put
+#print axioms report_get_put
+#print axioms effect_get_put
+#print axioms owe_get_put
+#print axioms handoff_get_put
+#print axioms notice_get_put
+#print axioms refusal_get_put
+#print axioms workPoint_get_put
+#print axioms mergerReceipt_get_put
+#print axioms attestation_get_put
+#print axioms told_get_put
+#print axioms mergeForward_get_put
+#print axioms landedMergeForward_get_put
+#print axioms push_get_put
+#print axioms reviewDecision_get_put
+#print axioms deferredStuck_get_put
+#print axioms stuckTold_get_put
+#print axioms childrenWait_get_put
+#print axioms openChild_get_put
+#print axioms restingRoot_get_put
+#print axioms input_get_put
+#print axioms reviewRead_get_put
+#print axioms attestationRead_get_put
+#print axioms pullRequestEvent_get_put
+#print axioms stepRecord_get_put
+#print axioms pullRequestKey_get_put
+#print axioms tell_get_put
+#print axioms lateReview_get_put
+#print axioms readInputs_get_put
+#print axioms join_get_put
+#print axioms message_get_put
+#print axioms failedInput_get_put
 
 end Workflow

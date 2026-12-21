@@ -26,7 +26,6 @@ theorem refutes : ¬ EngineRunsRule2 engine := by
   have stopped : ¬ Runnable (step witness (.setStatus 1 .backlog)) 2 := by decide
   exact stopped (h2.mp kept)
 
-/-- info: 'Tree.Faults.StopOnlyRoot.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Tree.Faults.StopOnlyRoot

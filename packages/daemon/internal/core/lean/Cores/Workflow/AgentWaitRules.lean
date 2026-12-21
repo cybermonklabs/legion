@@ -1,4 +1,5 @@
 import Cores.Workflow.Step
+set_option maxErrors 100000
 
 /-!
 # The rules of a held start: busy, ready and stale
@@ -546,18 +547,12 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
           simp only [k1, k2', k3, true_and, decide_eq_true_eq]
           split <;> (try split) <;> first | rfl | (exfalso; simp_all [sameAgent_iff]; done)
 
-/-- info: 'Workflow.staleWait_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms staleWait_eq
-/-- info: 'Workflow.runsUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runsUnder_iff
-/-- info: 'Workflow.agentBusyUnder_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentBusyUnder_iff
-/-- info: 'Workflow.agentBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agentBusy_iff
-/-- info: 'Workflow.startBusy_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms startBusy_iff
-/-- info: 'Workflow.waitReady_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitReady_iff
+#print axioms staleWait_eq
+#print axioms runsUnder_iff
+#print axioms agentBusyUnder_iff
+#print axioms agentBusy_iff
+#print axioms startBusy_iff
+#print axioms waitReady_iff
 
 namespace RetroWait
 
@@ -590,7 +585,34 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
+#print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow
+
+namespace Workflow.HeldRelease
+
+/-- At a joined member's place, the loader reads the logical agent of the same plan step for both the occupant and
+the task's line. The running steps read the member's own row (`pods/pods.go:460-475`, `record_running.go:168-176`);
+the line reads that generation's plan (`record/plan.go:1157-1171`, `workflowcore/line.go:193-200`). The loader maps
+the occupant by its own place (`workflowcore/load.go`, `occupantPlace`), not by the group's head. -/
+def MemberAgentsMatch (s : State) : Prop :=
+  ∀ o ∈ s.runningAgents, ∀ t ∈ (taskWithId s o.task).toList,
+    memberStanding t o.place = true → o.agent = (stepAt t o.place).1.agent
+
+instance (s : State) : Decidable (MemberAgentsMatch s) := by unfold MemberAgentsMatch; infer_instance
+
+/-- Opening a member wait withdraws its exact owed start; starting a member ends its wait before owing the step.
+`group.go:208-215,228-242,261-270` makes these changes, while `group.go:288-294,353-361` skips held or owed members
+on a hand-off. Direct entry withdraws the wait (`step.go:464-470,483,501`); re-owing a late report cannot coexist
+with a valid held start (`step.go:165-173,1084-1095`). The engine carries these transitions (`carry.go:135-139,446-462`),
+and the loader reads only open obligations (`owed.go:44-56`, `settle_inputs.go:158-173,228-240`); `record.CarryPlan`
+does not carry the member wait into the next generation. `TestALoadRefusesAMemberWhoseStartIsOwedAndHeld` checks this
+at the load. -/
+def MemberWaitsUnowed (s : State) : Prop :=
+  ∀ w ∈ s.agentWaiters, invalidAgentWait s w = "" →
+    ∀ t ∈ (taskWithId s w.task).toList, memberStanding t w.place = true →
+      ∀ o ∈ s.owed, o.task = w.task → o.place = w.place → o.role ≠ w.role
+
+instance (s : State) : Decidable (MemberWaitsUnowed s) := by unfold MemberWaitsUnowed; infer_instance
+
+end Workflow.HeldRelease

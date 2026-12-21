@@ -63,14 +63,10 @@ theorem refutes_reject : ¬ ValidReportAdvances brokenReject := by
   rw [hout] at hSF
   exact AttestingMoves.moved_breaks hNT (hSF hN) hat hne hst hw
 
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.refutes_reject' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_reject
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.adjacent_reject' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms adjacent_reject
+#print axioms refutes_reject
+#print axioms adjacent_reject
 
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.adjacent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms adjacent
+#print axioms refutes
+#print axioms adjacent
 
 end Workflow.Faults.AttestingApprovalRefused

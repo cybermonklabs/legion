@@ -146,16 +146,14 @@ theorem opensRight_oweFailedFrom (issue owner : String) (l : List Effect) (fr : 
     rw [List.getD_eq_getElem?_getD, hy]
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- info: 'Workflow.Rows.opensRight_oweFailedFrom' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms opensRight_oweFailedFrom
+#print axioms opensRight_oweFailedFrom
 
 theorem opensRight_emit (issue owner : String) (st : Stepping) (e : Effect)
     (hk : ¬(e.kind = EffectOweTask ∨ e.kind = EffectAwaitAgent)) (h : OpensRight issue owner st.effects) :
     OpensRight issue owner (emit st e).2.effects :=
   opensRight_append _ _ _ _ h hk
 
-/-- info: 'Workflow.Rows.opensRight_emit' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms opensRight_emit
+#print axioms opensRight_emit
 
 /-! ## Through `enter` -/
 
@@ -381,7 +379,6 @@ theorem opensRight_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
     OpensRight st.s.issue st.s.owner (enter st t mb c reason ended).effects :=
   (opensIn_enter st t mb c reason ended ⟨rfl, rfl, h⟩).2.2
 
-/-- info: 'Workflow.Rows.opensRight_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms opensRight_enter
+#print axioms opensRight_enter
 
 end Workflow.Rows

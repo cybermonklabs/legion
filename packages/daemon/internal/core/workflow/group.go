@@ -362,6 +362,35 @@ func memberStarted(s State, t Task, p int64) bool {
 	})
 }
 
+// CheckMemberStarts refuses a loaded state where starting a joined member could remove an
+// earlier waiter's blocker after the queue scan passed it.
+func CheckMemberStarts(s State) error {
+	for _, o := range s.RunningAgents {
+		ti, ok := taskIndex(s.Tasks, o.Task)
+		if !ok || !memberStanding(s.Tasks[ti], o.Place) {
+			continue
+		}
+		if step, _ := stepAt(s.Tasks[ti], o.Place); o.Agent != step.Agent {
+			return fmt.Errorf("task %s at joined place %d has logical agent %q in the running snapshot, want %q from its plan", o.Task, o.Place, o.Agent, step.Agent)
+		}
+	}
+	if len(s.Owed) == 0 {
+		return nil
+	}
+	for _, w := range s.AgentWaiters {
+		ti, ok := taskIndex(s.Tasks, w.Task)
+		if !ok || !memberStanding(s.Tasks[ti], w.Place) {
+			continue
+		}
+		for _, o := range s.Owed {
+			if o.Task == w.Task && o.Place == w.Place && o.Role == w.Role && invalidAgentWait(s, w) == "" {
+				return fmt.Errorf("task %s at joined place %d has both a held start and an owed start for role %s", w.Task, w.Place, w.Role)
+			}
+		}
+	}
+	return nil
+}
+
 // startWaitingMembers starts, in place order, each active member of the task at ti's group whose
 // start waits in the agent queue (waitMember) and whose agent is now free (agentWaitReady), as
 // agentAvailable starts a free waiter (startMemberWait): a member's report frees its agent in the

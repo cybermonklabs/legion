@@ -63,6 +63,7 @@
       "Cores.Workflow.StartAgentSettle",
       "Cores.Workflow.StartAgentRelease",
       "Cores.Workflow.StartAgentReport",
+      "Cores.Workflow.StartAgentGroup",
       "Cores.Workflow.StartAgentWhole",
       "Cores.Workflow.Faults.AttestWaitKeepsOwed",
       "Cores.Workflow.StartRunFrame",
@@ -89,6 +90,7 @@
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
       "Cores.Workflow.HeldRelease",
+      "Cores.Workflow.MemberClausesKeep",
       "Cores.Workflow.Faults.HeldReleaseEarly",
       "Cores.Workflow.Fact",
       "Cores.Workflow.Faults.ProgressAttesterUnreadWaits",
@@ -546,6 +548,156 @@
       "name": "Workflow.await_agent_twice_coverage",
       "module": "Cores.Workflow.AwaitAgentRepeat",
       "test": "TestLean_await_agent_twice_coverage"
+    },
+    {
+      "name": "Workflow.GroupEpisode0.witness",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_GroupEpisode0_witness"
+    },
+    {
+      "name": "Workflow.GroupEpisode0.control",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_GroupEpisode0_control"
+    },
+    {
+      "name": "Workflow.GroupIdsBelow.witness",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_GroupIdsBelow_witness"
+    },
+    {
+      "name": "Workflow.GroupIdsBelow.control",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_GroupIdsBelow_control"
+    },
+    {
+      "name": "Workflow.GroupAcceptanceReplay.witness",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_GroupAcceptanceReplay_witness"
+    },
+    {
+      "name": "Workflow.GroupAcceptanceReplay.control",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_GroupAcceptanceReplay_control"
+    },
+    {
+      "name": "Workflow.GroupAcceptanceReplay.ordered_control",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_GroupAcceptanceReplay_ordered_control"
+    },
+    {
+      "name": "Workflow.AwaitAgentRepeat.answers_at_of_ungrouped",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_AwaitAgentRepeat_answers_at_of_ungrouped"
+    },
+    {
+      "name": "Workflow.AwaitAgentRepeat.awaitAgent_cases_of_ungrouped",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_AwaitAgentRepeat_awaitAgent_cases_of_ungrouped"
+    },
+    {
+      "name": "Workflow.AwaitAgentRepeat.handGroup_tasks",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_AwaitAgentRepeat_handGroup_tasks"
+    },
+    {
+      "name": "Workflow.AwaitAgentRepeat.awaitAgent_group",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_AwaitAgentRepeat_awaitAgent_group"
+    },
+    {
+      "name": "Workflow.AwaitAgentRepeat.putRun_ordered",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_AwaitAgentRepeat_putRun_ordered"
+    },
+    {
+      "name": "Workflow.AwaitAgentRepeat.handGroup_answers",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_AwaitAgentRepeat_handGroup_answers"
+    },
+    {
+      "name": "Workflow.AwaitAgentRepeat.handGroup_mint_bound",
+      "module": "Cores.Workflow.AwaitAgentRepeat",
+      "test": "TestLean_AwaitAgentRepeat_handGroup_mint_bound"
+    },
+    {
+      "name": "Workflow.snapshot_old_of",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_snapshot_old_of"
+    },
+    {
+      "name": "Workflow.apart_iff_old",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_apart_iff_old"
+    },
+    {
+      "name": "Workflow.inv_old_of",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_inv_old_of"
+    },
+    {
+      "name": "Workflow.invalidAgentWait_waits",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_invalidAgentWait_waits"
+    },
+    {
+      "name": "Workflow.liveTask_iff_old_of_ungrouped",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_liveTask_iff_old_of_ungrouped"
+    },
+    {
+      "name": "Workflow.handoff_answer_iff_of_ungrouped",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_handoff_answer_iff_of_ungrouped"
+    },
+    {
+      "name": "Workflow.StartAgent.group_keeps",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_StartAgent_group_keeps"
+    },
+    {
+      "name": "Workflow.MemberWaitsOnOther.witness",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_MemberWaitsOnOther_witness"
+    },
+    {
+      "name": "Workflow.MemberWaitsOnOther.control",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_MemberWaitsOnOther_control"
+    },
+    {
+      "name": "Workflow.GroupHandoffAnswer.witness",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_GroupHandoffAnswer_witness"
+    },
+    {
+      "name": "Workflow.GroupHandoffAnswer.control",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_GroupHandoffAnswer_control"
+    },
+    {
+      "name": "Workflow.GroupFirstWaits.witness",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_GroupFirstWaits_witness"
+    },
+    {
+      "name": "Workflow.GroupFirstWaits.control",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_GroupFirstWaits_control"
+    },
+    {
+      "name": "Workflow.GroupStoredClaim.waits",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_GroupStoredClaim_waits"
+    },
+    {
+      "name": "Workflow.GroupStoredClaim.control",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_GroupStoredClaim_control"
+    },
+    {
+      "name": "Workflow.liveTask_iff_before_reported_head_of_ungrouped",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_liveTask_iff_before_reported_head_of_ungrouped"
     },
     {
       "name": "Workflow.Faults.AwaitAgentRetakes.refutes",
@@ -1396,6 +1548,16 @@
       "name": "Workflow.waiters_keep_order",
       "module": "Cores.Workflow.C5Starts",
       "test": "TestLean_waiters_keep_order"
+    },
+    {
+      "name": "Workflow.step_keeps_runs_ordered",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_step_keeps_runs_ordered"
+    },
+    {
+      "name": "Workflow.step_keeps_idsBelow",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_step_keeps_idsBelow"
     },
     {
       "name": "Workflow.waiters_keep_order_coverage",
@@ -5088,6 +5250,36 @@
       "test": "TestLean_clause3a"
     },
     {
+      "name": "Workflow.clause3a_atRead",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_clause3a_atRead"
+    },
+    {
+      "name": "Workflow.clause3a_serial_read",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_clause3a_serial_read"
+    },
+    {
+      "name": "Workflow.Clause3aJoin.witness",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Clause3aJoin_witness"
+    },
+    {
+      "name": "Workflow.Clause3aJoin.control",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_Clause3aJoin_control"
+    },
+    {
+      "name": "Workflow.EntryReadyCarry.witness",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_EntryReadyCarry_witness"
+    },
+    {
+      "name": "Workflow.EntryReadyCarry.control",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_EntryReadyCarry_control"
+    },
+    {
       "name": "Workflow.ReportRule.valid_placed",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_ReportRule_valid_placed"
@@ -5321,6 +5513,11 @@
       "name": "Workflow.await_agent_owes_free_start",
       "module": "Cores.Workflow.C5Answers",
       "test": "TestLean_await_agent_owes_free_start"
+    },
+    {
+      "name": "Workflow.await_agent_opens_at_group_members",
+      "module": "Cores.Workflow.C5Answers",
+      "test": "TestLean_await_agent_opens_at_group_members"
     },
     {
       "name": "Workflow.await_agent_opens_distinct",
@@ -5681,6 +5878,36 @@
       "name": "Workflow.agentAvailable_keeps",
       "module": "Cores.Workflow.StartAgentRelease",
       "test": "TestLean_agentAvailable_keeps"
+    },
+    {
+      "name": "Workflow.ReportedGroupHead.witness",
+      "module": "Cores.Workflow.StartAgentGroup",
+      "test": "TestLean_reportedGroupHead_witness"
+    },
+    {
+      "name": "Workflow.ReportedGroupHead.control",
+      "module": "Cores.Workflow.StartAgentGroup",
+      "test": "TestLean_reportedGroupHead_control"
+    },
+    {
+      "name": "Workflow.ReportedGroupHead.blocked_member",
+      "module": "Cores.Workflow.StartAgentGroup",
+      "test": "TestLean_reportedGroupHead_blocked_member"
+    },
+    {
+      "name": "Workflow.ReportedGroupHead.blocked_no_settle",
+      "module": "Cores.Workflow.StartAgentGroup",
+      "test": "TestLean_reportedGroupHead_blocked_no_settle"
+    },
+    {
+      "name": "Workflow.ReportedGroupHead.missing_member",
+      "module": "Cores.Workflow.StartAgentGroup",
+      "test": "TestLean_reportedGroupHead_missing_member"
+    },
+    {
+      "name": "Workflow.ReportedGroupHead.missing_no_settle",
+      "module": "Cores.Workflow.StartAgentGroup",
+      "test": "TestLean_reportedGroupHead_missing_no_settle"
     },
     {
       "name": "Workflow.pullRequest_keeps",
@@ -6653,6 +6880,16 @@
       "test": "TestLean_HeldRelease_fixed_releases"
     },
     {
+      "name": "Workflow.HeldRelease.DuplicateMemberWait.duplicate_member_wait_refutes",
+      "module": "Cores.Workflow.MemberClausesKeep",
+      "test": "TestLean_duplicate_member_wait_refutes"
+    },
+    {
+      "name": "Workflow.HeldRelease.DuplicateMemberWait.duplicate_member_wait_control",
+      "module": "Cores.Workflow.MemberClausesKeep",
+      "test": "TestLean_duplicate_member_wait_control"
+    },
+    {
       "name": "Workflow.Faults.HeldReleaseEarly.fires",
       "module": "Cores.Workflow.Faults.HeldReleaseEarly",
       "test": "TestLean_Faults_HeldReleaseEarly_fires"
@@ -6738,6 +6975,26 @@
       "test": "TestLean_Faults_ProgressUnreadWaits_control"
     },
     {
+      "name": "Workflow.Progress.NoJoinedLines.getD",
+      "module": "Cores.Workflow.Progress",
+      "test": "TestLean_Progress_NoJoinedLines_getD"
+    },
+    {
+      "name": "Workflow.Progress.NoJoinedLines.of_getD",
+      "module": "Cores.Workflow.Progress",
+      "test": "TestLean_Progress_NoJoinedLines_of_getD"
+    },
+    {
+      "name": "Workflow.Progress.NoJoinedLines.of_map",
+      "module": "Cores.Workflow.Progress",
+      "test": "TestLean_Progress_NoJoinedLines_of_map"
+    },
+    {
+      "name": "Workflow.Progress.grouped_has_join",
+      "module": "Cores.Workflow.Progress",
+      "test": "TestLean_Progress_grouped_has_join"
+    },
+    {
       "name": "Workflow.ProgressReport.settle_keeps_of",
       "module": "Cores.Workflow.ProgressAttestPass",
       "test": "TestLean_ProgressReport_settle_keeps_of"
@@ -6758,9 +7015,14 @@
       "test": "TestLean_ProgressReport_settleAttestations_grows_of"
     },
     {
-      "name": "Workflow.ProgressReport.settleAttestations_keeps",
+      "name": "Workflow.ProgressReport.noJoins_of_shapes",
       "module": "Cores.Workflow.ProgressAttestPass",
-      "test": "TestLean_ProgressReport_settleAttestations_keeps"
+      "test": "TestLean_ProgressReport_noJoins_of_shapes"
+    },
+    {
+      "name": "Workflow.ProgressReport.settleAttestations_keeps_no_joins",
+      "module": "Cores.Workflow.ProgressAttestPass",
+      "test": "TestLean_ProgressReport_settleAttestations_keeps_no_joins"
     },
     {
       "name": "Workflow.ProgressAvailable.eventKeeps_agentAvailable_of",
@@ -7038,19 +7300,9 @@
       "test": "TestLean_Progress_Close_attestSettled_of_rel"
     },
     {
-      "name": "Workflow.Progress.Close.close_progress",
-      "module": "Cores.Workflow.ProgressCloseWhole",
-      "test": "TestLean_Progress_Close_close_progress"
-    },
-    {
       "name": "Workflow.Progress.Close.closeRel",
       "module": "Cores.Workflow.ProgressCloseWhole",
       "test": "TestLean_Progress_Close_closeRel"
-    },
-    {
-      "name": "Workflow.Progress.Close.fixRel",
-      "module": "Cores.Workflow.ProgressCloseWhole",
-      "test": "TestLean_Progress_Close_fixRel"
     },
     {
       "name": "Workflow.Progress.Close.close_heldBlocked",
@@ -7233,14 +7485,29 @@
       "test": "TestLean_ProgressEntry_grows_enter"
     },
     {
-      "name": "Workflow.ProgressEntry.enterRest_keeps",
+      "name": "Workflow.ProgressEntry.enterRest_group_has_join",
       "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_enterRest_keeps"
+      "test": "TestLean_ProgressEntry_enterRest_group_has_join"
     },
     {
-      "name": "Workflow.ProgressEntry.enter_keeps",
+      "name": "Workflow.ProgressEntry.enter_keeps_with",
       "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_enter_keeps"
+      "test": "TestLean_ProgressEntry_enter_keeps_with"
+    },
+    {
+      "name": "Workflow.ProgressEntry.moveOn_keeps_with",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_moveOn_keeps_with"
+    },
+    {
+      "name": "Workflow.ProgressEntry.returnWork_keeps_with",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_returnWork_keeps_with"
+    },
+    {
+      "name": "Workflow.ProgressEntry.noJoins_of_view",
+      "module": "Cores.Workflow.ProgressEntryMoves",
+      "test": "TestLean_ProgressEntry_noJoins_of_view"
     },
     {
       "name": "Workflow.ProgressEntry.leaves_keeps",
@@ -7318,11 +7585,6 @@
       "test": "TestLean_ProgressEntry_grows_moveOn"
     },
     {
-      "name": "Workflow.ProgressEntry.moveOn_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_moveOn_keeps"
-    },
-    {
       "name": "Workflow.ProgressEntry.Keeps.drop",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_Keeps_drop"
@@ -7388,39 +7650,14 @@
       "test": "TestLean_ProgressEntry_grows_returnInput"
     },
     {
-      "name": "Workflow.ProgressEntry.inputTail_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_inputTail_keeps"
-    },
-    {
-      "name": "Workflow.ProgressEntry.returnInput_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnInput_keeps"
-    },
-    {
       "name": "Workflow.ProgressEntry.grows_returnInputs",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_grows_returnInputs"
     },
     {
-      "name": "Workflow.ProgressEntry.returnInputs_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnInputs_keeps"
-    },
-    {
       "name": "Workflow.ProgressEntry.grows_returnAttested",
       "module": "Cores.Workflow.ProgressEntryMoves",
       "test": "TestLean_ProgressEntry_grows_returnAttested"
-    },
-    {
-      "name": "Workflow.ProgressEntry.returnAttested_true_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnAttested_true_keeps"
-    },
-    {
-      "name": "Workflow.ProgressEntry.returnAttested_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnAttested_keeps"
     },
     {
       "name": "Workflow.ProgressEntry.firstImpl_step",
@@ -7448,29 +7685,24 @@
       "test": "TestLean_ProgressEntry_grows_returnWork"
     },
     {
-      "name": "Workflow.ProgressEntry.returnWork_keeps",
-      "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_returnWork_keeps"
-    },
-    {
       "name": "Workflow.ProgressEvents.eventKeeps_delivered",
       "module": "Cores.Workflow.ProgressEvents",
       "test": "TestLean_ProgressEvents_eventKeeps_delivered"
     },
     {
-      "name": "Workflow.ProgressEvents.awaitAgent_keeps_of",
+      "name": "Workflow.ProgressEvents.awaitAgent_keeps_with",
       "module": "Cores.Workflow.ProgressEvents",
-      "test": "TestLean_ProgressEvents_awaitAgent_keeps_of"
+      "test": "TestLean_ProgressEvents_awaitAgent_keeps_with"
     },
     {
-      "name": "Workflow.ProgressEvents.endHold_keeps",
+      "name": "Workflow.ProgressEvents.groupEvent_has_join",
       "module": "Cores.Workflow.ProgressEvents",
-      "test": "TestLean_ProgressEvents_endHold_keeps"
+      "test": "TestLean_ProgressEvents_groupEvent_has_join"
     },
     {
-      "name": "Workflow.ProgressEvents.eventKeeps_pullRequest_of",
+      "name": "Workflow.ProgressEvents.eventKeeps_pullRequest_with",
       "module": "Cores.Workflow.ProgressEvents",
-      "test": "TestLean_ProgressEvents_eventKeeps_pullRequest_of"
+      "test": "TestLean_ProgressEvents_eventKeeps_pullRequest_with"
     },
     {
       "name": "Workflow.ProgressEventsFindings.apart_fact_iff",
@@ -7503,19 +7735,19 @@
       "test": "TestLean_ProgressEventsWhole_eventKeeps_workPoint"
     },
     {
-      "name": "Workflow.ProgressEventsWhole.eventKeeps_awaitAgent",
+      "name": "Workflow.ProgressEventsWhole.step_keeps_no_joined_lines",
       "module": "Cores.Workflow.ProgressEventsWhole",
-      "test": "TestLean_ProgressEventsWhole_eventKeeps_awaitAgent"
+      "test": "TestLean_ProgressEventsWhole_step_keeps_no_joined_lines"
     },
     {
-      "name": "Workflow.ProgressEventsWhole.eventKeeps_pullRequest",
+      "name": "Workflow.ProgressEventsWhole.eventKeeps_awaitAgent_no_joins",
       "module": "Cores.Workflow.ProgressEventsWhole",
-      "test": "TestLean_ProgressEventsWhole_eventKeeps_pullRequest"
+      "test": "TestLean_ProgressEventsWhole_eventKeeps_awaitAgent_no_joins"
     },
     {
-      "name": "Workflow.ProgressEventsWhole.eventKeeps_settle",
+      "name": "Workflow.ProgressEventsWhole.eventKeeps_pullRequest_no_joins",
       "module": "Cores.Workflow.ProgressEventsWhole",
-      "test": "TestLean_ProgressEventsWhole_eventKeeps_settle"
+      "test": "TestLean_ProgressEventsWhole_eventKeeps_pullRequest_no_joins"
     },
     {
       "name": "Workflow.Progress.fact_keeps_progress_of",
@@ -7573,6 +7805,26 @@
       "test": "TestLean_Progress_HeldChain_chain_ends"
     },
     {
+      "name": "Workflow.Progress.HeldChain.memberWait_moves",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_memberWait_moves"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.not_memberWait_of_not_grouped",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_not_memberWait_of_not_grouped"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.MW.witness",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_MW_witness"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.MW.control",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_MW_control"
+    },
+    {
       "name": "Workflow.Progress.HeldChain.EH.route",
       "module": "Cores.Workflow.ProgressHeldChain",
       "test": "TestLean_Progress_HeldChain_EH_route"
@@ -7586,6 +7838,21 @@
       "name": "Workflow.Progress.HeldChain.EH.blocker_moves",
       "module": "Cores.Workflow.ProgressHeldChain",
       "test": "TestLean_Progress_HeldChain_EH_blocker_moves"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.GH.reached",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_GH_reached"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.GH.control",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_GH_control"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.GH.cycle",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_GH_cycle"
     },
     {
       "name": "Workflow.Progress.Holds.planning_impl_control",
@@ -7818,19 +8085,19 @@
       "test": "TestLean_Progress_HeldOccupantCx_control_released"
     },
     {
-      "name": "Workflow.ProgressReport.report_invAt",
+      "name": "Workflow.ProgressReport.reportOn_invAt",
       "module": "Cores.Workflow.ProgressReport",
-      "test": "TestLean_ProgressReport_report_invAt"
+      "test": "TestLean_ProgressReport_reportOn_invAt"
     },
     {
-      "name": "Workflow.ProgressReport.reportKeeps_of",
+      "name": "Workflow.ProgressReport.report_member_has_join",
       "module": "Cores.Workflow.ProgressReport",
-      "test": "TestLean_ProgressReport_reportKeeps_of"
+      "test": "TestLean_ProgressReport_report_member_has_join"
     },
     {
-      "name": "Workflow.ProgressReport.reportKeeps",
+      "name": "Workflow.ProgressReport.reportKeeps_no_joins",
       "module": "Cores.Workflow.ProgressReport",
-      "test": "TestLean_ProgressReport_reportKeeps"
+      "test": "TestLean_ProgressReport_reportKeeps_no_joins"
     },
     {
       "name": "Workflow.ProgressReport.entry_spec",
@@ -7848,9 +8115,9 @@
       "test": "TestLean_ProgressReport_settleRound_keeps_of"
     },
     {
-      "name": "Workflow.ProgressReport.settleRound_keeps",
+      "name": "Workflow.ProgressReport.settleRound_keeps_no_joins",
       "module": "Cores.Workflow.ProgressReportRound",
-      "test": "TestLean_ProgressReport_settleRound_keeps"
+      "test": "TestLean_ProgressReport_settleRound_keeps_no_joins"
     },
     {
       "name": "Workflow.ProgressReport.report_still",

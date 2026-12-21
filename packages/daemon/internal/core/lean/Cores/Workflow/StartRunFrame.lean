@@ -1,6 +1,7 @@
 import Cores.Workflow.StartOneDecider
 import Cores.Workflow.SettleRules
 import Cores.Workflow.C5Settle
+set_option maxErrors 100000
 
 /-!
 # The workflow core opens no run: at most one open run per task, place and role over every step
@@ -739,34 +740,17 @@ theorem Rf.settleGroup {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (sett
     | exact Rf.passGroup h
     | split
 
-theorem Rf.memberStart {s : State} {t : Core.Time} {ti : Nat} {m : Int64} (h : Rf X G { s, effects := [], «at» := t }) :
-    Rf X G (memberStart s t ti m) := rf_update h
+/-- Repeating the attestation pass opens no run, since each pass keeps the frame. -/
+theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
+  SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settlePass hx) st h
 
 theorem Rf.afterMemberReport {st : Stepping} {ti : Nat} {first : Int64} (h : Rf X G st) :
     Rf X G (afterMemberReport st ti first) := by
-  unfold Workflow.afterMemberReport
-  dsimp only
-  repeat' first
-    | exact Rf.settleAttestations (Rf.settleGroup (Rf.forgetMember (rf_update h)))
-    | exact Rf.settleAttestations (rf_update h)
-    | exact Rf.settleGroup (Rf.forgetMember (rf_update h))
-    | exact rf_update h
-    | split
-
-/-- A late member's report: the checks of its generation as `reportOn` reads them (`hr`), or the one tell that counts
-it nowhere. -/
-theorem Rf.lateMember {st : Stepping} {r : Report} {ti : Nat} (h : Rf X G st)
-    (hr : Rf X G (reportOn st r)) : Rf X G (lateMember st r ti).out.1 := by
-  unfold Workflow.lateMember
-  split
-  · exact hr
-  · split
-    · exact rf_emit h
-    · exact rf_emit h
-
-/-- The settle of the attestations, its pass repeated until a pass changes nothing, opens no run, as each pass. -/
-theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
-  SettleRepeat.settle_inv (Rf X G) (fun _ hx => Rf.settlePass hx) st h
+  rw [afterMemberReport_eq]
+  have ha : Rf X G (afterTake st ti first) := h
+  apply rf_ite
+  · exact Rf.settleAttestations (rf_ite (Rf.settleGroup (Rf.forgetMember ha)) ha)
+  · exact rf_ite (Rf.settleGroup (Rf.forgetMember ha)) ha
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
@@ -831,13 +815,13 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Rf.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact rf_ite iha ihb
 
-/-- Every path of a report keeps only the input's open runs: a refusal writes none, a late report behind its role's
-entry owes again, and a taken report moves and settles its attestations. -/
-theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
-  have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
+private theorem reportOn_runsKept (s : State) (t : Core.Time) (r : Report) (g : Option GroupTake) :
+    RunsKept s (reportOn { s, effects := [], «at» := t, group := g } r).out := by
+  have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t, group := g } :=
+    ⟨List.Sublist.refl _, rfl⟩
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
-  · rw [report_noRun h]
+  · rw [reportOn_invalidReturnTo h]; exact runsKept_refuse h0
+  · rw [reportOn_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
@@ -845,27 +829,46 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
     · split
       · exact runsKept_refuse h0
       · exact runsKept_refuse h0
-  · obtain ⟨w, hw⟩ := report_stale (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) (g := g) h
     rw [hw]; exact runsKept_refuse (Rf.spend h0)
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) (g := g) h
     rw [hw]; exact runsKept_refuse (Rf.spend h0)
-  · obtain ⟨w, hw⟩ := report_author (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) (g := g) h
     rw [hw]; exact runsKept_refuse h0
-  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_superseded (t := t) (g := g) h
     rw [hw]; exact runsKept_refuse h0
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) (g := g) h
     rw [hw]; exact runsKept_refuse h0
-  · obtain ⟨w, hw⟩ := report_behind (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) (g := g) h
     rw [hw]
     exact runsKept_refuse (rf_ite (rf_ite (rf_emit h0) (Rf.owe h0)) h0)
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := g) h
     rw [hw]; exact runsKept_refuse h0
-  · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases reportOn_later (t := t) (g := g) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact runsKept_refuse (Rf.spend h0)
     · rw [hw]; exact runsKept_refuse h0
-  · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
-    rw [hout]
-    exact runsKept_of (Rf.settleAttestations hR.rf)
+  · cases g with
+    | none =>
+      obtain ⟨st, hR, hout⟩ := reportOn_taken (t := t) h
+      rw [hout]
+      exact runsKept_of (Rf.settleAttestations hR.rf)
+    | some g =>
+      obtain ⟨st, hR, hout⟩ := reportOn_takenUnder (t := t) g h
+      rw [hout]
+      exact runsKept_of hR.rf
+
+/-- A member's report may end open runs, but neither it nor the ensuing group settlement opens any. -/
+theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
+  refine report_by_member (RunsKept s) (fun _ => reportOn_runsKept s t r none) ?_ ?_
+  · intro ti m _ _ _
+    unfold lateMember
+    split
+    · exact reportOn_runsKept s t r none
+    · exact runsKept_refuse (rf_init s t)
+  · intro ti m _ _ _
+    have hOn : Rf s.openRuns s.generation (reportOn (memberStart s t ti m) r) :=
+      reportOn_runsKept (memberStart s t ti m).s t r (some { place := m })
+    exact runsKept_of (Rf.afterMemberReport hOn)
 
 set_option maxHeartbeats 2000000 in
 theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :

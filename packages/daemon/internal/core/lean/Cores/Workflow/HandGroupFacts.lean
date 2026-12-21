@@ -1,4 +1,5 @@
 import Cores.Workflow.Rows.EnterExact
+set_option maxErrors 100000
 
 /-!
 # The members of a group of joined steps: what each member's entry writes

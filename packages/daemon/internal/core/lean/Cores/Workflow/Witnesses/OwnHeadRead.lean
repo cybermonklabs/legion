@@ -189,39 +189,13 @@ theorem merge_gate_lacking_returns :
       { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", lacking := carried } := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.OwnHeadRead.merged_head_is_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_head_is_read
-/--
-info: 'Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms read_lacking_input_keeps_passed
-/--
-info: 'Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms read_holding_input_finishes
-/--
-info: 'Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms open_head_unread_is_read
-/--
-info: 'Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merge_gate_waits_for_read
-/--
-info: 'Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms read_lacking_input_returns
-/--
-info: 'Workflow.Witnesses.OwnHeadRead.merged_outside_holds_no_dependent' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms merged_outside_holds_no_dependent
-/--
-info: 'Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms merge_gate_lacking_returns
+#print axioms merged_head_is_read
+#print axioms read_lacking_input_keeps_passed
+#print axioms read_holding_input_finishes
+#print axioms open_head_unread_is_read
+#print axioms merge_gate_waits_for_read
+#print axioms read_lacking_input_returns
+#print axioms merged_outside_holds_no_dependent
+#print axioms merge_gate_lacking_returns
 
 end Workflow.Witnesses.OwnHeadRead

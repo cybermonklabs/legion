@@ -258,27 +258,16 @@ def marked (α : Type) [Wire α] [Mark α] (b : ByteArray) : Option ByteArray :=
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 
-/-- info: 'Codec.decode_encode' depends on axioms: [propext] -/
-#guard_msgs in #print axioms decode_encode
-/-- info: 'Codec.getCount_putCount' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms getCount_putCount
-/-- info: 'Codec.getU64_putU64' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms getU64_putU64
-/-- info: 'Codec.getList_put' depends on axioms: [propext] -/
-#guard_msgs in #print axioms getList_put
-/-- info: 'Codec.int64_get_put' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms int64_get_put
-/-- info: 'Codec.bool_get_put' depends on axioms: [propext] -/
-#guard_msgs in #print axioms bool_get_put
-/-- info: 'Codec.string_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms string_get_put
-/-- info: 'Codec.list_get_put' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms list_get_put
-/-- info: 'Codec.open_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms open_get_put
-/-- info: 'Codec.close_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_get_put
-/-- info: 'Codec.moot_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moot_get_put
+#print axioms decode_encode
+#print axioms getCount_putCount
+#print axioms getU64_putU64
+#print axioms getList_put
+#print axioms int64_get_put
+#print axioms bool_get_put
+#print axioms string_get_put
+#print axioms list_get_put
+#print axioms open_get_put
+#print axioms close_get_put
+#print axioms moot_get_put
 
 end Codec

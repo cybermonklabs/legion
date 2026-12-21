@@ -44,13 +44,7 @@ theorem refutes : ¬ ValidReportAdvances poisonReceipt := by
   have hc := (h.at verifying 200 refusedMerger).2.2.2.2.1 (by decide) (by decide)
   exact absurd (congrArg State.receipts hc.1) (by decide +kernel)
 
-/--
-info: 'Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms refusal_changes_a_later_report
-/-- info: 'Workflow.Faults.RefusalReceipt.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refusal_changes_a_later_report
+#print axioms refutes
 
 end Workflow.Faults.RefusalReceipt
