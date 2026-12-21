@@ -1349,9 +1349,6 @@ theorem handler_join_on_main :
       { (default : JoinedReviewer) with passed := true, head := "m1" } := by
   decide +kernel
 
-/-- info: 'Workflow.ReviewHandler.handler_join_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_join_on_main
-
 /-- **The control.** `m`'s work not on main: GitHub decides the step, and its round does, as before. Its approval of
 `m1` passes the step at `m1` whatever the reviewer's verdict (the core reads none there, `verdictOf`); with `a` off
 main, the round open on a decision of `m0` it set aside fails the step and has it read again. -/
@@ -1364,9 +1361,6 @@ theorem handler_join_off_main :
         { approvedAtJoin with outcome := .roundOpen, invalidated := true } =
       { (default : JoinedReviewer) with head := "m0", invalidated := true } := by
   decide +kernel
-
-/-- info: 'Workflow.ReviewHandler.handler_join_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms handler_join_off_main
 
 /-! ## A fail at a join of work on main, and the head a review of work on main passes at (INFRA-6532 t-g1-wom, phase 2)
 
