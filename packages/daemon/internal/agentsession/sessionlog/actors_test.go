@@ -380,7 +380,7 @@ func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {
 	held, holderDone := make(chan int32, 1), make(chan error, 1)
 	go func() {
 		holderDone <- l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-			if _, err := tx.Exec(ctx, pg.Write(`select pg_advisory_xact_lock(hashtextextended('agentsession-workspace:E1', 0))`)); err != nil {
+			if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionWorkspace, "E1")); err != nil {
 				return err
 			}
 			var pid int32

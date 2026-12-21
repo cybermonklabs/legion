@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -244,6 +245,37 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 			t.Fatalf("unlock: %t, %v", unlocked, err)
 		}
 	})
+}
+
+func TestAgentSessionWorkspaceLock(t *testing.T) {
+	t.Parallel()
+	pool := classPool(t, 2)
+	ctx := t.Context()
+	const probe = `select pg_try_advisory_xact_lock(hashtextextended('agentsession-workspace:' || $1::text, 0))`
+	try := func(ctx context.Context, executor string, want bool) error {
+		var took bool
+		if err := pool.pool.QueryRow(ctx, probe, executor).Scan(&took); err != nil {
+			return err
+		}
+		if took != want {
+			return fmt.Errorf("workspace lock probe on %s: acquired %t, want %t", executor, took, want)
+		}
+		return nil
+	}
+	if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		if _, err := tx.Exec(ctx, Lock(KeyAgentSessionWorkspace, "executor-1")); err != nil {
+			return err
+		}
+		if err := try(ctx, "executor-1", false); err != nil {
+			return err
+		}
+		return try(ctx, "executor-2", true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := try(ctx, "executor-1", true); err != nil {
+		t.Fatalf("after the transaction: %v", err)
+	}
 }
 
 func TestTheFactLockRequiresTheHandedOutConnectionToCountAsFacts(t *testing.T) {

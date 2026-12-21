@@ -1238,6 +1238,12 @@ func TestRecursionLimit(t *testing.T) {
 	if depth := r.head(child).Spec.Depth; depth != 0 {
 		t.Fatalf("child recursion limit = %d, want 0", depth)
 	}
+	const refusal = "this session's recursion limit allows no subagent"
+	result := decode[event.ToolResult](t, r.await(child, "the driver's answer to the depth-zero child's task", kind(event.KindToolResult)))
+	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) == 0 ||
+		!strings.Contains(result.Result.Content[0].Text, refusal) {
+		t.Fatalf("the depth-zero child's task answered %+v, want a refusal explaining its recursion limit: %q", result, refusal)
+	}
 	end := r.await(child, "the child's turn to end", turnEnded(1))
 	if got := decode[event.TurnEnded](t, end).Code; got != event.CodeDone {
 		t.Errorf("the child ended %s, want done after the refused call", got)
@@ -1245,11 +1251,6 @@ func TestRecursionLimit(t *testing.T) {
 	grandchildren, err := r.log.Children(testwait.Context(t), child)
 	if err != nil || len(grandchildren) != 0 {
 		t.Fatalf("the depth-zero child started grandchildren %v (%v), want none", grandchildren, err)
-	}
-	result := decode[event.ToolResult](t, r.await(child, "the child's task result", kind(event.KindToolResult)))
-	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) == 0 ||
-		!strings.Contains(result.Result.Content[0].Text, "this session's recursion limit allows no subagent") {
-		t.Fatalf("the depth-zero child's task answered %+v, want a refusal explaining its recursion limit", result)
 	}
 }
 

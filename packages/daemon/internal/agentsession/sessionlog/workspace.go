@@ -17,7 +17,7 @@ import (
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, operator bool, except uuid.UUID) error {
 	// Take the lock in a separate statement so ReadCommitted sees commits made while waiting.
 	// The scan takes no row locks; FK key-share locks are compatible with the append's no-key-update lock.
-	if _, err := tx.Exec(ctx, pg.Write(`select pg_advisory_xact_lock(hashtextextended('agentsession-workspace:' || $1::text, 0))`, ws.ExecutorID)); err != nil {
+	if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionWorkspace, ws.ExecutorID)); err != nil {
 		return err
 	}
 	if operator {
