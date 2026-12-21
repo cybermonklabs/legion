@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // issueListMixName is the committed route mix of dispatch://INFRA-7548's issue list (c-limits),
@@ -764,6 +765,51 @@ func readCountStatements(t *testing.T) []countStatement {
 	return out
 }
 
+// countWalkRescans is each walk of the counts file (the CTEs climb and below) that statement reads
+// in a SubPlan Postgres does not hash, planned at work_mem 64kB, below any work_mem v2_totals' psql
+// runs at. Postgres hashes such a subplan only when its rows fit work_mem, and else scans the walk
+// again for each row it tests: at psql's default work_mem of 4MB the Tenfold corpus's walks do not
+// fit, and its counts would not end inside the Job's deadline.
+func countWalkRescans(t *testing.T, ctx context.Context, db explaintest.Beginner, statement string) []string {
+	t.Helper()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "set local work_mem = '64kB'"); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement).Scan(&raw); err != nil {
+		t.Fatalf("explain: %v\n%s", err, statement)
+	}
+	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+	hashed := func(subplan string) bool {
+		for _, n := range nodes {
+			for _, expr := range append([]string{n.Filter, n.JoinFilter}, n.Output...) {
+				if strings.Contains(expr, "hashed "+subplan+")") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	var rescans []string
+	for at, n := range nodes {
+		if n.Type != "CTE Scan" || (n.CTE != "climb" && n.CTE != "below") {
+			continue
+		}
+		for up := at; up >= 0; up = nodes[up].Parent {
+			if subplan := nodes[up].SubplanName; strings.HasPrefix(subplan, "SubPlan ") && !hashed(subplan) {
+				rescans = append(rescans, n.CTE+" in "+subplan)
+				break
+			}
+		}
+	}
+	return rescans
+}
+
 // v2TenfoldCountValues are the counts file's psql variables over corpus, as v2_totals sets them:
 // each corpus value as the load client's placeholder renders it (issueListValues) before its URL
 // escape, the pins' person, the private project, and the 100 keys as one text[] literal; and the
@@ -901,7 +947,9 @@ func TestTheV2TenfoldCountsHoldOneStatementForEachForm(t *testing.T) {
 // the restricted reader and the private project as the Tenfold seed writes them
 // (issuelistseed.WriteLargestProjectReader, writeRestrictedReader, writePrivateProject), its
 // variables as v2_totals sets them (v2TenfoldCountValues): each statement runs and answers its
-// row, every check of the readers 0, the changed_after forms null and every other form a count.
+// row, every check of the readers 0, the changed_after forms null and every other form a count;
+// and no statement reads its walk in a subplan that scans it again for each issue it tests
+// (countWalkRescans), which at ten times the data would keep v2_totals from ending.
 // Thirteen forms' counts equal a count made another way: the plain list's and the project's, the
 // corpus's own sizes as its layout counted them in Go, the private project's issues left out of
 // the list's, and so the every priority level forms' of the token reader on both routes and of
@@ -951,13 +999,17 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 	type rowQuerier interface {
 		QueryRow(context.Context, string, ...any) pgx.Row
 	}
+	// render is statement s's text with the variables of values in place of its psql variables.
+	render := func(s countStatement, values map[string]string) string {
+		return psqlVariablePattern.ReplaceAllStringFunc(s.text, func(m string) string {
+			return "'" + strings.ReplaceAll(values[psqlVariablePattern.FindStringSubmatch(m)[1]], "'", "''") + "'"
+		})
+	}
 	// run runs statement s on q with the variables of values, and answers the row it names and its
 	// total.
 	run := func(q rowQuerier, s countStatement, values map[string]string) (string, *int64) {
 		t.Helper()
-		text := psqlVariablePattern.ReplaceAllStringFunc(s.text, func(m string) string {
-			return "'" + strings.ReplaceAll(values[psqlVariablePattern.FindStringSubmatch(m)[1]], "'", "''") + "'"
-		})
+		text := render(s, values)
 		var row string
 		var total *int64
 		if err := q.QueryRow(ctx, text).Scan(&row, &total); err != nil {
@@ -980,6 +1032,9 @@ func TestTheV2TenfoldCountsCountWhatTheFormsKeep(t *testing.T) {
 		}
 		if total != nil {
 			t.Logf("%s: %d", row, *total)
+		}
+		if rescans := countWalkRescans(t, ctx, db.Pool, render(s, values)); len(rescans) > 0 {
+			t.Errorf("%s reads %s, a subplan Postgres does not hash at work_mem 64kB, so it scans the walk again for each issue it tests", row, strings.Join(rescans, " and "))
 		}
 	}
 	other := func(what, statement string, args ...any) int64 {
