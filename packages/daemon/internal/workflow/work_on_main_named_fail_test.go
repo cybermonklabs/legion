@@ -1,0 +1,146 @@
+package workflow
+
+import (
+	"cmp"
+	"fmt"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// attesterReport is the report of C's reviewer an attesterReported fixture seeds: its verdict, the
+// inputs it failed (each a fail of C's run's entry and join attempt), the inputs it read (a read at
+// the joined head), the inputs whose passed head the base holds (on main), whether C's own pull
+// request merged, and the head C's pull request stands at (headOne, its joined head, where empty).
+type attesterReport struct {
+	verdict      string
+	failed, read []string
+	onMain       []string
+	ownMerged    bool
+	head         string
+}
+
+// attesterReported is a plan that attests: each of inputs (a, b, ...) implements and passed at
+// head-<id>, and C reviews them all and implements nothing, joined at headOne. C's reviewer started
+// and completed at headOne as r says, before any of r.onMain reached main; then the base holds the
+// passed head of each of r.onMain, and C's own pull request merged where r.ownMerged. It answers the
+// fixture and C's pull request.
+func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attestationFixture, record.PullRequest) {
+	t.Helper()
+	tasks := make([]planTask, 0, len(inputs)+1)
+	for _, id := range inputs {
+		tasks = append(tasks, planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("impl-" + id)},
+			state: record.TaskPassed, place: stepPlace(1)})
+	}
+	tasks = append(tasks, planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: inputs,
+		state: record.TaskRunning, place: stepPlace(1)})
+	f := newAttestationFixture(t, tasks...)
+	pr := f.pulls["c"]
+	pr.HeadSHA = cmp.Or(r.head, headOne)
+	seedPR(t, f.pool, pr)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Plan(t.Context(), tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		joined, _ := stored.JoinInputs("c")
+		return records.SetJoinedHeads(t.Context(), tx, f.issue.Key, 1, "c", headOne, joined)
+	})
+	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
+	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		stored, err := f.engine.store.Plan(t.Context(), tx, f.issue.Key, 1)
+		if err != nil {
+			return err
+		}
+		c, _ := stored.TaskOf("c")
+		for verdict, ids := range map[string][]string{"fail": r.failed, "read": r.read} {
+			for _, id := range ids {
+				if err := f.engine.store.PutAttestation(t.Context(), tx, record.Attestation{Issue: f.issue.Key, Generation: 1, Task: id,
+					Attester: "c", Position: 1, Entry: run.Entry.Entry, Attempt: c.JoinAttempt, SourceHead: "head-" + id, ReadHead: headOne,
+					Verdict: verdict, Report: "c-review"}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	reviewed := reviewerRowOf(t, f.pool, f.issue.Key, "c")
+	reviewed.HandoffCommit, reviewed.HandoffRecord, reviewed.HandoffVersion, reviewed.Verdict, reviewed.Summary = headOne, "c-review", 1, r.verdict, "a breaks"
+	reviewed.CompletedAt = stepClock
+	seedPhase(t, f.pool, reviewed)
+	for _, id := range r.onMain {
+		seedPassedHeadOnBase(t, f, id, "head-"+id)
+	}
+	if r.ownMerged {
+		pr.State, pr.MergeSHA = record.PullRequestMerged, "merge-c"
+		seedPR(t, f.pool, pr)
+		f.pulls["c"] = pr
+	}
+	return f, pr
+}
+
+// aNoteOn is a maintainer's comment on pr at its head: it decides nothing, and its fact settles the
+// review round of the task pr is of as it stands (settleReview).
+func aNoteOn(pr record.PullRequest) intake.PullRequestReview {
+	return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 9, State: "commented", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA,
+		Author: "maintainer", AuthorCanWrite: true, Body: "a note"}
+}
+
+// C reviews A alone and implements nothing. Its reviewer completed with no verdict, its report
+// naming A failed (a fail of C's run's entry and join attempt), while A was off main and GitHub
+// decided C's step, its round undecided. Then the base holds A's passed head: every input C attests
+// is on main, and the report alone decides C's step (githubDecides). A report that names a failed
+// task and is not itself a pass is a fail, as the workflow core reads it (reportFails,
+// core/workflow/attest.go:278-280): a maintainer's comment settles the round, and the fail of work
+// on main stands, recording one defect of the issue for A in the core's words, and C goes on. The
+// control keeps A off main: GitHub decides C's step, its round stays undecided, and nothing is
+// recorded.
+//
+// The fault it catches is a report-decided review read as a pass by its empty verdict alone, which
+// drops the fail its report named and records no defect.
+func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
+	t.Parallel()
+	for _, onMain := range []bool{true, false} {
+		name := "a's passed head on the base"
+		if !onMain {
+			name = "control: a off main"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := attesterReport{failed: []string{"a"}}
+			if onMain {
+				r.onMain = []string{"a"}
+			}
+			f, pr := attesterReported(t, r, "a")
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
+			mustTake(t, "a maintainer's comment", applyFactsRaw(t, f.pool, f.engine)("note", aNoteOn(pr)))
+			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+			if !onMain {
+				if c.State != before.State || c.Place != before.Place || c.StepWait != before.StepWait {
+					t.Fatalf("with A off main, after the comment C = state %s, place %+v, wait %q; want it as it was: GitHub decides, and its round is undecided",
+						c.State, c.Place, c.StepWait)
+				}
+				wantDefects(t, f.pool, f.issue.Key)
+				return
+			}
+			source := "record c-review"
+			if run.Entry.Entry == 0 {
+				source += ", no run of the step was open"
+			}
+			wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: headOne,
+				text: fmt.Sprintf("Step 1 (reviewer) of task c of %s failed task a, whose work is already on main, so no return can take it back. Its report (%s): a breaks",
+					f.issue.Key, source)})
+			if c.State == before.State && c.Place == before.Place && c.StepWait == before.StepWait {
+				t.Fatalf("with A on main, after the comment C = state %s, place %+v, wait %q; want it gone on: the fail of work on main stands",
+					c.State, c.Place, c.StepWait)
+			}
+		})
+	}
+}

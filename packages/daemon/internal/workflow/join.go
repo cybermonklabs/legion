@@ -201,7 +201,9 @@ func (s TaskScope) stepsToStart() []TaskScope {
 // is the task's current head. Where GitHub does not decide the reviewer's step (githubDecides
 // false: the task's own work, or every input the step attests, is on main), byReport is set and
 // none of review, reason, invalidated, waiting and onItsWay is read: the reviewer's report alone
-// decides its step (INFRA-3570 spec v135, "A review round"), at reported (reportedReviewHead).
+// decides its step (INFRA-3570 spec v135, "A review round"), at reported (reportedReviewHead), and
+// named holds the inputs the report failed at its run's entry and the task's join attempt
+// (reportNamed).
 type joinedStep struct {
 	place       int
 	row         record.PhaseRow
@@ -214,21 +216,37 @@ type joinedStep struct {
 	onItsWay    bool
 	byReport    bool
 	reported    string
+	named       []string
 }
 
 // passed says whether the step's report is a pass: the tester's verdict pass, the reviewer's
 // approval. An approval that stands on unchanged heads and waits only on GitHub's merge state
 // (waiting) is a pass: GitHub's answer decides when the join may advance, not the review's verdict.
-// A reviewer's step its report decides (byReport) passes on any verdict of its completion but a
-// fail, as the workflow core reads a reviewer's verdict where GitHub does not decide (verdictOf).
+// A reviewer's step its report decides (byReport) fails as the workflow core's reportFails reads a
+// report where GitHub does not decide: its verdict is a fail, or it names a failed input (named) and
+// is not itself a pass; it passes otherwise.
 func (j joinedStep) passed() bool {
 	if j.row.Role == claim.RoleReviewer {
 		if j.byReport {
-			return j.row.Verdict != "fail"
+			return j.row.Verdict != "fail" && (j.row.Verdict == "pass" || len(j.named) == 0)
 		}
 		return j.review == roundApproved || j.waiting
 	}
 	return j.row.Verdict == "pass"
+}
+
+// reportNamed is each input the report of step, a step at place of task, failed at its run's entry
+// (run) and task's join attempt: the failure evidence the report recorded (failedInputs), which the
+// workflow core reads as the report's named failed tasks (reportFails, namedFailed).
+func (e *Engine) reportNamed(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, place int, run record.Run) ([]string, error) {
+	if len(s.plan.AttestedInputs(task.Task, place)) == 0 {
+		return nil, nil
+	}
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	return failedInputs(s.plan, task, place, run.Entry.Entry, evidence), nil
 }
 
 // head is the commit the step's report is of: the head the reviewer's decision read, or, where its
@@ -404,6 +422,9 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 				return nil
 			case !decides:
 				steps[i].byReport, steps[i].reported = true, reportedReviewHead(s, pulls.own, task, row, steps[i].told)
+				if steps[i].named, err = e.reportNamed(ctx, tx, s, task, at, run); err != nil {
+					return err
+				}
 			default:
 				r := e.reviewRound(s.roundAt(), row, pulls)
 				steps[i].review, steps[i].reason = r.outcome, r.body
