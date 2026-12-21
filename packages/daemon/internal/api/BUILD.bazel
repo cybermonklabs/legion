@@ -213,7 +213,7 @@ go_library(
 # The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
 # package, the workflow and intake from their source with the host go in the checkout
 # (testcheckout), whose go list reads the source of every package they import. It runs in
-# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
+# api_census_test; api_test skips it, so a change outside this package's
 # data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
@@ -574,7 +574,8 @@ go_test_part(
 )
 
 # The census type-checks api, intake and workflow, so it needs their Go and embed inputs, their
-# imports and the workspace. The local test files also hold version.go and the contract entries.
+# imports, the workspace and every go.mod, since a new one moves the packages below it out of
+# their module. The local test files also hold version.go and the contract entries.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -585,6 +586,7 @@ go_test_part(
     ],
     data = [
         ":api_census_go_srcs",
+        "//:go_module_tree",
         "//:go_work",
     ],
     deadline = 900,
