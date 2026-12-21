@@ -28,7 +28,9 @@ func TestLoadedSiblingPRRecoveryCanStrandAReviewRound(t *testing.T) {
 		a       = "a"
 		b       = "b"
 		aClaim  = "legion-legion-legion-208-reviewer"
-		bClaim  = "legion-legion-legion-208-implementer"
+		bClaim  = "legion-legion-legion-208-implementer-2"
+		bReview = "legion-legion-legion-208-reviewer-2"
+		aBranch = "legion/LEGION-208/a"
 		version = 7
 	)
 	r := newRig(t, phase.Admitted, nil)
@@ -49,6 +51,10 @@ func TestLoadedSiblingPRRecoveryCanStrandAReviewRound(t *testing.T) {
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		roles := []string{"implementer", "reviewer"}
 		if err := putContractPlan(ctx, tx, false, contractTask{id: a, roles: roles}, contractTask{id: b, needs: []string{a}, roles: roles}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set branch = $1 where issue = $2 and generation = $3 and task = $4`,
+			aBranch, issueKey, version, a); err != nil {
 			return err
 		}
 		if err := standTask(ctx, tx, a, contractStep(2), record.TaskRunning); err != nil {
@@ -72,7 +78,7 @@ func TestLoadedSiblingPRRecoveryCanStrandAReviewRound(t *testing.T) {
 	}
 
 	pr := record.PullRequest{Issue: issueKey, Repo: repo, Number: 42, Generation: version, Task: a,
-		Branch: claim.IssueBranch(issueKey), State: record.PullRequestOpen, HeadSHA: head, Base: "main", Failing: []string{},
+		Branch: aBranch, State: record.PullRequestOpen, HeadSHA: head, Base: "main", Failing: []string{},
 		Approval: &record.Approval{Yes: true, Head: old}, MergeState: record.MergeStateBehind,
 		CheckedHead: head, CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1, Head: head, Conclusion: record.RunSucceeded}}}
 	retro := record.TaskPlace{Kind: record.PlaceRetro}
@@ -84,7 +90,7 @@ func TestLoadedSiblingPRRecoveryCanStrandAReviewRound(t *testing.T) {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, StepTask: b, StepPlace: 2, Role: claim.RoleReviewer,
-			Claim: aClaim, HandoffCommit: head, Verdict: workflow.VerdictPass, CompletedAt: r.clock.Now().Add(-time.Second),
+			Claim: bReview, HandoffCommit: head, Verdict: workflow.VerdictPass, CompletedAt: r.clock.Now().Add(-time.Second),
 			Decision: &record.ReviewDecision{State: workflow.DecisionApproved, Head: head, Entry: 1}}); err != nil {
 			return err
 		}
@@ -94,9 +100,15 @@ func TestLoadedSiblingPRRecoveryCanStrandAReviewRound(t *testing.T) {
 	report := workflow.NewReport(core.Time(r.clock.Now().UnixNano()), workflow.Report{Key: "retro-b", Task: b, Claim: bClaim,
 		Role: workflow.Implementer, Generation: version, Serving: version, Entry: 1, Commit: head})
 	loaded := r.load(report)
-	if loaded.PullRequest.Task != a || loaded.PullRequest.Number != 42 || loaded.PullRequest.Approval.Head != old || loaded.PullRequest.Checks == "" ||
-		len(loaded.Tasks) != 2 || workflow.StuckReason(loaded, a, report.At) != "" {
-		t.Fatalf("invalid witness before b's report: pull=%+v tasks=%+v", loaded.PullRequest, loaded.Tasks)
+	gotA := false
+	for _, row := range loaded.Rows {
+		gotA = gotA || row.Task == a && row.Role == workflow.Reviewer &&
+			row.Commit == head && row.Decision.State == workflow.DecisionApproved && row.Decision.Head == head
+	}
+	if loaded.PullRequest.Task != a || loaded.PullRequest.Number != 42 || loaded.PullRequest.Approval.Head != old ||
+		loaded.PullRequest.Checks == "" || len(loaded.Tasks) != 2 || !gotA {
+		t.Fatalf("fixture did not load a's PR and exact completed review: pull=%+v tasks=%+v rows=%+v",
+			loaded.PullRequest, loaded.Tasks, loaded.Rows)
 	}
 	result := r.apply("retro-b", report)
 	for _, effect := range workflowEffects(result.Effects) {
