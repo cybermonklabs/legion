@@ -10223,9 +10223,7 @@ theorem starts (B : Stepping) (j : Nat)
     rw [holdRetro_eq, tellEnded_spec] at hS
     refine ⟨fun _ => ?_, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
     split
-    swap
-    · rename_i hnR
-      exact absurd hrest hnR
+    case isFalse hnR => exact absurd hrest hnR
     split
     · rename_i hfr
       have hf' : (!({ T with wait := "" } : Task).retroHeldTold.contains
