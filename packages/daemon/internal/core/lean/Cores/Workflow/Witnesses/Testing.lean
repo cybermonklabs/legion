@@ -6,7 +6,8 @@ import Cores.Workflow.TestingRules
 The fixtures the `Faults/Testing*.lean` modules run the copy and each plant on. Task `a` runs at its one step, a
 testing step of `Tester`; its pull request is open at `h9`. `waiting` holds its tester's report taken at 100 on record
 `rec`, serial 3, tested head `h1`, no verdict, so it waits on the check states (`TestingRules.Waits`); `started` holds
-the same row before the report (Completed 0, no serial). The states held at a head are `entry head fence checks`.
+the same row before the report (Completed 0, no serial), and `rowNoHead` the waiting row with no tested head. The
+states held at a head are `entry head fence checks`; `waitA` is the wait of the report at `h1`.
 -/
 
 namespace Workflow.Witnesses.Testing
@@ -49,5 +50,22 @@ def pullHeadPasses : Stepping :=
 
 /-- `a`'s tester has not reported, and a failing state is held at the pull request's head. -/
 def earlyFail : Stepping := at_ rowStarted [entry "h9" true ["unit"] [no "unit"]]
+
+/-- `a`'s waiting row with no tested head: its report named no commit, and its pull request named no head. -/
+def rowNoHead : Row := { rowWaiting with testedHead := "" }
+
+def noHead : Stepping := at_ rowNoHead []
+
+/-- The wait of `a`'s report at `h1`. -/
+def waitA : TestingWait := testingWaitOf taskA rowWaiting runA "h1"
+
+/-- As `belowFence`, with the bound of `a`'s wait pending. -/
+def boundPending : Stepping := { belowFence with s.waitBounds := [waitA] }
+
+/-- `a` waiting for its agent. -/
+def agentTask : Task := { taskA with wait := WaitAgent }
+
+/-- `a`'s report stands while `a` waits for its agent, and the states at `h1` are held past the fence, all passing. -/
+def agentPasses : Stepping := { at_ rowWaiting [entry "h1" true ["unit"] [yes "unit"]] with s.tasks := [agentTask] }
 
 end Workflow.Witnesses.Testing

@@ -383,8 +383,9 @@ func seedRuns(seed uint64) []seedRun {
 // the report, and its work may be on main; the task may wait on something else. The record holds the
 // states at the tested head or another, or none: the fence reached or not, the set known or not, each
 // check yes, no, unknown or not held, with a CI case or none, its job ended or not; the move may leave
-// CI checks out. The testing events after are of every cause, each end of a wait naming the report or
-// a stale one.
+// CI checks out. The state may hold the bound of this report's wait pending, the bound of an earlier
+// report of the same step (stale), both or neither. The testing events after are of every cause,
+// each end of a wait naming the report, the earlier one or another.
 func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6546))
 	pick := func(words ...string) string { return words[r.IntN(len(words))] }
@@ -411,8 +412,8 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 	t.PullMergedIntoIssueBase = r.IntN(4) == 0
 	t.PassedHeadOnMain = r.IntN(8) == 0
 	t.PullReadAt = core.Time(pick64(0, 150, 250))
-	if r.IntN(10) == 0 {
-		t.Wait = pick(workflow.WaitAttestation, workflow.WaitAgent)
+	if r.IntN(5) == 0 {
+		t.Wait = pick(workflow.WaitAttestation, workflow.WaitAgent, workflow.WaitJoin)
 	}
 
 	rep := caseReport("tester-"+t.ID, workflow.Tester, 1, pick(workflow.VerdictPass, workflow.VerdictFail), "tests", caseTestBody)
@@ -453,7 +454,10 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 		}
 		if r.IntN(4) == 0 {
 			s.Told = append(s.Told, workflow.Told{Kind: pick(workflow.ToldTestingBound, workflow.ToldTestingOnMain),
-				Key: fmt.Sprintf("%s:%d:%s:%d:%d", s.Issue, s.Generation, t.ID, 1, at)})
+				Key: fmt.Sprintf("%s:%d:%s:%d", s.Issue, s.Generation, t.ID, at)})
+		}
+		if r.IntN(4) == 0 {
+			s.Runs = append(s.Runs, caseRun(t.ID, t.At, workflow.Tester, 2))
 		}
 		testedHead = row.TestedHead
 	}
@@ -512,6 +516,16 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 	}
 	wait := workflow.TestingWait{Task: t.ID, Entry: 1, Completed: at, Record: rep.Record, Serial: rep.Serial, Tested: testedHead,
 		Repo: t.PullRepo, Number: t.PullNumber}
+	stale := wait
+	stale.Completed, stale.Record = at-50, "rec-old"
+	switch r.IntN(4) {
+	case 0:
+		s.WaitBounds = []workflow.TestingWait{wait}
+	case 1:
+		s.WaitBounds = []workflow.TestingWait{stale, wait}
+	case 2:
+		s.WaitBounds = []workflow.TestingWait{stale}
+	}
 	when := at
 	for range 1 + r.IntN(4) {
 		when += core.Time(1 + r.IntN(20))
@@ -531,6 +545,8 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 				w.Record = "rec-old"
 			case 4:
 				w.Serial++
+			case 5, 6:
+				w = stale
 			}
 		}
 		events = append(events, workflow.NewTesting(when, cause, w))
@@ -2439,6 +2455,11 @@ var stepRules = []string{
 	"testing: the states return to the step the report named", "testing: the states fail a CI check at a former head",
 	"testing: pending evidence settled", "testing: a stale wait's end changes nothing",
 	"testing: an event with no waiting tester changes nothing", "testing: a return held on open children names the failing checks",
+	"testing: a report's wait joins the pending bounds", "testing: a report with no tested head marks its bound told",
+	"testing: a wait-bound drops its pending bound", "testing: a wait-bound with no pending entry drops nothing",
+	"testing: another report's bound stays pending at a wait-bound",
+	"testing: a wait-bound after a later run of the step still decides its report",
+	"testing: a report taken while its task waits asks its bound", "testing: a wait-bound while the task waits tells the task-wait",
 }
 
 // genWaitingTester is the core's waitingTester read from s: t runs at a step of testing and waits on
@@ -2466,6 +2487,7 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 	if !testing {
 		return
 	}
+	boundsReached(seen, before, e, after, effects)
 	ended := false
 	for _, f := range effects {
 		switch f.Kind {
@@ -2556,19 +2578,18 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 	}
 	waiters := 0
 	for _, t := range before.Tasks {
-		row, entry, ok := genWaitingTester(before, t)
+		row, _, ok := genWaitingTester(before, t)
 		if !ok {
 			continue
 		}
 		waiters++
 		w := e.Testing.Wait
 		bound := e.Testing.Cause == workflow.CauseHeadUnread || e.Testing.Cause == workflow.CauseWaitBound
-		matches := w.Task == t.ID && w.Entry == entry.Entry && w.Completed == row.Completed && w.Record == row.Record &&
-			w.Serial == row.Serial
+		matches := w.Task == t.ID && w.Completed == row.Completed && w.Record == row.Record && w.Serial == row.Serial
 		if bound && !matches {
 			seen["testing: a stale wait's end changes nothing"] = true
 		}
-		key := fmt.Sprintf("%s:%d:%s:%d:%d", before.Issue, before.Generation, t.ID, entry.Entry, row.Completed)
+		key := fmt.Sprintf("%s:%d:%s:%d", before.Issue, before.Generation, t.ID, row.Completed)
 		if e.Testing.Cause == workflow.CauseWaitBound && matches &&
 			slices.Contains(before.Told, workflow.Told{Kind: workflow.ToldTestingBound, Key: key}) {
 			seen["testing: a bound already told tells nothing"] = true
@@ -2576,6 +2597,55 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 	}
 	if waiters == 0 {
 		seen["testing: an event with no waiting tester changes nothing"] = true
+	}
+}
+
+// boundsReached notes the rules of the pending bounds (State.WaitBounds) a tester's report or a testing
+// event reaches.
+func boundsReached(seen map[string]bool, before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
+	if e.Kind == workflow.EventReport {
+		task, held := genTask(before.Tasks, e.Report.Task)
+		for _, f := range effects {
+			if f.Kind == workflow.EffectWaitBound && len(after.WaitBounds) == len(before.WaitBounds)+1 &&
+				after.WaitBounds[len(after.WaitBounds)-1] == f.Wait {
+				seen["testing: a report's wait joins the pending bounds"] = true
+				if held && task.Wait != "" && task.Wait != workflow.WaitAttestation {
+					seen["testing: a report taken while its task waits asks its bound"] = true
+				}
+			}
+			if f.Kind == workflow.EffectNotice && f.Notice.WaitsFor == workflow.WaitsForTestedHead &&
+				slices.ContainsFunc(after.Told, func(m workflow.Told) bool { return m.Kind == workflow.ToldTestingBound }) {
+				seen["testing: a report with no tested head marks its bound told"] = true
+			}
+		}
+		return
+	}
+	if e.Testing.Cause != workflow.CauseWaitBound {
+		return
+	}
+	for _, f := range effects {
+		if f.Kind == workflow.EffectNotice && f.Notice.WaitsFor == workflow.WaitsForTaskWait {
+			seen["testing: a wait-bound while the task waits tells the task-wait"] = true
+		}
+	}
+	w := e.Testing.Wait
+	switch {
+	case slices.Contains(before.WaitBounds, w) && !slices.Contains(after.WaitBounds, w):
+		seen["testing: a wait-bound drops its pending bound"] = true
+	case !slices.Contains(before.WaitBounds, w) && slices.Equal(before.WaitBounds, after.WaitBounds):
+		seen["testing: a wait-bound with no pending entry drops nothing"] = true
+	}
+	for _, other := range before.WaitBounds {
+		if other != w && slices.Contains(after.WaitBounds, other) {
+			seen["testing: another report's bound stays pending at a wait-bound"] = true
+		}
+	}
+	for _, t := range before.Tasks {
+		row, entry, ok := genWaitingTester(before, t)
+		if ok && w.Task == t.ID && w.Completed == row.Completed && w.Record == row.Record && w.Serial == row.Serial &&
+			w.Entry != entry.Entry && len(effects) > 0 {
+			seen["testing: a wait-bound after a later run of the step still decides its report"] = true
+		}
 	}
 }
 
