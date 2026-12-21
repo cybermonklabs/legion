@@ -321,8 +321,8 @@ export const INBOX_DISMISSED_PAGE = 200;
 
 /** The two kinds of thread row the Inbox holds, as `GET /api/v1/me/replies`'s `?kind=` and the
  *  Mark all read body both name them: a Reply row, a thread the reader wrote in where
- *  somebody else has written since, and an Agent row, a one-off message they sent a session
- *  that it answered. */
+ *  somebody else has written since, and an Agent row, a direct message they sent a session
+ *  that it answered. A `/` or `!` command taken as a turn is not an Agent row. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 
 /** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
