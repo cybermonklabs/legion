@@ -128,6 +128,7 @@ export function markClass(cls: abstract new (...args: never[]) => object, key: s
  */
 
 export class LoggableError extends Error {}
+markClass(LoggableError, "legion.envoy-client.LoggableError");
 
 /** The refusals nats-server sends in its own fixed words (server/errors.go), which nats.js keeps
  *  as an `-ERR`'s whole text (protocol.js `toError`). A text that equals one of them, quotes

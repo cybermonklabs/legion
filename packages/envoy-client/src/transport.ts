@@ -1227,6 +1227,7 @@ export class EnvoyStoppingError extends Error {
     );
   }
 }
+markClass(EnvoyStoppingError, "legion.envoy-client.EnvoyStoppingError");
 
 /** The gate-free hand-back of each client `createEnvoyClient` made (`stopHandBack`). */
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
