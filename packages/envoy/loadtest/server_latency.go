@@ -23,12 +23,14 @@ import (
 //
 // It reduces the request lines whose time is in [--from, --to] (--to defaults to the log's end) by
 // method and route pattern to their count, p50, p95 and p99 by nearest rank of elapsed_ms, the max,
-// the count of 1 s or more, the 5xx and 503 counts and the mean of db_ms, and judges each route: p95
-// at most 300 ms, p99 at most 1,000 ms and 1,000 × 5xx at most the count. --routes names the routes
-// the run must cover, one `<METHOD> <route pattern>` a line, as the request line names them; a listed
-// route with no line fails the run, and a route it does not list is reported and not judged. A
-// request line that does not parse is counted and named, and fails the run. A line that is no
-// request line is skipped. It exits non-zero when the run fails.
+// the count of 1 s or more, the 5xx count (a 5xx status, or a line with aborted=true: an answer that
+// ended before its last byte, whatever status it had already sent), the 503 count and the mean of
+// db_ms, and judges each route: p95 at most 300 ms, p99 at most 1,000 ms and 1,000 × 5xx at most
+// the count. --routes names the routes the run must cover, one `<METHOD> <route pattern>` a line,
+// as the request line names them; a listed route with no line fails the run, and a route it does
+// not list is reported and not judged. A request line that does not parse, an aborted that is no
+// boolean among them, is counted and named, and fails the run. A line that is no request line is
+// skipped. It exits non-zero when the run fails.
 //
 // --scheduled reads the step's summary.json (routeSummary, keyed by the mix line's name
 // `<caller> GET <template>`) and needs --routes. Each mix line is credited to the one listed route
@@ -59,13 +61,15 @@ type routeKey struct{ method, route string }
 
 func (k routeKey) String() string { return k.method + " " + k.route }
 
-// requestLine is what the reduction reads of one request line.
+// requestLine is what the reduction reads of one request line; aborted is its aborted field, which
+// only a line that ended before its last byte carries.
 type requestLine struct {
 	at time.Time
 	routeKey
 	status    int
 	elapsedMs int64
 	dbMs      int64
+	aborted   bool
 }
 
 // isRequestLine reports whether line carries the request line's msg field whole.
@@ -123,18 +127,19 @@ func clipField(s string) string {
 	return s
 }
 
-// requestLineFields are the fields parseRequestLine reads, each one's bit in its mask its index.
+// requestLineFields are the fields parseRequestLine needs, each one's bit in its mask its index.
 var requestLineFields = [...]string{"time", "method", "route", "status", "elapsed_ms", "db_ms"}
 
-// parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms. It
-// returns the time it read even when the line fails, so that a broken line outside the window is
-// not counted as one in it; at is zero when the time itself did not parse.
+// parseRequestLine reads a request line's time, method, route, status, elapsed_ms and db_ms, and
+// its aborted where it carries one. It returns the time it read even when the line fails, so that a
+// broken line outside the window is not counted as one in it; at is zero when the time itself did
+// not parse.
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint8
 	err := eachField(line, func(key, value string, quoted bool) error {
 		field := slices.Index(requestLineFields[:], key)
-		if field < 0 {
+		if field < 0 && key != "aborted" {
 			return nil
 		}
 		if quoted {
@@ -158,6 +163,8 @@ func parseRequestLine(line string) (requestLine, error) {
 			r.elapsedMs, err = strconv.ParseInt(value, 10, 64)
 		case "db_ms":
 			r.dbMs, err = strconv.ParseInt(value, 10, 64)
+		case "aborted":
+			r.aborted, err = strconv.ParseBool(value)
 		}
 		if err != nil {
 			if key == "time" {
@@ -165,7 +172,9 @@ func parseRequestLine(line string) (requestLine, error) {
 			}
 			return fmt.Errorf("%s=%q does not parse", key, clipField(value))
 		}
-		have |= 1 << field
+		if field >= 0 {
+			have |= 1 << field
+		}
 		return nil
 	})
 	if err != nil {
@@ -204,7 +213,7 @@ func (rl *routeLatency) add(r requestLine) {
 		rl.status = map[int]int{}
 	}
 	rl.status[r.status]++
-	if r.status/100 == 5 {
+	if r.status/100 == 5 || r.aborted {
 		rl.fiveXX++
 	}
 	if r.status == 503 {

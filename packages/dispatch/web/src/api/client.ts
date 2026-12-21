@@ -1286,6 +1286,7 @@ function statesOfList(
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
+        ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
         roles: agent.roles,
         session_id: agent.session_id,
         state: unresponsive ? "unresponsive" : "live",
@@ -1982,8 +1983,8 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks,
-   *  which the project page's Blocked on you draws. A project that does not exist, or that the
-   *  reader may not see, is 404 `PROJECT_NOT_FOUND`. Needs the `person` scope. */
+   *  which the project page's Blocked on you draws. A project that does not exist is 404
+   *  `PROJECT_NOT_FOUND`. Needs the `person` scope. */
   getProjectAsksWaitingCount(key: string) {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }

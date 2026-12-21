@@ -422,7 +422,7 @@ func (r *continuationCost) quiet(ctx context.Context, phase string) (time.Time, 
 // line, writes summary.json and report.md, and answers it. Dispatch's boot on the reset's copy of
 // the seed updates every row of issues (its reconcile of task progress, `dispatch: reconciled
 // issue task progress issues=178440`), and the autovacuum settings that the migration
-// 20261204155007_issues_autovacuum gives issues keep the visibility map set between writes, so
+// 20261221144802_issues_autovacuum gives issues keep the visibility map set between writes, so
 // these readings say how much of the heap an index-only scan of issues finds all-visible at each
 // phase.
 func (r *continuationCost) recordIssuesPages(ctx context.Context, phase string, dirtied int64) (issuesVisibility, error) {

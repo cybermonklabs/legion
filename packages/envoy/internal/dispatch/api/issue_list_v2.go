@@ -986,6 +986,17 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 // v2IssueListBuiltByKey is initialized as a package var, before any init or test var reads it.
 var v2IssueListBuiltByKey = buildV2IssueListTexts()
 
+// v2IssueListText is the text the builder wrote for key. A key it wrote none for is an error that
+// names every field of the key, which the handler answers 500, so a read that asks for a text
+// nobody built fails here rather than send Postgres an empty statement.
+func v2IssueListText(key v2IssueListTextKey) (string, error) {
+	text, ok := v2IssueListBuiltByKey[key]
+	if !ok {
+		return "", fmt.Errorf("the /api/v2 issue list has no text built for the key %+v", key)
+	}
+	return text, nil
+}
+
 // V2IssueListTexts returns every statement text the /api/v2 issue-list builder wrote, keyed by its
 // inventory name (v2IssueListTextKey.name), so tests can hold every generated text to the access
 // rule.
@@ -1936,15 +1947,16 @@ type v2IssueListRead struct {
 	noProjectSeen bool
 }
 
-// text is the builder's text of read's filters, pinned or not, paged or routes, in its order.
-func (read v2IssueListRead) text(routes bool) string {
-	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes}]
+// text is the builder's text of read's filters, pinned or not, paged or routes, in its order
+// (v2IssueListText).
+func (read v2IssueListRead) text(routes bool) (string, error) {
+	return v2IssueListText(v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned, routes: routes})
 }
 
 // countText is the builder's text of the count of read's filters, pinned or not, which a page that
 // holds none of its issues reads (issueFilteredCountV2Query), with the routes text's parameters.
-func (read v2IssueListRead) countText() string {
-	return v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, pinned: read.pinned, count: true}]
+func (read v2IssueListRead) countText() (string, error) {
+	return v2IssueListText(v2IssueListTextKey{filters: read.filters, pinned: read.pinned, count: true})
 }
 
 // arguments are the parameters of read's paged or routes text: common, then the anchor, the keys,
@@ -1999,14 +2011,18 @@ func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
 
 // readPageSummaries reads, through q, the summaries of pageKeys alone, which a read has already
 // chosen under every filter and the reader's access, viewer: the plain page's keys
-// (answerPlainIssueListV2), and the page a route_status read keeps beside one of the list's own
-// filters. It reads them through the key-set text, whose summary reads each relation by the
-// page's keys (issueKeyedSummaryTerms), in order, the order the page was chosen in; that text
-// holds the access clause again, so every statement enforces it. moved asks for each item's move
-// (moved=true). A first page with continuation=true reads its items by the keys its key statement
-// answered (readContinuedFirstPage), and a later page its kept keys (answerLaterIssueListV2), each
-// through it, and puts them back in the kept order (inKeptOrder).
+// (answerPlainIssueListV2), and the page a route_status read keeps (readRouteStatusSummaries). It
+// reads them through the key-set text, whose summary reads each relation by the page's keys
+// (issueKeyedSummaryTerms), in order, the order the page was chosen in; that text holds the access
+// clause again, so every statement enforces it. moved asks for each item's move (moved=true). A
+// first page with continuation=true reads its items by the keys its key statement answered
+// (readContinuedFirstPage), and a later page its kept keys (answerLaterIssueListV2), each through
+// it, and puts them back in the kept order (inKeptOrder).
 func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool, pageKeys []string, order v2Order) ([]issueListItemV2, error) {
+	text, err := v2IssueListText(v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}, order: order})
+	if err != nil {
+		return nil, err
+	}
 	arguments := []any{
 		[]string{}, []string{}, "",
 		(*time.Time)(nil), []string{}, false,
@@ -2019,9 +2035,26 @@ func readPageSummaries(ctx context.Context, q queryer, viewer []byte, moved bool
 		pageKeys,
 		len(pageKeys), 0,
 	}
-	items, _, err := scanIssuePageV2(ctx, q, v2IssueListBuiltByKey[v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}, order: order}], arguments)
+	items, _, err := scanIssuePageV2(ctx, q, text, arguments)
 	return items, err
 }
+
+// readRouteStatusSummaries reads through tx, the transaction in which a route_status read chose
+// listed, the summaries of listed's keys alone (readPageSummaries), so the page answers the
+// snapshot its candidates were read in.
+func (s *server) readRouteStatusSummaries(ctx context.Context, tx pgx.Tx, listed []v2IssueRouteCandidate, viewer []byte, moved bool, order v2Order) ([]issueListItemV2, error) {
+	keys := make([]string, len(listed))
+	for index, candidate := range listed {
+		keys[index] = candidate.key
+	}
+	if s.routeStatusBeforeSummaries != nil {
+		s.routeStatusBeforeSummaries()
+	}
+	return readPageSummaries(ctx, tx, viewer, moved, keys, order)
+}
+
+// routedCandidate reports whether candidate has a route, which only a roster can judge.
+func routedCandidate(candidate v2IssueRouteCandidate) bool { return candidate.route != nil }
 
 // keptRouteCandidates keeps, in their order, the candidates whose route stands in routeStatus by
 // roster's reach, at most limit of them where limit is above 0.
@@ -2052,20 +2085,30 @@ func routeCandidateKeys(candidates []v2IssueRouteCandidate) []string {
 // (ancestor=, key=, or ref= resolved to a key set) and no changed_after. Without route_status it
 // reads its page, whose rows carry the total, and for a page past offset 0 that holds no issue
 // its count, in one snapshot (readOneSnapshot): an empty first page counts 0, as limit is at least
-// 1. When read.routeStatus is set, it reads candidates' keys and routes first, applies the Envoy
-// roster in Go to choose the page's keys, and reads full summaries for the page's keys alone
-// through the key-set text.
+// 1. With route_status it reads the roster first, before its transaction, and judges it as
+// answerPlainRouteStatusListV2 does; then in one snapshot it reads the key and the route of every
+// issue the other filters and the reader's access keep, keeps those whose route stands in
+// read.routeStatus by that roster (keptRouteCandidates), takes the total and the page's keys from
+// what it kept, and reads the summaries of those keys alone (readRouteStatusSummaries), so its
+// total counts the issues its page is cut from and each item answers as that snapshot holds it.
 func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
+	ctx := r.Context()
 	if read.routeStatus == "" {
-		ctx := r.Context()
 		var items []issueListItemV2
 		var total int
 		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-			var err error
-			if items, total, err = scanIssuePageV2(ctx, tx, read.text(false), read.arguments(false, 0, 0)); err != nil || len(items) > 0 || read.page.Offset == 0 {
+			text, err := read.text(false)
+			if err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, read.countText(), read.arguments(true, 0, 0)...).Scan(&total)
+			if items, total, err = scanIssuePageV2(ctx, tx, text, read.arguments(false, 0, 0)); err != nil || len(items) > 0 || read.page.Offset == 0 {
+				return err
+			}
+			countText, err := read.countText()
+			if err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, countText, read.arguments(true, 0, 0)...).Scan(&total)
 		})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -2079,35 +2122,43 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Step 1: read candidates' keys and routes alone (under every other filter and reader access).
-	candidates, err := scanIssueRouteCandidatesV2(r.Context(), s.deps.Store.Pool, read.text(true), read.arguments(true, 0, 0), false)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	roster, rosterErr := s.readListingRoster(ctx, read.routeStatus)
+	judges := listingRosterJudges(roster, rosterErr, read.routeStatus)
+	if !judges && ctx.Err() != nil {
+		s.admitListingRoster(w, r, roster, rosterErr, read.routeStatus)
 		return
 	}
-	var roster routeRoster
-	if slices.ContainsFunc(candidates, func(c v2IssueRouteCandidate) bool { return c.route != nil }) {
-		var ok bool
-		if roster, ok = s.resolveRosterForListing(w, r, read.routeStatus); !ok {
-			return
+	var items []issueListItemV2
+	var total int
+	unjudged := false
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
+		routesText, err := read.text(true)
+		if err != nil {
+			return err
 		}
-	}
-	kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
-	total := len(kept)
-	listed := pageOf(kept, read.page).Items
-	pageKeys := make([]string, 0, len(listed))
-	for _, candidate := range listed {
-		pageKeys = append(pageKeys, candidate.key)
-	}
-	if len(pageKeys) == 0 {
-		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, total, read.page))
-		return
-	}
-
-	// Step 2: read full summaries of the page's keys alone through the key-set text.
-	items, err := readPageSummaries(r.Context(), s.deps.Store.Pool, read.viewer, read.moved, pageKeys, read.order)
+		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, 0, 0), false)
+		if err != nil {
+			return err
+		}
+		if !judges && slices.ContainsFunc(candidates, routedCandidate) {
+			unjudged = true
+			return nil
+		}
+		kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
+		total = len(kept)
+		listed := pageOf(kept, read.page).Items
+		if len(listed) == 0 {
+			return nil
+		}
+		items, err = s.readRouteStatusSummaries(ctx, tx, listed, read.viewer, read.moved, read.order)
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if unjudged {
+		s.admitListingRoster(w, r, roster, rosterErr, read.routeStatus)
 		return
 	}
 	for i := range items {
@@ -2140,15 +2191,15 @@ const plainReadWorkMem = "32MB"
 // inPlainReadSnapshot runs read in one transaction of readOneSnapshot whose statements Postgres
 // plans for their own values (plan_cache_mode = force_custom_plan, local to the transaction),
 // whatever plan_cache_mode the connection runs: the transaction of a plain /api/v2 read
-// (answerPlainIssueListV2, answerPlainRouteStatusListV2) and of a changed_after= read. Its texts
-// carry an arm for each filter the list takes, and only a plan made for the request's values folds
-// away the arms of the filters it does not name; a generic plan tests every arm on every issue it
-// scans and reads each scanned issue's heap tuple for the columns those arms name. On Tenfold the
-// count of open=true took 121 ms on its custom plan and 166 ms on the generic one, the keys of
-// open=true's first page 3 and 204 ms, and the generic plans of a deep page of priority= or
-// advances= 316 to 691 ms, where planning a filter text took about 4 ms and the page's summaries
-// about 13. TestNoListingRequestReadsMoreOnTheGenericPlan holds the setting: on a connection that
-// forces the generic plan, these reads still run plans made for their values. Its work_mem is
+// (answerPlainIssueListV2, answerPlainRouteStatusListV2). Its texts carry an arm for each filter
+// the list takes, and only a plan made for the request's values folds away the arms of the filters
+// it does not name; a generic plan tests every arm on every issue it scans and reads each scanned
+// issue's heap tuple for the columns those arms name. On Tenfold the count of open=true took 121 ms
+// on its custom plan and 166 ms on the generic one, the keys of open=true's first page 3 and
+// 204 ms, and the generic plans of a deep page of priority= or advances= 316 to 691 ms, where
+// planning a filter text took about 4 ms and the page's summaries about 13.
+// TestNoListingRequestReadsMoreOnTheGenericPlan holds the setting: on a connection that forces the
+// generic plan, these reads still run plans made for their values. Its work_mem is
 // plainReadWorkMem, local to the transaction too.
 func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
@@ -2184,10 +2235,11 @@ type v2PlainRead struct {
 	fetchErr    error
 }
 
-// text is the builder's text of read's count, of its routes, or with neither of its keys. The
-// count of keys counted beside their page is the plain count (issuePlainListingV2Query), and every
-// count and routes text is written over the projects named, the count in the status order.
-func (read v2PlainRead) text(count, routes bool) string {
+// text is the builder's text of read's count, of its routes, or with neither of its keys
+// (v2IssueListText). The count of keys counted beside their page is the plain count
+// (issuePlainListingV2Query), and every count and routes text is written over the projects named,
+// the count in the status order.
+func (read v2PlainRead) text(count, routes bool) (string, error) {
 	key := read.texts
 	key.count, key.routes = count, routes
 	if count || routes {
@@ -2196,7 +2248,7 @@ func (read v2PlainRead) text(count, routes bool) string {
 	if count {
 		key.counted, key.order = false, v2OrderStatus
 	}
-	return v2IssueListBuiltByKey[key]
+	return v2IssueListText(key)
 }
 
 // arguments are the parameters of read's keys (page), count or routes text: an index text's
@@ -2241,7 +2293,11 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 	var items []issueListItemV2
 	var total int
 	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, read.text(false, false), read.arguments(true)...)
+		keysText, err := read.text(false, false)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, keysText, read.arguments(true)...)
 		if err != nil {
 			return err
 		}
@@ -2259,7 +2315,11 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			return err
 		}
 		if !read.texts.counted || len(keys) == 0 {
-			if err := tx.QueryRow(ctx, read.text(true, false), read.arguments(false)...).Scan(&total); err != nil {
+			countText, err := read.text(true, false)
+			if err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, countText, read.arguments(false)...).Scan(&total); err != nil {
 				return err
 			}
 		}
@@ -2291,9 +2351,10 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 // filters and the reader's access keep, in the list's order, and no summary (the routes text),
 // keeps those whose route stands in read.routeStatus by the roster (keptRouteCandidates), takes the
 // total and the page's keys from what it kept, and reads the summaries of those keys alone
-// (readPageSummaries). A routed read's routes text cuts route_status in SQL against the roster the
-// handler read before it (read.fetched), so it answers the kept issues alone and is judged by that
-// roster; an unpinned read the roster cannot cut judges its candidates by that same read.
+// (readRouteStatusSummaries). A routed read's routes text cuts route_status in SQL against the
+// roster the handler read before it (read.fetched), so it answers the kept issues alone and is
+// judged by that roster; an unpinned read the roster cannot cut judges its candidates by that same
+// read.
 //
 // The roster is the listener's state, not a row the transaction's snapshot holds, and Dispatch
 // reads it outside a transaction: a read of its stored answer inside one would take a second
@@ -2322,11 +2383,15 @@ func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	var total int
 	unjudged := false
 	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
-		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, read.text(false, true), read.arguments(false), false)
+		routesText, err := read.text(false, true)
 		if err != nil {
 			return err
 		}
-		if !judges && slices.ContainsFunc(candidates, func(c v2IssueRouteCandidate) bool { return c.route != nil }) {
+		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(false), false)
+		if err != nil {
+			return err
+		}
+		if !judges && slices.ContainsFunc(candidates, routedCandidate) {
 			unjudged = true
 			return nil
 		}
@@ -2339,11 +2404,7 @@ func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 		if len(listed) == 0 {
 			return nil
 		}
-		keys := make([]string, len(listed))
-		for index, candidate := range listed {
-			keys[index] = candidate.key
-		}
-		items, err = readPageSummaries(ctx, tx, read.viewer, read.moved, keys, read.texts.order)
+		items, err = s.readRouteStatusSummaries(ctx, tx, listed, read.viewer, read.moved, read.texts.order)
 		return err
 	})
 	if err != nil {
@@ -2394,11 +2455,14 @@ func writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, items []iss
 // A page that is not complete links its next cursor (writeChangedAfterPageV2), and writes no
 // continuation: a changed_after read keeps its own cursor (dispatch://INFRA-7641/spec R1).
 //
-// With route_status, the routes text reads every candidate of the examined that the other filters
-// and the reader's access keep, and the examined count, in the transaction; the roster is read only
-// once it has ended (Dispatch calls the listener outside a transaction), so whether the page fills
-// is known only then, which is why the count always runs beside the candidates. The page's
-// summaries are then read for its keys alone and answered in changedAfterOrderOf's order.
+// With route_status, it reads the roster after the horizon, before its transaction, and judges it
+// as answerPlainRouteStatusListV2 does. In the transaction the routes text then reads every
+// candidate of the examined that the other filters and the reader's access keep, each with its
+// last_event_id; the first page of them whose route stands in read.routeStatus by that roster is
+// kept (keptRouteCandidates), the examined count runs where they do not fill the page, and the
+// summaries of the kept keys alone are read (readRouteStatusSummaries) and answered in
+// changedAfterOrderOf's order. So changed_through and each item's last_event_id read the snapshot
+// the candidates were cut from below H.
 func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
 	horizon, err := s.sinceHorizon(ctx, changedAfterSinceWait)
@@ -2413,7 +2477,11 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
 		read.filters.ProjectScan = true
 	}
-	examinedText := v2IssueListBuiltByKey[v2IssueListTextKey{filters: read.filters, examined: true}]
+	examinedText, err := v2IssueListText(v2IssueListTextKey{filters: read.filters, examined: true})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	readExamined := func(tx pgx.Tx) (through int64, complete bool, err error) {
 		var examined, largest int64
 		if err := tx.QueryRow(ctx, examinedText, read.examinedArguments(cursor, horizon)...).Scan(&examined, &largest); err != nil {
@@ -2428,8 +2496,11 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var through int64
 		var complete bool
 		err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-			var err error
-			if items, err = scanIssueSummariesV2(ctx, tx, read.text(false), read.arguments(false, cursor, horizon)); err != nil {
+			text, err := read.text(false)
+			if err != nil {
+				return err
+			}
+			if items, err = scanIssueSummariesV2(ctx, tx, text, read.arguments(false, cursor, horizon)); err != nil {
 				return err
 			}
 			if len(items) == read.page.Limit {
@@ -2452,50 +2523,57 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	var candidates []v2IssueRouteCandidate
-	var examinedThrough int64
-	var examinedComplete bool
+	roster, rosterErr := s.readListingRoster(ctx, read.routeStatus)
+	judges := listingRosterJudges(roster, rosterErr, read.routeStatus)
+	if !judges && ctx.Err() != nil {
+		s.admitListingRoster(w, r, roster, rosterErr, read.routeStatus)
+		return
+	}
+	var items []issueListItemV2
+	var through int64
+	var complete bool
+	unjudged := false
 	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-		var err error
-		if candidates, err = scanIssueRouteCandidatesV2(ctx, tx, read.text(true), read.arguments(true, cursor, horizon), true); err != nil {
+		routesText, err := read.text(true)
+		if err != nil {
 			return err
 		}
-		examinedThrough, examinedComplete, err = readExamined(tx)
-		return err
+		candidates, err := scanIssueRouteCandidatesV2(ctx, tx, routesText, read.arguments(true, cursor, horizon), true)
+		if err != nil {
+			return err
+		}
+		if !judges && slices.ContainsFunc(candidates, routedCandidate) {
+			unjudged = true
+			return nil
+		}
+		kept := keptRouteCandidates(candidates, roster, read.routeStatus, read.page.Limit)
+		if len(kept) == read.page.Limit {
+			through = kept[len(kept)-1].lastEventID
+			complete = through >= horizon
+		} else if through, complete, err = readExamined(tx); err != nil {
+			return err
+		}
+		if len(kept) == 0 {
+			return nil
+		}
+		if items, err = s.readRouteStatusSummaries(ctx, tx, kept, read.viewer, read.moved, v2OrderStatus); err != nil {
+			return err
+		}
+		position := make(map[string]int, len(kept))
+		for index, candidate := range kept {
+			position[candidate.key] = index
+		}
+		slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
+		return nil
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var roster routeRoster
-	if slices.ContainsFunc(candidates, func(c v2IssueRouteCandidate) bool { return c.route != nil }) {
-		var ok bool
-		if roster, ok = s.resolveRosterForListing(w, r, read.routeStatus); !ok {
-			return
-		}
-	}
-	kept := keptRouteCandidates(candidates, roster, read.routeStatus, read.page.Limit)
-	through, complete := examinedThrough, examinedComplete
-	if len(kept) == read.page.Limit {
-		through = kept[len(kept)-1].lastEventID
-		complete = through >= horizon
-	}
-	if len(kept) == 0 {
-		writeChangedAfterPageV2(w, r, nil, read.page, through, complete)
+	if unjudged {
+		s.admitListingRoster(w, r, roster, rosterErr, read.routeStatus)
 		return
 	}
-	pageKeys := make([]string, len(kept))
-	position := make(map[string]int, len(kept))
-	for index, candidate := range kept {
-		pageKeys[index] = candidate.key
-		position[candidate.key] = index
-	}
-	items, err := readPageSummaries(ctx, s.deps.Store.Pool, read.viewer, read.moved, pageKeys, v2OrderStatus)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	slices.SortFunc(items, func(a, b issueListItemV2) int { return position[a.Key] - position[b.Key] })
 	for i := range items {
 		items[i].IssueRouteReach = roster.reach(items[i].Route)
 	}

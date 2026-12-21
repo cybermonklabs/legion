@@ -294,7 +294,7 @@ go_test(
         "//packages/envoy/cmd/dispatch",  # keep
         "//packages/envoy/cmd/listener",  # keep
         # heaponly_test.go and heaponly_kinds_test.go run this script's heap-only-judge mode and its
-        # kinds_summary, which source run-common.sh.
+        # kinds_summary, which source run-common.sh, and accesslog_issuelist_test.go its render.
         "job/issue-list-run.sh",  # keep
         "job/run-common.sh",  # keep
         # continuation_run_test.go runs this script's bed mode and its copy mode's run_copy.

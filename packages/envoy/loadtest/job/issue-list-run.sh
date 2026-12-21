@@ -38,8 +38,11 @@
 #                 30-minute window, and loadgen accesslog -judge over the window with the step's
 #                 summary.json and samples.json (-expect-head on the head side). It records select
 #                 version() and the extensions of the running database, the container's CPU and
-#                 memory (its cgroup, at the start and at the end of the step) and both commits, and
-#                 writes the request lines the judge's group test reads from the step's dispatch.log,
+#                 memory (its cgroup, at the start and at the end of the step), both commits and
+#                 the runtime, which report.md's head names: the Go release that built Dispatch's
+#                 server and the one that built loadgen (go version of each binary) and the kernel
+#                 (uname -sr: gVisor's or the node's). It writes the request lines the judge's
+#                 group test reads from the step's dispatch.log,
 #                 hosts and addresses made placeholders: at the base the priority page's lines, as
 #                 issue-list-base-advances.txt; at the head the forms' lines with first_byte_ms,
 #                 stream_end, status=499 or query_keys, as issue-list-stack.txt.
@@ -184,11 +187,13 @@
 #                 in order and added values stride over their offsets, first and last included.
 #                 The step's --before-window script, job/v2-tenfold-start-state.sh, makes the start state of
 #                 issues after the step's reset and before its probe and warm-up (v2-start-state,
-#                 below): at least 50% of its heap pages not all-visible, read right after its
-#                 updates, before any autovacuum, and each build's own settings of issues back;
-#                 with ISSUE_LIST_V2_START_STATE=skip it makes no update and refuses nothing, and
-#                 takes its reading alone, named "start state skipped", which report.md and
-#                 v2-tenfold.json name the start state skipped by.
+#                 below): updates that leave its heap pages not all-visible, read right after them,
+#                 before any autovacuum, and each build's own settings of issues back; with
+#                 ISSUE_LIST_V2_START_STATE=skip, which the base side alone may take (render and the
+#                 Job refuse it at ISSUE_LIST_SIDE=head, whose run judges the start state and its
+#                 recovery), it makes no update and refuses nothing, and takes its reading alone,
+#                 named "start state skipped", which report.md and v2-tenfold.json name the start
+#                 state skipped by.
 #                 Beside the step, a reader in the background reads, at the window's start and at
 #                 its end, the share of the heap pages of issues that are all-visible (relallvisible
 #                 over relpages of pg_class, each read just after an analyze (skip_locked) of
@@ -205,11 +210,15 @@
 #                 failing, its faults not judged; and the all-visible share after the updates and
 #                 at the window's start and end, with the autovacuum runs on issues from the first
 #                 reading to the window's start and in the window, the judge holding the visibility
-#                 recovery of issues as a verdict of its own beside latency: at least one
-#                 autovacuum of issues completed from the reading after the updates to the window's
-#                 start, and at least 90% of its heap pages all-visible at the window's start (a
-#                 skipped start state's recovery is not judged). No manual vacuum follows the
-#                 reading after the updates. Then the totals after
+#                 recovery of issues as a verdict of its own beside latency: at least 50% of its
+#                 heap pages not all-visible at the reading after the updates, at least one
+#                 autovacuum of issues completed from that reading to the window's start, and at
+#                 least 90% of its heap pages all-visible at the window's start (a skipped start
+#                 state's recovery is not judged). The judge refuses the readings, giving no
+#                 verdict, where the window-start reading was taken more than 2 s after the
+#                 window's start (v2_visibility_every_s, the reader's wait before it asks again for
+#                 an analyze that an autovacuum holds), and at the head where the start state was
+#                 skipped. No manual vacuum follows the reading after the updates. Then the totals after
 #                 the window (v2_totals): stack.sh start-dispatch starts Dispatch again, which the
 #                 step stopped, on the step's database as the window's writes left it, with no
 #                 write, so the totals read the rows the window's writes left and no total moves
@@ -232,10 +241,12 @@
 #                 its count, and a changed_after form from its chain's last changed_through.
 #                 loadgen issue-list-totals then holds each page's total to its form's count (null
 #                 for changed_after), and fails a form that did not read the page past its end. It
-#                 writes report.md (the judge's report, then the totals' table)
-#                 and v2-tenfold.json (the run, the commits, the corpus, the window, the
-#                 all-visible readings, the judge's command, rows and verdict, and each form's
-#                 count, pages and totals), and passes only when the judge passes (every row within
+#                 writes report.md (the issues of the seeded template every reset clones, the
+#                 corpus's and the stack's own seed's, read by select count(*), then the judge's
+#                 report, then the totals' table) and v2-tenfold.json (the run, the commits, the
+#                 corpus, the database's issues, the window, the all-visible readings, the judge's
+#                 command, rows and verdict, and each form's count, pages and totals), and passes
+#                 only when the judge passes (every row within
 #                 the read limits over both spans, each form's pager at a last page in the window,
 #                 and the visibility recovered) and every page's total is its count; a failed
 #                 run's last line names each verdict that failed, from the judge's error.
@@ -300,14 +311,15 @@
 #   render MODE   the submitter's, in its own pod: prints the Job of MODE (below). Touches no cluster.
 #   heap-only-judge RUN RUN RUN RUN
 #                 the submitter's, in its own pod, after four heap-only runs: two at the base, then
-#                 two at the head, each a run's name under ISSUE_LIST_BUCKET, whose heap-only.json it
-#                 reads with gcloud storage cat. It prints the four runs' tables and c-heap-only's
-#                 verdict term by term, for each head run on its own: (a) its HOT share of issues
-#                 updates at least the lower base share less 0.02 percentage point; (b) the heap of
-#                 issues and each index of issues the base has at its first snapshot at most the
-#                 larger base value plus the larger of the two base runs' difference of it and one
-#                 8 KiB page (8,192 bytes), its line giving the base values, which allowance it
-#                 took and each head run's value; (c) its
+#                 two at the head, four different runs, each a run's name under ISSUE_LIST_BUCKET,
+#                 whose heap-only.json it reads with gcloud storage cat. It prints the four runs'
+#                 tables and c-heap-only's verdict term by term, for each head run on its own: (a)
+#                 its HOT share of issues updates at least the lower base share less 0.02
+#                 percentage point; (b) the heap of issues and each index of issues the base has
+#                 at its first snapshot at most the larger base value plus the larger of the two
+#                 base runs' difference of it and one 8 KiB page (8,192 bytes), its line giving the
+#                 base values, which allowance it took and each head run's value (a head run that
+#                 lacks such an index fails (c) and is not judged on its size); (c) its
 #                 indexes of issues the base's and issues_list_order and issues_project_list_order
 #                 and no other, and each index of issues the base lacks reported at both snapshots
 #                 and failed when its definition names a column the append writes (last_seq,
@@ -325,16 +337,17 @@
 #                 and autoanalyze counts and time are reported in the tables, without attributing
 #                 any record to an operation or a process. Its last line
 #                 is `heap-only-judge: pass` (exit 0) or `heap-only-judge: fail: <the terms that
-#                 fail>` (exit 1); four runs it cannot read, a run whose side is not its place's,
-#                 two base runs that name two dispatch_commits, two head runs that do, head runs
-#                 that name the base runs' (or a run that names none), a run with no write request
-#                 or no update of issues to judge, a run without the kinds phase's object (any run
-#                 before the phase), a run without the row counts of a kind (any run before those
-#                 readings), a kind whose counts were not read at least 10 s after its driver
-#                 stopped and again with the two readings equal, a head run whose snapshots hold no
-#                 definition of an index the base lacks, and a run with no size at its first
-#                 snapshot of the heap of issues or of an index of issues the base has are refused
-#                 (exit 2), each naming its run (and kind or size). Touches no cluster.
+#                 fail>` (exit 1); four runs it cannot read, one run given twice, a run whose side
+#                 is not its place's, two base runs that name two dispatch_commits, two head runs
+#                 that do, head runs that name the base runs' (or a run that names none), a run
+#                 with no write request or no update of issues to judge, a run without the kinds
+#                 phase's object (any run before the phase), a run without the row counts of a
+#                 kind (any run before those readings), a kind whose counts were not read at least
+#                 10 s after its driver stopped and again with the two readings equal, a head run
+#                 whose snapshots hold no definition of an index the base lacks, a run with no size
+#                 at its first snapshot of the heap of issues, a base run with none of an index of
+#                 issues the base has, and a head run with none of such an index it has, are
+#                 refused (exit 2), each naming its run (and kind or size). Touches no cluster.
 #   v2-start-state STEP_DIR
 #                 run-step.sh's, through job/v2-tenfold-start-state.sh, in v2-tenfold's Job,
 #                 with STEP_DIR the step's directory and the stack that LOADTEST_ROOT's stack.json
@@ -346,15 +359,16 @@
 #                 before it; it analyzes issues and reads the all-visible share with its
 #                 autovacuum_count while autovacuum is still off (STEP_DIR/visibility-start.jsonl,
 #                 the reading "after the updates"); it resets autovacuum_enabled, so each build
-#                 keeps its own settings; and it writes STEP_DIR/start-state.json. It exits 0, or
-#                 non-zero with its reasons on stderr, which stops the step before its window,
-#                 when a value of issues moved, an autovacuum or a vacuum of issues ran between the
-#                 updates and that reading, the dead rows then reach autovacuum's trigger without
-#                 the table's settings (50 plus a fifth of the rows, as the server's settings
-#                 give it), fewer than 50% of the heap pages are then not all-visible, or the
-#                 storage parameters of issues did not come back. With
-#                 ISSUE_LIST_V2_START_STATE=skip it makes no update and refuses nothing: it reads
-#                 the all-visible share alone (the reading "start state skipped"), writes
+#                 keeps its own settings; and it writes STEP_DIR/start-state.json, with the share
+#                 of the heap pages not all-visible at that reading, which the judge's visibility
+#                 recovery holds to at least 50%. It exits 0, or non-zero with its reasons on
+#                 stderr, which stops the step before its window, when a value of issues moved, an
+#                 autovacuum or a vacuum of issues ran between the updates and that reading, the
+#                 dead rows then reach autovacuum's trigger without the table's settings (50 plus a
+#                 fifth of the rows, as the server's settings give it), or the storage parameters
+#                 of issues did not come back. With ISSUE_LIST_V2_START_STATE=skip, which the base
+#                 side alone may take, it makes no update and refuses nothing: it reads the
+#                 all-visible share alone (the reading "start state skipped"), writes
 #                 start-state.json as that reading with skipped true, and exits 0; any other value
 #                 but empty exits 2.
 #   help          prints this header.
@@ -389,8 +403,9 @@
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
 #   ISSUE_LIST_BUCKET       the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7548
 #   ISSUE_LIST_QUALITY_REPORT  lint-counts alone: 1 runs the quality report too
-#   ISSUE_LIST_V2_START_STATE  v2-tenfold alone: skip makes the start state a reading of issues with no
-#                           update and no refusal (v2-start-state); else empty
+#   ISSUE_LIST_V2_START_STATE  v2-tenfold alone: skip, at ISSUE_LIST_SIDE=base alone, makes the start
+#                           state a reading of issues with no update and no refusal (v2-start-state);
+#                           else empty
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load and v2-tenfold an
@@ -697,6 +712,8 @@ render() {
   fi
   if [ "$mode" = v2-tenfold ]; then
     [[ ${ISSUE_LIST_V2_START_STATE:-} =~ ^(skip)?$ ]] || refused+=("ISSUE_LIST_V2_START_STATE='${ISSUE_LIST_V2_START_STATE}' is neither skip nor empty")
+    [[ ${ISSUE_LIST_V2_START_STATE:-} != skip || ${ISSUE_LIST_SIDE:-} != head ]] ||
+      refused+=("ISSUE_LIST_V2_START_STATE=skip is the base side's alone: the head's run judges the start state of issues and its recovery")
   elif [ -n "${ISSUE_LIST_V2_START_STATE:-}" ]; then
     refused+=("ISSUE_LIST_V2_START_STATE is v2-tenfold's alone, and $mode was given '${ISSUE_LIST_V2_START_STATE}'")
   fi
@@ -1582,6 +1599,8 @@ load_setup() {
   [[ $pg == *"(PostgreSQL) 18"* ]] || fail "the stack runs '$pg', not PostgreSQL 18"
   built=$(jq -r '.dispatch_commit // ""' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
   [ "$built" = "$dispatch_commit" ] || fail "stack.sh built Dispatch at '$built', not $dispatch_commit (bin/envoy-dispatch.json)"
+  go_server=$(go version "$LOADTEST_ROOT/bin/envoy-dispatch") || fail "go version reads no Go release from bin/envoy-dispatch"
+  go_harness=$(go version "$LOADTEST_ROOT/bin/loadgen") || fail "go version reads no Go release from bin/loadgen"
   cp -- "$LOADTEST_ROOT/bin/envoy-dispatch.json" "$out/envoy-dispatch.json"
   upload "$out/setup.log" "$out/envoy-dispatch.json"
   case $mode in load | v2-tenfold) disk_reading disk_on_local_ssd ;; esac
@@ -1750,12 +1769,15 @@ disk_report() {
 }
 
 # report_head CHECK WINDOW_NOTE: the first two lines of a run's report: its title, the check CHECK,
-# the run and its side, and the harness, the commits, the build, the PostgreSQL version and its
-# template's locale and the load, whose window WINDOW_NOTE follows (its bounds, or nothing).
+# the run and its side, and the harness, the commits, the build, the runtime (the Go release that
+# built Dispatch's server and the one that built the harness's loadgen, as go version reads each
+# binary, and the kernel, gVisor's or the node's, as uname -sr names it), the PostgreSQL version and
+# its template's locale and the load, whose window WINDOW_NOTE follows (its bounds, or nothing).
 report_head() {
   printf '# %s run %s, the %s\n\n' "$1" "$run" "$side"
-  printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s, its seeded template %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window%s.\n\n' \
-    "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$pg_locale" "$sessions" "$events" "$requests" "$warmup" "$duration" "$2"
+  printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); the runtime: Dispatch'"'"'s server built with %s and the harness'"'"'s loadgen with %s, on the kernel %s; %s, its seeded template %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window%s.\n\n' \
+    "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "${go_server##* }" "${go_harness##* }" "$(uname -sr)" \
+    "$pg" "$pg_locale" "$sessions" "$events" "$requests" "$warmup" "$duration" "$2"
 }
 
 run_load() {
@@ -2303,6 +2325,9 @@ sleep_until_time() {
 # of the all-visible share asks again for its analyze of issues while an autovacuum holds the table
 # (analyze (skip_locked) passes over it then, with a warning), so that a reading never cancels an
 # autovacuum, as an analyze that waited for the table's lock would once deadlock_timeout had passed.
+# A window-start reading taken more than v2_visibility_every_s after the window's start waited for
+# an autovacuum, which loadgen accesslog -visibility refuses (visibilityStartLate in
+# accesslog_issuelist.go).
 v2_visibility_every_s=2
 v2_visibility_tries=30
 
@@ -2359,16 +2384,16 @@ v2_visibility_reader() {
 # v2_start_pages_of_five: c-v2-tenfold's start state updates one row of each heap page of issues
 # whose number, modulo 5, is below this: three pages in five, spread evenly over the heap. Each page
 # an update touches loses its bit in the visibility map, so about 60% of the pages are then not
-# all-visible, above v2_start_not_visible, with one dead row a page: about 17,800 at the Tenfold
-# corpus's 29,654 pages, below autovacuum's default trigger of 50 plus a fifth of the rows (32,792
-# of 163,710), so a build without the settings of issues does not vacuum it for them.
+# all-visible, above the 50% that the judge's visibility recovery holds the reading after the
+# updates to (recoveryStartNotVisiblePercent in accesslog_issuelist.go), with one dead row a page:
+# about 17,800 at the Tenfold corpus's 29,654 pages, below autovacuum's default trigger of 50 plus
+# a fifth of the rows (32,992 of the database's 164,710, the corpus's 163,710 and the stack's own
+# seed's 1,000), so a build without the settings of issues does not vacuum it for them.
 v2_start_pages_of_five=3
-# v2_start_not_visible: the share of the heap pages of issues, in percent, that c-v2-tenfold's start
-# holds not all-visible at least, judged on the reading right after the updates.
-v2_start_not_visible=50
 # v2_start_skipped: the name of the reading v2_start_state takes in place of the start state's
-# updates under ISSUE_LIST_V2_START_STATE=skip, which loadgen accesslog -visibility reads as a start
-# state skipped (visibilitySkipped in accesslog_issuelist.go) and judges no recovery of.
+# updates under ISSUE_LIST_V2_START_STATE=skip, the base side's alone, which loadgen accesslog
+# -visibility reads as a start state skipped (visibilitySkipped in accesslog_issuelist.go), judges
+# no recovery of, and refuses under -expect-head.
 v2_start_skipped="start state skipped"
 
 # v2_start_stats: issues' autovacuum and vacuum counts and dead rows in pg_stat_user_tables, its
@@ -2418,16 +2443,16 @@ SQL
 # autovacuum_enabled whatever they did, so each build keeps its own settings, and writes
 # STEP_DIR/start-state.json: the updates, the counts before them and at the reading after them,
 # that reading, the storage parameters of issues before and after, and the share of its heap pages
-# not all-visible. run_v2_tenfold puts STEP_DIR/visibility-start.jsonl ahead of the window's
-# readings. It returns non-zero, saying why on stderr, which stops the step before its window,
-# where a psql failed, a value of issues moved (the hashes differ), an autovacuum or a vacuum of
-# issues ran between the counts before the updates and the reading after them, the dead rows at
-# that reading reached autovacuum's trigger without the table's settings, fewer than
-# v2_start_not_visible percent of the heap pages were then not all-visible, or the storage
-# parameters of issues did not come back to those it found. With ISSUE_LIST_V2_START_STATE=skip it
-# makes no update and refuses nothing: it takes the reading alone, named v2_start_skipped, into
-# STEP_DIR/visibility-start.jsonl, and writes STEP_DIR/start-state.json as that reading and
-# skipped true; any other value but empty is refused (status 2).
+# not all-visible, which the judge's visibility recovery holds to at least 50%. run_v2_tenfold puts
+# STEP_DIR/visibility-start.jsonl ahead of the window's readings. It returns non-zero, saying why on
+# stderr, which stops the step before its window, where a psql failed, a value of issues moved (the
+# hashes differ), an autovacuum or a vacuum of issues ran between the counts before the updates and
+# the reading after them, the dead rows at that reading reached autovacuum's trigger without the
+# table's settings, or the storage parameters of issues did not come back to those it found. With
+# ISSUE_LIST_V2_START_STATE=skip it makes no update and refuses nothing: it takes the reading
+# alone, named v2_start_skipped, into STEP_DIR/visibility-start.jsonl, and writes
+# STEP_DIR/start-state.json as that reading and skipped true; any other value but empty is refused
+# (status 2).
 v2_start_state() {
   local dir=${1:-} options back rc=0 why
   if [ ! -d "$dir" ]; then
@@ -2477,11 +2502,10 @@ v2_start_state() {
   }
   jq -n --slurpfile before "$dir/start-before.json" --slurpfile after "$dir/start-after.json" \
     --slurpfile update "$dir/start-update.json" --slurpfile reading "$dir/visibility-start.jsonl" \
-    --arg options "$options" --arg back "$back" --argjson bound "$v2_start_not_visible" '
+    --arg options "$options" --arg back "$back" '
     $reading[0] as $r
     | $update[0] + {before: $before[0], after: $after[0], reading: $r, reloptions_before: $options, reloptions_after: $back,
-        not_all_visible_percent: (if $r.relpages > 0 then 100 * ($r.relpages - $r.relallvisible) / $r.relpages else 0 end),
-        bound_percent: $bound}' >"$dir/start-state.json" || {
+        not_all_visible_percent: (if $r.relpages > 0 then 100 * ($r.relpages - $r.relallvisible) / $r.relpages else 0 end)}' >"$dir/start-state.json" || {
     note "v2-start-state: could not write start-state.json"
     return 1
   }
@@ -2492,8 +2516,6 @@ v2_start_state() {
         then "a vacuum of issues ran between the updates and the reading after them (autovacuum_count \(.before.autovacuum_count) to \(.after.autovacuum_count), vacuum_count \(.before.vacuum_count) to \(.after.vacuum_count))" else empty end),
       (if .after.n_dead_tup >= .after.trigger
         then "the \(.after.n_dead_tup) dead rows of issues reach autovacuum'"'"'s trigger without its settings, \(.after.trigger)" else empty end),
-      (if .not_all_visible_percent < .bound_percent
-        then "\(.not_all_visible_percent)% of the \(.reading.relpages) heap pages of issues are not all-visible after the updates, under \(.bound_percent)%" else empty end),
       (if .reloptions_after != .reloptions_before
         then "the storage parameters of issues were \"\(.reloptions_before)\" and are \"\(.reloptions_after)\"" else empty end)
     ] | join("; ")' "$dir/start-state.json") || {
@@ -2507,22 +2529,25 @@ v2_start_state() {
   note "v2-start-state: $(jq -r '"\(.updated) rows of issues updated with no value moved; \(.not_all_visible_percent)% of its \(.reading.relpages) heap pages not all-visible, no vacuum since the updates, \(.after.n_dead_tup) dead rows under the trigger of \(.after.trigger)"' "$dir/start-state.json")"
 }
 
-# run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, load's step
-# behind the start state of issues (job/v2-tenfold-start-state.sh, v2_start_state, which
-# ISSUE_LIST_V2_START_STATE=skip makes a reading alone) with the reader of the all-visible share of
-# issues beside it (v2_visibility_reader), the judge of each /api/v2 route, filter and form
-# (-v2-forms) over the whole window and over its last 5 minutes, of each form's pager over the
-# window and of the visibility recovery of issues, with the readings after the updates and at the
-# window's start and end in its report (-visibility), the totals after the window (v2_totals), and
-# report.md and v2-tenfold.json; it passes only when the judge passes (every row within the read
-# limits over both spans, each form's pager at a last page in the window, and the visibility
-# recovered where the start state made its updates) and every page of every form answered its
-# form's count.
+# run_v2_tenfold: v2-tenfold (the header): v2-explain's setup and seed with no EXPLAIN, the count of
+# issues in the seeded template every reset clones (the corpus's and the stack's own seed's), load's
+# step behind the start state of issues (job/v2-tenfold-start-state.sh, v2_start_state, which
+# ISSUE_LIST_V2_START_STATE=skip makes a reading alone on the base side) with the reader of the
+# all-visible share of issues beside it (v2_visibility_reader), the judge of each /api/v2 route,
+# filter and form (-v2-forms) over the whole window and over its last 5 minutes, of each form's
+# pager over the window and of the visibility recovery of issues, with the readings after the
+# updates and at the window's start and end in its report (-visibility), the totals after the
+# window (v2_totals), and report.md and v2-tenfold.json; it passes only when the judge passes (every
+# row within the read limits over both spans, each form's pager at a last page in the window, and
+# the visibility recovered where the start state made its updates) and every page of every form
+# answered its form's count.
 run_v2_tenfold() {
-  local from to verdict=0 judged totals_failed why="" reader
+  local from to verdict=0 judged totals_failed why="" reader db_issues corpus_issues
   local -a judge
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
+  db_issues=$(stack_psql dispatch_seed -c 'select count(*) from issues') || fail "could not count the issues of the seeded template dispatch_seed"
+  corpus_issues=$(jq -er .issues "$out/issue-list-corpus.json") || fail "issue-list-corpus.json names no count of issues"
   mkdir -p -- "$out/visibility"
   : >"$out/visibility/window.jsonl"
   v2_visibility_reader >"$out/visibility/reader.log" 2>&1 &
@@ -2548,11 +2573,13 @@ run_v2_tenfold() {
   totals_failed=$(jq '[.[] | select(.pass | not)] | length' "$out/totals.json") || fail "could not read the totals' verdicts (totals.json)"
   {
     report_head c-v2-tenfold " ($from to $to)"
+    printf 'The database: the seeded template every reset clones holds %s issues (select count(*) from issues), the corpus'"'"'s %s (issue-list-corpus.json) and %s of the stack'"'"'s own seed.\n\n' \
+      "$db_issues" "$corpus_issues" "$((db_issues - corpus_issues))"
     printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
     printf 'The boot fills its reads depend on: %s\n\n' "$(paste -sd ';' "$out/fills.txt" | sed 's/;/; /g')"
     # shellcheck disable=SC2016 # jq's string interpolation and Markdown's code spans
     jq -r 'if .skipped then "The start state of issues was skipped (ISSUE_LIST_V2_START_STATE=skip): no update of issues and no refusal; at its moment, after the step'"'"'s reset and before its probe and warm-up, \(.reading.relallvisible) of the \(.reading.relpages) heap pages of issues all-visible, autovacuum_count \(.reading.autovacuum_count); visibility recovery not judged.\n"
-      else "The start state of issues (v2-start-state, after the step'"'"'s reset and before its probe and warm-up): \(.updated) rows updated with no value moved, one on each heap page whose number modulo 5 is below \(.pages_of_five) (the hash of all \(.rows_after) rows the same before and after); \(.not_all_visible_percent * 100 | round / 100)% of the \(.reading.relpages) heap pages not all-visible right after the updates, at least \(.bound_percent)%; autovacuum_count \(.before.autovacuum_count) and vacuum_count \(.before.vacuum_count) before the updates and \(.after.autovacuum_count) and \(.after.vacuum_count) at that reading, with autovacuum off on issues between them; \(.after.n_dead_tup) dead rows then, below autovacuum'"'"'s trigger without the table'"'"'s settings, \(.after.trigger | floor); the storage parameters of issues `\(.reloptions_before)` before and `\(.reloptions_after)` after.\n" end' "$out/start-state.json"
+      else "The start state of issues (v2-start-state, after the step'"'"'s reset and before its probe and warm-up): \(.updated) rows updated with no value moved, one on each heap page whose number modulo 5 is below \(.pages_of_five) (the hash of all \(.rows_after) rows the same before and after); \(.not_all_visible_percent * 100 | round / 100)% of the \(.reading.relpages) heap pages not all-visible right after the updates, which the visibility recovery below judges; autovacuum_count \(.before.autovacuum_count) and vacuum_count \(.before.vacuum_count) before the updates and \(.after.autovacuum_count) and \(.after.vacuum_count) at that reading, with autovacuum off on issues between them; \(.after.n_dead_tup) dead rows then, below autovacuum'"'"'s trigger without the table'"'"'s settings, \(.after.trigger | floor); the storage parameters of issues `\(.reloptions_before)` before and `\(.reloptions_after)` after.\n" end' "$out/start-state.json"
     # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
     printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
     cat -- "$out/report.log"
@@ -2563,9 +2590,11 @@ run_v2_tenfold() {
   jq -n --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" --arg harness "$head_commit" --arg base "$base_commit" \
     --arg postgres "$pg" --arg locale "$pg_locale" --arg mix "$(basename -- "$mix")" --arg from "$from" --arg to "$to" --arg command "loadgen accesslog ${judge[*]}" \
     --arg judged "$judged" --arg how "$v2_totals_how" --rawfile report "$out/report.log" --slurpfile corpus "$out/issue-list-corpus.json" \
+    --argjson database_issues "$db_issues" \
     --slurpfile totals "$out/totals.json" --slurpfile visibility "$out/visibility/readings.jsonl" --slurpfile start "$out/start-state.json" "$v2_judge_rows_def"'
     {run: $run, side: $side, dispatch_commit: $dispatch, harness_commit: $harness, base_commit: $base, postgres: $postgres, locale: $locale, mix: $mix,
      corpus: ($corpus[0] | {profile, issues, open, events, largest_project, largest_project_issues: .projects[0].issues, private_project}),
+     database_issues: $database_issues,
      window: {from: $from, to: $to}, start_state: $start[0], visibility: $visibility,
      judge: {command: $command, verdict: $judged, rows: ($report | judge_rows),
        value_paging_report: ($report | split("\n") | map(select(startswith("| v2-") or startswith("### Value paging") or startswith("### Last five minutes: value paging"))))},
@@ -3111,18 +3140,28 @@ run_heap_only() {
 # write of each kind of the kinds phase, which need no pg_walinspect. No term judges WAL: each
 # kind's records by resource manager, record type and relation, the measured maintenance counters
 # and the mixed-window breakdown are reported only. Runs it cannot read or judge are refused
-# (status 2): a run whose side is not its place's; two base runs that name two dispatch_commits,
-# two head runs that do, head runs that name the base runs' or a run that names none, since the
-# terms compare one build with another; a run with no write request or no update of issues, a run
-# without the kinds phase (no kinds object, as in any run before the phase), a run without the row
-# counts of a kind (any run before those readings), a kind whose counts were not read at least
-# 10 s after its driver stopped and again with the two readings equal, a head run whose snapshots
-# hold no definition of an index the base lacks, and a run with no size at its first snapshot of
-# the heap of issues or of an index of issues the base has, which term (b) would read as 0.
+# (status 2): one run given twice, since the terms compare two runs of each side; a run whose side
+# is not its place's; two base runs that name two dispatch_commits, two head runs that do, head runs
+# that name the base runs' or a run that names none, since the terms compare one build with
+# another; a run with no write request or no update of issues, a run without the kinds phase (no
+# kinds object, as in any run before the phase), a run without the row counts of a kind (any run
+# before those readings), a kind whose counts were not read at least 10 s after its driver stopped
+# and again with the two readings equal, a head run whose snapshots hold no definition of an index
+# the base lacks, and a run with no size at its first snapshot of the heap of issues, a base run
+# with none of an index of issues the base has and a head run with none of such an index it has,
+# which term (b) would read as 0. A head run that lacks an index of the base fails term (c), and
+# term (b) does not judge that index in it.
 heap_only_judge() {
-  local r doc runs="" unjudged verdict
+  local r doc runs="" unjudged verdict dup
   if (($# != 4)); then
     printf 'issue-list-run: heap-only-judge takes four runs, two at the base and then two at the head, and was given %s\n' "$#" >&2
+    return 2
+  fi
+  dup=$(printf '%s\n' "$@" | sort | uniq -d)
+  if [ -n "$dup" ]; then
+    while IFS= read -r r; do
+      printf 'issue-list-run: heap-only-judge: the run %s is given more than once, and the terms compare four different runs, two at the base and then two at the head\n' "$r" >&2
+    done <<<"$dup"
     return 2
   fi
   if [[ ! ${ISSUE_LIST_BUCKET:-} =~ $bucket_re ]]; then
@@ -3195,9 +3234,10 @@ heap_only_judge() {
     return 2
   fi
   unjudged=$(jq -r '([.[0:2][] | .issues.indexes // {} | keys[]] | unique) as $based
-    | [.[] | .run as $r | .issues as $t
+    | [to_entries[] | .key as $place | .value.run as $r | .value.issues as $t
        | (select(($t.heap_bytes[0]? | type) != "number") | "\($r)'"'"'s heap of issues"),
-         ($based[] | select(($t.indexes[.][0]? | type) != "number") | "\($r)'"'"'s index \(.) of issues")] | join(", ")' <<<"$runs")
+         ($based[] as $i | select($place < 2 or ($t.indexes // {} | has($i))) | select(($t.indexes[$i][0]? | type) != "number")
+           | "\($r)'"'"'s index \($i) of issues")] | join(", ")' <<<"$runs")
   if [ -n "$unjudged" ]; then
     printf 'issue-list-run: heap-only-judge: no size at the first snapshot of %s, which term (b) judges\n' "$unjudged" >&2
     return 2
@@ -3215,11 +3255,13 @@ heap_only_judge() {
     # size(name; f): the term of a size at the first snapshot: at most the larger base value plus
     # the larger of the difference of the two base values and one 8 KiB page (8,192 bytes), since
     # a relation grows by whole pages and two equal base runs would otherwise allow a head not one
-    # page more. Every run holds the size (the refusal above).
+    # page more. Every base run holds the size, and so does every head run that has the relation
+    # (the refusal above); a head run without an index of the base is not judged here, since (c)
+    # fails it.
     def size($name; f): spread(f) as $s | ([$s.diff, 8192] | max) as $allow | ($s.high + $allow) as $bound
       | {name: $name,
          said: "the base runs \($s.values | map(num + " bytes") | join(" and ")), so at most \($bound | num) bytes, the larger base value plus \(if $s.diff >= 8192 then "the difference of the two, \($allow | num) bytes, which is at least one 8 KiB page" else "one 8 KiB page, 8,192 bytes, as the difference of the two, \($s.diff | num) bytes, is less" end)",
-         heads: [$head[] | {run, value: ((f | num) + " bytes"), pass: (f <= $bound)}]};
+         heads: [$head[] | select(f != null) | {run, value: ((f | num) + " bytes"), pass: (f <= $bound)}]};
     # lacked: the indexes of issues of the run on its input that no base run has.
     def lacked: [(.issues.indexes // {}) | keys[] | select(. as $i | any($based[]; . == $i) | not)];
     # named($d): the columns of the append that the index definition $d names after its USING (its
@@ -3365,7 +3407,11 @@ case $mode in
 esac
 [[ $quality =~ ^1?$ ]] || fail "ISSUE_LIST_QUALITY_REPORT='$quality' is neither 1 nor empty"
 case $mode in
-  v2-tenfold) [[ $v2_start =~ ^(skip)?$ ]] || fail "ISSUE_LIST_V2_START_STATE='$v2_start' is neither skip nor empty" ;;
+  v2-tenfold)
+    [[ $v2_start =~ ^(skip)?$ ]] || fail "ISSUE_LIST_V2_START_STATE='$v2_start' is neither skip nor empty"
+    [[ $v2_start != skip || $side != head ]] ||
+      fail "ISSUE_LIST_V2_START_STATE=skip is the base side's alone: the head's run judges the start state of issues and its recovery"
+    ;;
   *) [ -z "$v2_start" ] || fail "ISSUE_LIST_V2_START_STATE is v2-tenfold's alone, and $mode was given '$v2_start'" ;;
 esac
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"

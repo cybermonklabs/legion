@@ -389,8 +389,9 @@ func readSamples(path string) ([]sample, error) {
 // share of issues right after the start state's updates, at the window's start and at its end
 // (withVisibility), which the report gives; nil where no readings were given. StartSkipped says
 // the first reading is where the start state skipped its updates (visibilitySkipped), whose
-// recovery is not judged. PagersKnown says each form's Pager was read from a summary.json
-// (withPagers), which the /api/v2 forms' report then gives and judges.
+// recovery is not judged and which the head's run refuses (refuseVisibility). PagersKnown says
+// each form's Pager was read from a summary.json (withPagers), which the /api/v2 forms' report then
+// gives and judges.
 type issueListReport struct {
 	Requests     int
 	ClassLines   []int
@@ -695,19 +696,29 @@ type visibilityReading struct {
 var visibilityMoments = []string{"after the updates", "window start", "window end"}
 
 // visibilitySkipped is the first reading's moment where job/issue-list-run.sh's
-// ISSUE_LIST_V2_START_STATE=skip skipped the start state's updates: taken where they would have
-// been made, after the step's reset and before its probe and warm-up, in the place of the reading
-// after the updates. No update dirtied the pages of issues then, so no recovery from it is judged.
+// ISSUE_LIST_V2_START_STATE=skip skipped the start state's updates on the base side: taken where
+// they would have been made, after the step's reset and before its probe and warm-up, in the place
+// of the reading after the updates. No update dirtied the pages of issues then, so no recovery from
+// it is judged, and the head's run, which judges that recovery, refuses it (refuseVisibility).
 const visibilitySkipped = "start state skipped"
 
-// The visibility recovery of issues that c-v2-tenfold holds its start state to: from the reading
-// after the updates to the window's start, at least recoveryAutovacuums autovacuums of issues
-// complete, and at the window's start at least recoveryAllVisiblePercent percent of its heap pages
-// are all-visible.
+// The visibility recovery of issues that c-v2-tenfold holds its start state to: at the reading
+// after the updates at least recoveryStartNotVisiblePercent percent of its heap pages are not
+// all-visible, from that reading to the window's start at least recoveryAutovacuums autovacuums of
+// issues complete, and at the window's start at least recoveryAllVisiblePercent percent of its
+// heap pages are all-visible.
 const (
-	recoveryAutovacuums       = 1
-	recoveryAllVisiblePercent = 90
+	recoveryStartNotVisiblePercent = 50
+	recoveryAutovacuums            = 1
+	recoveryAllVisiblePercent      = 90
 )
+
+// visibilityStartLate is the latest after the window's start (-from) that the reading "window
+// start" may be taken: job/issue-list-run.sh's v2_visibility_every_s, the reader's wait before it
+// asks again for an analyze of issues that an autovacuum holds. The reader wakes at -from and reads
+// one analyze later, so a reading past it waited for an autovacuum, which may have ended in the
+// window and would count as one before it.
+const visibilityStartLate = 2 * time.Second
 
 // withPagers sets on each form of the /api/v2 forms' report what its line's answers did to its
 // pager over the whole window (pagers, by the mix's route names: summaryOffered), nil for a form
@@ -839,12 +850,41 @@ func (rep *issueListReport) writeVisibility(md *markdown) {
 		end.AutovacuumCount-start.AutovacuumCount, start.AutovacuumCount, end.AutovacuumCount)
 }
 
+// notAllVisibleShare is the share of the heap pages of issues that the reading r holds not
+// all-visible, as the verdict gives it, "-" for a reading of no page.
+func notAllVisibleShare(r visibilityReading) string {
+	if r.RelPages <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.2f%%", 100*float64(r.RelPages-r.RelAllVisible)/float64(r.RelPages))
+}
+
+// refuseVisibility answers why the readings withVisibility set cannot be judged, nil where they
+// can: no window's start (from, -from) to hold the reading "window start" to, that reading taken
+// more than visibilityStartLate after from, or at the head (head) a start state whose updates were
+// skipped, since the head's run judges the recovery from them.
+func (rep *issueListReport) refuseVisibility(from time.Time, head bool) error {
+	if from.IsZero() {
+		return fmt.Errorf("no window's start (-from) to hold the reading %q to", visibilityMoments[1])
+	}
+	start := rep.Visibility[1]
+	if late := start.At.Sub(from); late > visibilityStartLate {
+		return fmt.Errorf("the reading %q was taken at %s, %s after the window's start %s (-from), past %s, the reader's wait before it asks again for an analyze of issues that an autovacuum holds: it reads no state of the window's start",
+			start.Reading, start.At.UTC().Format(time.RFC3339Nano), late, from.UTC().Format(time.RFC3339Nano), visibilityStartLate)
+	}
+	if head && rep.StartSkipped {
+		return fmt.Errorf("the start state's updates were skipped (the reading %q), and the head's run judges the recovery from them: run the head without ISSUE_LIST_V2_START_STATE=skip", visibilitySkipped)
+	}
+	return nil
+}
+
 // recovery judges the visibility recovery of issues on the readings after the updates and at the
-// window's start (Visibility's first two) against recoveryAutovacuums and
-// recoveryAllVisiblePercent, and answers whether it holds and the words that give both readings
-// beside their bounds. A window's start that read no heap page holds no share, and fails.
+// window's start (Visibility's first two) against recoveryStartNotVisiblePercent,
+// recoveryAutovacuums and recoveryAllVisiblePercent, and answers whether it holds and the words that
+// give both readings beside their bounds. A reading of no heap page holds no share, and fails.
 func (rep *issueListReport) recovery() (bool, string) {
 	updated, start := rep.Visibility[0], rep.Visibility[1]
+	dirtied := updated.RelPages > 0 && 100*(updated.RelPages-updated.RelAllVisible) >= recoveryStartNotVisiblePercent*updated.RelPages
 	runs := start.AutovacuumCount - updated.AutovacuumCount
 	ran := runs >= recoveryAutovacuums
 	visible := start.RelPages > 0 && 100*start.RelAllVisible >= recoveryAllVisiblePercent*start.RelPages
@@ -854,7 +894,8 @@ func (rep *issueListReport) recovery() (bool, string) {
 		}
 		return "under"
 	}
-	return ran && visible, fmt.Sprintf("autovacuum runs of issues from the reading after the updates to the window's start: %d (its autovacuum_count %d and then %d), %s %d; the share of its heap pages all-visible at the window's start: %s (%d of %d), %s %d%%",
+	return dirtied && ran && visible, fmt.Sprintf("the share of the heap pages of issues not all-visible after the updates: %s (%d of %d), %s %d%%; autovacuum runs of issues from the reading after the updates to the window's start: %d (its autovacuum_count %d and then %d), %s %d; the share of its heap pages all-visible at the window's start: %s (%d of %d), %s %d%%",
+		notAllVisibleShare(updated), updated.RelPages-updated.RelAllVisible, updated.RelPages, bound(dirtied), recoveryStartNotVisiblePercent,
 		runs, updated.AutovacuumCount, start.AutovacuumCount, bound(ran), recoveryAutovacuums,
 		allVisibleShare(start), start.RelAllVisible, start.RelPages, bound(visible), recoveryAllVisiblePercent)
 }

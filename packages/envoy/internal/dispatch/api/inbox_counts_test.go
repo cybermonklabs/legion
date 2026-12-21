@@ -105,12 +105,14 @@ const (
 // Alice owns the private project; Bob is neither its owner nor a member.
 //
 // For alice and for bob: the waiting count answers {count} alone, asksWaitingOn over their Inbox's
-// rows; each project's count answers the status their read of that project's issues (GET
-// /api/v2/projects/{key}/issues) answers, and where that is 200, asksWaitingOn over their Inbox's
-// rows of that project; the per-session read answers sessionAskCounts over their Inbox's rows; and
-// the unread count of GET /api/v1/me/replies at limit 1, the read the Inbox number adds, is the
-// total its whole read answers. The answered ask, the closed issue's ask and the dismissed thread
-// are in no answer: no Inbox row, no session entry or issue key, and no thread of the replies.
+// rows; each project's count at /api/v1 answers 200 and asksWaitingOn over their Inbox's rows of
+// that project, the project bob may not see included; each project's count at /api/v2 answers the
+// status their read of that project's issues (GET /api/v2/projects/{key}/issues) answers, and
+// where that is 200, the same count; the per-session read answers sessionAskCounts over their
+// Inbox's rows; and the unread count of GET /api/v1/me/replies at limit 1, the read the Inbox
+// number adds, is the total its whole read answers. The answered ask, the closed issue's ask and
+// the dismissed thread are in no answer: no Inbox row, no session entry or issue key, and no
+// thread of the replies.
 func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -196,10 +198,12 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 
 	// The rules' counts over each person's Inbox the seed gives, where it pins one: alice's three
 	// asks of the public project (the one waiting on her, the document's and bob's) and the private
-	// project's one through its default; bob's one of the public project, handed to him.
+	// project's one through its default; bob's one of the public project, handed to him, and the
+	// private project's one on the issue he filed, which /api/v1 counts though he may not see the
+	// project.
 	seeded := map[string]map[string]int{
 		"alice": {"": 4, countsPublicProject: 3, countsPrivateProject: 1},
-		"bob":   {countsPublicProject: 1},
+		"bob":   {countsPublicProject: 1, countsPrivateProject: 1},
 	}
 	leftOut := map[string]string{answered: "the answered ask", closed: "the closed issue's ask", dismissed: "the dismissed thread"}
 	for _, login := range []string{"alice", "bob"} {
@@ -288,7 +292,14 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 
 			for _, project := range []string{countsPublicProject, countsPrivateProject} {
-				target := "/api/v1/projects/" + project + "/asks/waiting-count"
+				rows := inboxOf("/api/v1/inbox?project=" + project)
+				atV1 := "/api/v1/projects/" + project + "/asks/waiting-count"
+				holdCount(atV1, read(atV1), rows, project, now)
+				if project == countsPrivateProject {
+					t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
+						login, len(rows), project, asksWaitingOn(rows, login, now), login)
+				}
+				target := "/api/v2/projects/" + project + "/asks/waiting-count"
 				count := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
 				issues := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+project+"/issues", nil, login)
 				if count.Code != issues.Code {
@@ -303,13 +314,69 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 					t.Logf("%s's reads of %s's count and issues both answer %d", login, project, issues.Code)
 					continue
 				}
-				rows := inboxOf("/api/v1/inbox?project=" + project)
 				holdCount(target, count.Body.Bytes(), rows, project, now)
-				if project == countsPrivateProject {
-					t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
-						login, len(rows), project, asksWaitingOn(rows, login, now), login)
-				}
 			}
 		})
+	}
+}
+
+// TestTheV1ProjectWaitingCountAnswersAProjectItsCallerMayNotSee holds the bytes GET
+// /api/v1/projects/{key}/asks/waiting-count answers a caller who may not see the project: 200 and
+// the count of the project's open asks waiting on that caller, as it answers a project the caller
+// may see. The /api/v2 form answers that caller 404 PROJECT_NOT_FOUND, as GET
+// /api/v2/projects/{key}/issues does.
+//
+// Project access is set directly because no route writes a project's owner or visibility. Alice
+// owns the private project; bob is neither its owner nor a member, and one of its asks waits on
+// him.
+func TestTheV1ProjectWaitingCountAnswersAProjectItsCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	createTestProject(t, handler, countsPrivateProject)
+	// bob files his own issue first, which signs him in, so an ask can be handed to him.
+	bobsIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": countsPrivateProject, "title": "Bob's key rotation"}, "bob")).Key
+	handed := openAskAs(t, handler, bobsIssue, "session-counts-private", "Which key goes first?")
+	if response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+handed+"/asked-of",
+		map[string]any{"asked_of": "bob"}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("hand the ask to bob: status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	// After the commit below, Rollback answers pgx.ErrTxClosed, which is no failure.
+	defer func() {
+		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("roll back the access writes: %v", err)
+		}
+	}()
+	by := model.Actor{Kind: "user", ID: "alice"}
+	if _, _, err := access.SetOwner(ctx, tx, deps.Events, countsPrivateProject, "alice", by); err != nil {
+		t.Fatalf("give %s to alice: %v", countsPrivateProject, err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, countsPrivateProject, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", countsPrivateProject, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+	issues := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+countsPrivateProject+"/issues", nil, "bob")
+	if issues.Code != http.StatusNotFound {
+		t.Fatalf("UNKNOWN: bob's read of %s's issues answered %d %s, want 404: the project is not hidden from him",
+			countsPrivateProject, issues.Code, issues.Body.String())
+	}
+
+	atV1 := "/api/v1/projects/" + countsPrivateProject + "/asks/waiting-count"
+	if response := dispatchRequest(t, handler, http.MethodGet, atV1, nil, "bob"); response.Code != http.StatusOK ||
+		response.Body.String() != "{\"count\":1}\n" {
+		t.Errorf("GET %s as bob answered %d %q, want 200 %q", atV1, response.Code, response.Body.String(), "{\"count\":1}\n")
+	}
+	atV2 := "/api/v2/projects/" + countsPrivateProject + "/asks/waiting-count"
+	if response := dispatchRequest(t, handler, http.MethodGet, atV2, nil, "bob"); response.Code != http.StatusNotFound ||
+		responseCode(t, response) != "PROJECT_NOT_FOUND" {
+		t.Errorf("GET %s as bob answered %d %s, want 404 PROJECT_NOT_FOUND", atV2, response.Code, response.Body.String())
 	}
 }

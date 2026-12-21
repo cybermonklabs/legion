@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1239,13 +1240,13 @@ func v2FormLines(t *testing.T, mix routeMix, n int) []accessLine {
 
 // visibilityReadings writes the three readings of the all-visible share of issues that
 // job/issue-list-run.sh takes for c-v2-tenfold, of 1,000 heap pages each: first, after the start
-// state's updates (or where it skipped them), 400 of them all-visible with autovacuum_count 3; at
-// the window's start, allVisible of them with autovacuum_count 3 plus runs; at its end, 500 with
-// 2 runs more. It answers the file's path.
-func visibilityReadings(t *testing.T, first string, runs, allVisible int64) string {
+// state's updates (or where it skipped them), firstAllVisible of them all-visible with
+// autovacuum_count 3; at the window's start, 2026-12-14T10:05:00Z, allVisible of them with
+// autovacuum_count 3 plus runs; at its end, 500 with 2 runs more. It answers the file's path.
+func visibilityReadings(t *testing.T, first string, firstAllVisible, runs, allVisible int64) string {
 	t.Helper()
 	lines := []string{
-		fmt.Sprintf(`{"reading": %q, "at": "2026-12-14T09:58:10Z", "relpages": 1000, "relallvisible": 400, "autovacuum_count": 3}`, first),
+		fmt.Sprintf(`{"reading": %q, "at": "2026-12-14T09:58:10Z", "relpages": 1000, "relallvisible": %d, "autovacuum_count": 3}`, first, firstAllVisible),
 		fmt.Sprintf(`{"reading": "window start", "at": "2026-12-14T10:05:00Z", "relpages": 1000, "relallvisible": %d, "autovacuum_count": %d}`, allVisible, 3+runs),
 		fmt.Sprintf(`{"reading": "window end", "at": "2026-12-14T10:35:00Z", "relpages": 1000, "relallvisible": 500, "autovacuum_count": %d}`, 5+runs),
 	}
@@ -1258,41 +1259,48 @@ func visibilityReadings(t *testing.T, first string, runs, allVisible int64) stri
 
 // TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover: under -v2-forms with -visibility
 // and -judge, the visibility recovery of issues is a verdict of its own beside the read limits: at
-// least one autovacuum of issues from the reading after the start state's updates to the window's
-// start (autovacuum_count at the start less after the updates), and at least 90% of its heap pages
-// all-visible at the window's start (relallvisible over relpages). Over a log in which every row
-// meets the read limits: readings shaped as the run whose build lacks the settings of issues (no
-// autovacuum, 38.80% all-visible) fail, the FAIL line and the verdict naming both readings, and the
-// rows' PASS stands; readings shaped as the head's (6 autovacuums, 98.30%) pass, and a PASS line
-// names the recovery; one autovacuum with 89.90% all-visible fails on the share, and no autovacuum
-// with 95.00% on the autovacuums.
+// least 50% of its heap pages not all-visible at the reading after the start state's updates
+// (relpages less relallvisible, over relpages), at least one autovacuum of issues from that reading
+// to the window's start (autovacuum_count at the start less after the updates), and at least 90%
+// of its heap pages all-visible at the window's start (relallvisible over relpages). Over a log in
+// which every row meets the read limits: readings shaped as the run whose build lacks the settings
+// of issues (no autovacuum, 38.80% all-visible) fail, the FAIL line and the verdict naming every
+// reading, and the rows' PASS stands; readings shaped as the head's (60.00% not all-visible, 6
+// autovacuums, 98.30%) pass, and a PASS line names the recovery; one autovacuum with 89.90%
+// all-visible fails on the share, no autovacuum with 95.00% on the autovacuums, and the head's
+// recovery from a start state of 49.90% not all-visible on that start, which 50.00% passes.
 func TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := v2FormLines(t, mix, 100)
+	const dirtied = "the share of the heap pages of issues not all-visible after the updates: 60.00% (600 of 1000), at least 50%; "
 	for _, c := range []struct {
-		name             string
-		runs, allVisible int64
-		pass             bool
-		words            string
+		name                              string
+		firstAllVisible, runs, allVisible int64
+		pass                              bool
+		words                             string
 	}{
-		{"the build without the settings of issues", 0, 388, false,
-			"autovacuum runs of issues from the reading after the updates to the window's start: 0 (its autovacuum_count 3 and then 3), under 1; the share of its heap pages all-visible at the window's start: 38.80% (388 of 1000), under 90%"},
-		{"the head", 6, 983, true,
-			"autovacuum runs of issues from the reading after the updates to the window's start: 6 (its autovacuum_count 3 and then 9), at least 1; the share of its heap pages all-visible at the window's start: 98.30% (983 of 1000), at least 90%"},
-		{"one autovacuum and 89.90% all-visible", 1, 899, false,
-			"autovacuum runs of issues from the reading after the updates to the window's start: 1 (its autovacuum_count 3 and then 4), at least 1; the share of its heap pages all-visible at the window's start: 89.90% (899 of 1000), under 90%"},
-		{"no autovacuum and 95.00% all-visible", 0, 950, false,
-			"autovacuum runs of issues from the reading after the updates to the window's start: 0 (its autovacuum_count 3 and then 3), under 1; the share of its heap pages all-visible at the window's start: 95.00% (950 of 1000), at least 90%"},
+		{"the build without the settings of issues", 400, 0, 388, false,
+			dirtied + "autovacuum runs of issues from the reading after the updates to the window's start: 0 (its autovacuum_count 3 and then 3), under 1; the share of its heap pages all-visible at the window's start: 38.80% (388 of 1000), under 90%"},
+		{"the head", 400, 6, 983, true,
+			dirtied + "autovacuum runs of issues from the reading after the updates to the window's start: 6 (its autovacuum_count 3 and then 9), at least 1; the share of its heap pages all-visible at the window's start: 98.30% (983 of 1000), at least 90%"},
+		{"one autovacuum and 89.90% all-visible", 400, 1, 899, false,
+			dirtied + "autovacuum runs of issues from the reading after the updates to the window's start: 1 (its autovacuum_count 3 and then 4), at least 1; the share of its heap pages all-visible at the window's start: 89.90% (899 of 1000), under 90%"},
+		{"no autovacuum and 95.00% all-visible", 400, 0, 950, false,
+			dirtied + "autovacuum runs of issues from the reading after the updates to the window's start: 0 (its autovacuum_count 3 and then 3), under 1; the share of its heap pages all-visible at the window's start: 95.00% (950 of 1000), at least 90%"},
+		{"the head's recovery from 49.90% not all-visible after the updates", 501, 6, 983, false,
+			"the share of the heap pages of issues not all-visible after the updates: 49.90% (499 of 1000), under 50%; autovacuum runs of issues from the reading after the updates to the window's start: 6 (its autovacuum_count 3 and then 9), at least 1; the share of its heap pages all-visible at the window's start: 98.30% (983 of 1000), at least 90%"},
+		{"the head's recovery from 50.00% not all-visible after the updates", 500, 6, 983, true,
+			"the share of the heap pages of issues not all-visible after the updates: 50.00% (500 of 1000), at least 50%; autovacuum runs of issues from the reading after the updates to the window's start: 6 (its autovacuum_count 3 and then 9), at least 1; the share of its heap pages all-visible at the window's start: 98.30% (983 of 1000), at least 90%"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rep := reportOf(t, lines, &mix, nil)
 			if err := rep.keepV2Forms(&mix); err != nil {
 				t.Fatal(err)
 			}
-			if err := rep.withVisibility(visibilityReadings(t, visibilityMoments[0], c.runs, c.allVisible)); err != nil {
+			if err := rep.withVisibility(visibilityReadings(t, visibilityMoments[0], c.firstAllVisible, c.runs, c.allVisible)); err != nil {
 				t.Fatal(err)
 			}
 			var out strings.Builder
@@ -1318,10 +1326,10 @@ func TestTheV2FormsJudgeFailsAStartStateWhoseVisibilityDidNotRecover(t *testing.
 }
 
 // TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState: where ISSUE_LIST_V2_START_STATE=skip
-// skipped the start state's updates, the first reading is named "start state skipped"
-// (visibilitySkipped), taken where the updates would have been made; the report gives it with the
-// window's two, says the start state was skipped and judges no recovery, so readings that would fail
-// it (no autovacuum, 38.80% all-visible) leave the verdict the rows' alone.
+// skipped the start state's updates on the base side, the first reading is named "start state
+// skipped" (visibilitySkipped), taken where the updates would have been made; the report gives it
+// with the window's two, says the start state was skipped and judges no recovery, so readings that
+// would fail it (no autovacuum, 38.80% all-visible) leave the verdict the rows' alone.
 func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 	mix, err := loadRouteMix(issueListV2TenfoldMixName)
 	if err != nil {
@@ -1331,11 +1339,11 @@ func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 	if err := rep.keepV2Forms(&mix); err != nil {
 		t.Fatal(err)
 	}
-	if err := rep.withVisibility(visibilityReadings(t, visibilitySkipped, 0, 388)); err != nil {
+	if err := rep.withVisibility(visibilityReadings(t, visibilitySkipped, 400, 0, 388)); err != nil {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	verdict := issueListVerdict(&out, &rep, true, true, false)
+	verdict := issueListVerdict(&out, &rep, true, false, false)
 	text := out.String()
 	if verdict != nil {
 		t.Fatalf("the verdict is %v, want the rows' pass alone:\n%s", verdict, text)
@@ -1352,6 +1360,93 @@ func TestTheV2FormsReportJudgesNoRecoveryOfASkippedStartState(t *testing.T) {
 	}
 	if strings.Contains(text, "the visibility of issues did not recover") || strings.Contains(text, "the visibility of issues recovered") {
 		t.Errorf("the report judges the recovery of a skipped start state:\n%s", text)
+	}
+}
+
+// TestTheV2FormsJudgeRefusesReadingsItCannotJudge holds `loadgen accesslog -v2-forms -visibility`
+// to a refusal, before any report, of readings that cannot show the recovery of the start state
+// before the window: a reading at the window's start taken more than 2 s after -from, which is
+// v2_visibility_every_s, the reader's wait before it asks again for an analyze that an autovacuum
+// of issues holds, so that a later reading waited for an autovacuum that may have ended in the
+// window; readings with no -from to hold that reading to; and under -expect-head a start state
+// whose updates were skipped, since the head's run judges its recovery. A reading at the window's
+// start 2 s after -from, a skipped start state of the base side and the start state's updates at
+// the head are judged.
+func TestTheV2FormsJudgeRefusesReadingsItCannotJudge(t *testing.T) {
+	at := time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		first   string
+		from    time.Time
+		head    bool
+		refusal string
+	}{
+		{"a reading at the window's start 2 s after -from", visibilityMoments[0], at.Add(-2 * time.Second), true, ""},
+		{"a reading at the window's start 2.001 s after -from", visibilityMoments[0], at.Add(-2001 * time.Millisecond), true,
+			`the reading "window start" was taken at 2026-12-14T10:05:00Z, 2.001s after the window's start 2026-12-14T10:04:57.999Z (-from), past 2s, the reader's wait before it asks again for an analyze of issues that an autovacuum holds: it reads no state of the window's start`},
+		{"no -from", visibilityMoments[0], time.Time{}, true, `no window's start (-from) to hold the reading "window start" to`},
+		{"a skipped start state at the head", visibilitySkipped, at, true,
+			`the start state's updates were skipped (the reading "start state skipped"), and the head's run judges the recovery from them: run the head without ISSUE_LIST_V2_START_STATE=skip`},
+		{"a skipped start state at the base", visibilitySkipped, at, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var rep issueListReport
+			if err := rep.withVisibility(visibilityReadings(t, c.first, 400, 6, 983)); err != nil {
+				t.Fatal(err)
+			}
+			err := rep.refuseVisibility(c.from, c.head)
+			if c.refusal == "" {
+				if err != nil {
+					t.Fatalf("the readings are refused, want them judged: %v", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != c.refusal {
+				t.Fatalf("the readings gave %v, want the refusal %q", err, c.refusal)
+			}
+		})
+	}
+	t.Run("the command refuses a reading at the window's start past its bound", func(t *testing.T) {
+		log := filepath.Join(t.TempDir(), "dispatch.log")
+		if err := os.WriteFile(log, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := runAccessLog([]string{"-log", log, "-from", "2026-12-14T10:04:57Z", "-to", "2026-12-14T10:35:00Z",
+			"-mix", issueListV2TenfoldMixName, "-v2-forms", "-visibility", visibilityReadings(t, visibilityMoments[0], 400, 6, 983), "-judge", "-expect-head"})
+		if err == nil || !strings.Contains(err.Error(), `the reading "window start" was taken at 2026-12-14T10:05:00Z, 3s after the window's start`) {
+			t.Fatalf("loadgen accesslog answered %v, want the refusal of the reading at the window's start", err)
+		}
+	})
+}
+
+// TestTheV2TenfoldRenderRefusesASkippedStartStateAtTheHead holds job/issue-list-run.sh render
+// v2-tenfold to a refusal (exit 2), before it renders a Job, of ISSUE_LIST_V2_START_STATE=skip at
+// ISSUE_LIST_SIDE=head, since the head's run judges the start state of issues and its recovery; the
+// base side's skip, which the control of aefc0ed5 takes, it does not refuse.
+func TestTheV2TenfoldRenderRefusesASkippedStartStateAtTheHead(t *testing.T) {
+	const refusal = "ISSUE_LIST_V2_START_STATE=skip is the base side's alone"
+	for _, side := range []string{"head", "base"} {
+		t.Run(side, func(t *testing.T) {
+			cmd := exec.Command("bash", heapOnlyScript, "render", "v2-tenfold")
+			cmd.Env = append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
+				"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
+				"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40),
+				"ISSUE_LIST_RUN=v2-tenfold-"+side+"-1", "ISSUE_LIST_SIDE="+side, "ISSUE_LIST_V2_START_STATE=skip", "ISSUE_LIST_QUALITY_REPORT=")
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			err := cmd.Run()
+			refused := strings.Contains(stderr.String(), refusal)
+			if side == "base" {
+				if refused {
+					t.Fatalf("render refused the base side's skip: %s", stderr.String())
+				}
+				return
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 || !refused {
+				t.Fatalf("render answered %v saying %q, want exit 2 naming %q", err, stderr.String(), refusal)
+			}
+		})
 	}
 }
 

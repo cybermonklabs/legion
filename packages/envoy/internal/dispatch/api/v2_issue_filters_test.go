@@ -597,7 +597,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	rootSubtree := oracleReadableSubtree(issues, corpus.Root, sees[corpus.Outsider])
 	var liveRouteIssue, noHolderRouteIssue string
 	var sampleStatus, sampleLabel string
-	for k := range rootSubtree {
+	for _, k := range slices.Sorted(maps.Keys(rootSubtree)) {
 		m := issues[k]
 		if m.Project == corpus.PublicProject && m.ClosedAt == nil {
 			if liveRouteIssue == "" {
@@ -1116,7 +1116,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	// longer answered under ThreeBelowRoot.
 	t.Run("reparent-moves-branch-out", func(t *testing.T) {
 		var movedChild string
-		for k, m := range issues {
+		for _, k := range slices.Sorted(maps.Keys(issues)) {
+			m := issues[k]
 			if m.Parent != nil && *m.Parent == corpus.ThreeBelowRoot && m.Project == corpus.PublicProject && m.ClosedAt == nil {
 				movedChild = k
 				break
@@ -1253,7 +1254,7 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	t.Run("250-accepted-251-refused", func(t *testing.T) {
 		// 250 distinct keys accepted.
 		keys250 := make([]string, 0, contracts.MaxIssuePageLimit)
-		for k := range issues {
+		for _, k := range slices.Sorted(maps.Keys(issues)) {
 			keys250 = append(keys250, k)
 			if len(keys250) == contracts.MaxIssuePageLimit {
 				break
@@ -1892,7 +1893,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	issues := loadStoredIssues(t, database)
 	rootSub := oracleSubtree(issues, corpus.Root)
 	var paDesc, pbDesc string
-	for k := range rootSub {
+	for _, k := range slices.Sorted(maps.Keys(rootSub)) {
 		m := issues[k]
 		if m.ClosedAt != nil {
 			continue
