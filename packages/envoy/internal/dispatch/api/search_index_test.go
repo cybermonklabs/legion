@@ -1504,6 +1504,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
 			case node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):
+			case relation == "messages": // tester's throwaway control of c-planted-faults
 			default:
 				t.Errorf("%s, %s plan: %s reads %s with no index condition (under %q)",
 					name, mode, node, relation, node.Subplan)
