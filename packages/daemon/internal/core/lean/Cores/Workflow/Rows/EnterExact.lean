@@ -180,7 +180,8 @@ def childrenReason (issue : String) («from» : Phase) (role : String) (movedBac
     else if «from» = Reviewing then (if movedBack then "a review asked for changes" else "a review approved the head")
     else "the " ++ role ++ " completed " ++ «from») ++
     ", while these Dispatch children of " ++ issue ++ " were open: " ++
-    ", ".intercalate («open».map fun child => child.key ++ " (" ++ child.status ++ ")")
+    ", ".intercalate («open».map fun child =>
+      if child.status == "" then child.key else child.key ++ " (" ++ child.status ++ ")")
 
 /-! ## Each cause is the copy's reading -/
 
@@ -5311,7 +5312,7 @@ theorem returnInputs_lifted (st : Stepping) (ids : List String) (base : FailedIn
           rw [Int64.le_iff_toInt_le, hlast]
           by_cases hbz : Busy x.s (liftR X0)
           · obtain ⟨-, ms, aa, op, hef, -, -, -, -, -, hid1,
-              ⟨w, -, -, w2, -, -, -, -, -, -, -, -, wc⟩, -⟩ := rB hbz
+              ⟨w, -, -, w2, -, -, -, -, -, -, -, -, -, wc⟩, -⟩ := rB hbz
             have hlen : (G x a).effects.length = x.effects.length + (M.length + ms.length) + 2 := by
               rw [hef]
               simp only [List.length_append, List.length_cons, List.length_nil]

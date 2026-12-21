@@ -337,7 +337,9 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
   have hHs : H.s = { st.s with
       lastEffect := st.s.lastEffect + 1,
       agentWaiters := st.s.agentWaiters.take i ++ st.s.agentWaiters.drop (i + 1),
-      tasks := st.s.tasks.set (heldIdx st i) Y } := by rw [← hH0]; rfl
+      tasks := st.s.tasks.set (heldIdx st i) Y } := by
+    rw [← hH0]
+    simp only [released, removeAgentWait, emit_eq]
   have hti' : taskIndex H.s.tasks Y.id = (heldIdx st i, true) := by rw [hHs]; exact hti
   obtain ⟨hK, hW, hO, hRA, hT⟩ := enterReady_agent_spec H Y (stepAt (heldT st i) (heldT st i).«at»).1
     (heldW st i).claim (heldW st i).start.reason (heldW st i).start.movedBack (heldW st i).start.report
@@ -939,7 +941,7 @@ theorem held_releases (s : State) (at_ : Core.Time) (t : Task) (i : Nat) (hI : I
   -- no held start of a task of `t`'s id that waits for nothing
   have hnone : t'.id = t.id → t'.wait = "" → ∀ j, ¬ HeldStart s' t' j := by
     intro hid hw0 j hj
-    obtain ⟨-, htask, -, -, -, hv, -⟩ := hj
+    obtain ⟨-, htask, -, -, -, hv⟩ := hj
     obtain ⟨-, -, ⟨hwa, -, -⟩, -⟩ := valid_wait hv
     rw [htask, hid, hti'] at hwa
     exact absurd (hwa.symm.trans hw0) (by decide)

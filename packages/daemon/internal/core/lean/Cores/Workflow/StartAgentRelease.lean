@@ -38,6 +38,25 @@ set_option linter.unusedSimpArgs false
 
 namespace StartAgentRelease
 
+/-! ## The fields the invariant reads -/
+
+/-- The fields the invariant reads beside the tasks. -/
+structure Kept (X Y : State) : Prop where
+  owed : Y.owed = X.owed
+  agents : Y.runningAgents = X.runningAgents
+  known : Y.runningAgentsKnown = X.runningAgentsKnown
+  arch : Y.ownArchitect = X.ownArchitect
+
+/-- The wait on open children puts the task at `ti` awaiting them, and keeps the fields the invariant reads (the
+order of `S6Guarantees`' calls: the notice, then the reason). -/
+theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (reason : String) (kids : List OpenChild := st.s.openChildren) :
+    (awaitChildren st ti t mb c reason n kids).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
+      Kept st.s (awaitChildren st ti t mb c reason n kids).s := by
+  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c reason n (reason := reason) kids
+  rw [h]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-! ## A wait the start reads -/
 
 /-- A held start `invalidAgentWait` keeps is still wanted by its task's step at its place. -/

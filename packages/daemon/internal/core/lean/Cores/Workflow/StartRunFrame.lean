@@ -85,6 +85,7 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {effects : List Effect}
@@ -423,7 +424,7 @@ theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n
   repeat' rf_step
 
 theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {r : String} {n : Notice}
-    (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c r n) := by
+    {kids : List OpenChild} (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c r n kids) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' rf_step
 

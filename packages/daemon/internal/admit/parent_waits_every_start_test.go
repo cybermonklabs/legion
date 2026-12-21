@@ -88,7 +88,6 @@ func pwRouted(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
 	return move
 }
 
-// pwRefused fails unless result is the refusal code.
 func pwRefused(t *testing.T, result intake.Result, code, what string) {
 	t.Helper()
 	if result.Refusal == nil || result.Refusal.Code != code {
@@ -226,7 +225,6 @@ func pwWorkerStarts(t *testing.T, pool *pgxpool.Pool, key string) []midPhaseStar
 	return starts
 }
 
-// pwClaimState is the state of token's claim, and the source of its suspension.
 func pwClaimState(t *testing.T, pool *pgxpool.Pool, token claim.Token) (supervise.ClaimState, supervise.SuspendSource) {
 	t.Helper()
 	var state, by string
@@ -409,7 +407,6 @@ func pwConflicting(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// pwForwardOf is the merge forward the record of the parent's pull request holds.
 func pwForwardOf(t *testing.T, pool *pgxpool.Pool) *record.MergeForward {
 	t.Helper()
 	var asked *record.MergeForward
@@ -432,7 +429,6 @@ func pwInProgressOver(status string) []record.StatusWrite {
 	return []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", status, "")}
 }
 
-// pwStatuses fails unless the dispatch_status rows queued for key are want.
 func pwStatuses(t *testing.T, pool *pgxpool.Pool, key string, want []record.StatusWrite) {
 	t.Helper()
 	if got := statusWritesOf(t, pool, key); len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
@@ -832,6 +828,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Run("a merge forward an older daemon asked in testing is dropped at the next start", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
+		// A backward move reads the pull request saved on the ended run of its destination.
+		spSeedParent(t, pool, spParent, phase.Admitted, false, nil)
+		pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 		token := pwMidPhase(t, pool, spParent, phase.Testing, supervise.StateIdle, "")
 		pwConflicting(t, pool)
 		asked := pwAsked(phase.Testing, false)
@@ -860,6 +859,12 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 						t.Fatalf("finish the tester's hold %d: %v", id, err)
 					}
 				}
+			}
+		})
+		inTx(t, pool, func(tx pgx.Tx) {
+			_, _, left, err := workflow.MergeForwardAt(t.Context(), record.NewStore(), tx, admission.engine.Deployment(), spParent, ask)
+			if err != nil || left != "" {
+				t.Fatalf("the queued ask before the child waits is left %q (%v), want it deliverable", left, err)
 			}
 		})
 		seedMirrorChild(t, pool, spChild, "todo", spParent)
@@ -1299,7 +1304,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		spNoChildStop(t, pool, spParent)
 	})
 
-	// A parent in accepting whose pull request merged, as INFRA-14's did, does not move at the pass.
+	// A parent in accepting whose pull request merged does not move at the pass.
 	t.Run("a parent in accepting whose pull request merged does not move at the pass", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)

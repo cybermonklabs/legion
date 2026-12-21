@@ -140,7 +140,7 @@ func (h acceptanceHold) refusal(key string) (intake.Result, bool) {
 }
 
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, explicit bool, pr *record.PullRequest) (acceptanceHold, error) {
-	children := childwait.Needed(explicit, record.IssueMerged(pr))
+	children := childwait.Hold(explicit, record.IssueMerged(pr))
 	var members []record.Issue
 	if children {
 		var err error

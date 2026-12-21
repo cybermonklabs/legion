@@ -959,24 +959,34 @@ type LineFacts struct {
 	// StartedParentWaits is the open Dispatch children of each issue whose phases have started,
 	// by parent key (readChildWaits over StartedParents): an issue in planning through
 	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
-	// entry for one no open child holds. It is what the admission pass moves a started parent into
-	// awaiting_children by and returns one by, to the step workflow's Walk.returnPlace gives its held start (admit's
-	// childrenWaits), and the children the held word awaiting_children names (HeldReasonOf). It is
-	// apart from ChildWaits, the wait of an issue whose first phase has not started: a started
-	// parent's children hold no first phase, so no children-first notice, no children_first word
-	// and no wait of a started issue on another issue (Waits) reads them. ReadLineFacts fills it,
-	// since the judgement reads the mirror against the daemon's records in the transaction the line
-	// is never given; it is never stored, and each read of the facts judges it again.
+	// entry for one no open child holds. It is the children the held word awaiting_children names
+	// (HeldReasonOf), and the admission pass keeps a saved start waiting by them (admit's
+	// childrenWaits). It is apart from ChildWaits, the wait of an issue whose first phase has not
+	// started: a started parent's children hold no first phase, so no children-first notice, no
+	// children_first word and no wait of a started issue on another issue (Waits) reads them.
+	// ReadLineFacts fills it, since the judgement reads the mirror against the daemon's records in
+	// the transaction the line is never given; it is never stored, and each read of the facts
+	// judges it again.
 	StartedParentWaits map[string]ChildWait
-	// RetroHolds is the three holds on the acceptance of each parent held before its retro
-	// (HoldForChildren, RetroHeldParents), by parent key (retroHoldsOf): the issues beneath it
-	// whose work has still to happen (WorkBeneath), the roots still in the workflow that rest on its
-	// approval (RestingRootsOn) and its open Dispatch children, judged as StartedParentWaits is
+	// RetroHolds is the three holds on the acceptance of each parent held before its retro or its
+	// merge (RetroHeldParents), by parent key (retroHoldsOf): the issues beneath it whose work has
+	// still to happen (WorkBeneath), the roots still in the workflow that rest on its approval
+	// (RestingRootsOn) and its open Dispatch children, judged as StartedParentWaits is
 	// (readChildWaits). They are the three that hold its retro (workflow's acceptanceHeld), which
 	// the held word children_before_retro names in R8's order (HeldReasonOf) and the admission
-	// pass compares from one pass to the next (admit's childrenWaits). ReadLineFacts fills it, and
-	// reads nothing for it where no parent is held before its retro.
+	// pass compares from one pass to the next and releases a held parent by (admit's
+	// childrenWaits). ReadLineFacts fills it, and reads nothing for it where no parent is held
+	// before its retro or merge.
 	RetroHolds map[string]RetroHolds
+	// OwnerPlans is each parent that waits on its children (WaitsOnChildren) whose plan in force at
+	// its generation an owner gave (StoredPlan.Explicit), by key, read in the one plan read of
+	// readChildWaits: the admission pass asks childwait whether its children are still inputs of
+	// its saved start by it (admit's childrenWaits).
+	OwnerPlans map[string]bool
+	// OwnPullsMerged is each parent whose saved retro or merge start waits on its children whose
+	// merge pull request merged to main (IssueMerged over Store.PullRequestsOf), by key, read in one
+	// statement for all of them, and in none where no such parent waits.
+	OwnPullsMerged map[string]bool
 	// childrenFirst is the children-first judgement ReadLineFacts made from the read of the
 	// children it judged StartedParentWaits from (readChildWaits), which ChildWaitsOf hands the
 	// caller to fill ChildWaits with; nil in facts ReadLineFacts did not read.
@@ -1191,12 +1201,14 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // judgement of each one that has no recorded end, and one read of the runs of the issues a wait
 // released, where any is), the three judgements of a parent's open children — the started parents'
 // (LineFacts.StartedParentWaits), the children-first waits ChildWaitsOf hands on and those of the
-// parents held before their retro (LineFacts.RetroHolds) — from one read of the children
-// (readChildWaits: no read where no issue can wait on its children, and two where any can), and
-// after the children, where any parent is held before its retro, the roots resting on them
-// (RestingRootsOn: two reads, and none where no parent is held so), whatever the number of trees,
-// gates and issues involved. project is the Dispatch project key and steps the design-gate steps
-// the deployment gates.
+// parents held before their retro or merge (LineFacts.RetroHolds) — from one read of the children
+// with the plans those judgements need (readChildWaits: no read where no issue can wait on its
+// children, and a fixed number where any can), after the children, where any parent is held before
+// its retro or merge, the roots resting on them (RestingRootsOn: two reads, and none where no
+// parent is held so), and the merge pull requests of the parents whose saved retro or merge start
+// waits (ownPullsMerged: one read, and none where none waits), whatever the number of trees, gates
+// and issues involved. project is the Dispatch project key and steps the design-gate steps the
+// deployment gates.
 //
 // The roots are read before the gates because the gates cover both sets of roots: the roots
 // among the pass's own issues (treeRoots) and the roots those issues leave out, which this read
@@ -1242,7 +1254,7 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	}
 	// The children are read after the rest, since the gates say which issues are children-first
 	// candidates, an issue owing a start is a started parent (StartedParents), and the cycle walk
-	// crosses the records above the pass's own. The parents held before their retro
+	// crosses the records above the pass's own. The parents held before their retro or merge
 	// (RetroHeldParents) are found once, for that read and for the read of the roots that rest on
 	// them (RestingRootsOn) after it, which reads nothing where no parent is held so, and the three
 	// holds of each are put together from the two reads once (retroHoldsOf). Their walks of the
@@ -1250,8 +1262,8 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 	held := RetroHeldParents(issues)
 	pass := &passChain{issues: issues, above: facts.Parents}
 	facts.pass = pass
-	var children map[string]ChildWait
-	if facts.childrenFirst, facts.StartedParentWaits, children, err = readChildWaits(ctx, tx, store, project, held, facts, pass); err != nil {
+	children, err := readChildWaits(ctx, tx, store, project, held, &facts, pass)
+	if err != nil {
 		return LineFacts{}, err
 	}
 	resting, err := RestingRootsOn(ctx, tx, store, held)
@@ -1259,7 +1271,30 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 		return LineFacts{}, err
 	}
 	facts.RetroHolds = retroHoldsOf(pass, held, children, resting)
+	if facts.OwnPullsMerged, err = ownPullsMerged(ctx, tx, store, pass.own(), held); err != nil {
+		return LineFacts{}, err
+	}
 	return facts, nil
+}
+
+// ownPullsMerged is LineFacts.OwnPullsMerged over the parents of held whose saved retro or merge
+// start waits on their children, own holding their records.
+func ownPullsMerged(ctx context.Context, tx pgx.Tx, store Store, own map[string]Issue, held []string) (map[string]bool, error) {
+	waiting := slices.DeleteFunc(slices.Clone(held), func(key string) bool { return !own[key].WaitsOnChildren() })
+	if len(waiting) == 0 {
+		return nil, nil
+	}
+	merges, err := store.PullRequestsOf(ctx, tx, waiting)
+	if err != nil {
+		return nil, err
+	}
+	merged := make(map[string]bool)
+	for key, pr := range merges {
+		if IssueMerged(&pr) {
+			merged[key] = true
+		}
+	}
+	return merged, nil
 }
 
 // ReadLineFactsUnder is ReadLineFacts for a reader that judges under rule: the facts with the

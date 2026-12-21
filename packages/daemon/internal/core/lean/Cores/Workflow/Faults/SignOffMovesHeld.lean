@@ -7,8 +7,8 @@ import Cores.Workflow.Faults.SignOffMutants
 `signOffMovesHeld` judges the sign-off without the holds and moves with the sign-off pass that reads no hold
 (`Faults.SignOffMutants.pastHold`). Main refuses a sign-off while an issue beneath is still in the workflow
 (SIGNOFF_CHILD_IN_WORKFLOW, `workflow/engine.go:3951-3958`), changing nothing. `differs` shows the fault moves task `a`
-of `heldAccepting` out of its acceptance and emits no refusal; `refutes` shows its step fails the refusal statement
-(`SignOffEvent.SignOffRefusal`); `copy_meets` is the control.
+out of acceptance into a terminal child wait and emits no refusal. `refutes` shows its step fails the refusal
+statement (`SignOffEvent.SignOffRefusal`); `copy_meets` is the control.
 -/
 
 namespace Workflow.Faults.SignOffMovesHeld
@@ -46,7 +46,7 @@ def heldAccepting : State := { beneathState with rows := [reviewRow] }
 theorem differs :
     (step heldAccepting (NewSignOff 300 "")).2.map (·.refuse.code) = [signOffChildInWorkflow] ∧
     ((step heldAccepting (NewSignOff 300 "")).1.tasks.getD 0 default).«at» = 3 ∧
-    ((stepMovesHeld heldAccepting (NewSignOff 300 "")).1.tasks.getD 0 default).state = TaskHeldForChildren ∧
+    ((stepMovesHeld heldAccepting (NewSignOff 300 "")).1.tasks.getD 0 default).state = TaskAwaitingChildren ∧
     (stepMovesHeld heldAccepting (NewSignOff 300 "")).2.all (·.kind != EffectRefuse) = true := by
   decide +kernel
 

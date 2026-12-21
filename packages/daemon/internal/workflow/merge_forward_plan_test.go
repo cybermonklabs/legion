@@ -119,7 +119,6 @@ func askedInReviewing() record.PullRequest {
 	return pr
 }
 
-// toldWho is each merge-forward message as the role it goes to and its step, in the order written.
 func toldWho(messages []record.MergeForwardMessage) []string {
 	told := make([]string, len(messages))
 	for i, message := range messages {
@@ -344,7 +343,6 @@ func completesImplementingAt(t *testing.T, pool *pgxpool.Pool) {
 		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
 }
 
-// implementerAsked is the implementer's ask of the merge forward of conflictHead in at, for why.
 func implementerAsked(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
 		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
@@ -364,26 +362,22 @@ func withChecks(message record.MergeForwardMessage, checks ...string) record.Mer
 	return message
 }
 
-// An ask made in implementing covers implementing alone (mergeForwardOnEntry), and a move to where
-// the merge comes next asks nothing at a conflicting head (classify.MergeComesNext). A parent whose
-// last step is the implementer's is held before its retro while an issue beneath it is still in
-// the workflow (holdBeforeRetro). Neither the hold nor its release into the retro once that issue
-// leaves (StartHeldRetro) asks the merge forward again, and neither tells the architect a
-// checks-red notice: the ask of implementing stays on the record. So the parent reaches merging as
-// a parent that moved into its retro at once does: the move into merging asks the merger to merge
-// the base forward (record.ConflictMergeNext), asks the implementer nothing and holds no merger,
-// and the architect's one checks-red notice names merging. Had the hold or its release asked the
-// implementer again, the merge would have stayed the implementer's, and the move into merging
-// would hold the merger (holdStartedWorker) rather than ask it. The case is the parent with an issue
-// beneath it, held and then released when that issue leaves; the control is the same parent with
-// nothing beneath it, which moves into its retro at the implementer's completion.
+func seedRootRestingOn(t *testing.T, pool *pgxpool.Pool, key string, parent record.Issue) {
+	t.Helper()
+	seedAt(t, pool, record.Issue{Key: key, Repo: parent.Repo, DefaultBranch: parent.DefaultBranch, GitHubRepo: parent.GitHubRepo,
+		Tree: key, Project: parent.Project, Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+		Rank: "V", LastDispatchSeq: 1, ViewOf: parent.Key}, phase.Implementing)
+	seedGate(t, pool, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-" + key,
+		LatestVersion: 1, EverOpened: true, RestsOn: []string{parent.Key}})
+}
+
+// A root that rests on the parent's approval holds its retro. If releasing the retro reissues
+// the earlier ask, the implementer keeps the merge and the merger waits instead of taking it.
+// The case without a resting root enters retro immediately and still hands the merge to the merger.
 func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()
 	unread := &record.BaseRules{Unread: "HTTP 502"}
 	inImplementing := implementerAsked(phase.Implementing, record.ConflictRulesUnread)
-	// asksNothingAgain is LEGION-208 standing in at after what happened last, with want the
-	// merge-forward messages written, the implementer's ask of implementing still on the record,
-	// and no checks-red notice.
 	asksNothingAgain := func(t *testing.T, pool *pgxpool.Pool, after string, at phase.Phase, want []record.MergeForwardMessage) {
 		t.Helper()
 		if got := issuePhase(t, pool); got != at {
@@ -401,26 +395,26 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 	}
 	for _, tc := range []struct {
 		name  string
-		child bool
+		rests bool
 	}{
-		{name: "held before its retro, then released into it", child: true},
-		{name: "control: nothing beneath it, into its retro at once"},
+		{name: "held by a resting root, then released into retro", rests: true},
+		{name: "control: no resting root, into retro at once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer")
 			// The release starts the retro only in a tree that runs (StartHeldRetro, record.TreeRunning).
 			seedTreeLifecycle(t, pool, "LEGION-208")
-			if tc.child {
-				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
+			if tc.rests {
+				seedRootRestingOn(t, pool, heldParentChild, storedIssue(t, pool, "LEGION-208"))
 			}
 			confirmsConflict(t, pool, unread)
 			completesImplementingAt(t, pool)
 			want := []record.MergeForwardMessage{inImplementing}
-			if tc.child {
+			if tc.rests {
 				// The hold and its release make no move's call (holdBeforeRetro, StartHeldRetro), so
 				// the implementer is told of the merger at the move into merging.
 				asksNothingAgain(t, pool, "the implementer's completion", phase.Held, want)
-				childLeavesDone(t, pool, readsAfter(3*time.Minute))
+				closeIssue(t, pool, readsAfter(3*time.Minute), heldParentChild, "", "done", 2)
 				asksNothingAgain(t, pool, "the release into the retro", phase.Retro, want)
 			} else {
 				// The move into the retro asks nobody, since the merge comes next, so the implementer
@@ -435,7 +429,7 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 				t.Fatalf("after the retro's completion LEGION-208 is in %s, want merging", got)
 			}
 			want = append(want, mergerAsked())
-			if tc.child {
+			if tc.rests {
 				want = append(want, withdrawnIn(phase.Merging, record.ConflictMergeNext))
 			}
 			if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {

@@ -476,7 +476,7 @@ theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.
         simp only [Bool.and_eq_true, beq_iff_eq] at hm; exact hm.1.1) ho, SameWaitsBut.of_eq hq _,
         SameValidBut.set hg ha ht rfl⟩
     obtain ⟨h1, h2⟩ := entered_quiet hF (entryAgents_forgot hr) (snapshotBut_of h.1 _) (apartBut_of' h.2.1 _) (by
-      rintro ⟨⟨-, -, ⟨hwait, -⟩ | ⟨o, ho', hot, hop, hor⟩⟩, -⟩
+      rintro ⟨⟨-, ⟨hwait, -⟩ | ⟨o, ho', hot, hop, hor⟩⟩, -⟩
       · exact absurd hwait (by show WaitAttestation ≠ ""; unfold WaitAttestation; decide)
       · rw [ho, List.mem_filter] at ho'
         have hm : (o.task == (st.s.tasks.getD ti default).id && o.place == (st.s.tasks.getD ti default).«at» &&
@@ -588,8 +588,8 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
 passed task, and the tasks alike to the input's but at its index, where its id stands. -/
