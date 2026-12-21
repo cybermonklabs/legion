@@ -1615,7 +1615,7 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
 		t.Run(resource, func(t *testing.T) {
 			installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
-			rawUsed, rawAhead := 5477, 70*time.Minute
+			rawUsed, rawAhead := 4685, 70*time.Minute
 			passCount, addedCoreCalls := 3, 1
 			if resource == githubrate.GraphQL {
 				installation.coreAhead = 2 * time.Hour
@@ -1648,7 +1648,21 @@ func TestRateReadingRejectsConflictingWindows(t *testing.T) {
 					t.Fatalf("want one installation in each pass: %+v", passes)
 				}
 			}
-			checkReadLine(t, github, passes[1][0], installation)
+			reported := passes[1][0]
+			if resource == githubrate.Core {
+				wantReset := github.start.Add(rawAhead).UTC().Format(time.RFC3339)
+				if reported.Error != "" || reported.CoreReset != wantReset ||
+					reported.CoreUsed == nil || *reported.CoreUsed != rawUsed ||
+					reported.CoreLimit == nil || *reported.CoreLimit != readingLimit {
+					t.Errorf("normal report omitted the newer core window: %+v; want reset %s and used %d of %d",
+						reported, wantReset, rawUsed, readingLimit)
+				}
+				if reported.CoreOwn != nil {
+					t.Errorf("the newer core window borrowed the older window's own counts: %v", reported.CoreOwn)
+				}
+			} else {
+				checkReadLine(t, github, reported, installation)
+			}
 			conflicts := 0
 			var normal map[string]any
 			for _, text := range strings.Split(strings.TrimSpace(rig.logs.String()), "\n") {

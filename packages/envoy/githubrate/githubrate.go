@@ -729,11 +729,10 @@ func (c *Counter) established(installation, counter string) *counted {
 
 // OwnWithPoints is Own, the GraphQL points installation's own calls measured in its established
 // GraphQL window by caller kind, and the point bound of those it could not measure (Transport),
-// all four read under one lock, so the points are those of the calls the GraphQL counts hold. The
-// points and the bound are each empty, never nil, where none was counted, and where the window's
-// reset has passed with none counted since. Only a registered installation token's answers hold a
-// window, so the App's installation, app-<id>, and None always answer empty.
-func (c *Counter) OwnWithPoints(installation string) (core, graphql, points, bound map[string]int) {
+// all read under one lock, so the points are those of the calls the GraphQL counts hold.
+// If includeCore is false, core is nil because the reading refers to a different window.
+// The GraphQL maps are never nil. Only a registered installation token's answers hold a window.
+func (c *Counter) OwnWithPoints(installation string, includeCore bool) (core, graphql, points, bound map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	points, bound = map[string]int{}, map[string]int{}
@@ -741,7 +740,10 @@ func (c *Counter) OwnWithPoints(installation string) (core, graphql, points, bou
 		maps.Copy(points, counts.points)
 		maps.Copy(bound, counts.bound)
 	}
-	return c.own(installation, Core), c.own(installation, GraphQL), points, bound
+	if includeCore {
+		core = c.own(installation, Core)
+	}
+	return core, c.own(installation, GraphQL), points, bound
 }
 
 // AppJWT is the answered calls the App's JWT signed (WithApp) since the Counter was made, by
@@ -754,7 +756,7 @@ func (c *Counter) AppJWT() map[string]int {
 }
 
 // Bucket is one counter of one installation as a reading reads it: GitHub's used count, limit and
-// reset, and the program's own calls on it by caller kind (Counter.Own).
+// reset, and the program's own calls on it by caller kind (nil when unknown).
 type Bucket struct {
 	Used, Limit int
 	Reset       time.Time
@@ -894,16 +896,15 @@ func errorText(value string) string {
 }
 
 func bucketAttrs(counter string, b Bucket) []slog.Attr {
-	own := b.Own
-	if own == nil {
-		own = map[string]int{}
-	}
-	return []slog.Attr{
+	attrs := []slog.Attr{
 		slog.Int(counter+"_used", b.Used),
 		slog.Int(counter+"_limit", b.Limit),
 		slog.String(counter+"_reset", b.Reset.UTC().Format(time.RFC3339)),
-		slog.Any(counter+"_own", own),
 	}
+	if b.Own != nil {
+		attrs = append(attrs, slog.Any(counter+"_own", b.Own))
+	}
+	return attrs
 }
 
 // Next is NextWithin with the default BeforeReset lead.

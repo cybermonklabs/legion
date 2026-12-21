@@ -395,16 +395,14 @@ it bounds the points of every call of the daemon's that GitHub charged up to tha
 line carries neither. An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
-The used count is the largest observed in the established window, not necessarily the latest
-answer. An answer with used zero is idle: it starts no window and moves none. A live window
-accepts non-idle resets within five minutes of its first reset, so its stored expiry cannot move
-beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
-non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
-It carries `counter`, the raw `core_used`, `core_limit` and `core_reset` (or the `graphql_` fields),
-and the reading's `program`, `process`, `app_id`, `owner` and `installation_id`. The reason is
-in `conflict`, not an `error` field. Include those raw used counts in an owner's hourly peak,
-even when the normal reading keeps lower held counters without an error. A new window starts
-only after the stored reset passes.
+The own-call ledger keeps the largest used count in its established window. An idle
+answer with zero use opens no window. The ledger accepts non-idle resets within five
+minutes of the first reset. The accepted reset schedules the next last-minute read.
+The daemon logs other non-idle resets as `github_rate_conflict`. That diagnostic names
+the counter, GitHub's used count, limit and reset, and the installation identity.
+A paid core reply with a later reset also supplies the core tuple on the regular
+`github_rate_reading` line. That line omits `core_own`, because those calls belong to
+another window. The conflict does not move the own-call ledger or its schedule.
 The own counts include idle answers in the live window but exclude conflicting non-idle answers.
 They count calls, not quota: GraphQL queries can spend several points, and GitHub can charge
 nothing for a REST call, so subtracting own counts measures nobody's use. The reading mints a

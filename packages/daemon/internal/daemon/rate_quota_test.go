@@ -42,7 +42,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 			counterHeaders(w, "core", 4100, reset)
 			fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 		case "/repos/acme/widgets/pulls/71":
-			counterHeaders(w, "core", 3500, reset.Add(2*time.Minute))
+			counterHeaders(w, "core", 4685, reset.Add(2*time.Minute))
 			fmt.Fprint(w, `{"number":71}`)
 		case "/repos/acme/widgets/pulls/72":
 			counterHeaders(w, "core", 1200, reset)
@@ -116,7 +116,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		used, remaining, ratio float64
 	}{
 		{"0", github.start.Add(time.Hour), 4100, 900, 0.82},
-		{"1", github.start.Add(time.Hour + 2*time.Minute), 3500, 1500, 0.7},
+		{"1", github.start.Add(time.Hour + 2*time.Minute), 4685, 315, 0.937},
 	} {
 		labels := []string{`installation="77"`, `resource="core"`, `source="response"`, `window_slot="` + row.slot + `"`}
 		for family, want := range map[string]float64{
