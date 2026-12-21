@@ -183,7 +183,8 @@ A built-in reviewer whose recorded plugin contract equals this daemon's uses tha
 Each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) uses its own shim's answer directly, regardless of its recorded contract.
 A legacy or unrecorded-contract built-in reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
 If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
-A work-bearing shim answer, or a failure other than missing side-head affirmation, returns directly.
+A work-bearing shim answer or a failed attempt to read returns directly.
+If the shim is too old to support the request, the daemon tries [another reader in the same pod](a-pod-no-reader-can-read.md).
 
 The launcher also reads the issue workspace when no role process runs there.
 When an older shim or launcher answers clean without affirming that its read counts side heads, the daemon asks the same pod's launcher for its all-head read.
