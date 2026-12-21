@@ -858,6 +858,7 @@ filegroup(
         "//packages/envoy/githubrate:all_files",
         "//packages/envoy/going:all_files",
         "//packages/envoy/going/chips:all_files",
+        "//packages/envoy/going/eval:all_files",
         "//packages/envoy/going/goingtest:all_files",
         "//packages/envoy/hosttool:all_files",
         "//packages/envoy/httpoutage:all_files",
