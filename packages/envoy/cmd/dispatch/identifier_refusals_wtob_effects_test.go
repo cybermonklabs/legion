@@ -3392,12 +3392,14 @@ func wtobWB15Observation(*identifierWToBObservationCase, *identifierWToBRules) e
 
 // wtobFxStamped is a member B's issues (and for rank_revision its projects) carry that W's lack,
 // with the values the entry permits: value judges the member's value where event is the events
-// row or the envelope's event that carries it, nil for an object of an answer. holder names the
-// side whose copy carries the member in a failure, B where it is empty: a member only W's copy
-// carries is judged on the two sides swapped (wtobFxSwapped).
+// row or the envelope's event that carries it, nil for an object of an answer, and judge, where
+// set, takes its place, given the event or the object that carries the member, the other nil, and
+// names what fails. holder names the side whose copy carries the member in a failure, B where it
+// is empty: a member only W's copy carries is judged on the two sides swapped (wtobFxSwapped).
 type wtobFxStamped struct {
 	entry, member, want, holder string
 	value                       func(event map[string]any, v any) bool
+	judge                       func(event, object map[string]any, v any) error
 	object                      func(obj map[string]any) bool
 	event                       func(kind string) bool
 }
@@ -3410,7 +3412,7 @@ var (
 		event:  func(kind string) bool { return strings.HasPrefix(kind, "issue.") },
 	}
 	wtobFxRankRevision = wtobFxStamped{
-		entry: "WB-17", member: "rank_revision", want: "0, or 1 on the project.created of a project whose revision row is 1",
+		entry: "WB-17", member: "rank_revision", want: "0, or 1 bound to the project's revision row",
 		value:  func(_ map[string]any, v any) bool { n, ok := wtobFxInt(v); return ok && n == 0 },
 		object: func(obj map[string]any) bool { _, keyed := obj["key"]; return keyed },
 		event: func(kind string) bool {
@@ -3430,6 +3432,16 @@ func (s wtobFxStamped) invalid(v any) error {
 	return fmt.Errorf("%s's %s is %v, where the entry permits only %s", holder, s.member, v, s.want)
 }
 
+func (s wtobFxStamped) check(event, object map[string]any, v any) error {
+	if s.judge != nil {
+		return s.judge(event, object, v)
+	}
+	if !s.value(event, v) {
+		return s.invalid(v)
+	}
+	return nil
+}
+
 // cutObject is a rule at an object that B's copy carries the member on and W's lacks.
 func (s wtobFxStamped) cutObject(left, right any) (any, any, bool, error) {
 	l, lok := left.(map[string]any)
@@ -3441,8 +3453,8 @@ func (s wtobFxStamped) cutObject(left, right any) (any, any, bool, error) {
 	if _, wHas := l[s.member]; !has || wHas || !s.object(r) {
 		return left, right, false, nil
 	}
-	if !s.value(nil, v) {
-		return nil, nil, false, s.invalid(v)
+	if err := s.check(nil, r, v); err != nil {
+		return nil, nil, false, err
 	}
 	o := maps.Clone(r)
 	delete(o, s.member)
@@ -3460,8 +3472,8 @@ func (s wtobFxStamped) cutEvent(left, right any) (any, any, bool, error) {
 	if _, wHas := lp[s.member]; lp == nil || !has || wHas || !s.event(wtobFxText(r["type"])) {
 		return left, right, false, nil
 	}
-	if !s.value(r, v) {
-		return nil, nil, false, s.invalid(v)
+	if err := s.check(r, nil, v); err != nil {
+		return nil, nil, false, err
 	}
 	o, payload := maps.Clone(r), maps.Clone(rp)
 	delete(payload, s.member)
@@ -3487,8 +3499,8 @@ func (s wtobFxStamped) cutEnvelope(left, right any) (any, any, bool, error) {
 	if _, wHas := lp[s.member]; !has || wHas || !s.event(wtobFxText(rEvent["type"])) {
 		return left, right, false, nil
 	}
-	if !s.value(rEvent, v) {
-		return nil, nil, false, s.invalid(v)
+	if err := s.check(rEvent, nil, v); err != nil {
+		return nil, nil, false, err
 	}
 	text, _, err := identifierCutMember(rText, "$.payload."+s.member)
 	if err == nil {
@@ -3522,8 +3534,8 @@ func (s wtobFxStamped) cutStored(left, right any) (any, any, bool, error) {
 			if _, wHas := lObj[s.member]; !has || !paired || wHas || !s.object(obj) {
 				continue
 			}
-			if !s.value(nil, v) {
-				return nil, nil, false, s.invalid(v)
+			if err := s.check(nil, obj, v); err != nil {
+				return nil, nil, false, err
 			}
 			var err error
 			if raw, _, err = identifierCutMember(raw, path+"."+s.member); err != nil {
@@ -3651,49 +3663,87 @@ func wtobWB16Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 }
 
 // wtobWB17Answer permits B's rank_revision on issues and projects (model/model.go:574,1066,1173
-// at B) and in the payload of issue.* and project.* events its broker stamps
-// (events/broker.go:253-261 at B): 0, or 1 on the project.created of a project whose
-// delivery_rank_project_revisions row the same window added at revision 1, a project B created
-// after its delivery-rank cutover (WB-27). Any other value fails.
+// at B), in the payload of issue.* and project.* events its broker stamps (events/broker.go:253-261
+// at B) and in each issue or project object of an answer: 0, or 1 bound to the project's
+// delivery_rank_project_revisions row (wtobFxRankRevisionJudge). Any other value fails.
 func wtobWB17Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	w, b, _ := wtobFxObserved(c)
 	s := wtobFxRankRevision
-	if _, b, ok := wtobFxObserved(c); ok {
-		s.value = wtobFxRankRevisionValue(wtobFxRankRevisions(b), true)
-	}
+	s.judge = wtobFxRankRevisionJudge(wtobFxRankSideOf(c.RightAfter, b), wtobFxRankSideOf(c.LeftAfter, w), false)
 	return s.answer(c, out)
 }
 
-// wtobWB17Observation permits the same values at an R4 observation's own events rows, where a
-// project.created's revision row is the one a window of the case added, if any window holds it.
+// wtobWB17Observation permits the same values at an R4 observation's own events rows.
 func wtobWB17Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	revisions := map[string]int64{}
-	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
-		if d := c.B.Answers[name].RequestEffects; d != nil {
-			maps.Copy(revisions, wtobFxRankRevisions(d))
-		}
-	}
 	s := wtobFxRankRevision
-	s.value = wtobFxRankRevisionValue(revisions, false)
+	s.judge = wtobFxRankRevisionJudge(wtobFxRankSideOf(c.RightAfter, wtobFxWindowDeltas(c.B)...),
+		wtobFxRankSideOf(c.LeftAfter, wtobFxWindowDeltas(c.W)...), true)
 	return s.observation(c, out)
 }
 
-// wtobFxRankRevisionValue judges a rank_revision: 0 anywhere, and 1 only on a project.created
-// whose project's revision row in revisions is 1, or, where held is false, whose project no row of
-// revisions names.
-func wtobFxRankRevisionValue(revisions map[string]int64, held bool) func(event map[string]any, v any) bool {
-	return func(event map[string]any, v any) bool {
+// wtobFxRankRevisionJudge judges B's rank_revision on an event or on an object of an answer by b's
+// and w's rows: 0 anywhere, and 1 only on a project's own serialization, bound to its project's
+// delivery_rank_project_revisions row.
+//   - On the project's project.created, and on the object of a project the window created, the
+//     window must have added the row at revision 1; on an R4 observation's own events row (own),
+//     the rows after its windows must hold the row at revision 1.
+//   - Anywhere else, the rows after the window must hold the row at revision 1, the window must not
+//     have written it, and B's project must have W's last_seq before the window: B's delivery rank
+//     cutover appends one project.updated to every project it finds (api/delivery_rank_cutover.go:
+//     97-102,166 at B), so a project B created before its cutover has one event more than W's.
+//     The fixture creates its projects after the cutover (ensureSeedProject,
+//     r4PreparedAwaitRankCutover), and this check holds each case to that.
+func wtobFxRankRevisionJudge(b, w wtobFxRankSide, own bool) func(event, object map[string]any, v any) error {
+	return func(event, object map[string]any, v any) error {
 		n, ok := wtobFxInt(v)
 		switch {
-		case !ok:
-			return false
-		case n == 0:
-			return true
-		case n != 1 || event == nil || wtobFxText(event["type"]) != "project.created":
-			return false
+		case ok && n == 0:
+			return nil
+		case !ok || n != 1:
+			return wtobFxRankRevision.invalid(v)
 		}
-		payload, _ := event["payload"].(map[string]any)
-		revision, known := revisions[wtobFxText(payload["key"])]
-		return known && revision == 1 || !held && !known
+		kind := "project object of an answer"
+		if event != nil {
+			kind = wtobFxText(event["type"])
+			if !strings.HasPrefix(kind, "project.") {
+				return fmt.Errorf("B's rank_revision is 1 on a %s, where the entry permits 1 only on a project's own serialization", kind)
+			}
+		} else if _, project := object["gated_steps"]; !project {
+			return fmt.Errorf("B's rank_revision is 1 on an object of an answer that is no project")
+		}
+		project := wtobFxProjectOf(event, object)
+		standing, hasRow := b.standing[project]
+		if kind == "project.created" || event == nil && b.created[project] {
+			added, wasAdded := b.added[project]
+			switch {
+			case own && !hasRow:
+				return fmt.Errorf("B's rank_revision is 1 on a %s whose project has no revision row after the case's windows", kind)
+			case own && standing != 1:
+				return fmt.Errorf("B's rank_revision is 1 on a %s whose project's revision row is at %d after the case's windows", kind, standing)
+			case own:
+				return nil
+			case !wasAdded:
+				return fmt.Errorf("B's rank_revision is 1 on the %s of a project whose revision row the window did not add", kind)
+			case added != 1:
+				return fmt.Errorf("B's rank_revision is 1 on the %s of a project whose revision row the window added at %d", kind, added)
+			}
+			return nil
+		}
+		bSeq, bKnown := b.lastSeq[project]
+		wSeq, wKnown := w.lastSeq[project]
+		switch {
+		case b.written[project]:
+			return fmt.Errorf("B's rank_revision is 1 on a %s of a project whose revision row the window wrote", kind)
+		case !hasRow:
+			return fmt.Errorf("B's rank_revision is 1 on a %s of a project with no revision row", kind)
+		case standing != 1:
+			return fmt.Errorf("B's rank_revision is 1 on a %s of a project whose revision row is at %d", kind, standing)
+		case !bKnown || !wKnown:
+			return fmt.Errorf("B's rank_revision is 1 on a %s of a project whose last_seq the rows do not give on both sides, so nothing shows B created it after its cutover", kind)
+		case bSeq != wSeq:
+			return fmt.Errorf("B's rank_revision is 1 on a %s of a project whose last_seq before the window is %d on B and %d on W: B's cutover appended its project.updated, so B created the project before the cutover", kind, bSeq, wSeq)
+		}
+		return nil
 	}
 }
 
