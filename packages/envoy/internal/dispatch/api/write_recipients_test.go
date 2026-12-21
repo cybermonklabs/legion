@@ -269,6 +269,65 @@ func TestAcceptedDirectRepliesReachTheirAuthorsInbox(t *testing.T) {
 	assertRecipientInboxAbsent(t, f, "bob", root)
 }
 
+func TestAcceptedCommandReceiptsDoNotReachTheInbox(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		accepted   bool
+		wantInbox  bool
+	}{
+		{"slash command", "/model example", true, false},
+		{"bang command", "!echo ok", true, false},
+		{"unaccepted command", "/model example", false, true},
+		{"ordinary message", "What happened?", true, true},
+		{"leading space", " /model example", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecipientFixture(t)
+			root := f.write(t, "/api/v1/agents/recipient/messages", map[string]any{
+				"body": tc.body, "delivery": "steer",
+			}, false)["id"].(string)
+			actor := model.Actor{Kind: "session", ID: "recipient"}
+			if tc.accepted {
+				accepted := f.request(t, http.MethodPost, "/api/v1/messages/"+root+"/deliveries/1/accept",
+					map[string]any{"actor": actor}, true, "", false)
+				if accepted.Code != http.StatusOK {
+					t.Fatalf("accept: %d %s", accepted.Code, accepted.Body.String())
+				}
+			}
+			input := map[string]any{"actor": actor, "attempt": 1, "body": "Done."}
+			if tc.accepted && (strings.HasPrefix(tc.body, "/") || strings.HasPrefix(tc.body, "!")) {
+				input["command_outcome"] = "ran"
+			}
+			response := f.request(t, http.MethodPost, "/api/v1/messages/"+root+"/reply", input, true, "", false)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("reply: %d %s", response.Code, response.Body.String())
+			}
+			audience := audienceOf(t, response)
+			hasPerson := slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+			})
+			if !audience.Known || hasPerson != tc.wantInbox {
+				t.Errorf("audience = %#v, want alice in Inbox = %t", audience, tc.wantInbox)
+			}
+			for _, state := range []string{"unread", "inbox"} {
+				pageResponse := f.request(t, http.MethodGet, "/api/v1/me/replies?kind=agent&state="+state, nil, false, "", false)
+				if pageResponse.Code != http.StatusOK {
+					t.Fatalf("Inbox %s: %d %s", state, pageResponse.Code, pageResponse.Body.String())
+				}
+				var page displaymodel.MyRepliesResponse
+				if err := json.Unmarshal(pageResponse.Body.Bytes(), &page); err != nil {
+					t.Fatal(err)
+				}
+				hasRow := slices.ContainsFunc(page.Rows, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == root })
+				if hasRow != tc.wantInbox {
+					t.Errorf("Inbox %s contains %s = %t, want %t", state, root, hasRow, tc.wantInbox)
+				}
+			}
+		})
+	}
+}
+
 func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)

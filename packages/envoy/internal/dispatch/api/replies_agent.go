@@ -115,14 +115,18 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 			  )`
 }
 
-// myAgentRootFilter identifies a person's issue-less message targeted at a session. row names
-// the relation it reads from, since the Dismissed view reads the message by its primary key
-// (myAgentRootIsDirect) and the Inbox's own states read it off messages_direct_roots.
+// myAgentRootFilter identifies a person's direct message to a session, excluding a command the
+// session took as a turn: its receipt is already shown in the live conversation. row names the
+// relation read by each Inbox state and its recipient snapshot.
 func myAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
 		  and ` + row + `.author->>'kind' = 'user' and lower(` + row + `.author->>'id') = $1
-		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)`
+		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
+		  and not (left(` + row + `.body, 1) in ('/', '!') and exists (
+			select 1 from message_deliveries delivered
+			where delivered.message_id = ` + row + `.id and delivered.accepted_as = 'user_turn'
+		  ))`
 }
 
 // myAgentRootIsDirect asks that of the root a dismissal mark names, read by the message's primary
@@ -135,7 +139,7 @@ func myAgentRootFilter(row string) string {
 var myAgentRootIsDirect = `
 		exists (
 			select 1 from (
-				select m.id, m.issue_key, m.in_reply_to, m.target, m.author
+				select m.id, m.issue_key, m.in_reply_to, m.target, m.author, m.body
 				from messages m where m.id = d.message_id
 				offset 0
 			) root
