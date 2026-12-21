@@ -452,6 +452,7 @@ theorem acceptance_releases (s : State) (i : Nat) (p : Int64) (hi : i < s.tasks.
         n ≠ { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» } := by
   intro t t'
   have hW := EngineWrite.engineMove s i t' hi rfl rfl (Or.inr ⟨hidle.1, hidle.2, hp⟩)
+    (fun h => absurd (h.symm.trans hidle.1) (by decide))
   simp only [finished_running (show t'.state = TaskRunning from hidle.1), Bool.false_eq_true, ↓reduceIte] at hW
   refine ⟨hW, C5Frames.getD_set_self hi, hidle, fun n hn he => hne ?_⟩
   have := (noticeOwed_place hn).2
@@ -556,25 +557,28 @@ theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Re
     rwa [ValidReportAdvancesRuleSettleAt, ValidReportAdvancesRuleWithAt, step_report] at this⟩
 
 /-- **M8** and **M7**'s close held: the engine's own move takes the task out of its case: to finished (the take of the
-merge), or to a step where it runs, its start given in the same fact (the sign-off). -/
+merge, of a task that merges), or to a step where it runs, its start given in the same fact (the sign-off). -/
 theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.length)
     (hid : t.id = (s.tasks.getD i default).id)
-    (hl : t.line = (s.tasks.getD i default).line) (hd : isDone t = true) (hw : t.wait = "") :
+    (hl : t.line = (s.tasks.getD i default).line) (hd : isDone t = true) (hw : t.wait = "")
+    (hm : t.state = TaskVerifying → merges t = true) :
     EngineWrite s (withTask s i t) [] [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] := by
   have hf : Finished t = true := by simp [Finished, inputDone, hd]
-  have := EngineWrite.engineMove s i t hi hid hl (Or.inl ⟨hd, hw⟩)
+  have := EngineWrite.engineMove s i t hi hid hl (Or.inl ⟨hd, hw⟩) hm
   simpa [hf] using this
 
 /-- **M7, the close held**: once nothing holds the close, the engine takes the merge (`workflow/pullrequest.go:1520-1531`
 `setHolds`, `tellHolds`): its move of the task to verifying, finished, giving the start its merge left. The copy's
 `EngineWrite.engineMove` does not read the holds, so this move is allowed at any state; no write of the copy clears
 `closeHeld`. -/
-theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw : (s.tasks.getD i default).wait = "") :
+theorem closeHeld_releases (s : State) (i : Nat) (hi : i < s.tasks.length) (hw : (s.tasks.getD i default).wait = "")
+    (hm : merges (s.tasks.getD i default) = true) :
     let t := s.tasks.getD i default
     EngineWrite s (withTask s i { t with state := TaskVerifying }) [] [(t.id, t.«at»)] ∧
       Finished { t with state := TaskVerifying } = true ∧
       (withTask s i { t with state := TaskVerifying }).tasks.getD i default = { t with state := TaskVerifying } :=
-  ⟨engineMove_releases s i _ hi rfl rfl (by simp [isDone]) hw, finished_verifying rfl, C5Frames.getD_set_self hi⟩
+  ⟨engineMove_releases s i _ hi rfl rfl (by simp [isDone]) hw (fun _ => hm), finished_verifying rfl,
+    C5Frames.getD_set_self hi⟩
 
 /-- **M7, the merge into another issue's branch**: no GitHub write turns the task's own merge back (`GitHubWrite`'s
 clause on each task's own pull request), and no core event moves an idle task at its merge; the engine tells the
@@ -679,7 +683,7 @@ theorem mergeQueued_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   have hi1 : i < s1.tasks.length := by show i < (s.tasks.set i t').length; rw [List.length_set]; exact hi
   have hget1 : s1.tasks.getD i default = t' := hget
   have hW := engineMove_releases s1 i { t' with state := TaskVerifying } hi1 (by rw [hget1])
-    (by rw [hget1]) (by simp [isDone]) hidle.2
+    (by rw [hget1]) (by simp [isDone]) hidle.2 (fun _ => merges_of_phase (t := t) (p := t.«at») hph)
   rw [hget1] at hW
   refine ⟨EngineWrite.gitHub s s.pullRequest s.linked s.rows (s.tasks.set i t') hG, fun hch => ?_,
     fun hch => NoticeOwed.closeHeld hidle hph hown hch, hW, finished_verifying rfl⟩
@@ -714,6 +718,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hi : i < s.task
       OpenRunAt { s1 with openRuns := s1.openRuns ++ [r] } t1 := by
   intro t t1 s1
   have hW1 := EngineWrite.engineMove s i t1 hi rfl rfl (Or.inr ⟨hu.1, hu.2.1, hstep⟩)
+    (fun h => absurd (h.symm.trans hu.1) (by decide))
   simp only [finished_running (show t1.state = TaskRunning from hu.1), Bool.false_eq_true, ↓reduceIte] at hW1
   have hlt1 : i < s1.tasks.length := by show i < (s.tasks.set i t1).length; rw [List.length_set]; exact hi
   have hget : s1.tasks.getD i default = t1 := C5Frames.getD_set_self hi

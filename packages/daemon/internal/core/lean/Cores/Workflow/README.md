@@ -207,10 +207,11 @@ statements as they are: at each call, a close result that keeps `Inv` and `PassR
 the issue's merge task verifies. At the merge's gate call a task that does not merge verifies, which `Inv` admits and
 the copy never makes. `attester_control` and `gate_control` are the same states with the verifying task done: the close
 reruns the attester and every open task has a next move. An invariant that every verifying task merges
-(`VerifyingMerges`) would close the gate's call, but `EngineWrite` does not keep it: `engineMove` admits the move of a
-task that does not merge into verifying (it asks `isDone`, which a verifying task meets whatever its line), and
-`unlisted` admits any state (`engineMove_verifies`, `write_breaks_verifyingMerges`: one fact from a state that keeps
-`Inv`, `Kept` and the invariant to the gate's counterexample).
+(`VerifyingMerges`) closes the gate's call. Before LEGION's ruling of 2026-12-21 00:27Z `engineMove` admitted the move
+of a task that does not merge into verifying (it asked `isDone`, which a verifying task meets whatever its line); its
+condition now asks that a task it moves to verifying merges, as the loader loads one (`corerun/workflowcore/line.go:213-216`;
+`engineMove_old_admits` is the planted fault). `unlisted` admits any state (`write_breaks_verifyingMerges`: one fact of
+such a write from a state that keeps `Inv`, `Kept` and the invariant to the gate's counterexample).
 
 The tree-cleared member of a re-admitted root (p-guarantee-reach PR-9) is one of the writes `unlisted` admits; ProgressProof's
 `treeClear_route_breaks` (`infra-6532/progress-b`) reaches it. A report at time 0 is no stall and no premise: #10082

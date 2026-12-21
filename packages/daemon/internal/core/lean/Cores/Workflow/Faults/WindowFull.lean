@@ -154,7 +154,7 @@ theorem w3_merge_written :
   ⟨merge_written w3 (by unfold GitHubWrite; decide +kernel), by decide +kernel⟩
 
 theorem w3_merge_taken : ∃ P Q, EngineWrite (pullMerged w3) (mergeTaken w3) P Q :=
-  merge_taken w3 (by decide +kernel) (by decide +kernel)
+  merge_taken w3 (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
 theorem w5_read_admitted : ∃ P Q, EngineWrite w5 (readB w5) P Q :=
   read_admitted _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)

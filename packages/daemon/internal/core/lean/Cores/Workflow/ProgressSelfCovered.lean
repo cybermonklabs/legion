@@ -259,7 +259,7 @@ inductive ModelledWrite : State → State → Prop
   | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true) →
-      ModelledWrite s (withTask s i t)
+      (t.state = TaskVerifying → merges t = true) → ModelledWrite s (withTask s i t)
   | wanted (s : State) (out : Bool) : ModelledWrite s { s with outOfWorkflow := out }
   | readyJoin (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
       (∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
@@ -288,7 +288,7 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | firstPlan s' h1 => exact ⟨_, _, .firstPlan s s' h1⟩
   | runStarted s' h1 => exact ⟨_, _, .runStarted s s' h1⟩
   | ancestry tasks h1 => exact ⟨_, _, .ancestry s tasks h1⟩
-  | engineMove i t h1 h2 h3 h4 => exact ⟨_, _, .engineMove s i t h1 h2 h3 h4⟩
+  | engineMove i t h1 h2 h3 h4 h5 => exact ⟨_, _, .engineMove s i t h1 h2 h3 h4 h5⟩
   | wanted out => exact ⟨_, _, .wanted s out⟩
   | readyJoin i h1 h2 h3 h4 => exact ⟨_, _, .readyJoin s i h1 h2 h3 h4⟩
   | moved m h1 => exact ⟨_, _, .moved s m h1⟩
@@ -698,7 +698,8 @@ theorem r4_route :
     Inv r4Pre ∧ SelfCovered r4Pre ∧ FactActs step 300 [] [] r4Pre [] (moveActs r4Moved) ∧ Inv r4Out ∧
       ¬ SelfCovered r4Out ∧ ¬ Progressing (fun _ => True) r4Out := by
   refine ⟨by inv_dec rank, by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
-  · refine moveActs_ok _ (.engineMove r4Pre 0 r4Moved (by decide) rfl rfl (Or.inr ⟨rfl, rfl, by decide +kernel⟩))
+  · refine moveActs_ok _ (.engineMove r4Pre 0 r4Moved (by decide) rfl rfl (Or.inr ⟨rfl, rfl, by decide +kernel⟩)
+      (by decide +kernel))
       (by contract_dec rank) (by contract_dec rank) (by decide +kernel) (by decide +kernel) rfl
       (.startRun _ lintRun rfl (by decide +kernel)) ?_
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩
@@ -715,7 +716,8 @@ theorem r4'_route :
     EngineMoveFields r4Pre 0 r4'Moved ∧ FactActs step 300 [] [] r4Pre [] (moveActs r4'Moved) ∧ Inv r4'Out ∧
       ¬ SelfCovered r4'Out ∧ ¬ Progressing (fun _ => True) r4'Out := by
   refine ⟨by decide +kernel, ?_, by inv_dec rank, by decide +kernel, ?_⟩
-  · refine moveActs_ok _ (.engineMove r4Pre 0 r4'Moved (by decide) rfl rfl (Or.inr ⟨rfl, rfl, by decide +kernel⟩))
+  · refine moveActs_ok _ (.engineMove r4Pre 0 r4'Moved (by decide) rfl rfl (Or.inr ⟨rfl, rfl, by decide +kernel⟩)
+      (by decide +kernel))
       (by contract_dec rank) (by contract_dec rank) (by decide +kernel) (by decide +kernel) rfl
       (.startRun _ lintRun rfl (by decide +kernel)) ?_
     refine ⟨trivial, by decide +kernel, by decide +kernel, ?_⟩

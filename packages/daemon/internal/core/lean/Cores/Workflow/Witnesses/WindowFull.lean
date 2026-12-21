@@ -276,8 +276,10 @@ theorem merge_written (s : State)
   EngineWrite.gitHub s _ s.linked s.rows _ h
 
 theorem merge_taken (s : State) (h4 : 4 < (pullMerged s).tasks.length)
-    (hd : isDone (takenM (pullMerged s)) = true) : ∃ P Q, EngineWrite (pullMerged s) (mergeTaken s) P Q :=
-  ⟨_, _, EngineWrite.engineMove (pullMerged s) 4 (takenM (pullMerged s)) h4 rfl rfl (Or.inl ⟨hd, rfl⟩)⟩
+    (hd : isDone (takenM (pullMerged s)) = true) (hm : merges (takenM (pullMerged s)) = true) :
+    ∃ P Q, EngineWrite (pullMerged s) (mergeTaken s) P Q :=
+  ⟨_, _, EngineWrite.engineMove (pullMerged s) 4 (takenM (pullMerged s)) h4 rfl rfl (Or.inl ⟨hd, rfl⟩)
+    (fun _ => hm)⟩
 
 /-! ## The control: today's copy -/
 
