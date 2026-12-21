@@ -206,7 +206,7 @@ type sessionRefusal struct {
 	SessionID *string `json:"session_id"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
-	// Whether the broker knows the session ids match; false also covers an unknown id.
+	// Whether the request belongs to the asking session, including an unnamed match.
 	ThisSession bool `json:"this_session"`
 }
 
