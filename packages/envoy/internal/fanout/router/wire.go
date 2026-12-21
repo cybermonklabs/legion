@@ -32,7 +32,9 @@ type Route struct {
 	// ENVOY_NOTIFICATIONS' first sequence at its activation, After names the sequence before that
 	// first until the router routes the partition a source: an owner whose last source lies below
 	// an After the stream no longer holds takes the sources between as gone, behind a retention
-	// marker, and is not behind.
+	// marker, and is not behind. A commit step's After is the last source the owner confirmed of
+	// those routed to it, past Seq where it confirmed sources above one of another partition that
+	// waits for its confirmation.
 	After uint64 `json:"after,omitempty"`
 }
 

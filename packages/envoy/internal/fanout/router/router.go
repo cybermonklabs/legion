@@ -30,24 +30,29 @@
 //
 // # A source's two steps
 //
-// CopyStep takes the next source and routes it to every partition it concerns: each owner takes
-// it after every source routed to it before, decides it and stores every copy and marker the
-// stream accepts, and then confirms (StepCopy); neither any checkpoint nor any acknowledgement
-// moves. CommitStep asks each owner for a checkpoint through the last source copied (StepCommit):
-// each answers only once its copies and a checkpoint that passes the source are durable. The
-// router then commits its own checkpoint through the last source every owner it concerns has
-// confirmed so, and acknowledges each delivery that checkpoint covers. Run takes CopyStep for each
-// source and CommitStep once each checkpoint interval. The router routes one source at a time, to
-// its owners at once: no later source is routed until each owner it concerns has confirmed its copy
-// step. So a partition with no owner holds every later source until a replica takes it over, and an
-// owner whose core holds a source for a read confirms no later source until the read resumes it.
-// A source whose copies wait unsettled, because a full stream refuses them, holds nothing while
-// fewer than scan.Config.Batch decided sources sit above its owner's committed checkpoint: the
-// owner confirms its copy step and keeps its checkpoint before it. An owner that holds Batch such
-// sources commits a checkpoint at once where the first of them is settled, and otherwise takes no
-// further route until it can, so the router routes nothing past it meanwhile. It cannot wait for
-// the router's commit step: the router sends none while it waits for the route the owner holds
-// back.
+// CopyStep takes the next source and routes it to every partition it concerns, to each at once:
+// each owner takes it after every source routed to it before, decides it and stores every copy and
+// marker the stream accepts, and then confirms (StepCopy); neither any checkpoint nor any
+// acknowledgement moves. CommitStep asks each owner for a checkpoint through the last source below
+// the first one some owner it concerns has not confirmed (StepCommit): each answers only once its
+// copies and a checkpoint that passes the source are durable. The router then commits its own
+// checkpoint through the last source every owner it concerns has confirmed so, and acknowledges
+// each delivery that checkpoint covers.
+//
+// Run routes each source as it takes it, waiting for no earlier source's confirmations, and takes
+// CommitStep once each checkpoint interval. Each partition's copy steps go out on a lane of its
+// own, in source order, each once its owner has confirmed the one before, beside every other
+// partition's: no copy step waits for another partition's confirmation, so the partitions of a
+// lost replica resume together. A lane holds at most scan.Config.Batch copy steps its owner has not
+// confirmed, and a full lane holds every later source until its owner confirms one. So a partition
+// with no owner holds the router's checkpoint, and every later source once its lane is full, until
+// a replica takes it over, and an owner whose core holds a source for a read confirms no later
+// source until the read resumes it. A source whose copies wait unsettled, because a full stream
+// refuses them, holds nothing while fewer than Batch decided sources sit above its owner's
+// committed checkpoint: the owner confirms its copy step and keeps its checkpoint before it. An
+// owner that holds Batch such sources commits a checkpoint at once where the first of them is
+// settled, rather than wait up to a checkpoint interval for the router's commit step, and otherwise
+// takes no further route until it can, so its lane routes nothing past it meanwhile.
 //
 // # Owners
 //

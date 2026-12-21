@@ -33,7 +33,8 @@ func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucke
 
 // Router is the read-once arm's router at one term: the store's owner of the router slot, its
 // durable, its index of follows and the sources it routed since its last checkpoint. Its steps
-// (CopyStep, CommitStep, Run) run on one goroutine at a time.
+// (CopyStep, CommitStep, Run) run on one goroutine at a time; while Run routes, its lanes send the
+// copy steps beside it, sharing with it only what mu guards.
 type Router struct {
 	cfg   Config
 	log   *slog.Logger
@@ -79,11 +80,19 @@ type Router struct {
 	// owner there until a committed checkpoint covers it.
 	deliveries []delivery
 	// window are the sources routed since the last checkpoint that concern a partition, in stream
-	// order; last is the last source routed to each partition in this term; copied is the last
-	// source CopyStep routed, a source no partition concerns among them.
+	// order, confirmed or not; last is the last source routed to each partition in this term;
+	// copied is the last source at and below which every source routed, a source no partition
+	// concerns among them, is confirmed by each owner it concerns. The lanes read window under mu,
+	// and the router's goroutine changes it under mu while they run.
 	window []routedSource
 	last   map[uint32]uint64
 	copied uint64
+	// mu guards window while lanes run, and pending and the lanes' copy steps. lanes are Run's lanes
+	// while it runs, nil otherwise, and pending the sources Run routed that some owner they concern
+	// has not confirmed yet, in stream order, each with how many have not (advance).
+	mu      sync.Mutex
+	lanes   *lanes
+	pending []pendingSource
 	// committed is the router's last committed checkpoint, and once whether this term has
 	// committed one.
 	committed uint64
@@ -209,6 +218,13 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 			return err
 		}
 	}
+	if r.lanes != nil {
+		// What follows maps or takes back what the router routed: it waits for every copy step in
+		// flight, as it waits between two sources outside Run.
+		if err := r.lanes.drain(ctx); err != nil {
+			return err
+		}
+	}
 	records := r.cfg.Records
 	if records == nil {
 		records = store.StreamRecords(r.client)
@@ -269,8 +285,8 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 
 // rewind takes the router back to its checkpoint where a restore of envoy_fanout put back one
 // below the last it committed, under the stream identity it routes: each owner's checkpoint went
-// back with it, so the router routes again every source after it, one CopyStep each and in stream
-// order, read from the stream, since its durable acknowledged them and delivers none of them again
+// back with it, so the router routes again every source after it, in stream order, read from the
+// stream, since its durable acknowledged them and delivers none of them again
 // (store.Owner.ReadSkipped): where that read does not decide each of them, the router routes none
 // of them yet, and the caller takes the whole step again. It reads the checkpoint witnessed by an
 // unchanged rewrite (store.Owner.WitnessCheckpoint), as at its takeover: a deposed leader's older
@@ -398,8 +414,8 @@ func (r *Router) Counts() Counts {
 // CopyStep is the first of a source's two steps. It takes the router's next source (receive) and
 // routes it to the owner of each partition it concerns, which takes it after every source routed
 // to it before, decides it, stores every copy and marker the stream accepts and confirms; it
-// returns once each has. Neither any checkpoint nor any acknowledgement moves: CommitStep moves
-// them. It returns once it has routed one source, or once ctx ends.
+// returns once each has (routeAndWait). Neither any checkpoint nor any acknowledgement moves:
+// CommitStep moves them. It returns once it has routed one source, or once ctx ends.
 func (r *Router) CopyStep(ctx context.Context) error {
 	for {
 		if err := r.stopped(ctx); err != nil {
@@ -414,7 +430,13 @@ func (r *Router) CopyStep(ctx context.Context) error {
 		if len(r.incoming) > 0 {
 			src := r.incoming[0]
 			r.incoming = r.incoming[1:]
-			return r.route(ctx, src)
+			if err := r.routeAndWait(ctx, src); err != nil {
+				if stop := r.stopped(ctx); stop != nil {
+					return stop
+				}
+				return err
+			}
+			return nil
 		}
 		if err := r.receive(ctx, 1, r.cfg.checkpointEvery()); err != nil {
 			return err
@@ -423,16 +445,18 @@ func (r *Router) CopyStep(ctx context.Context) error {
 }
 
 // CommitStep is the second of a source's two steps. It asks the owner of each partition a routed
-// source concerns for a checkpoint through the last source routed, and waits for each: an owner
-// answers once its copies and a checkpoint that passes every source routed to it are durable, or,
-// where a source waits unsettled because a full stream refuses its copies, with the checkpoint
-// before it. An owner no source since the router's last checkpoint concerns is asked once, and not
-// again where it does not answer within the route bound, so its checkpoint keeps beside the
-// router's, which does not wait on its answer. The router then commits its own checkpoint through
-// the last source below the first one an owner has not checkpointed, a source no partition
-// concerns included, and holds each delivery since the last CommitStep, acknowledging each the
-// committed checkpoint covers (store.Owner.Hold), and the rest at the commit that covers them. A
-// step with nothing routed since the last commits nothing, and still holds the deliveries.
+// source concerns for a checkpoint through copied, the last source below the first one some owner
+// it concerns has not confirmed, naming the last source the owner confirmed, and waits for each:
+// an owner answers once its copies and a checkpoint that passes every source it confirmed are
+// durable, or, where a source waits unsettled because a full stream refuses its copies, with the
+// checkpoint before it. An owner no source since the router's last checkpoint through copied
+// concerns is asked once, and not again where it does not answer within the route bound, so its
+// checkpoint keeps beside the router's, which does not wait on its answer. The router then commits
+// its own checkpoint through the last source below the first one an owner has not checkpointed, a
+// source no partition concerns included, and holds each delivery since the last CommitStep,
+// acknowledging each the committed checkpoint covers (store.Owner.Hold), and the rest at the
+// commit that covers them. A step with nothing routed since the last commits nothing, and still
+// holds the deliveries. Copy steps Run's lanes have in flight go on meanwhile.
 func (r *Router) CommitStep(ctx context.Context) error {
 	if err := r.stopped(ctx); err != nil {
 		return err
@@ -440,10 +464,20 @@ func (r *Router) CommitStep(ctx context.Context) error {
 	if err := r.readAfterHold(ctx); err != nil {
 		return err
 	}
+	after := make([]uint64, r.cfg.Partitions)
+	r.mu.Lock()
+	r.advance()
+	for p := range after {
+		after[p] = r.confirmedLast(uint32(p))
+	}
+	r.mu.Unlock()
 	through := r.copied
 	if !r.once || through != r.committed || len(r.window) > 0 {
 		need := map[uint32]uint64{}
 		for _, w := range r.window {
+			if w.seq > through {
+				break
+			}
 			for _, p := range w.partitions {
 				need[p] = w.seq
 			}
@@ -456,10 +490,10 @@ func (r *Router) CommitStep(ctx context.Context) error {
 		target := through
 		err := r.each(ctx, all, func(ctx context.Context, p uint32) error {
 			if need[p] == 0 {
-				r.commitOnce(ctx, p, target)
+				r.commitOnce(ctx, p, target, after[p])
 				return nil
 			}
-			c, err := r.commitTo(ctx, p, target)
+			c, err := r.commitTo(ctx, p, target, after[p])
 			checkpoints[p] = c
 			return err
 		})
@@ -477,7 +511,9 @@ func (r *Router) CommitStep(ctx context.Context) error {
 				return err
 			}
 		}
+		r.mu.Lock()
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return w.seq <= through })
+		r.mu.Unlock()
 	}
 	for len(r.deliveries) > 0 {
 		d := r.deliveries[0]
@@ -516,14 +552,21 @@ func (r *Router) firstAbove(partition uint32, seq uint64) uint64 {
 	return r.copied + 1
 }
 
-// Run takes the router's two steps until ctx ends or its slot's owner stops, and answers why:
-// CopyStep for each source its last pull delivered, and CommitStep once each checkpoint interval.
-// A pull waits at most until the next checkpoint is due.
+// Run takes the router's steps until ctx ends or its slot's owner stops, and answers why: it routes
+// each source its last pull delivered on its lanes (route) while each lane has room, and takes
+// CommitStep once each checkpoint interval, whatever copy steps the lanes have in flight. A pull
+// waits at most until the next checkpoint is due; with sources taken and a lane with no room, the
+// router waits as long for a confirmation instead.
 func (r *Router) Run(ctx context.Context) error {
+	lanes := r.startLanes(ctx)
+	defer lanes.stop()
 	every := r.cfg.checkpointEvery()
 	commitAt := r.clock.Now().Add(every)
 	for {
 		if err := r.stopped(ctx); err != nil {
+			return err
+		}
+		if err := lanes.failed(); err != nil {
 			return err
 		}
 		if err := r.readAfterHold(ctx); err != nil {
@@ -532,12 +575,18 @@ func (r *Router) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		if len(r.incoming) == 0 {
-			if err := r.receive(ctx, r.cfg.batch(), max(commitAt.Sub(r.clock.Now()), 10*time.Millisecond)); err != nil {
+		wait := max(commitAt.Sub(r.clock.Now()), 10*time.Millisecond)
+		switch {
+		case len(r.incoming) == 0:
+			if err := r.receive(ctx, r.cfg.batch(), wait); err != nil {
+				return err
+			}
+		case !lanes.room():
+			if err := lanes.await(ctx, wait); err != nil {
 				return err
 			}
 		}
-		for len(r.incoming) > 0 && r.clock.Now().Before(commitAt) {
+		for len(r.incoming) > 0 && r.clock.Now().Before(commitAt) && lanes.room() {
 			src := r.incoming[0]
 			r.incoming = r.incoming[1:]
 			if err := r.route(ctx, src); err != nil {
@@ -604,6 +653,16 @@ func (r *Router) stopped(ctx context.Context) error {
 			r.release()
 			return err
 		}
+	}
+	return ctx.Err()
+}
+
+// ended is the slot owner's stop, or ctx's error once ctx ended, as stopped answers it, but it
+// hands back no delivery: the goroutines that send copy and commit steps (each, lanes) read it
+// beside the router's own, which alone holds the deliveries.
+func (r *Router) ended(ctx context.Context) error {
+	if err := r.owner.Err(); err != nil {
+		return err
 	}
 	return ctx.Err()
 }
@@ -735,9 +794,28 @@ func (r *Router) sourceOf(seq uint64, subject string, storedAt time.Time, header
 	return protocol.Source{StreamID: r.identity, Seq: seq, Subject: subject, StoredAt: storedAt, Header: header, Data: data}
 }
 
-// route routes src to the owner of each partition it concerns (concerns), in parallel, and
-// returns once each has confirmed its copy step.
+// route puts src's copy step on the lane of each partition it concerns (concerns), after every
+// source routed to it before, and returns: the lanes send them (lanes), and advance moves copied
+// past src once each owner has confirmed its own.
 func (r *Router) route(ctx context.Context, src protocol.Source) error {
+	partitions, err := r.concerns(ctx, src)
+	if err != nil {
+		return err
+	}
+	r.stored.Add(1)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pending = append(r.pending, pendingSource{seq: src.Seq, left: len(partitions)})
+	for _, p := range partitions {
+		r.lanes.add(p, copyStep{seq: src.Seq, after: r.last[p]})
+	}
+	r.routed(src.Seq, partitions)
+	return nil
+}
+
+// routeAndWait routes src to the owner of each partition it concerns (concerns), to each at once,
+// and returns once each has confirmed its copy step.
+func (r *Router) routeAndWait(ctx context.Context, src protocol.Source) error {
 	partitions, err := r.concerns(ctx, src)
 	if err != nil {
 		return err
@@ -749,14 +827,20 @@ func (r *Router) route(ctx context.Context, src protocol.Source) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range partitions {
-		r.last[p] = src.Seq
-	}
-	if len(partitions) > 0 {
-		r.window = append(r.window, routedSource{seq: src.Seq, partitions: partitions})
-	}
+	r.routed(src.Seq, partitions)
 	r.copied = src.Seq
 	return nil
+}
+
+// routed takes seq as the last source routed to each of partitions, the partitions it concerns,
+// and keeps it in the window where it concerns any.
+func (r *Router) routed(seq uint64, partitions []uint32) {
+	for _, p := range partitions {
+		r.last[p] = seq
+	}
+	if len(partitions) > 0 {
+		r.window = append(r.window, routedSource{seq: seq, partitions: partitions})
+	}
 }
 
 // concerns are the partitions src concerns, in ascending order: a context head's session's,
@@ -876,7 +960,7 @@ func (r *Router) copyTo(ctx context.Context, partition uint32, seq, after uint64
 	for {
 		answer, err := r.ask(ctx, partition, Route{Step: StepCopy, Term: r.owner.Term(), StreamID: r.identity, Seq: seq, After: after})
 		if err != nil {
-			if stop := r.stopped(ctx); stop != nil {
+			if stop := r.ended(ctx); stop != nil {
 				return stop
 			}
 			continue
@@ -899,14 +983,15 @@ func (r *Router) copyTo(ctx context.Context, partition uint32, seq, after uint64
 	}
 }
 
-// commitTo asks partition's owner for a checkpoint through through, naming the last source routed
-// to it, until it answers with the checkpoint it committed; an owner behind that source is routed
-// again each source since the router's last checkpoint that concerns its partition first.
-func (r *Router) commitTo(ctx context.Context, partition uint32, through uint64) (uint64, error) {
+// commitTo asks partition's owner for a checkpoint through through, naming after, the last source
+// the owner confirmed, until it answers with the checkpoint it committed; an owner behind after is
+// routed again each source since the router's last checkpoint through after that concerns its
+// partition first.
+func (r *Router) commitTo(ctx context.Context, partition uint32, through, after uint64) (uint64, error) {
 	for {
-		answer, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: r.last[partition]})
+		answer, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: after})
 		if err != nil {
-			if stop := r.stopped(ctx); stop != nil {
+			if stop := r.ended(ctx); stop != nil {
 				return 0, stop
 			}
 			continue
@@ -915,7 +1000,7 @@ func (r *Router) commitTo(ctx context.Context, partition uint32, through uint64)
 		case StatusCommitted:
 			return answer.Seq, nil
 		case StatusBehind:
-			if err := r.reroute(ctx, partition, answer.Seq, through+1); err != nil {
+			if err := r.reroute(ctx, partition, answer.Seq, after+1); err != nil {
 				return 0, err
 			}
 		case StatusRefused:
@@ -929,10 +1014,11 @@ func (r *Router) commitTo(ctx context.Context, partition uint32, through uint64)
 	}
 }
 
-// commitOnce asks partition's owner once for a checkpoint through through, where no source since
-// the router's last checkpoint concerns the partition, and waits for no answer it does not get.
-func (r *Router) commitOnce(ctx context.Context, partition uint32, through uint64) {
-	if _, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: r.last[partition]}); err != nil && ctx.Err() == nil {
+// commitOnce asks partition's owner once for a checkpoint through through, naming after, the last
+// source the owner confirmed, where no source since the router's last checkpoint through through
+// concerns the partition, and waits for no answer it does not get.
+func (r *Router) commitOnce(ctx context.Context, partition uint32, through, after uint64) {
+	if _, err := r.ask(ctx, partition, Route{Step: StepCommit, Term: r.owner.Term(), StreamID: r.identity, Seq: through, After: after}); err != nil && ctx.Err() == nil {
 		r.log.Debug("an owner no routed source concerned did not answer a commit step", "partition", partition, "error", err)
 	}
 }
@@ -941,15 +1027,20 @@ func (r *Router) commitOnce(ctx context.Context, partition uint32, through uint6
 // the window above from and below before that concerns the partition, in order, each naming the
 // one before it.
 func (r *Router) reroute(ctx context.Context, partition uint32, from, before uint64) error {
-	prev := from
+	var again []uint64
+	r.mu.Lock()
 	for _, w := range r.window {
-		if w.seq <= from || w.seq >= before || !slices.Contains(w.partitions, partition) {
-			continue
+		if w.seq > from && w.seq < before && slices.Contains(w.partitions, partition) {
+			again = append(again, w.seq)
 		}
-		if err := r.copyTo(ctx, partition, w.seq, prev); err != nil {
+	}
+	r.mu.Unlock()
+	prev := from
+	for _, seq := range again {
+		if err := r.copyTo(ctx, partition, seq, prev); err != nil {
 			return err
 		}
-		prev = w.seq
+		prev = seq
 	}
 	if prev == from {
 		// Nothing of the window was routed again: wait a turn before the route that found the owner
