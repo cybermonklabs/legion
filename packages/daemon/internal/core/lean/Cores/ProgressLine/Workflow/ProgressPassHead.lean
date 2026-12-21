@@ -886,6 +886,9 @@ theorem Ph.passAttested {st : Stepping} {ti : Nat} (h : Ph st) : Ph (passAtteste
 theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step
+  all_goals
+    rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    repeat' ph_step
 
 theorem Ph.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ph st) : Ph (takeMerge st t line claim n) := by

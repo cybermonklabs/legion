@@ -458,6 +458,9 @@ theorem Ow.passAttested {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O (passAtt
 theorem Ow.rejoinAttester {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ow_step
+  all_goals
+    rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+    repeat' ow_step
 
 theorem Ow.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ow O st) : Ow O (takeMerge st t line claim n) := by
