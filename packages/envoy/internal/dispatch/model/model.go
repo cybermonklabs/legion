@@ -4818,10 +4818,11 @@ type IssueSteps struct {
 // the plan carried none, which no check reads as none required. It has the fields of
 // workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
-	ID        string          `json:"id"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs"`
-	Attesters *[]PlanAttester `json:"attesters"`
+	ID         string          `json:"id"`
+	Steps      []string        `json:"steps"`
+	Needs      *[]string       `json:"needs"`
+	Attesters  *[]PlanAttester `json:"attesters"`
+	StepPlaces []int           `json:"step_places,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,

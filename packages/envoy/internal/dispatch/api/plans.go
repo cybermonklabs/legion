@@ -82,10 +82,11 @@ type planRecordInput struct {
 // three, and a field added to one of them alone fails the build rather than being dropped on the
 // way.
 type planTaskInput struct {
-	ID        string                `json:"id" required:"true"`
-	Steps     []string              `json:"steps" required:"true"`
-	Needs     *[]string             `json:"needs"`
-	Attesters *[]model.PlanAttester `json:"attesters"`
+	ID         string                `json:"id" required:"true"`
+	Steps      []string              `json:"steps" required:"true"`
+	Needs      *[]string             `json:"needs"`
+	Attesters  *[]model.PlanAttester `json:"attesters"`
+	StepPlaces []int                 `json:"step_places,omitempty"`
 }
 
 // putIssuePlan writes the plan of one run of an issue and answers it as it stands after the

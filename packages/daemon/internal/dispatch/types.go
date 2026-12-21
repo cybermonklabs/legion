@@ -330,9 +330,10 @@ type PlanDocument struct {
 // and the tasks it needs, each by its id, [] for a task that needs none. A nil Needs writes no
 // member, which Dispatch reads as needs not recorded.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID         string    `json:"id"`
+	Steps      []string  `json:"steps"`
+	Needs      *[]string `json:"needs,omitempty"`
+	StepPlaces []int     `json:"step_places,omitempty"`
 }
 
 // LegionLabel is the Dispatch label that hands an issue to Legion. A human sets it from the issue

@@ -375,6 +375,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(runningStepContract) {
 			taken = withoutRunningSteps(taken)
 		}
+		if strip < entryNumber(planStepFatesContract) {
+			taken = withoutPlanStepFates(taken)
+		}
 		return taken, took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)
@@ -2582,6 +2585,17 @@ func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks
+	return taken
+}
+
+func withoutPlanStepFates(taken PlanRegisterResponse) PlanRegisterResponse {
+	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return len(task.StepFates) != 0 }) {
+		return taken
+	}
+	taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
+	for i := range taken.Plan.Tasks {
+		taken.Plan.Tasks[i].StepFates = nil
+	}
 	return taken
 }
 

@@ -206,8 +206,10 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		if len(task.Steps) == 0 {
 			return "", nil, refusal(ErrPlanInput, "steps of task %s are empty: a task has at least one step", task.ID)
 		}
+		var stepCount int
 		for _, word := range task.Steps {
 			for _, step := range JoinedSteps(word) {
+				stepCount++
 				role, key, keyed := strings.Cut(step, ":")
 				if !roleForm.MatchString(role) {
 					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose role %q is not a role: %s, as a step record's role", task.ID, word, role, roleRule)
@@ -215,6 +217,18 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 				if keyed && !stepKeyForm.MatchString(key) {
 					return "", nil, refusal(ErrPlanInput, "steps of task %s hold %q, whose key %q is not a key: a lowercase letter, then lowercase letters, digits and hyphens", task.ID, word, key)
 				}
+			}
+		}
+		if task.StepPlaces != nil {
+			if len(task.StepPlaces) != stepCount {
+				return "", nil, refusal(ErrPlanInput, "task %s has %d run places for %d steps", task.ID, len(task.StepPlaces), stepCount)
+			}
+			seen := make(map[int]bool, stepCount)
+			for _, place := range task.StepPlaces {
+				if place < 1 || seen[place] {
+					return "", nil, refusal(ErrPlanInput, "task %s has an invalid or repeated run place %d", task.ID, place)
+				}
+				seen[place] = true
 			}
 		}
 	}

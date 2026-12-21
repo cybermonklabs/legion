@@ -811,6 +811,13 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// The discard golden's own value (goldenIntakeDiscard, TestIntakeDiscardAnswerGolden).
 		AnswerIntakeDiscard: {roots: typesOf(IntakeDiscardResponse{}), bodies: []any{goldenIntakeDiscard}},
 	}
+	fateFixture := fixtures[AnswerPlanRegister]
+	withFates := fateFixture.bodies[0].(PlanRegisterResponse)
+	withFates.Plan.Tasks[0].StepFates = []PlanStepFate{
+		{Place: 1, Role: "implementer", State: "running"},
+		{Place: 2, Role: "reviewer", State: "waiting"},
+	}
+	fateFixture.bodies[0] = withFates
 	for _, rows := range entriesTestRows() {
 		if rows.answers == nil {
 			continue

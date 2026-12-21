@@ -3233,9 +3233,9 @@ const legionAnsweredPause = z.object({
  * From the contract entry 20261125174555 (running-step) a task that runs also carries `running` (a list of `api.RunningStep`): one
  * entry, the act the task stands at once the version is taken. It names its `kind` (`step`,
  * `retro` or `merge`), its `place` (from 1 for a step, 0 for the retro and the merge) and the
- * `role` whose agent works it. A later version can change only the text of a running task, and
- * that agent reads no new start of it, so it is the agent the owner sends a message to for a
- * decision about the act that runs now. From the contract entry 20261204223640 (several-tasks)
+ * `role` whose agent works it. The plan-step-fates contract also lists every running and
+ * waiting step. A current attempt keeps its role when a revision changes its definition.
+ * From the contract entry 20261204223640 (several-tasks)
  * the daemon takes a plan of several tasks, each task carries `needs`, the ids of the tasks it
  * needs as register_plan resolved them, an empty list for none, never null, and the plan carries
  * `added`, the ids of the tasks the version adds over the version in force, in the plan's order:
@@ -3267,6 +3267,15 @@ export const LegionPlanRegisterResponse = z.object({
                   kind: nonEmptyString.optional(),
                   place: z.number().int().nonnegative().optional(),
                   role: nonEmptyString.optional(),
+                })
+              )
+              .optional(),
+            stepFates: z
+              .array(
+                z.object({
+                  place: z.number().int().positive(),
+                  role: nonEmptyString,
+                  state: z.enum(["running", "waiting"]),
                 })
               )
               .optional(),

@@ -1,0 +1,5 @@
+kind: Added
+body: The plan-step-fates daemon contract entry lets register_plan list each running or waiting step. Dispatch plan records can carry the run places that identify the current definition's attempts.
+time: 2026-12-21T11:22:04Z
+custom:
+  Issue: INFRA-3570

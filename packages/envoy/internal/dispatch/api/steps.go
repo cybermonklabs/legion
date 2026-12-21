@@ -606,16 +606,13 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 		plan = &plans[len(plans)-1].Plan
 	}
 	if plan != nil {
-		// A planned step stands where the newest run of it stands among the records of the plan's
-		// own run of the issue (its generation): the runs come in the order they happened. A run is
-		// of the step only where it stands at the step's place with the step's role: a later version
-		// of the plan in force can put another step at a place where an earlier step already ran.
-		// A run names no agent key, so a step `role:key` is matched by its role, which this release
-		// names at most once in a task. A word that joins steps that run together
-		// (`tester+reviewer`, workflowstore.JoinedSteps) is each of its steps, each at a place of
-		// its own and named by its own word, as the runs of those steps are placed. Its state is a
-		// word of contracts' PLANNED_STEP_STATES, which PlannedStep.State's enum tag holds
-		// (TestTheStepRouteNamesContractsWords).
+		// A revised definition names the stable place of its attempts, which does not
+		// change when the definition moves or gets another role or key. An older plan
+		// without that association still matches by its ordinal and role.
+		revised := make(map[string]bool, len(plan.Tasks))
+		for _, task := range plan.Tasks {
+			revised[task.ID] = len(task.StepPlaces) != 0
+		}
 		type stepOf struct {
 			task string
 			step int
@@ -624,7 +621,11 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 		newest := map[stepOf]string{}
 		for _, step := range steps {
 			if step.Generation == plan.Generation && step.Kind == workflowstore.StepKindStep {
-				newest[stepOf{step.Task, step.Place, step.Role}] = step.Result
+				role := step.Role
+				if revised[step.Task] {
+					role = ""
+				}
+				newest[stepOf{step.Task, step.Place, role}] = step.Result
 			}
 		}
 		document := stepPlanDocument(plan.Document)
@@ -634,9 +635,15 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 			for _, word := range task.Steps {
 				for _, name := range workflowstore.JoinedSteps(word) {
 					place := len(planned.Planned) + 1
-					role, _, _ := strings.Cut(name, ":")
+					runPlace := place
+					var role string
+					if place <= len(task.StepPlaces) {
+						runPlace = task.StepPlaces[place-1]
+					} else {
+						role, _, _ = strings.Cut(name, ":")
+					}
 					state := contracts.PlannedStepNotStarted
-					if result, ran := newest[stepOf{task.ID, place, role}]; ran {
+					if result, ran := newest[stepOf{task.ID, runPlace, role}]; ran {
 						state = cmp.Or(result, contracts.PlannedStepRunning)
 					}
 					planned.Planned = append(planned.Planned, model.PlannedStep{Step: place, Name: name, State: state})

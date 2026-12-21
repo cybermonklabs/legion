@@ -279,9 +279,10 @@ type PlanDocument struct {
 // release takes either form, so neither the daemon nor Dispatch need deploy first. A later release
 // writes the joined word (plan.Written) once every Dispatch it writes to takes it.
 type PlanRecordTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID         string    `json:"id"`
+	Steps      []string  `json:"steps"`
+	Needs      *[]string `json:"needs,omitempty"`
+	StepPlaces []int     `json:"step_places,omitempty"`
 }
 
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }

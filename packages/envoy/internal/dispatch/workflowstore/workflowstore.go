@@ -306,6 +306,9 @@ type PlanTask struct {
 	// carried none (a daemon of the release before), which stores no member and reads as not
 	// recorded, so a reader that needs them refuses rather than read none required.
 	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+	// StepPlaces associates the selected definition's individual steps with immutable run places.
+	// It is absent for plan records written before Legion tracked revisions.
+	StepPlaces []int `json:"step_places,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place

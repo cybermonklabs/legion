@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch can read the stable run places in a plan record, so a retained attempt shows under the current step definition after its role or position changes.
+time: 2026-12-21T11:22:04Z
+custom:
+  Issue: INFRA-3570

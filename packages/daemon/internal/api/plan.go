@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -61,10 +62,11 @@ type RegisteredPlan struct {
 // task that does not run: one that waits, is stopped or is done. It arrived at
 // runningStepContract.
 type RegisteredTask struct {
-	ID      string        `json:"id"`
-	Steps   []string      `json:"steps"`
-	Needs   *[]string     `json:"needs,omitempty"`
-	Running []RunningStep `json:"running,omitempty"`
+	ID        string         `json:"id"`
+	Steps     []string       `json:"steps"`
+	Needs     *[]string      `json:"needs,omitempty"`
+	Running   []RunningStep  `json:"running,omitempty"`
+	StepFates []PlanStepFate `json:"stepFates,omitempty"`
 }
 
 // RunningStep is the act a running task stands at once register_plan took the version, as the
@@ -78,6 +80,14 @@ type RunningStep struct {
 	Kind  string `json:"kind"`
 	Place int    `json:"place"`
 	Role  string `json:"role"`
+}
+
+// PlanStepFate reports work that is open or still owed in the selected definition.
+// A running attempt can have a different role from that step's next attempt.
+type PlanStepFate struct {
+	Place int    `json:"place"`
+	Role  string `json:"role"`
+	State string `json:"state"`
 }
 
 // PlanRefusal is the answer to a plan whose content Legion does not take, 409 PLAN_REFUSED: the
@@ -222,13 +232,13 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
 		return
 	}
-	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
+	taken, err := s.takenAt(r.Context(), req.Issue, generation, given)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion took version %d of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them", req.Version))
 		return
 	}
-	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
+	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: taken})
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
@@ -280,26 +290,66 @@ func (s *server) versionInForce(ctx context.Context, issue string, generation ui
 		})
 }
 
-// takenAt reads running tasks and the tasks added by a plan version in one snapshot.
-func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, error) {
+// takenAt reads the selected plan, its open attempts and the added tasks in one snapshot.
+func (s *server) takenAt(ctx context.Context, issue string, generation uint64, given plan.Plan) (RegisteredPlan, error) {
 	if s.pool == nil || s.records == nil {
-		return nil, nil, errors.New("record dependencies are unavailable")
+		return RegisteredPlan{}, errors.New("record dependencies are unavailable")
 	}
-	var running []record.RunningStep
-	var added []string
+	var taken RegisteredPlan
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if added, err = s.records.PlanAdded(ctx, tx, issue, generation, artifactID, version); err != nil {
+		added, err := s.records.PlanAdded(ctx, tx, issue, generation, given.ArtifactID, given.Version)
+		if err != nil {
 			return err
 		}
 		stored, err := s.records.Plan(ctx, tx, issue, generation)
-		if err != nil || stored == nil {
+		if err != nil {
 			return err
 		}
-		running, err = stored.Running()
-		return err
+		if stored == nil {
+			taken = registeredPlan(given, nil, added)
+			return nil
+		}
+		running, err := stored.Running()
+		if err != nil {
+			return err
+		}
+		taken = registeredPlan(given, running, added)
+		runs, err := s.records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		addStepFates(&taken, stored, runs, generation)
+		return nil
 	})
-	return running, added, err
+	return taken, err
+}
+
+func addStepFates(taken *RegisteredPlan, stored *record.StoredPlan, runs []record.Run, generation uint64) {
+	open := make(map[record.StepPlace]claim.Role, len(runs))
+	for _, run := range runs {
+		if run.Ref.Generation() == generation && run.Ref.Kind() == record.PlaceStep {
+			open[run.Ref.Place()] = run.Role
+		}
+	}
+	for i := range taken.Tasks {
+		task := &taken.Tasks[i]
+		row, found := stored.TaskOf(task.ID)
+		if !found || (row.State != record.TaskWaiting && !row.State.RunningOrHeld()) {
+			continue
+		}
+		for _, step := range stored.Steps[task.ID] {
+			at := record.StepPlace{Task: task.ID, Kind: record.PlaceStep, Place: step.Position}
+			if role, running := open[at]; running {
+				task.StepFates = append(task.StepFates, PlanStepFate{Place: step.Position, Role: string(role), State: "running"})
+				continue
+			}
+			if row.Place.Started() && (row.Place.Kind != record.PlaceStep || step.Position < row.Place.Position ||
+				slices.Contains(row.JoinReported, step.Position)) {
+				continue
+			}
+			task.StepFates = append(task.StepFates, PlanStepFate{Place: step.Position, Role: step.Role, State: "waiting"})
+		}
+	}
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the

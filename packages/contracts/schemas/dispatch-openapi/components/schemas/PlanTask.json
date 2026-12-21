@@ -21,6 +21,12 @@
         "array"
       ]
     },
+    "step_places": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
     "steps": {
       "items": {
         "type": "string"

@@ -1,0 +1,17 @@
+{
+  "answers": [
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "plan.tasks.*.stepFates",
+        "plan.tasks.*.stepFates.*",
+        "plan.tasks.*.stepFates.*.place",
+        "plan.tasks.*.stepFates.*.role",
+        "plan.tasks.*.stepFates.*.state"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}
