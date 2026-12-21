@@ -1,0 +1,140 @@
+{
+  "post": {
+    "description": "Store one complete snapshot of the targets a CI run reached and their explicit complement. Only a verified GitHub Actions job writes a report. Dispatch obtains its repository, commit, run, attempt and job from the token and GitHub, not the body. A pull request into the default branch must have its head in the same repository. The repository's own ci.yaml may report on pull_request, merge_group, schedule or a push to refs/heads/automation/merge-bot/. Only ci.yaml's selection-report job may send the snapshot, and GitHub must identify its producer as the targets job of the same run, attempt and head. Tested_tree must be the tree the run tested; base must be a 40-hex commit. A pull request report omits comparison_head or leaves it empty; a merge group report names a 40-hex comparison_head. A snapshot past 128 at one commit is refused whole with 400 CAP_EXCEEDED and permanently marks that commit over the selection bound. Answers 201 with the stored snapshot id.",
+    "operationId": "postApiV2ProjectsByKeyCiSelections",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/SelectionReportInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/CiReportStored"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "ACTIONS_ISSUER_UNAVAILABLE": 503,
+      "ACTIONS_TOKEN_AUDIENCE": 401,
+      "ACTIONS_TOKEN_EXPIRED": 401,
+      "ACTIONS_TOKEN_INVALID": 401,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "CHECK_NOT_THIS_JOBS": 409,
+      "CHECK_RUN_JOB_NAME_SHARED": 409,
+      "CHECK_RUN_NOT_SHOWN": 403,
+      "CHECK_RUN_NOT_THE_RUNS": 403,
+      "CHECK_RUN_NO_JOB": 409,
+      "CHECK_RUN_TWO_JOBS": 409,
+      "CHECK_RUN_UNREADABLE": 503,
+      "COMMIT_NOT_THE_CHECK_RUNS": 403,
+      "COMMIT_NOT_THE_RUNS": 403,
+      "DEFAULT_BRANCH_NOT_SHOWN": 403,
+      "DEFAULT_BRANCH_UNREADABLE": 503,
+      "DEFAULT_REPOSITORY_IDS_NOT_RECORDED": 409,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
+      "PROJECT_SCOPE": 403,
+      "PULL_REQUEST_BASE_NOT_DEFAULT": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REPOSITORY_IDS_UNREADABLE": 503,
+      "REPOSITORY_ID_NOT_THE_PROJECTS": 403,
+      "REPOSITORY_NOT_THE_PROJECTS": 403,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "RESULTS_SCOPE_REQUIRED": 403,
+      "RESULT_INPUT": 400,
+      "RUN_EVENT_REFUSED": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401,
+      "WORKFLOW_NOT_CI": 403,
+      "WORKFLOW_NOT_SHOWN": 409,
+      "WORKFLOW_UNREADABLE": 503
+    },
+    "x-write-scope": "project"
+  }
+}

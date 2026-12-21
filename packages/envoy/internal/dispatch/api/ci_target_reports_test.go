@@ -1,0 +1,242 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+const (
+	targetReportPath    = "/api/v2/projects/" + actionsProject + "/ci-targets"
+	selectionReportPath = "/api/v2/projects/" + actionsProject + "/ci-selections"
+	reportedTarget      = "//example:checks_test"
+)
+
+func targetReportBody(commit string) map[string]any {
+	return map[string]any{
+		"commit": commit, "unit": "checks", "configuration": "ci", "invocation": "checks-1",
+		"records": []any{map[string]any{
+			"id":     map[string]any{"label": reportedTarget, "configuration": map[string]any{"id": "config"}, "run": 1, "shard": 1, "attempt": 1},
+			"status": "PASSED", "execution": "executed", "tags": []string{},
+			"cases": []any{map[string]any{"name": "TestChecks/nested", "status": "pass"}},
+		}},
+		"summaries": []any{map[string]any{"label": reportedTarget, "configuration": "config", "status": "PASSED", "runs": 1, "shards": 1, "total": 1}},
+	}
+}
+
+func ownTargetToken(t *testing.T, rig *actionsResultsRig) string {
+	t.Helper()
+	return rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath))
+}
+
+func assertReportRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	if got := decodeBody[refusalAnswer](t, response); response.Code != status || got.Code != code {
+		t.Fatalf("report response: %d %s, want %d %s", response.Code, response.Body.String(), status, code)
+	}
+}
+
+func assertReportStored(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	if response.Code != http.StatusCreated {
+		t.Fatalf("report response: %d %s, want 201", response.Code, response.Body.String())
+	}
+	got := decodeBody[struct {
+		ID string `json:"id"`
+	}](t, response)
+	if got.ID == "" {
+		t.Fatalf("missing stored report id: %s", response.Body.String())
+	}
+	return got.ID
+}
+
+func TestTargetReportAuthenticationAndAttribution(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	for _, row := range []struct {
+		path string
+		body any
+	}{
+		{targetReportPath, targetReportBody(actionsPullHead)},
+		{selectionReportPath, selectionReportBody(actionsPullHead, actionsMergeCommit, "")},
+	} {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, brokerRequest(t, http.MethodPost, row.path, row.body, "", ""))
+		assertReportRefusal(t, response, http.StatusUnauthorized, "NO_IDENTITY")
+		assertReportRefusal(t, rig.asPerson(t, http.MethodPost, row.path, row.body), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
+	}
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsPullHead), ownTargetToken(t, rig)))
+	var encoded []byte
+	if err := rig.database.Pool.QueryRow(t.Context(), `select header from ci_target_reports`).Scan(&encoded); err != nil {
+		t.Fatal(err)
+	}
+	var header citarget.Header
+	if err := json.Unmarshal(encoded, &header); err != nil {
+		t.Fatal(err)
+	}
+	if header.Repository != actionsRepository || header.Commit != actionsPullHead || header.TestedTree != actionsMergeCommit || header.Job != "go-checks" || header.CheckRunID != actionsOwnCheckRun || header.RunAttempt != 1 || header.RunID == 0 {
+		t.Fatalf("report does not retain the verified job and run: %s", encoded)
+	}
+}
+
+func TestReportResourceNotFoundIsNotMissingRoute(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := ownTargetToken(t, rig)
+	for _, row := range []struct {
+		suffix string
+		body   any
+	}{
+		{"ci-targets", targetReportBody(actionsPullHead)},
+		{"ci-selections", selectionReportBody(actionsPullHead, actionsMergeCommit, "")},
+	} {
+		assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, "/api/v2/projects/UNKNOWN/"+row.suffix, row.body, token), http.StatusNotFound, "PROJECT_NOT_FOUND")
+	}
+}
+
+func TestAPushRunOnTheMergeBotsBranchIsAdmitted(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	const commit = "8086481cc79380029ef5fc9c399356917316a22e"
+	const ref = "refs/heads/automation/merge-bot/01a2947c-92a9-76eb-bc9f-ad65d6c9baaf/1"
+	rig.github.workflows[commit] = map[string]string{actionsCIWorkflowPath: actionsCIWorkflow}
+	rig.github.checkRuns[actionsStagingCheckRun] = specCheckRunAnswer{name: "go-checks", headSHA: commit}
+	token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("push", ref, commit, actionsStagingCheckRun))
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(commit), token))
+	var stored string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select commit_sha from ci_target_reports`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != commit {
+		t.Fatalf("push report stored at %q, want %q", stored, commit)
+	}
+}
+
+func TestAPushRunOfAnotherBranchIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("push", "refs/heads/feature", actionsStagingCommit, actionsStagingCheckRun))
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsStagingCommit), token), http.StatusForbidden, "RUN_EVENT_REFUSED")
+	if stored := countRows(t, rig.database, `select count(*) from ci_target_reports`); stored != 0 {
+		t.Fatalf("refused push stored %d reports", stored)
+	}
+}
+
+func TestTheStoredReportsOfATargetAtACommitAreRead(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := ownTargetToken(t, rig)
+	read := func(commit, target string) *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodGet, targetReportPath+"?"+url.Values{"commit": {commit}, "target": {target}}.Encode(), nil)
+	}
+	type listedReport struct {
+		RunID         int64              `json:"run_id"`
+		RunAttempt    int                `json:"run_attempt"`
+		CheckRunID    int64              `json:"check_run_id"`
+		Job           string             `json:"job"`
+		Unit          string             `json:"unit"`
+		Configuration string             `json:"bazel_configuration"`
+		RecordedAt    string             `json:"recorded_at"`
+		Records       []citarget.Record  `json:"records"`
+		Summaries     []citarget.Summary `json:"summaries"`
+	}
+	body := targetReportBody(actionsPullHead)
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token))
+	body["unit"], body["invocation"] = "checks-2", "checks-2"
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token))
+	response := read(actionsPullHead, reportedTarget)
+	if response.Code != http.StatusOK {
+		t.Fatalf("read reports: %d %s", response.Code, response.Body.String())
+	}
+	got := decodeBody[struct {
+		Reports []listedReport `json:"reports"`
+	}](t, response).Reports
+	if len(got) != 2 || got[0].Unit != "checks-2" || got[1].Unit != "checks" || got[0].RunID == 0 || got[0].RunAttempt != 1 || got[0].CheckRunID != actionsOwnCheckRun || got[0].Job != "go-checks" || got[0].Configuration != "" || got[0].RecordedAt == "" || len(got[0].Records) != 1 || got[0].Records[0].ID.Label != reportedTarget || len(got[0].Summaries) != 1 || got[0].Summaries[0].Label != reportedTarget {
+		t.Fatalf("stored report list lost provenance, target observations or newest-first order: %s", response.Body.String())
+	}
+	for _, query := range [][2]string{{actionsPullHead, "//example:unseen_test"}, {actionsOtherCommit, reportedTarget}} {
+		absent := read(query[0], query[1])
+		if absent.Code != http.StatusOK || strings.TrimSpace(absent.Body.String()) != `{"reports":[]}` {
+			t.Fatalf("nonmatching report read: %d %s", absent.Code, absent.Body.String())
+		}
+	}
+	assertReportRefusal(t, read("deadbeef", reportedTarget), http.StatusBadRequest, "RESULT_INPUT")
+	assertReportRefusal(t, read(actionsPullHead, ""), http.StatusBadRequest, "RESULT_INPUT")
+}
+
+func TestTargetReportRefusesTheSixtyFifthRow(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := ownTargetToken(t, rig)
+	body := targetReportBody(actionsPullHead)
+	for i := range 64 {
+		body["invocation"] = fmt.Sprintf("checks-%d", i+1)
+		assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token))
+	}
+	body["invocation"] = "checks-65"
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, body, token), http.StatusBadRequest, "CAP_EXCEEDED")
+	if stored := countRows(t, rig.database, `select count(*) from ci_target_rows`); stored != 64 {
+		t.Fatalf("stored %d target rows, want 64", stored)
+	}
+}
+
+func TestAForkPullRequestRunsReportIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	rig.github.reportHeadRepositoryID = specGitHubRepositoryID + 1
+	response := agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsPullHead), ownTargetToken(t, rig))
+	assertReportRefusal(t, response, http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
+	if stored := countRows(t, rig.database, `select count(*) from ci_target_reports`); stored != 0 {
+		t.Fatalf("fork report wrote %d target headers", stored)
+	}
+}
+
+func TestUnadmittedProducerCannotProduceATargetPass(t *testing.T) {
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	rig := newActionsResultsRig(t)
+	issue := issueOfProject(t, rig.handler, actionsProject, "An unadmitted producer proves nothing", reportCheckDocument)
+	writeHead(t, rig.database, actionsRepository, 1, actionsStagingCommit, "open", issue)
+	token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("workflow_dispatch", "refs/heads/feature", actionsStagingCommit, actionsStagingCheckRun))
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsStagingCommit), token), http.StatusForbidden, "RUN_EVENT_REFUSED")
+	got := checkOf(t, readResults(t, rig.handler, issue), "target")
+	if got.CI == nil || got.CI.State != "no_result" || got.PassStands.Answer == "yes" {
+		t.Fatalf("unadmitted run produced target evidence: %+v", got)
+	}
+}
+
+const reportCheckDocument = ":::check{#target ci_target=\"//example:checks_test\" negative_control=\"Fail the target.\"}\nThe target proves this check.\n:::\n"
+
+func TestAPostedReportMovesTheCheckStateAtItsHead(t *testing.T) {
+	restore := pmdoc.CreateStagedForTest()
+	defer restore()
+	rig := newActionsResultsRig(t)
+	issue := issueOfProject(t, rig.handler, actionsProject, "A report moves the target's check state", reportCheckDocument)
+	writeHead(t, rig.database, actionsRepository, 1, actionsPullHead, "open", issue)
+	callers, err := rig.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("check states")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settler := newCheckStatesSettler(rig.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	settleOwedBy(t, rig.database, settler)
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, targetReportBody(actionsPullHead), ownTargetToken(t, rig)))
+	settleOwedBy(t, rig.database, settler)
+	var verdict, reason, ciCase string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select state,reason,ci_case from check_states where issue_key=$1 and head_sha=$2`, issue, actionsPullHead).Scan(&verdict, &reason, &ciCase); err != nil {
+		t.Fatal(err)
+	}
+	if verdict != "yes" || reason != "" || ciCase != "target_pass" {
+		t.Fatalf("settled state (%s, %s, %s), want (yes, empty, target_pass)", verdict, reason, ciCase)
+	}
+}

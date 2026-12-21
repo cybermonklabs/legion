@@ -53,6 +53,8 @@ go_library(
         "check_states.go",
         "check_states_ci.go",
         "ci_reconcile_passes.go",
+        "ci_target_identity.go",
+        "ci_target_reports.go",
         "ci_verification.go",
         "cli_metadata.go",
         "comment_actions.go",
@@ -726,6 +728,9 @@ go_library(
         "route_api_v2_projects_{key}_artifacts+get.go",
         "route_api_v2_projects_{key}_artifacts+post.go",
         "route_api_v2_projects_{key}_asks_waiting-count+get.go",
+        "route_api_v2_projects_{key}_ci-selections+post.go",
+        "route_api_v2_projects_{key}_ci-targets+get.go",
+        "route_api_v2_projects_{key}_ci-targets+post.go",
         "route_api_v2_projects_{key}_controller+get.go",
         "route_api_v2_projects_{key}_controller+put.go",
         "route_api_v2_projects_{key}_delivery-rank+post.go",
@@ -1053,6 +1058,7 @@ go_test(
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/citarget:report_request_fixtures",  # keep
         "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep

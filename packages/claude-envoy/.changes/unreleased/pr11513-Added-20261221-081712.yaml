@@ -1,0 +1,5 @@
+kind: Added
+body: Expose dispatch ci-targets to Codex sessions.
+time: 2026-12-21T08:17:12.235737981Z
+custom:
+    Issue: pr11513

@@ -52,6 +52,10 @@ export interface ActionsRun {
   readonly ref: string;
   /** The commit the run tested, 40 lowercase hex characters. */
   readonly sha: string;
+  readonly headSha?: string;
+  readonly eventName?: string;
+  readonly baseRef?: string;
+  readonly headRepositoryId?: number;
   readonly runId: number;
   readonly runAttempt: number;
   /** The check run of the job, which GitHub names after the job. */
@@ -100,6 +104,7 @@ export interface FakeGitHubActionsOptions {
   readonly issuer?: string;
   /** The repositories the App is installed on, by `<owner>/<name>`, each with its installation. */
   readonly installations?: Readonly<Record<string, number>>;
+  readonly runnerApiToken?: string;
   /**
    * API-only mode. Repository GETs come from this source, not the fixture maps.
    * No discovery, key-set or Actions token endpoint exists in this mode.
@@ -295,6 +300,19 @@ function notFound(what: string): Response {
   return Response.json({ message: `Not Found: ${what}` }, { status: 404 });
 }
 
+function installationRepositoryID(repository: string): number {
+  return createHash("sha256").update(`repo:${repository}`).digest().readUInt32BE() || 1;
+}
+
+function installationOwnerID(repository: string): number {
+  return (
+    createHash("sha256")
+      .update(`owner:${repository.split("/")[0]}`)
+      .digest()
+      .readUInt32BE() || 1
+  );
+}
+
 /** Starts the stand-in on a loopback port the system picks; it serves once this returns. */
 export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): FakeGitHubActions {
   // The API-only adapter holds no issuer signing key.
@@ -314,6 +332,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
   );
   const runs = new Map<string, ActionsRun>();
   const checkRuns = new Map<string, ActionsRun>();
+  const attempts = new Map<string, ActionsRun>();
   // "<owner>/<name>@<sha>:<dir>" → file name → blob id, and blob id → content.
   const trees = new Map<string, Map<string, string>>();
   const blobs = new Map<string, string>();
@@ -390,6 +409,10 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           jti: crypto.randomUUID(),
           repository: run.repository,
           repository_owner: owner,
+          repository_id: String(installationRepositoryID(run.repository)),
+          repository_owner_id: String(installationOwnerID(run.repository)),
+          workflow_sha: run.sha,
+          base_ref: run.baseRef ?? "",
           workflow_ref: workflowRef,
           // A job written directly in its workflow gets job_workflow_ref equal to workflow_ref
           // (measured on real runs on 2026-11-16); a job of a reusable workflow gets that file at
@@ -402,7 +425,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           ref: run.ref,
           ref_type: "branch",
           sha: run.sha,
-          event_name: "push",
+          event_name: run.eventName ?? "push",
           run_id: String(run.runId),
           run_attempt: String(run.runAttempt),
           runner_environment: "github-hosted",
@@ -444,7 +467,12 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
         const rest = repositoryRead[3] ?? "";
         const id = installations.get(repository);
         if (id === undefined) return notFound(repository);
-        if (request.headers.get("Authorization") !== `Bearer ${installationTokens.get(id)}`) {
+        const bearer = request.headers.get("Authorization");
+        const isRunnerCheckRun =
+          options.runnerApiToken !== undefined &&
+          bearer === `Bearer ${options.runnerApiToken}` &&
+          /^check-runs\/\d+$/.test(rest);
+        if (!isRunnerCheckRun && bearer !== `Bearer ${installationTokens.get(id)}`) {
           return Response.json({ message: "Requires authentication" }, { status: 401 });
         }
         if (options.metadata !== undefined) {
@@ -492,7 +520,11 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           const branch = defaultBranches.get(repository);
           return branch === undefined
             ? notFound(repository)
-            : fixtureAnswer(request, url, { default_branch: branch });
+            : fixtureAnswer(request, url, {
+                default_branch: branch,
+                id: installationRepositoryID(repository),
+                owner: { id: installationOwnerID(repository) },
+              });
         }
         const compare = rest.match(/^compare\/(.+)\.\.\.(.+)$/);
         if (compare !== null) {
@@ -504,6 +536,32 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
             : fixtureAnswer(request, url, { status });
         }
 
+        const attempt = rest.match(/^actions\/runs\/(\d+)\/attempts\/(\d+)$/);
+        if (attempt !== null) {
+          const run = attempts.get(`${repository}#${attempt[1]}#${attempt[2]}`);
+          if (run === undefined) return notFound("run attempt");
+          return fixtureAnswer(request, url, {
+            id: run.runId,
+            run_attempt: run.runAttempt,
+            event: run.eventName ?? "push",
+            path: run.workflow,
+            head_sha: run.headSha ?? run.sha,
+            head_repository: { id: run.headRepositoryId ?? installationRepositoryID(repository) },
+          });
+        }
+        const job = rest.match(/^actions\/jobs\/(\d+)$/);
+        if (job !== null) {
+          const run = checkRuns.get(`${repository}#${job[1]}`);
+          if (run === undefined) return notFound("job");
+          return fixtureAnswer(request, url, {
+            id: run.checkRunId,
+            check_run_url: `${base}/repos/${repository}/check-runs/${run.checkRunId}`,
+            run_id: run.runId,
+            run_attempt: run.runAttempt,
+            name: run.checkRunName,
+            head_sha: run.headSha ?? run.sha,
+          });
+        }
         const checkRun = rest.match(/^check-runs\/(\d+)$/);
         if (checkRun !== null) {
           const run = checkRuns.get(`${repository}#${checkRun[1]}`);
@@ -511,7 +569,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
           return Response.json({
             id: run.checkRunId,
             name: run.checkRunName,
-            head_sha: run.sha,
+            head_sha: run.headSha ?? run.sha,
             status: "in_progress",
             app: { slug: "github-actions" },
           });
@@ -575,6 +633,7 @@ export function startFakeGitHubActions(options: FakeGitHubActionsOptions = {}): 
       const requestToken = fixtureSecret("actions");
       runs.set(requestToken, run);
       checkRuns.set(`${run.repository}#${run.checkRunId}`, run);
+      attempts.set(`${run.repository}#${run.runId}#${run.runAttempt}`, run);
       return { requestUrl: `${url}/_actions/token?api-version=2.0`, requestToken };
     },
     setFiles(repository, sha, dir, files): void {

@@ -241,54 +241,44 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 // token, the commit the check run's head_sha, and as recorder the session and the principal a
 // results token of the job's workflow file writes under, ci-results:<repository>/<path> and
 // oauthwire.ResultPrincipal. Its keys are the run's (requestKeyLogin).
-func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request, token model.ActionsRun, input specCheckResultInput) {
+func (s *server) verifyActionsRun(ctx context.Context, project string, token model.ActionsRun, commit string) (verifiedRun, error) {
 	if !actionsResultRun(token) {
-		writeError(w, r, apicode.RunEventRefused, fmt.Sprintf(
+		return verifiedRun{}, errorf(apicode.RunEventRefused,
 			"this token's run was started by the event %s at %s, and a GitHub Actions token writes the results of %s alone",
-			token.EventName, token.Ref, actionsResultRuns))
-		return
+			token.EventName, token.Ref, actionsResultRuns)
 	}
 	caller, isCaller := oauthwire.WorkflowPath(token.WorkflowRef, token.Repository, token.Ref)
 	workflow, isWorkflow := oauthwire.WorkflowPath(token.JobWorkflowRef, token.Repository, token.Ref)
 	file, inWorkflows := strings.CutPrefix(workflow, ".github/workflows/")
 	if !isCaller || caller != actionsResultWorkflow || !isWorkflow || !inWorkflows || file == "" || strings.Contains(file, "/") {
-		writeError(w, r, apicode.WorkflowNotCI, fmt.Sprintf(
+		return verifiedRun{}, errorf(apicode.WorkflowNotCI,
 			"this token's %s run entered through %s and its job is written in %s, and a GitHub Actions token writes the results of a %s run only for a run of %s/%s@%s whose job is written in a file of %s/.github/workflows/ at %s",
-			token.EventName, token.WorkflowRef, token.JobWorkflowRef, token.EventName, token.Repository, actionsResultWorkflow, token.Ref, token.Repository, token.Ref))
-		return
+			token.EventName, token.WorkflowRef, token.JobWorkflowRef, token.EventName, token.Repository, actionsResultWorkflow, token.Ref, token.Repository, token.Ref)
 	}
-	project := r.PathValue("key")
-	ctx := r.Context()
 	isDefault, err := specresults.IsProjectsDefaultRepository(ctx, s.deps.Store.Pool, project, token.Repository)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return verifiedRun{}, err
 	}
 	if !isDefault {
-		writeError(w, r, apicode.RepositoryNotTheProjects, fmt.Sprintf(
-			"%s, the repository of this token's run, is not the default repository of project %s", token.Repository, project))
-		return
+		return verifiedRun{}, errorf(apicode.RepositoryNotTheProjects,
+			"%s, the repository of this token's run, is not the default repository of project %s", token.Repository, project)
 	}
 	recorded, refusal, err := specresults.DefaultRepositoryIDs(ctx, s.deps.Store.Pool, project)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return verifiedRun{}, err
 	}
 	if recorded == nil {
-		s.writeHandlerError(w, r, s.defaultRepositoryIDsRefusal(project, token.Repository, refusal))
-		return
+		return verifiedRun{}, s.defaultRepositoryIDsRefusal(project, token.Repository, refusal)
 	}
 	if token.RepositoryID != recorded.ID || token.RepositoryOwnerID != recorded.OwnerID {
-		writeError(w, r, apicode.RepositoryIDNotTheProjects, fmt.Sprintf(
+		return verifiedRun{}, errorf(apicode.RepositoryIDNotTheProjects,
 			"this token's run is of the repository %d owned by %d, and the default repository of project %s, %s, is the repository %d owned by %d, as Dispatch recorded it",
-			token.RepositoryID, token.RepositoryOwnerID, project, token.Repository, recorded.ID, recorded.OwnerID))
-		return
+			token.RepositoryID, token.RepositoryOwnerID, project, token.Repository, recorded.ID, recorded.OwnerID)
 	}
 	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)
 	if token.EventName == "pull_request" {
 		if refused := s.pullRequestBaseRefusal(ctx, reader, token); refused != nil {
-			s.writeHandlerError(w, r, refused)
-			return
+			return verifiedRun{}, refused
 		}
 	}
 	run := oauthwire.Run{
@@ -296,54 +286,40 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		Ref: token.Ref, EventName: token.EventName, RunnerEnvironment: token.RunnerEnvironment, Workflow: workflow,
 		ID: token.ID, Attempt: token.Attempt, CheckRun: token.CheckRun,
 	}
-
 	checkRun, err := s.specReads.CheckRun(ctx, reader, token.CheckRun)
 	if err != nil {
-		s.writeHandlerError(w, r, checkRunRefusal(err, run))
-		return
+		return verifiedRun{}, checkRunRefusal(err, run)
 	}
-	if input.Commit != checkRun.HeadSHA {
-		writeError(w, r, apicode.CommitNotTheCheckRuns, fmt.Sprintf(
+	if commit != checkRun.HeadSHA {
+		return verifiedRun{}, errorf(apicode.CommitNotTheCheckRuns,
 			"the result is for commit %s, and GitHub names commit %s for this token's check run %d: a job writes results only for the commit of its check run",
-			input.Commit, checkRun.HeadSHA, token.CheckRun))
-		return
+			commit, checkRun.HeadSHA, token.CheckRun)
 	}
-	// Every admitted run but a pull request's tested the commit its token names.
+	// For a pull request, the token names the tested merge and the check run names the PR head.
 	if token.EventName != "pull_request" && checkRun.HeadSHA != token.SHA {
-		writeError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
+		return verifiedRun{}, errorf(apicode.CheckRunNotTheRuns, "%s", specresults.CheckRunCommitRefusal(
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
+	}
+	run.SHA = checkRun.HeadSHA
+	return verifiedRun{reader: reader, run: run, checkRun: checkRun, testedTree: token.SHA}, nil
+}
+
+func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request, token model.ActionsRun, input specCheckResultInput) {
+	project, ctx := r.PathValue("key"), r.Context()
+	verified, err := s.verifyActionsRun(ctx, project, token, input.Commit)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The result's commit is its check run's, which for a pull request's run is the pull request's
-	// head and not the merge commit the run tested (the token's sha).
-	run.SHA = checkRun.HeadSHA
+	reader, run, checkRun, workflow := verified.reader, verified.run, verified.checkRun, verified.run.Workflow
 	check, refused := s.checkAt(ctx, reader, run.Repository, run.SHA, input.Check)
 	if refused != nil {
 		s.writeHandlerError(w, r, refused)
 		return
 	}
-	jobs, err := s.specReads.JobsAt(ctx, reader, run.JobWorkflowSHA, workflow)
+	job, err := s.verifiedJob(ctx, verified)
 	if err != nil {
-		s.writeHandlerError(w, r, githubReadRefusal(err,
-			fmt.Sprintf("%s of %s at %s, the workflow file the job ran", workflow, run.Repository, run.JobWorkflowSHA),
-			fmt.Sprintf("which says which job makes the check run %d, %q", run.CheckRun, checkRun.Name),
-			apicode.WorkflowNotShown, apicode.WorkflowUnreadable))
-		return
-	}
-	job, err := checkrunjob.JobOf(checkRun.Name, jobs)
-	if err != nil {
-		code := apicode.CheckRunNoJob
-		var twoJobs *checkrunjob.TwoJobsError
-		var shared *checkrunjob.SharedJobNameError
-		switch {
-		case errors.As(err, &shared):
-			code = apicode.CheckRunJobNameShared
-		case errors.As(err, &twoJobs):
-			code = apicode.CheckRunTwoJobs
-		}
-		writeError(w, r, code, fmt.Sprintf(
-			"the check run %d of this token's job is named %q, which names no job of %s at %s: %v",
-			run.CheckRun, checkRun.Name, workflow, run.JobWorkflowSHA, err))
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if job != check.Job {

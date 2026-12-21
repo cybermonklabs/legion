@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "commit": {
+      "type": "string"
+    },
+    "configuration": {
+      "type": "string"
+    },
+    "invocation": {
+      "type": "string"
+    },
+    "records": {
+      "items": {
+        "$ref": "#/components/schemas/CITargetRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "summaries": {
+      "items": {
+        "$ref": "#/components/schemas/Summary"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unit": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "commit",
+    "unit",
+    "configuration",
+    "invocation",
+    "configuration"
+  ],
+  "type": "object"
+}

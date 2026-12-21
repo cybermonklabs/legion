@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -62,6 +63,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issueSummaryDocument{}):     "IssueReferenceSummaryDocument",
 	reflect.TypeOf(replyRead{}):                "MessageReplyResult",
 	reflect.TypeOf(checkResultInput{}):         "RecordCheckResultInput",
+	reflect.TypeOf(citarget.Record{}):          "CITargetRecord",
+	reflect.TypeOf(ciTargetReportBody{}):       "TargetReportInput",
+	reflect.TypeOf(ciSelectionReportBody{}):    "SelectionReportInput",
 	reflect.TypeOf(relatedRequest{}):           "RelatedCheckInput",
 	// A person's definition is the route's whole answer, so it takes the plain name; the meaning of
 	// each selection the component answers is a part of it, named apart from it.
