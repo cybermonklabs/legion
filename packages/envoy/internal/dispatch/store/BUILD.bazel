@@ -282,6 +282,7 @@ go_test(
         "search_text_test.go",
         "search_text_upgrade_test.go",
         "search_vector_test.go",
+        "session_key_fill_test.go",
         "session_key_order_test.go",
         "session_projects_test.go",
         "session_settings_test.go",
