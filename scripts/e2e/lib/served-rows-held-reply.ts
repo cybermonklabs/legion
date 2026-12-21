@@ -7,7 +7,7 @@
 import { type Dirent, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
-import type { DispatchExchange, DispatchRule } from "./served-rows-dispatch-proxy";
+import type { DispatchExchange, DispatchRule, KillHold } from "./served-rows-dispatch-proxy";
 import { UNDECIDED_LINE, WAITING_LINE } from "./served-rows-held";
 import {
   dispatchFault,
@@ -78,17 +78,27 @@ function writeReceiptPosts(session: Session): Map<string, DispatchExchange[]> {
 
 /** Holds claude-envoy's posts of the write receipts of `messages` at the session's Dispatch
  *  proxy, so a row can kill the server that posts them and drop what it posted. */
-function holdWriteReceipts(session: Session, messages: string[]): DispatchRule {
-  return proxyOf(session).rule(
-    {
-      method: "POST",
-      path: new RegExp(
-        `^/api/v2/messages/(?:${messages.join("|")})/deliveries/\\d+/write-receipts$`
-      ),
-      caller: "plugin",
-    },
-    { kind: "hold", at: "request" }
-  );
+function holdWriteReceipts(session: Session, messages: string[]): KillHold {
+  return proxyOf(session).holdForKill({
+    method: "POST",
+    path: new RegExp(`^/api/v2/messages/(?:${messages.join("|")})/deliveries/\\d+/write-receipts$`),
+    caller: "plugin",
+  });
+}
+
+/** Kills claude-envoy and restarts it, so that no write receipt `hold` keeps of the old server
+ *  reaches Dispatch: the hold keeps the old server's posts until it has ended, and drops what the
+ *  proxy reads of it after that until the new server runs. */
+async function restartDroppingReceipts(
+  ctx: RowContext,
+  session: Session,
+  hold: KillHold
+): Promise<PluginRestart> {
+  try {
+    return await restartPlugin(ctx, session, { kill: true, between: () => hold.drop() });
+  } finally {
+    hold.end();
+  }
 }
 
 /** Whether exactly one of `posts` reached Dispatch, which took it, sent by the process `by`. */
@@ -755,10 +765,7 @@ export async function watch65(ctx: RowContext): Promise<void> {
     readable();
     session.thaw(claude);
     claude = undefined;
-    const restarting = restartPlugin(ctx, session, { kill: true });
-    hold.release("drop");
-    hold.end();
-    restart = await restarting;
+    restart = await restartDroppingReceipts(ctx, session, hold);
   } finally {
     if (claude) session.thaw(claude);
     try {
@@ -945,12 +952,8 @@ export async function mergedRow(ctx: RowContext): Promise<void> {
       180_000,
       100
     ).catch(() => false);
-    if (takenFromFold) {
-      const restarting = restartPlugin(ctx, session, { kill: true });
-      hold.release("drop");
-      hold.end();
-      restart = await restarting;
-    } else hold.end();
+    if (takenFromFold) restart = await restartDroppingReceipts(ctx, session, hold);
+    else hold.end();
   } finally {
     if (claude) session.thaw(claude);
     try {

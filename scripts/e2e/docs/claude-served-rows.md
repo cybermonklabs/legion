@@ -37,6 +37,7 @@ The journal is in the session store as well as its local file (`OMP_SESSION_STOR
 
 Each session's bridge and claude-envoy server reach Dispatch through a proxy of the session's own ([`lib/served-rows-dispatch-proxy.ts`](../lib/served-rows-dispatch-proxy.ts)), which `DISPATCH_URL` names: the server reads that variable before envoy.json's `serverUrl`.
 The proxy passes bytes unchanged both ways, records each write request in `rows/<row>-<pin>/dispatch-<session>.jsonl` with the process that sent it, traced from the request's connection through `/proc/net/tcp` and each process's descriptors, and answers a request a row's rule matches as the rule says: refused with Dispatch's own error body, dropped with no answer, or held before or after Dispatch until the row releases it.
+A row that kills claude-envoy and drops what it posted (`merged-row`, `watch-65`) keeps the server's posts held until the server has ended, and until the restarted server runs the proxy drops each of those posts that it traces to no process: a post the server wrote just before its kill reaches the proxy only once the server has ended, when its connection names no process.
 `--no-dispatch-proxy` runs every session with Dispatch's own address instead, so a row's outcome can be compared with and without the proxy; the run record's `run-start` line and `report.json` say which.
 
 A session may carry a `Stop` hook of its project's settings that runs a set time, as a pod's Stop hooks wait on the daemon, and a `UserPromptSubmit` hook beside Legion's own that records each prompt it runs on and refuses, holds or slows a prompt holding words the row names.
@@ -224,6 +225,8 @@ The control `mod-posts-whole-step` of both rows puts back a mod that posts each 
 ## Evidence
 
 `--out` holds `report.md` and `report.json`, each row's verdict on each pin with the assertion a failed row failed and the values it was judged on; `proof.jsonl`, the run's record; `provider.jsonl`, every model request and when its answer went out; `store.jsonl`, each change of the store proxy; `stack.json` and `launch-builder.json`; `logs/`; and `rows/<row>-<pin>/`, with `facts.json`, the screenshots, each bridge's stderr and frames, each launch's record, and per session its journal (file and store row), transcript and plugin data.
+The transcript is kept also where a row left it unreadable for a session nothing resumes (`gone-replied`): the copy gives the run, which owns the file, the read back first.
+Where a row reads Dispatch's history pages, the driver fetches each `/stream/history` read the page makes from Dispatch itself, keeps its body and answers the page with that response, so the body a row judges is the one the page drew from, and a read the driver could not fetch is named in the row's facts.
 `answer-resume-overlap` and `answer-resume-overlap-open` also keep the claude-envoy server's stderr (`plugin-stderr-<session>.log`) and every frame of the page's live socket (`socket-<session>.jsonl`), and a failure's facts end with both, so a live answer the page never drew shows where it stopped.
 `bound-8mib-plain` and `bound-8mib-output` keep the page's live socket frames as well.
 

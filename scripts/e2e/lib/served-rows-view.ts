@@ -8,6 +8,7 @@ import type {
   BrowserContext,
   Locator,
   Page,
+  Route,
 } from "../../../packages/dispatch/node_modules/@playwright/test";
 import {
   field,
@@ -57,6 +58,16 @@ export interface RowState {
   text: string;
   notices: string[];
   controls: string[];
+}
+
+/** The history pages (`/stream/history`) a page read while `LiveView.historyReads` ran. */
+export interface HistoryReads {
+  /** Each page's body as Dispatch answered it, in the order the answers came. */
+  readonly bodies: string[];
+  /** Why a page could not be read, for each one that could not. */
+  readonly failures: string[];
+  /** Ends the capture: the page reads Dispatch directly again. */
+  stop(): Promise<void>;
 }
 
 const DRAWS = `(() => {
@@ -529,5 +540,29 @@ export class LiveView {
     await this.page.reload({ waitUntil: "domcontentloaded" });
     await this.page.getByTestId("agent-thread").waitFor({ timeout: 60_000 });
     this.record.emit({ kind: "view-reloaded", session: this.session });
+  }
+
+  /** Keeps each history page (`/stream/history`) the page reads from now until `stop`, a
+   *  reload's included: the run fetches the page from Dispatch itself, keeps its body and answers
+   *  the browser with that response. A body read back from the browser once the page has it
+   *  (`Response.text()`) can come back failed, and a read whose body is lost must not stand as a
+   *  page without the rows it carried. */
+  async historyReads(): Promise<HistoryReads> {
+    const bodies: string[] = [];
+    const failures: string[] = [];
+    const history = (url: URL) => url.pathname.endsWith("/stream/history");
+    const read = async (route: Route) => {
+      try {
+        const response = await route.fetch();
+        const body = await response.text();
+        bodies.push(body);
+        await route.fulfill({ response, body });
+      } catch (error) {
+        failures.push(String(error));
+        await route.abort().catch(() => {});
+      }
+    };
+    await this.page.route(history, read);
+    return { bodies, failures, stop: () => this.page.unroute(history, read) };
   }
 }

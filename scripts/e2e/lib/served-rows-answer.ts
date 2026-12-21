@@ -1,11 +1,11 @@
 // c-recovery-answer-live's served row, under its named test "an assistant answer without
 // message.id remains visible after reload and in history".
 import { appendFileSync } from "node:fs";
-import type { Page, Response } from "../../../packages/dispatch/node_modules/@playwright/test";
+import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { RowContext } from "./served-rows-run";
 import type { Session } from "./served-rows-session";
 import { check, field, sleep, token, waitFor } from "./served-rows-stack";
-import type { LiveView, RowState } from "./served-rows-view";
+import type { HistoryReads, LiveView, RowState } from "./served-rows-view";
 
 /** Where a live answer that was never drawn got to: the stand-in, the transcript, the page, and
  *  Dispatch's history reads the page made; and, for a session and view that keep them, the
@@ -16,7 +16,7 @@ async function undrawnDiagnosis(
   session: Session,
   view: LiveView,
   live: string,
-  histories: string[]
+  histories: HistoryReads
 ): Promise<Record<string, unknown>> {
   const shown = await answers(view.page);
   return {
@@ -29,8 +29,9 @@ async function undrawnDiagnosis(
       .map((row) => ({ type: row.type, uuid: row.uuid, parentUuid: row.parentUuid })),
     pageAssistantRows: shown.length,
     pageLast: shown.slice(-3),
-    historiesHolding: histories.filter((body) => body.includes(live)).length,
-    histories: histories.length,
+    historiesHolding: histories.bodies.filter((body) => body.includes(live)).length,
+    histories: histories.bodies.length,
+    historyFailures: histories.failures,
     plugin: session.pluginLines(/\S/).slice(-80),
     socket: agentFrames(view).slice(-150),
   };
@@ -85,17 +86,12 @@ async function resumeAndSend(
     socketFrames: kill === "bridge",
   });
   const relaunchedAt = await session.relaunch(kill);
-  const histories: string[] = [];
-  const keep = async (response: Response) => {
-    if (response.url().includes("/stream/history"))
-      histories.push(await response.text().catch(() => ""));
-  };
   const live = token("live");
   if (reload) await view.reload();
-  view.page.on("response", keep);
+  const histories = await view.historyReads();
   await view.send(`Answer comparison live Send: reply with ${live}.`);
   const drawn = await ctx.answeredAndDrawn(view, live).catch(() => undefined);
-  view.page.off("response", keep);
+  await histories.stop();
   await view.shot(shot);
   ctx.facts.kill = kill;
   ctx.facts.oldClaudeStillRan = session
@@ -242,14 +238,9 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
   const relaunchedAt = Date.now();
   session.launch();
   await session.registered(120_000, relaunchedAt);
-  const histories: string[] = [];
-  const keep = async (response: Response) => {
-    if (response.url().includes("/stream/history"))
-      histories.push(await response.text().catch(() => ""));
-  };
   const live = token("live");
   await view.reload();
-  view.page.on("response", keep);
+  const histories = await view.historyReads();
   await view.send(`Answer row live Send: reply with ${live}.`);
   try {
     await ctx.answeredAndDrawn(view, live);
@@ -265,7 +256,7 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
   const pressesAfterReload = await loadEarlier(view, [i1, i2, i3, live]);
   const second = await answers(view.page);
   await view.shot("reloaded-history");
-  view.page.off("response", keep);
+  await histories.stop();
   const of = (list: { id: string | null; text: string }[], t: string) =>
     list.filter((row) => row.text.includes(t));
   const tokens = [i1, i2, i3, live];
@@ -274,11 +265,11 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
     first: of(first, t),
     second: of(second, t),
     index: first.findIndex((row) => row.text.includes(t)),
-    inHistory: histories.some((body) => body.includes(t)),
+    inHistory: histories.bodies.some((body) => body.includes(t)),
   }));
   ctx.facts.presses = { presses, pressesAfterReload };
   ctx.facts.summary = summary;
-  ctx.facts.histories = histories.length;
+  ctx.facts.histories = histories.bodies.length;
   check(
     summary.every((s) => s.first.length === 1 && s.second.length === 1),
     "each answer appears once in the live view, before and after a reload",
@@ -310,7 +301,8 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
     "Dispatch's history read gives the id-less answers' texts",
     {
       presses,
-      histories: histories.length,
+      histories: histories.bodies.length,
+      failures: histories.failures,
     }
   );
   // The recovery answer is joined to its actual parent, so it is no new active leaf: the turns
@@ -534,12 +526,7 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
     60_000,
     250
   ).catch(() => undefined);
-  const histories: string[] = [];
-  const keep = async (response: Response) => {
-    if (response.url().includes("/stream/history"))
-      histories.push(await response.text().catch(() => ""));
-  };
-  view.page.on("response", keep);
+  const histories = await view.historyReads();
   await view.reload();
   // The reloaded page draws its rows after its frame, so it is read once every token shows.
   await view
@@ -571,7 +558,7 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
       tokens
     ),
   };
-  view.page.off("response", keep);
+  await histories.stop();
   ctx.facts.presses = presses;
   await view.shot("r-history");
   const rows = session.transcript();
@@ -624,7 +611,7 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   ctx.facts.lostAttempt = lostAttempt;
   ctx.facts.liveInOrder = onceInOrder(live.sends) && onceInOrder(live.answers);
   ctx.facts.standInIds = standInIds;
-  ctx.facts.historyHolds = tokens.map((t) => histories.some((body) => body.includes(t)));
+  ctx.facts.historyHolds = tokens.map((t) => histories.bodies.some((body) => body.includes(t)));
   check(lostRowsBefore === 0, "LOST's turn reached no transcript row before the restart", {
     lostRowsBefore,
   });
@@ -654,7 +641,11 @@ export async function answerRepaired(ctx: RowContext): Promise<void> {
   check(
     (ctx.facts.historyHolds as boolean[]).every(Boolean),
     "Dispatch's transcript read gives Q, LOST and LATER",
-    { histories: histories.length, holds: ctx.facts.historyHolds }
+    {
+      histories: histories.bodies.length,
+      failures: histories.failures,
+      holds: ctx.facts.historyHolds,
+    }
   );
   check(
     lostAnswerId !== null &&

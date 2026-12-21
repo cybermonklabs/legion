@@ -1,7 +1,16 @@
 // What a served row runs with: the stack, the pin, the Messages stand-in, the store proxy,
 // Dispatch's records and the browser, and the sessions, live views and other pages it opens, which
 // the run ends and keeps the evidence of once the row is over.
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import type {
@@ -206,7 +215,7 @@ export class RowContext {
         { flag: "w" }
       );
       const transcript = session.transcriptPath;
-      if (transcript) copyFileSync(transcript, join(keep, "transcript.jsonl"));
+      if (transcript) keepTranscript(transcript, join(keep, "transcript.jsonl"));
       if (existsSync(session.pluginData))
         cpSync(session.pluginData, join(keep, "plugin-data"), { recursive: true });
       const seams = join(session.seamDir, "seams.jsonl");
@@ -217,4 +226,12 @@ export class RowContext {
     }
     writeFileSync(join(this.dir, "facts.json"), `${JSON.stringify(this.facts, null, 2)}\n`);
   }
+}
+
+/** Copies the session's transcript at `path` to the row's evidence at `to`. A row that kills a
+ *  session nothing resumes may leave its transcript unreadable (`Session.unreadableTranscript`),
+ *  so the copy gives its owner, this run, the read back first. */
+export function keepTranscript(path: string, to: string): void {
+  chmodSync(path, statSync(path).mode | 0o400);
+  copyFileSync(path, to);
 }

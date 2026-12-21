@@ -1236,12 +1236,7 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
     60_000,
     250
   ).catch(() => undefined);
-  const histories: string[] = [];
-  const keep = async (response: { url(): string; text(): Promise<string> }) => {
-    if (response.url().includes("/stream/history"))
-      histories.push(await response.text().catch(() => ""));
-  };
-  view.page.on("response", keep);
+  const histories = await view.historyReads();
   await view.reload();
   await view.until("V's answer on the reloaded page", () => view.drawn(v), 30_000).catch(() => {});
   const reloaded = await assistantRowsOf(view, v);
@@ -1252,7 +1247,7 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
   const presses = await loadEarlier(view, [v]);
   const inHistory = await assistantRowsOf(view, v);
   await view.shot("view-before-row-history");
-  view.page.off("response", keep);
+  await histories.stop();
   const rows = session
     .transcript()
     .filter(
@@ -1263,7 +1258,8 @@ export async function viewBeforeRow(ctx: RowContext): Promise<void> {
     reloaded,
     inHistory,
     presses,
-    historyHolds: histories.some((body) => body.includes(v)),
+    historyHolds: histories.bodies.some((body) => body.includes(v)),
+    historyFailures: histories.failures,
     rows: rows.map((row) => ({ type: row.type, uuid: row.uuid, legion: row.legion !== undefined })),
     requests: ctx.provider.carrying(v).filter((r) => !r.toolResult).length,
   };

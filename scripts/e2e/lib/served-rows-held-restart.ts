@@ -14,7 +14,6 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInboxNotifier } from "../../../packages/claude-envoy/src/legion-inbox";
-import type { Response } from "../../../packages/dispatch/node_modules/@playwright/test";
 import type { Caller, DispatchExchange, Release } from "./served-rows-dispatch-proxy";
 import { UNDECIDED_LINE } from "./served-rows-held";
 import {
@@ -627,12 +626,7 @@ async function takenRepairPart(ctx: RowContext, kind: "send" | "agent", facts: R
     )
     .map((line) => line.line);
   const n = token("N");
-  const histories: string[] = [];
-  const keep = async (response: Response) => {
-    if (response.url().includes("/stream/history"))
-      histories.push(await response.text().catch(() => ""));
-  };
-  view.page.on("response", keep);
+  const histories = await view.historyReads();
   await view.reload();
   await view.send(`S5g row N, after the restart: reply with ${n}.`);
   await ctx.answeredAndDrawn(view, n).catch(() => undefined);
@@ -644,7 +638,7 @@ async function takenRepairPart(ctx: RowContext, kind: "send" | "agent", facts: R
     .until("the reloaded page to draw N", () => view.drawn(n), 30_000)
     .catch(() => undefined);
   const reloadedRows = await view.rows(frame.token);
-  view.page.off("response", keep);
+  await histories.stop();
   const rows = session.transcript();
   const frameRows = rows.filter((row) => row.uuid === rowOf(frame));
   const frameRow = frameRows[0];
@@ -682,8 +676,9 @@ async function takenRepairPart(ctx: RowContext, kind: "send" | "agent", facts: R
     live: liveRows,
     reloaded: reloadedRows,
     history: {
-      reads: histories.length,
-      holds: histories.some((body) => body.includes(frame.token)),
+      reads: histories.bodies.length,
+      failures: histories.failures,
+      holds: histories.bodies.some((body) => body.includes(frame.token)),
     },
     card,
   });

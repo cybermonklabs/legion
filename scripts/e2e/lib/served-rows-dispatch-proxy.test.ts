@@ -3,11 +3,13 @@
 // the same method, path, query, headers and body, and give the caller the same status, headers and
 // body, for a JSON body, a streamed answer and an error answer. The streamed answer's first chunk
 // must come through before the stand-in has sent the rest. Then the proxy's rules: a refusal in
-// Dispatch's error shape, a drop, and a hold released both ways.
+// Dispatch's error shape, a drop, a hold released both ways, and a hold across a kill of the
+// server it holds.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { until } from "@legion/test-fixtures/wait";
 import { DispatchProxy } from "./served-rows-dispatch-proxy";
 
 interface Received {
@@ -227,4 +229,46 @@ test("a response hold lets Dispatch take the request and keeps the answer until 
   rule.release("drop");
   expect(await dropped).toBe(true);
   rule.end();
+});
+
+/** Sends `path` a POST from a process of its own, which ends once its request is written. The
+ *  proxy serves on this thread, which the send blocks, so the proxy reads the request only after
+ *  its sender has ended, as it reads a request a killed server wrote just before its kill. */
+function sendAndEnd(path: string): void {
+  const port = new URL(proxy.url).port;
+  const request = `POST ${path} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\nContent-Length: 2\\r\\n\\r\\n{}`;
+  const sent = Bun.spawnSync([
+    process.execPath,
+    "-e",
+    `const s = require("node:net").connect(${port}, "127.0.0.1", () => s.end("${request}", () => process.exit(0)));`,
+  ]);
+  if (sent.exitCode !== 0) throw new Error(`the sender failed: ${sent.stderr.toString()}`);
+}
+
+test("a hold across a kill drops a request its killed server wrote that the proxy reads after the hold ended", async () => {
+  const path = "/api/v2/messages/m9/deliveries/1/write-receipts";
+  const held = proxy.holdForKill({ method: "POST", path: /write-receipts$/, caller: "plugin" });
+  const before = received.length;
+  sendAndEnd(path);
+  held.drop();
+  const exchange = await until("the proxy's exchange of the killed server's request", () =>
+    proxy.exchanges.find((each) => each.path === path)
+  );
+  held.end();
+  expect(exchange.caller.role).toBe("unknown");
+  expect(exchange.outcome).toBe("dropped");
+  expect(received.length).toBe(before);
+});
+
+test("a hold across a kill passes a live sender's request it does not hold, as a restarted server's", async () => {
+  const held = proxy.holdForKill({ method: "POST", path: /write-receipts$/, caller: "plugin" });
+  held.drop();
+  const before = received.length;
+  const answer = await fetch(`${proxy.url}/api/v2/messages/m10/deliveries/1/write-receipts`, {
+    method: "POST",
+    body: "{}",
+  });
+  held.end();
+  expect(answer.status).toBe(404);
+  expect(received.length).toBe(before + 1);
 });

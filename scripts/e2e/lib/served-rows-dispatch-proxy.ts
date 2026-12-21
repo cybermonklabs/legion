@@ -54,6 +54,16 @@ export type DispatchAction =
  *  hold never reaches Dispatch and a response hold's caller never learns Dispatch took it. */
 export type Release = "forward" | "drop";
 
+/** A hold of what a server sends across the row's kill of it (`DispatchProxy.holdForKill`). */
+export interface KillHold {
+  /** Drops what the hold keeps and ends it: once the killed server has ended, before another
+   *  starts. */
+  drop(): void;
+  /** Ends the hold, forwarding what it still keeps, and the drop of requests traced to no
+   *  process: once the new server runs, or where the row kills no server. */
+  end(): void;
+}
+
 export interface DispatchExchange {
   seq: number;
   at: number;
@@ -272,6 +282,25 @@ export class DispatchProxy {
       action,
     });
     return rule;
+  }
+
+  /** Holds each request `match` takes until `drop`, for a row that kills the server that sends
+   *  them and drops what it sent. A request the server wrote just before its kill can reach the
+   *  proxy only once the server has ended, when its connection names no process, so until `end`
+   *  each request of `match`'s method and path traced to no process is dropped too. */
+  holdForKill(match: DispatchMatch): KillHold {
+    const hold = this.rule(match, { kind: "hold", at: "request" });
+    const orphans = this.rule({ ...match, caller: "unknown" }, { kind: "drop" });
+    return {
+      drop: () => {
+        hold.release("drop");
+        hold.end();
+      },
+      end: () => {
+        hold.end();
+        orphans.end();
+      },
+    };
   }
 
   private write(event: object): void {
