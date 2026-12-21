@@ -119,9 +119,8 @@ type stsAnswer struct {
 // their transport, HTTP being ownClient when nil, on which the exchange follows no redirect
 // either way (exchange); Now lets them fix the clock an exchange's expires_in is counted from.
 //
-// The token lives as long as the service account's token it was made from, one hour at most
-// (GoogleAccessTokenLifetime), whatever lifetime the grant that released it carries: each release
-// mints a new one.
+// The token lasts no longer than the account token and at most one hour
+// (GoogleAccessTokenLifetime), regardless of the grant's lifetime. Each release mints a new token.
 type UserData struct {
 	IAMBaseURL string
 	STSURL     string
