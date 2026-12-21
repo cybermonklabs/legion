@@ -59,7 +59,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	testnats.Connect(t, hold.URL()).Close()
 	// This connection's dial and handshake wait until the test's give-up (untilGiveUp), not
 	// nats.go's own two seconds (natsgo.Timeout).
-	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0), natsgo.Timeout(untilGiveUp(t)))
+	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0))
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
