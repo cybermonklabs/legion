@@ -25,19 +25,15 @@ const managedUser = "mona-cat_octo"
 var managedIssue = ghrepo.MustParse("Mona-Cat_Octo/widgets")
 
 // servingManagedUser is a daemon whose two Apps are installed on sjawhar and managedUser and
-// which serves the smoke repository alone, with the daemon's own gh answers
-// (appauth.GitHubBundles and appauth.GitHubDirs over the two records their bundles share), each
-// claim recording the smoke repository beside its own: the managed user's repository is no
-// repository the daemon serves, and an issue on it is run because both Apps are installed on that
-// account.
+// which serves the smoke repository alone. Its bundles also hold the managed user's installation.
 func servingManagedUser(o *Options) {
 	smoke := func() []ghrepo.Repository { return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke")} }
 	served := servesOneOf(smoke)
 	installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
 	apps := sourceOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, installedOnOwners{managedUser, "sjawhar"})
-	o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.RoleApps, claimsOfListed(smoke), o.Log)
+	o.GitHubBundles = appauth.GitHubBundles(apps, served, ghrepo.Renames{}, installed, left, o.RoleApps, o.Log)
 	o.GitHubDirs = func(repo ghrepo.Repository, roles []appauth.AppRole) []string {
-		return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, nil, roles, repo)
+		return appauth.GitHubDirs(served, ghrepo.Renames{}, installed, left, roles, repo)
 	}
 }
 
