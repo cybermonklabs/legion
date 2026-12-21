@@ -1,7 +1,7 @@
 // Package testnkeys makes the nkey seeds, seed files and service tokens the daemon's tests hand
 // the code under test. A test binary that starts itself again as a command (cmd/legion's TestMain
 // starts it as `legion`) pays every package init linked into it at each start, so this package
-// links no testcontainers (cmd/legion's TestThisTestBinaryLinksNoTestcontainers).
+// links no testcontainers-go.
 // Nothing added here may import a package that reaches testcontainers-go.
 package testnkeys
 
