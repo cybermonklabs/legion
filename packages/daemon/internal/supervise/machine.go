@@ -1685,6 +1685,11 @@ type Deps struct {
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// AdoptionCopyKnown tells the issue's other claims when a phase prompt's acknowledgement
+	// narrowed a working agent's turn hold from an unknown copy to the task's copy. The machine
+	// calls it after publishing the acknowledgement and releasing its decision lock. Nil does
+	// not wake other claims.
+	AdoptionCopyKnown func(claim.Token)
 	// TakeAdoption takes the one running adoption of the clone the adoption's working copy belongs
 	// to for adoption.Claim and answers true, or names the claim whose send holds it and answers
 	// false: another claim, or adoption.Claim itself where a let-go or a rebuild cleared its send

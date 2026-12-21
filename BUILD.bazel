@@ -692,6 +692,8 @@ filegroup(
         "//packages/daemon/internal/ghtool:all_files",
         "//packages/daemon/internal/githubrest:all_files",
         "//packages/daemon/internal/githubtest:all_files",
+        "//packages/daemon/internal/githubtest/cmd/ghshim:all_files",
+        "//packages/daemon/internal/githubtest/worldauth:all_files",
         "//packages/daemon/internal/httpwait:all_files",
         "//packages/daemon/internal/intake:all_files",
         "//packages/daemon/internal/issuelock:all_files",
