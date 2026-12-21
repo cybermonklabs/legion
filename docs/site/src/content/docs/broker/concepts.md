@@ -2584,20 +2584,27 @@ name no account in `organization`, `owner` or `new_owner` (a fork, a generated r
 transfer) whose every repository the `serves` does not cover, and be no larger than the 1 MiB the
 proxy reads; a fork or a generated repository whose body names no such account lands in the token
 owner's own account, which the `serves` must then cover whole (`OWNER/*`), as GitHub names it
-(`viewer`). A GraphQL mutation must be its document's one operation, and each of its root fields
-a mutation of one repository's object named by a node id in its `input` (`addComment`'s
-`subjectId`, `createIssue`'s and `createPullRequest`'s `repositoryId`, the `pullRequestId` of a
-review, a merge or a queue, and the like: gh's writes); a fragment at its root, any other root
-field (`changeUserStatus`, `createRepository`, `createCommitOnBranch`, a project's), and a node id
-whose repository the broker does not read (a project's, a user's, an organization's, a team's)
-are refused. GitHub reads a node id by the object it names and ignores the repository id written
-in it, so the proxy asks GitHub under the token, in one `nodes(ids:)` read that writes its own
-`owner_lookup` line, where the write lands: the repository of each target and of every other node
-id the input holds (a `parentIssueId`, `labelIds`, a `milestoneId`, an `inReplyTo`), and for
-`updatePullRequestBranch` the pull request's head repository, which a branch update writes. A
-target GitHub shows the token none of, or any of these in a repository the `serves` does not
-cover, is refused. A GraphQL body the broker does not read is refused, since it cannot tell a read
-from a write. Each is
+(`viewer`). The path is matched in any letter case, as GitHub matches it. Two REST writes land
+outside their path's repository and are read as their GraphQL forms are: a branch update (`PUT
+/repos/{owner}/{repo}/pulls/{number}/update-branch`) writes the pull request's head repository,
+and the sub-issue routes (`…/issues/{number}/sub_issues`, `…/sub_issue` and
+`…/sub_issues/priority`) write the issue their body's `sub_issue_id` names, which GitHub is asked
+about by its legacy node id; a `sub_issue_id` that is no number is refused. A GraphQL mutation
+must be its document's one operation, and each of its root fields a mutation of one repository's
+object named by a node id in its `input` (`addComment`'s `subjectId`, `createIssue`'s and
+`createPullRequest`'s `repositoryId`, the `pullRequestId` of a review, a merge or a queue, and the
+like: gh's writes); a fragment at its root, any other root field (`changeUserStatus`,
+`createRepository`, `createCommitOnBranch`, a project's), and a node id whose repository the
+broker does not read (a project's, a user's, an organization's, a team's) are refused. GitHub
+reads a node id by the object it names and ignores the repository id written in it, so the proxy
+asks GitHub under the token, in one read that writes its own `owner_lookup` line, where the write
+lands: the repository of each target and of every other node id the request holds (a
+`parentIssueId`, `labelIds`, a `milestoneId`, an `inReplyTo`), and for a branch update the pull
+request's head repository. Every string of the request that has a node id's form is read so,
+text a comment's body quotes among them: a comment that quotes the id of an object outside
+`serves` is refused too, which errs on the side of refusing. A target GitHub shows the token
+none of, or any of these in a repository the `serves` does not cover, is refused. A GraphQL body
+the broker does not read is refused, since it cannot tell a read from a write. Each is
 `403 GITHUB_REPOSITORY_NOT_SERVED`, naming the part refused. An installation token needs none of
 this: GitHub refuses it on another installation's repository. The App's chooser still reads a node
 id's repository from the id itself, so a forged id sends a call under the wrong installation,
