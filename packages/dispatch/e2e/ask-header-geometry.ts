@@ -191,6 +191,7 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
       for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
         const parent = text.parentElement;
         if (!(text instanceof Text) || text.data.trim() === "" || parent === null) continue;
+        // Take visibility and the text's bounds from the same sized header layout.
         if (shown(parent)) yield { parent, text };
       }
     };
@@ -254,7 +255,9 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
       for (const child of element.childNodes) {
         if (child instanceof Text) {
           if (child.data.trim() !== "") rects.push(...textRects(child));
-        } else if (child instanceof Element && shown(child)) {
+        } else if (child instanceof Element) {
+          // Only children drawn at this width contribute to the part's measured bounds.
+          if (!shown(child)) continue;
           if (child.matches("svg, [role='img']")) rects.push(...boxRects(child));
           else inside(child, rects);
         }
@@ -266,6 +269,7 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
       for (const child of element.childNodes) {
         if (child instanceof Text) {
           const parent = child.parentElement;
+          // Read the text's visibility at the same width as its line rectangles.
           if (child.data.trim() === "" || parent === null || !shown(parent)) continue;
           found.push({
             element: parent,
@@ -273,7 +277,9 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
             placed: placed(parent),
             rects: textRects(child),
           });
-        } else if (child instanceof Element && shown(child)) {
+        } else if (child instanceof Element) {
+          // Only elements drawn in this rendering step contribute to its header parts.
+          if (!shown(child)) continue;
           if (boxed(child)) {
             const rects = boxRects(child);
             inside(child, rects);
@@ -528,6 +534,7 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
           fail(`no ${name} is drawn`);
           continue;
         }
+        // A required field hidden at this measured width is itself a failure.
         if (!shown(field)) {
           fail(`the ${name} is hidden`);
           continue;
