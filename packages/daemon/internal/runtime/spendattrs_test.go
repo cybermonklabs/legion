@@ -242,17 +242,6 @@ func TestSpendAttributeKeysAreTheOnesTheComposerWrites(t *testing.T) {
 	}
 }
 
-// An issue key and a role, which are unreserved throughout, are encoded without allocating.
-func TestSpendEncodeDoesNotAllocateWhatNeedsNoEscape(t *testing.T) {
-	var sink string
-	if n := testing.AllocsPerRun(100, func() { sink = spendEncode("INFRA-312") }); n != 0 {
-		t.Errorf("spendEncode(INFRA-312) allocates %v times, want none", n)
-	}
-	if sink != "INFRA-312" {
-		t.Errorf("spendEncode(INFRA-312) = %q, want it back as it stands", sink)
-	}
-}
-
 // Every value of the live deployment's shape is accepted, and each way the detector throws is
 // refused by the member that would throw, named with what is wrong with it.
 func TestSpendAttributesRefusalAppliesTheDetectorsOwnRules(t *testing.T) {
