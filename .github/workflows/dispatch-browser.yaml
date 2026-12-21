@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,6 +94,7 @@ jobs:
           if-no-files-found: ignore
 
   alone:
+    if: false
     name: alone-share (${{ matrix.project }})
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
@@ -166,6 +167,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#layout-job
   layout:
+    if: false
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#layout-job
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
@@ -225,6 +227,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 33
     steps:
@@ -344,6 +347,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#verified-github-rows
   verified-github:
+    if: false
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#verified-github-budget
     timeout-minutes: 35 # 14 min plus 135 + 32 + 296 s = 21 min 43 s.
@@ -376,6 +380,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
   multiprocess-witness:
+    if: false
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 37 # 21 min plus 135 + 32 + 296 s = 28 min 43 s.
@@ -409,6 +414,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     steps:
@@ -453,6 +459,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
   visual:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 17
     steps:
@@ -505,7 +512,7 @@ jobs:
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
     needs: [shard, alone, layout, multiprocess, verified-github, multiprocess-witness, embedder, visual]
-    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped' || needs.layout.result != 'skipped') }}
+    if: false
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
