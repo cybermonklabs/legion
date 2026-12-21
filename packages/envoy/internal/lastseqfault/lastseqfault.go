@@ -75,7 +75,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -325,8 +324,8 @@ type Outcome struct {
 	Variant    string `json:"variant"`
 	Head       string `json:"head"`
 	NATSServer string `json:"nats_server"`
-	// NATSCommit is the commit of the nats-server the run linked, as linkedCommit reads it, ""
-	// where none is readable.
+	// NATSCommit is the commit of the nats-server the run linked, as runCommit reads it, "" where
+	// none is readable.
 	NATSCommit string `json:"nats_commit,omitempty"`
 	// Answers is each contender's answer, by connection name.
 	Answers map[string]string `json:"answers"`
@@ -612,31 +611,28 @@ func fixedBuild(build natsversion.HubBuild, rule natsversion.HubRule, records ma
 	return ""
 }
 
-// natsServerModule is nats-server's module path, as a binary's build information names it.
-const natsServerModule = "github.com/nats-io/nats-server/v2"
+// natsVersionEnv names the nats-server version the run's build links, which forced-order.sh sets
+// (ENVOY_FORCED_ORDER_NATS_VERSION): its test binary names the hooked copy's directory as
+// nats-server's replacement, so no version of it is read from the binary itself.
+const natsVersionEnv = "ENVOY_FORCED_ORDER_NATS_VERSION"
 
 // pseudoRevision is the tail of a Go pseudo-version, its commit's time and its 12-hex commit:
 // v2.15.4-0.20261220120000-0123456789ab, or v2.15.4-envoy.0.20261220120000-0123456789ab.
 var pseudoRevision = regexp.MustCompile(`[.-][0-9]{14}-([0-9a-f]{12})$`)
 
-// linkedCommit is the commit of the nats-server that info's binary links, in the 7 hex digits a
-// server's INFO gives as git_commit, read from the version of the module that replaces nats-server:
-// a build of a fork's commit is a pseudo-version. With no build information (ok false), no
-// replace, a replace by a directory, as forced-order.sh's hooked copy is, or a replace version that
-// is no pseudo-version, it is "": no commit is readable, so the build is listed nowhere.
-func linkedCommit(info *debug.BuildInfo, ok bool) string {
-	if !ok {
-		return ""
-	}
-	for _, dep := range info.Deps {
-		if dep.Path != natsServerModule || dep.Replace == nil {
-			continue
-		}
-		if m := pseudoRevision.FindStringSubmatch(dep.Replace.Version); m != nil {
-			return m[1][:7]
-		}
+// linkedCommit is the commit of a linked nats-server version, in the 7 hex digits a server's INFO
+// gives as git_commit: a build of a fork's commit is a pseudo-version. A release tag, or no version
+// at all, gives "": no commit is readable, so the build is listed nowhere.
+func linkedCommit(version string) string {
+	if m := pseudoRevision.FindStringSubmatch(version); m != nil {
+		return m[1][:7]
 	}
 	return ""
+}
+
+// runCommit is the commit of the nats-server this run links, as natsVersionEnv names it.
+func runCommit() string {
+	return linkedCommit(os.Getenv(natsVersionEnv))
 }
 
 // Rig is a run's three servers, with the hooks of the hooked nats-server installed.
@@ -798,7 +794,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 
 	out.Row, out.Writer, out.Record, out.Owner, out.Fault, out.Placement = c.Row, c.Writer, c.Record, c.Owner, run.Fault, string(run.Placement)
 	out.Variant, out.Head, out.NATSServer = string(run.Variant), reportHead(t), natsserver.VERSION
-	out.NATSCommit = linkedCommit(debug.ReadBuildInfo())
+	out.NATSCommit = runCommit()
 	out.Answers = map[string]string{first.Name: answerText(first), second.Name: answerText(second)}
 	out.WroteNothing = wroteNothing
 	out.FaultedCalls, out.FaultedTheCheck = rig.faultedCalls(c, mark, failure)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: fourteen cases for refusals, events, verdicts and
+# packages/envoy/scripts/forced-order.test.sh: fifteen cases for refusals, events, verdicts and
 # the race detector's build.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
@@ -175,6 +175,34 @@ else
   failed=$((failed + 1))
 fi
 
+# The tests see the nats-server version the build links in ENVOY_FORCED_ORDER_NATS_VERSION, the
+# release the module requires where nothing replaces it, since the test binary names the hooked
+# copy's directory in its place.
+mkdir -p "$fixture/linked"
+cat >"$fixture/linked/linked_test.go" <<'EOF'
+package linked
+
+import (
+	"os"
+	"testing"
+)
+
+func TestForcedOrderSeesTheLinkedVersion(t *testing.T) {
+	if got := os.Getenv("ENVOY_FORCED_ORDER_NATS_VERSION"); got != "v2.15.4" {
+		t.Fatalf("ENVOY_FORCED_ORDER_NATS_VERSION is %q, want v2.15.4", got)
+	}
+}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" ./linked >"$out/linked.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderSeesTheLinkedVersion ' "$out/linked.log"; then
+  echo "PASS linked: the tests see the version the build links"
+else
+  echo "FAIL linked: exit $status"
+  cat "$out/linked.log"
+  failed=$((failed + 1))
+fi
+
 # -norace builds the tests without the race detector, and a run without it builds them with it.
 mkdir -p "$fixture/race"
 cat >"$fixture/race/race_on.go" <<'EOF'
@@ -322,5 +350,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 13"
+echo "forced-order.test.sh: $failed failed of 15"
 [ "$failed" -eq 0 ]

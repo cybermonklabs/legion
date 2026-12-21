@@ -4,7 +4,6 @@ package lastseqfault
 
 import (
 	"reflect"
-	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -290,33 +289,23 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 	}
 }
 
-// The commit a run's nats-server is linked at is read from the pseudo-version of the module that
-// replaces nats-server, the 7 hex digits a server's INFO gives; any other build reads no commit, so
-// it is listed nowhere.
+// The commit a run's nats-server is linked at is read from the version forced-order.sh hands the
+// run (natsVersionEnv): a pseudo-version gives its commit, in the 7 hex digits a server's INFO
+// gives, and a release tag or no version gives none, so that build is listed nowhere.
 func TestLastSeqFaultReadsTheLinkedCommit(t *testing.T) {
-	replaced := func(version string) *debug.BuildInfo {
-		return &debug.BuildInfo{Deps: []*debug.Module{
-			{Path: "github.com/nats-io/nats.go", Version: "v1.56.1"},
-			{Path: natsServerModule, Version: "v2.15.4", Replace: &debug.Module{Path: "github.com/sjawhar/nats-server/v2", Version: version}},
-		}}
-	}
 	for _, c := range []struct {
-		name string
-		info *debug.BuildInfo
-		ok   bool
-		want string
+		name, version, want string
 	}{
-		{"a fork's commit after a release", replaced("v2.15.5-0.20261220120000-c0ffee1a2b3c"), true, "c0ffee1"},
-		{"a fork's commit after a prerelease", replaced("v2.15.4-envoy.0.20261220120000-0123456789ab"), true, "0123456"},
-		{"a replace by a tagged version", replaced("v2.15.4-envoy.1"), true, ""},
-		{"a replace by a directory", &debug.BuildInfo{Deps: []*debug.Module{{Path: natsServerModule, Version: "v2.15.4", Replace: &debug.Module{Path: "/tmp/hooked"}}}}, true, ""},
-		{"no replace", &debug.BuildInfo{Deps: []*debug.Module{{Path: natsServerModule, Version: "v2.15.4"}}}, true, ""},
-		{"another module's pseudo-version", &debug.BuildInfo{Deps: []*debug.Module{{Path: "github.com/nats-io/nats.go", Replace: &debug.Module{Version: "v1.56.1-0.20261214110948-3817e088bf1f"}}}}, true, ""},
-		{"no build information", nil, false, ""},
+		{"a fork's commit after a release", "v2.15.5-0.20261220120000-c0ffee1a2b3c", "c0ffee1"},
+		{"a fork's commit after a prerelease", "v2.15.4-envoy.0.20261220120000-0123456789ab", "0123456"},
+		{"a release", "v2.15.4", ""},
+		{"a tagged prerelease", "v2.15.4-envoy.1", ""},
+		{"no version", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := linkedCommit(c.info, c.ok); got != c.want {
-				t.Errorf("linkedCommit answered %q, want %q", got, c.want)
+			t.Setenv(natsVersionEnv, c.version)
+			if got := runCommit(); got != c.want {
+				t.Errorf("with %s=%q the run's commit is %q, want %q", natsVersionEnv, c.version, got, c.want)
 			}
 		})
 	}

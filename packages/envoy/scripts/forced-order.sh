@@ -46,6 +46,10 @@
 #   -norace          builds without -race: for rows whose outcomes no timing decides, such as
 #                    internal/lastseqfault's, where the race detector only slows the run.
 #
+# The tests run with ENVOY_FORCED_ORDER_NATS_VERSION set to the nats-server version the tests link
+# (v<server>): a test binary built on the hooked copy names a directory as nats-server's
+# replacement, so internal/lastseqfault's judge reads the linked version there.
+#
 # It fails, naming the package, when a package it is given declares no test of the prefix, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
@@ -186,6 +190,7 @@ linked="${listed%% *}"
 [ "$listed" = "$linked" ] ||
   die "$module's build replaces $nats_server with ${listed#* }: the hooks patch an upstream release, and the hooked copy would replace the replacement, so a replaced nats-server is refused"
 [ -n "$server" ] || server="${linked#v}"
+export ENVOY_FORCED_ORDER_NATS_VERSION="v$server"
 patch_dir="$hooked/v$server"
 [ -f "$patch_dir/server.patch" ] && [ -f "$patch_dir/zz_measure_write.go" ] ||
   die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
