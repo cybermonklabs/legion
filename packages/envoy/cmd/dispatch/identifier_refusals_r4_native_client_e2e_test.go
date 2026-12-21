@@ -190,7 +190,7 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, raw bool, caseID string, w,
 	if w != nil {
 		o := r4OutputsWithLogs(w.obs, wLogs)
 		wObs = &o
-		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
+		wb = r4NativeAttemptWToB(t, *w, *b)
 		r4OutputsSideConfig(t, &wb, wLogs, bLogs, false)
 		r4BindWindowEvents(wb.IDBinder, w.obs, b.obs)
 	}
@@ -327,8 +327,13 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		retryCountMal200 int
 		err503           string
 		errMal200        string
-		// setups is each seed message's answer, compared with the first status's answers.
-		setups map[string]identifierObservedAnswer
+		// setups is each seed message's answer, compared with the first status's answers, and
+		// setupPlans the attempts the seeds' own delivery mode and session make B record for each.
+		setups     map[string]identifierObservedAnswer
+		setupPlans map[string][]identifierWToBPlannedAttempt
+		// retryStubbed is, by status, whether the case's stub answered every interest read of that
+		// status's send_retry in place of the listener (r4NativeFaultProxy.StubbedInterestReads).
+		retryStubbed map[string]bool
 	}
 
 	runOutages := func(t *testing.T, role string, input identifierRoleInput) outageRunObs {
@@ -353,16 +358,18 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			t.Fatalf("%s seed stored lone-CR claim: %v", role, err)
 		}
 
-		cleanSid := "r4-d04-seed-clean"
-		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
+		cleanSid, seedCapabilities, seedDelivery := "r4-d04-seed-clean", []string{"aside"}, "aside"
+		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": seedCapabilities})
 		setups := map[string]identifierObservedAnswer{}
+		setupPlans := map[string][]identifierWToBPlannedAttempt{}
 		seedMsg := func(tag string) string {
-			mb, _ := json.Marshal(map[string]any{"body": "D04 " + tag, "target": "session:" + cleanSid, "delivery": "aside"})
+			mb, _ := json.Marshal(map[string]any{"body": "D04 " + tag, "target": "session:" + cleanSid, "delivery": seedDelivery})
 			ma, observed := r4NativeSetupSend(t, eph.Stack, "seed "+tag+" message", http.StatusCreated, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(mb),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d04-seed-" + tag + "-" + role),
 			})
 			setups["setup:"+tag] = observed
+			setupPlans["setup:"+tag] = []identifierWToBPlannedAttempt{r4NativeListenerAttempt(1, seedDelivery, seedCapabilities)}
 			var out struct {
 				ID string `json:"id"`
 			}
@@ -383,6 +390,8 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			logsByStatus:     map[string][]string{},
 			intReqByStatus:   map[string]identifierBuiltRequest{},
 			setups:           setups,
+			setupPlans:       setupPlans,
+			retryStubbed:     map[string]bool{},
 		}
 
 		for _, tc := range outageStatuses {
@@ -455,6 +464,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			var roleLogs []string
 			if tc.name == "503" || tc.name == "malformed-200" {
 				sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
+				callsBefore := len(eph.ListenerProxy.Calls())
 				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
 				_, rObs, rLogs, rLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
 					Method:     http.MethodPost,
@@ -466,6 +476,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 				roleObs = rObs
 				roleLogs = rLogs
 				side.logs["send_retry"] = rLog
+				out.retryStubbed[tc.name] = eph.ListenerProxy.StubbedInterestReads(callsBefore)
 				sendCalls := int(eph.Stack.Probes.ListenerProxy.sendRequests.Load() - sendsBefore)
 				var dbErr *string
 				_ = eph.Stack.Pool.QueryRow(context.Background(),
@@ -616,6 +627,13 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 			}
 			b := pick("B", *bRes)
 			bCmp = &b
+			stubbed := bRes.retryStubbed[tc.name]
+			wb = r4WithWToB(wb, func(c *identifierWToBObservationCase) {
+				c.Fixture.AttemptPlans = bRes.setupPlans
+				if stubbed {
+					c.Fixture.InterestReadsFailed = map[string]bool{"send_retry": true}
+				}
+			})
 		} else {
 			for name, log := range hRes.sidesByStatus[tc.name].logs {
 				r4OutputsRequireRequestLog(t, "H r4/client-target/outage-"+tc.name+"/"+name, log)
@@ -1790,6 +1808,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 	// The role the handover comment mentions and the session the case seeds as its holder: the
 	// stack's role registry, the comment, the listener stand-in and WB-1's RoleRoutes all read them.
 	handoverRole, handoverHolder := "r4-d31-handover-role", "r4-d31-target"
+	// The mode the case's messages ask for, and the modes its target session advertises: the sends
+	// and WB-1's planned attempts both read them.
+	d31Delivery, d31Capabilities := "aside", []string{"aside"}
 
 	type d31Obs struct {
 		obs       r4Observation
@@ -1856,13 +1877,13 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 
 		eph.ListenerProxy.SetIntercept(nil)
 		cleanSid := handoverHolder
-		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
+		r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": d31Capabilities})
 		r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", handoverRole, map[string]any{
 			"holder_session_id": cleanSid,
 			"claimed_at":        time.Now().UnixMilli(),
 		})
 
-		msgBody, _ := json.Marshal(map[string]any{"body": "d31 issue msg", "target": "session:" + cleanSid, "delivery": "aside"})
+		msgBody, _ := json.Marshal(map[string]any{"body": "d31 issue msg", "target": "session:" + cleanSid, "delivery": d31Delivery})
 		mAns, mObs := r4NativeSetupSend(t, eph.Stack, "issue message", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-msg-" + role),
@@ -1876,7 +1897,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			t.Fatalf("%s update message_deliveries.session_id: %v", role, err)
 		}
 
-		dmBody, _ := json.Marshal(map[string]any{"body": "d31 direct msg", "delivery": "aside"})
+		dmBody, _ := json.Marshal(map[string]any{"body": "d31 direct msg", "delivery": d31Delivery})
 		dmAns, dmObs := r4NativeSetupSend(t, eph.Stack, "direct message", http.StatusCreated, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/agents/" + cleanSid + "/messages", Body: string(dmBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d31-dm-" + role),
@@ -2127,6 +2148,8 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 				c.Fixture.RoleRoutes = map[string]identifierWToBRoleRoute{
 					"setup:handover_comment": {Issue: bOut.issueKey, Role: handoverRole, Claim: wtobRoleClaimed, Holder: handoverHolder},
 				}
+				planned := []identifierWToBPlannedAttempt{r4NativeListenerAttempt(1, d31Delivery, d31Capabilities)}
+				c.Fixture.AttemptPlans = map[string][]identifierWToBPlannedAttempt{"setup:issue_message": planned, "setup:direct_message": planned}
 			})
 			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
 			r4BindWindows(&wb, wOut.obs, bForW)
@@ -2214,10 +2237,13 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		side := newR4OutputsSideLogs()
 		side.id("issues.key", issueKey)
 		sid := "r4-p05-re-" + tc.name
+		// The session advertises capabilities and the comment and message ask for delivery, which
+		// it does not advertise: api.resolveDeliveryTarget's does-not-advertise branch.
+		capabilities, delivery := []string{"aside"}, "steer"
 		registeredAt := time.Now().UTC()
 		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
 			"title":        tc.title,
-			"capabilities": []string{"aside"},
+			"capabilities": capabilities,
 		})
 		if reg.status != http.StatusOK {
 			t.Fatalf("%s register %s status=%d", s.Role, sid, reg.status)
@@ -2225,10 +2251,9 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 
 		start := time.Now().UTC()
 		sendsBefore := s.Probes.ListenerProxy.sendRequests.Load()
-		// Request steer on a session advertising only aside to hit api.resolveDeliveryTarget's does-not-advertise branch.
 		cmtBody, _ := json.Marshal(map[string]any{
 			"body":     "P05 resolve error comment @" + sid,
-			"delivery": "steer",
+			"delivery": delivery,
 			"mentions": []map[string]any{{"target": "session:" + sid}},
 		})
 		cAns, cObs, _, cLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
@@ -2269,7 +2294,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		msgBody, _ := json.Marshal(map[string]any{
 			"body":     "P05 resolve error message",
 			"target":   "session:" + sid,
-			"delivery": "steer",
+			"delivery": delivery,
 		})
 		mAns, mObs, _, mLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(msgBody),
@@ -2329,6 +2354,10 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		res.attempts = r4NativeCaptureAttemptSet(t, s, cOut.ID, mOut.ID, start, sendsBefore)
 		res.attempts.obs.Answers = map[string]identifierObservedAnswer{
 			"comment_create": cObs, "comment_read": cReadObs, "message_create": mObs, "message_read": mReadObs,
+		}
+		res.attempts.plans = map[string][]identifierWToBPlannedAttempt{
+			"comment_create": {r4NativeCommentAttempt(1, delivery, capabilities)},
+			"message_create": {r4NativeListenerAttempt(1, delivery, capabilities)},
 		}
 		res.registry, res.machine = regObs, "idref-"+strings.ToLower(s.Role)
 		res.registered = [2]int64{registeredAt.UnixMilli(), regObs.Window.End.UnixMilli()}
@@ -2497,9 +2526,9 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			defer eph.stop(t)
 			mark := r4NativeLogMarkOf(eph.Stack)
 			issueKey := r4NativeCreateIssue(t, eph.Stack, "D28 lone-CR sid")
-			cleanSid := "r4-d28-seed-clean"
-			r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
-			mb, _ := json.Marshal(map[string]any{"body": "D28 seed", "target": "session:" + cleanSid, "delivery": "aside"})
+			cleanSid, seedCapabilities, seedDelivery := "r4-d28-seed-clean", []string{"aside"}, "aside"
+			r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": seedCapabilities})
+			mb, _ := json.Marshal(map[string]any{"body": "D28 seed", "target": "session:" + cleanSid, "delivery": seedDelivery})
 			ma, maObs := r4NativeSetupSend(t, eph.Stack, "seed message", http.StatusCreated, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(mb),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d28-sid-seed-" + role),
@@ -2510,6 +2539,9 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			_ = json.Unmarshal(ma.body, &mOut)
 			start := time.Now().UTC()
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
+			// The stub's registry answer gives the session the capabilities B checks the retry's mode
+			// against, and the retry asks for retryDelivery.
+			stubCapabilities, retryDelivery := []string{"aside"}, "steer"
 			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 					w.Header().Set("Content-Type", "application/json")
@@ -2517,7 +2549,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 						"session_id":   badID,
 						"title":        title,
 						"state":        "live",
-						"capabilities": []string{"aside"},
+						"capabilities": stubCapabilities,
 					})
 					return true
 				}
@@ -2525,7 +2557,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			})
 			defer eph.ListenerProxy.SetIntercept(nil)
 
-			rb, _ := json.Marshal(map[string]any{"delivery": "steer"})
+			rb, _ := json.Marshal(map[string]any{"delivery": retryDelivery})
 			ra, raObs, _, raLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/messages/" + mOut.ID + "/deliveries", Body: string(rb),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent("d28-sid-retry-" + role),
@@ -2545,6 +2577,10 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			side.id("messages.id", mOut.ID)
 			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 			attempts.obs.Answers = map[string]identifierObservedAnswer{"setup:seed": maObs, "retry": raObs}
+			attempts.plans = map[string][]identifierWToBPlannedAttempt{
+				"setup:seed": {r4NativeListenerAttempt(1, seedDelivery, seedCapabilities)},
+				"retry":      {r4NativeListenerAttempt(2, retryDelivery, stubCapabilities)},
+			}
 			return driven{
 				err: *rOut.Error, attempts: attempts, logs: side,
 				native: mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", cleanSid, badID)),
@@ -2609,7 +2645,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		}
 		if bOut != nil {
 			if wOut != nil {
-				wb = r4NativeAttemptComparison(t, wOut.attempts, bOut.attempts, "", "", "")
+				wb = r4NativeAttemptWToB(t, wOut.attempts, bOut.attempts)
 				r4OutputsSideConfig(t, &wb, wOut.logs, bOut.logs, false)
 			}
 			o := r4OutputsWithLogs(bOut.attempts.obs, bOut.logs)
@@ -2700,16 +2736,20 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			side.id("issues.key", issueKey)
 		}
 		sid := "r4-p05-rcp-" + tc.name
+		// The normal and stranded messages ask for a mode the session advertises, the immediate
+		// failure for one it does not; the stranded attempt is staged in a third mode, which the
+		// retry's supersedes.
+		capabilities, okDelivery, failDelivery, stagedDelivery := []string{"aside"}, "aside", "steer", "btw"
 		reg := r4NativeRegisterSession(t, s, sid, map[string]any{
 			"title":        tc.title,
-			"capabilities": []string{"aside"},
+			"capabilities": capabilities,
 		})
 		if reg.status != http.StatusOK {
 			t.Fatalf("%s register %s status=%d", s.Role, sid, reg.status)
 		}
 		normalStart := time.Now().UTC()
 		normalSends := s.Probes.ListenerProxy.sendRequests.Load()
-		okBody, _ := json.Marshal(map[string]any{"body": "normal delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+		okBody, _ := json.Marshal(map[string]any{"body": "normal delivery " + tc.name, "target": "session:" + sid, "delivery": okDelivery})
 		okAns, okObs, _, okLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(okBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-ok-" + s.Role + "-" + tc.name),
@@ -2726,10 +2766,11 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		normal, _ := readAttemptReceipt(t, s, okOut.ID, 1, 0)
 		normalAttempts := r4NativeCaptureAttemptSet(t, s, "", okOut.ID, normalStart, normalSends)
 		normalAttempts.obs.Answers = map[string]identifierObservedAnswer{"create": okObs}
+		normalAttempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {r4NativeListenerAttempt(1, okDelivery, capabilities)}}
 
 		failStart := time.Now().UTC()
 		failSends := s.Probes.ListenerProxy.sendRequests.Load()
-		failBody, _ := json.Marshal(map[string]any{"body": "immediate failure " + tc.name, "target": "session:" + sid, "delivery": "steer"})
+		failBody, _ := json.Marshal(map[string]any{"body": "immediate failure " + tc.name, "target": "session:" + sid, "delivery": failDelivery})
 		failAns, failObs, _, failLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(failBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-fail-" + s.Role + "-" + tc.name),
@@ -2746,9 +2787,10 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		immFail, _ := readAttemptReceipt(t, s, failOut.ID, 1, 0)
 		immFailAttempts := r4NativeCaptureAttemptSet(t, s, "", failOut.ID, failStart, failSends)
 		immFailAttempts.obs.Answers = map[string]identifierObservedAnswer{"create": failObs}
+		immFailAttempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {r4NativeListenerAttempt(1, failDelivery, capabilities)}}
 
 		// Stage a stranded attempt with a different mode so retry supersedes it via recordPendingMessageDelivery.
-		strandBody, _ := json.Marshal(map[string]any{"body": "stranded delivery " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+		strandBody, _ := json.Marshal(map[string]any{"body": "stranded delivery " + tc.name, "target": "session:" + sid, "delivery": okDelivery})
 		strandAns, strandObs, _, strandLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(strandBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-str-" + s.Role + "-" + tc.name),
@@ -2767,14 +2809,14 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		_, firstReceipt := readAttemptReceipt(t, s, strandOut.ID, 1, 0)
 		if _, err := s.Pool.Exec(context.Background(), `
 			UPDATE message_deliveries
-			SET state = 'pending', delivery = 'btw', error = NULL, envelope_id = NULL, claimed_at = now() - interval '5 minutes'
+			SET state = 'pending', delivery = $2, error = NULL, envelope_id = NULL, claimed_at = now() - interval '5 minutes'
 			WHERE message_id = $1 AND attempt = 1
-		`, strandOut.ID); err != nil {
+		`, strandOut.ID, stagedDelivery); err != nil {
 			t.Fatalf("%s stage stranded attempt: %v", s.Role, err)
 		}
 		strandStart := time.Now().UTC()
 		strandSends := s.Probes.ListenerProxy.sendRequests.Load()
-		retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
+		retryBody, _ := json.Marshal(map[string]any{"delivery": okDelivery})
 		retryAns, retryObs, _, retryLog := r4OutputsSendLogged(t, s, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/messages/" + strandOut.ID + "/deliveries", Body: string(retryBody),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-rcp-retry-" + s.Role + "-" + tc.name),
@@ -2786,6 +2828,10 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		stranded, _ := readAttemptReceipt(t, s, strandOut.ID, 1, firstReceipt)
 		strandedAttempts := r4NativeCaptureAttemptSetPast(t, s, "", strandOut.ID, strandStart, strandSends, firstReceipt)
 		strandedAttempts.obs.Answers = map[string]identifierObservedAnswer{"create": strandObs, "retry": retryObs}
+		strandedAttempts.plans = map[string][]identifierWToBPlannedAttempt{
+			"create": {r4NativeListenerAttempt(1, okDelivery, capabilities)},
+			"retry":  {r4NativeSupersededAttempt(1, stagedDelivery), r4NativeListenerAttempt(2, okDelivery, capabilities)},
+		}
 
 		return receiptObs{
 			normal:           normal,
@@ -2818,9 +2864,10 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		mark := r4NativeLogMarkOf(eph.Stack)
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "P05 answered "+tc.name)
 		sid := "r4-p05-ans-" + tc.name
+		capabilities, delivery := []string{"aside"}, "aside"
 		if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{
 			"title":        tc.title,
-			"capabilities": []string{"aside"},
+			"capabilities": capabilities,
 		}); reg.status != http.StatusOK {
 			t.Fatalf("%s register %s status=%d", role, sid, reg.status)
 		}
@@ -2844,7 +2891,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 			lines    []string
 		}
 		msgDone := make(chan sent, 1)
-		body, _ := json.Marshal(map[string]any{"body": "answered race " + tc.name, "target": "session:" + sid, "delivery": "aside"})
+		body, _ := json.Marshal(map[string]any{"body": "answered race " + tc.name, "target": "session:" + sid, "delivery": delivery})
 		msgReq := identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-ans-msg-" + role + "-" + tc.name),
@@ -2892,6 +2939,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		side.logs["reply"] = repLog
 		attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", msgID, start, sendsBefore)
 		attempts.obs.Answers = map[string]identifierObservedAnswer{"create": msg.observed, "reply": repObs}
+		attempts.plans = map[string][]identifierWToBPlannedAttempt{"create": {r4NativeAnsweredAttempt(1, delivery)}}
 		r4ObserveWindow(&attempts.obs, "create", msgEffects)
 		payload, _ := readAttemptReceipt(t, eph.Stack, msgID, 1, 0)
 		return answeredObs{

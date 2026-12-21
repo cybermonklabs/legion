@@ -24,8 +24,9 @@ import (
 func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Parallel()
 	t.Run("WB-1-amendment", wtobV3TestWB1)
-	t.Run("WB-1-envoy-refused", wtobV3TestWB1EnvoyRefused)
+	t.Run("WB-1-interest-reads-failed", wtobV3TestWB1InterestReadsFailed)
 	t.Run("WB-1-held-role-attempt", wtobV3TestWB1HeldRoleAttempt)
+	t.Run("WB-1-planned-attempts", wtobV3TestWB1PlannedAttempts)
 	t.Run("WB-4b-in-flight", wtobV3TestWB4bInFlight)
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
@@ -211,12 +212,14 @@ func wtobV3TestWB1(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB1EnvoyRefused holds WB-1's unknown audience where B's listener read failed to the
+// wtobV3TestWB1InterestReadsFailed holds WB-1's unknown audience where B's listener read failed to the
 // setup step `d04-unreach create issue D04 unreachable #1` of r4/client-target/unreachable-and-outages
 // as the pairing census at eff2cf14 recorded it (run 20261221T110306Z-eff2cf14f2d7-37ce): the
 // stack's Envoy URL is a closed port, so B's interest read of the issue.created event fails and B
-// answers the event's id with an unknown audience.
-func wtobV3TestWB1EnvoyRefused(t *testing.T) {
+// answers the event's id with an unknown audience. The same census recorded the forms' 503
+// send_retry, whose stub answered every interest read: B lists beside the unknown audience the
+// attempt its window's delivery row holds, and the value must be that row's.
+func wtobV3TestWB1InterestReadsFailed(t *testing.T) {
 	create := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues", "/api/v1/issues").with(func(r *wtobTestRequest) {
 		r.cred, r.body = credPersonCookie, `{"title":"D04 unreachable"}`
 	})
@@ -232,7 +235,7 @@ func wtobV3TestWB1EnvoyRefused(t *testing.T) {
 		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {event}}, nil)
 		fixture := identifierWToBFixture{}
 		if refused {
-			fixture.EnvoyRefused = map[string]bool{"setup": true}
+			fixture.InterestReadsFailed = map[string]bool{"setup": true}
 		}
 		c := wtobTestCase(create, w, b, fixture)
 		c.Answer = "setup"
@@ -255,6 +258,41 @@ func wtobV3TestWB1EnvoyRefused(t *testing.T) {
 		if _, _, err := wtobContractWant(&c, wtobCensus10Patterns); err == nil || errors.Is(err, errWtobGap) {
 			t.Fatalf("the census-10 patterns alone must not hold the value, got %v", err)
 		}
+	})
+	retry := wtobTestUnkeyed(http.MethodPost, "/api/v1/messages/{id}/deliveries", "/api/v1/messages/m-1/deliveries").with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonCookie, `{"delivery":"aside"}`
+	})
+	const session = "r4-d04-seed-clean"
+	receipt := r4TableRow{Key: "id=8", Columns: map[string]any{"operation": "added", "after": map[string]any{
+		"id": json.Number("8"), "type": "message.delivery", "issue_key": "IDRF-1", "notify": false,
+		"payload":                map[string]any{"message_id": "m-1", "attempt": json.Number("2"), "target": "session:" + session},
+		"published_destinations": []any{wtobTestSubjectKey},
+	}}}
+	delivery := r4TableRow{Key: "message_id=m-1,attempt=2", Columns: map[string]any{"operation": "added", "after": map[string]any{
+		"message_id": "m-1", "attempt": json.Number("2"), "state": "failed", "delivery": "aside", "session_id": session,
+	}}}
+	retryValue := func(attempt int) string {
+		return fmt.Sprintf(`{"known":false,"items":[{"kind":"session","id":%q,"state":"attempted","attempts":[{"item_id":"m-1","target":"session:%s","session_id":%q,"state":"failed","kept":false,"attempt":%d,"delivery":"aside"}]}],"event_ids":[8]}`, session, session, session, attempt)
+	}
+	buildRetry := func(recipients string, refused bool) identifierWToBCase {
+		w := wtobTestAnswer(0, 201, `{"id":"m-1"}`+"\n", nil)
+		w.RequestEffects = wtobTestDelta(0, nil, nil)
+		b := wtobTestAnswer(1, 201, `{"id":"m-1","write_recipients":`+recipients+"}\n", nil)
+		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {receipt}, "message_deliveries": {delivery}}, nil)
+		fixture := identifierWToBFixture{}
+		if refused {
+			fixture.InterestReadsFailed = map[string]bool{"send_retry": true}
+		}
+		c := wtobTestCase(retry, w, b, fixture)
+		c.Answer = "send_retry"
+		return c
+	}
+	t.Run("send-retry", func(t *testing.T) {
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"the-window's-attempt", buildRetry(retryValue(2), true), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"another-attempt-than-the-window's-row", buildRetry(retryValue(3), true), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+			{"on-a-stack-whose-interest-reads-pass", buildRetry(retryValue(2), false), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		})
 	})
 }
 
@@ -324,6 +362,79 @@ func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
 	})
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+}
+
+// wtobV3TestWB1PlannedAttempts holds WB-1's planned attempts to the retry of the stranded message
+// of r4/delivery-title/receipt/all-producers/ordinary as the pairing census at eff2cf14 recorded it
+// (run 20261221T110310Z-eff2cf14f2d7-1b26): the case staged attempt 1 pending in mode btw, and its
+// retry in mode aside, which the session advertises, superseded it as failed and the listener kept
+// attempt 2, queued. The plan comes from the modes and capabilities the case sends and registers.
+func wtobV3TestWB1PlannedAttempts(t *testing.T) {
+	const session = "r4-p05-rcp-ordinary"
+	retry := wtobTestUnkeyed(http.MethodPost, "/api/v1/messages/{id}/deliveries", "/api/v1/messages/m-1/deliveries").with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonCookie, `{"delivery":"aside"}`
+	})
+	const body = `{"id":"m-1"`
+	type attempt struct {
+		n               int64
+		delivery, state string
+		kept            bool
+	}
+	recordedAttempts := []attempt{{1, "btw", "failed", false}, {2, "aside", "queued", true}}
+	item := func(as []attempt) expectedRecipientItem {
+		var attempts []expectedRecipientAttempt
+		for _, a := range as {
+			id := session
+			attempts = append(attempts, expectedRecipientAttempt{ItemID: "m-1", Target: "session:" + session, SessionID: &id, State: a.state, Kept: a.kept, Attempt: a.n, Delivery: a.delivery})
+		}
+		return expectedRecipientItem{Kind: "session", ID: session, State: "attempted", Attempts: attempts}
+	}
+	value := func(as []attempt) string {
+		var attempts []string
+		for _, a := range as {
+			attempts = append(attempts, fmt.Sprintf(`{"item_id":"m-1","target":"session:%s","session_id":%q,"state":%q,"kept":%t,"attempt":%d,"delivery":%q}`, session, session, a.state, a.kept, a.n, a.delivery))
+		}
+		return `{"known":true,"items":[{"kind":"session","id":"` + session + `","state":"attempted","attempts":[` + strings.Join(attempts, ",") + `]}],"event_ids":[11,12]}`
+	}
+	recordedPlan := []identifierWToBPlannedAttempt{{Attempt: 1, Delivery: "btw", State: "failed"}, {Attempt: 2, Delivery: "aside", State: "queued", Kept: true}}
+	build := func(as []attempt, plan []identifierWToBPlannedAttempt) identifierWToBCase {
+		fixture := identifierWToBFixture{
+			AnswerRecipients: map[string]expectedWriteRecipients{"retry": {Known: true, EventIDs: []int64{11, 12}, Items: []expectedRecipientItem{item(as)}}},
+		}
+		if plan != nil {
+			fixture.AttemptPlans = map[string][]identifierWToBPlannedAttempt{"retry": plan}
+		}
+		c := wtobTestCase(retry, wtobTestAnswer(0, 201, body+"}\n", nil), wtobTestAnswer(1, 201, body+`,"write_recipients":`+value(as)+"}\n", nil), fixture)
+		c.Answer = "retry"
+		return c
+	}
+	with := func(edit func([]attempt) []attempt) []attempt {
+		return edit(slices.Clone(recordedAttempts))
+	}
+	steerPlan := slices.Clone(recordedPlan)
+	steerPlan[1] = identifierWToBPlannedAttempt{Attempt: 2, Delivery: "steer", State: "failed"}
+	recorded := build(recordedAttempts, recordedPlan)
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-recorded-planned-attempts", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"the-case's-retry-mode-changed", build(recordedAttempts, steerPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"another-delivery", build(with(func(as []attempt) []attempt { as[1].delivery = "steer"; return as }), recordedPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"another-attempt-number", build(with(func(as []attempt) []attempt { as[1].n = 3; return as }), recordedPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"one-attempt-fewer", build(with(func(as []attempt) []attempt { return as[1:] }), recordedPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"a-third-attempt", build(with(func(as []attempt) []attempt { return append(as, attempt{3, "aside", "queued", true}) }), recordedPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"the-order-swapped", build(with(func(as []attempt) []attempt { return []attempt{as[1], as[0]} }), recordedPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"another-state", build(with(func(as []attempt) []attempt { as[1].state, as[1].kept = "sent", false; return as }), recordedPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"kept-where-not-predicted", build(with(func(as []attempt) []attempt { as[0].kept = true; return as }), recordedPlan), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"no-plan", build(recordedAttempts, nil), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+	})
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	t.Run("only-wb-1-admits-it", func(t *testing.T) {
+		c := recorded
+		wtobTestClassify(t, &c, wtobShapeObject)
+		if _, _, err := wtobContractWant(&c, wtobCensus10Patterns); err == nil || errors.Is(err, errWtobGap) {
+			t.Fatalf("the census-10 patterns alone must not hold the value, got %v", err)
+		}
+	})
 }
 
 func wtobV3TestWB9d(t *testing.T) {

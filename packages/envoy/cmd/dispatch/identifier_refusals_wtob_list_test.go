@@ -284,10 +284,25 @@ type identifierWToBFixture struct {
 	// answer's request, with the role's claim when the request was sent, which WB-1's kept-role and
 	// pending-role patterns are built from.
 	RoleRoutes map[string]identifierWToBRoleRoute
-	// EnvoyRefused is, by answer name, each answer sent on a stack whose Envoy URL refused a
-	// connection when the stack started (r4NativeEnvoyRefuses), which WB-1's unknown audience
-	// where Envoy refused is built from.
-	EnvoyRefused map[string]bool
+	// InterestReadsFailed is, by answer name, each answer sent on a stack whose interest reads through
+	// Envoy fail by the stack's own setup: its Envoy URL refused a connection when the stack started
+	// (r4NativeEnvoyRefuses), or the case's stub answered every interest read of the answer's window
+	// in place of the listener (r4NativeFaultProxy.StubbedInterestReads). WB-1's unknown audience
+	// where the listener read failed is built from it.
+	InterestReadsFailed map[string]bool
+	// AttemptPlans is, by answer name, the attempts the case's own inputs make B record for the one
+	// session its write targets, in order: the mode the request asks for, the attempts its stand-ins
+	// force and the state its listener answers (r4NativeListenerAttempt and its siblings). WB-1's
+	// planned-attempts pattern holds each attempted item to it.
+	AttemptPlans map[string][]identifierWToBPlannedAttempt
+}
+
+// identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,
+// its state and whether the listener kept the copy.
+type identifierWToBPlannedAttempt struct {
+	Attempt         int64
+	Delivery, State string
+	Kept            bool
 }
 
 // identifierWToBRoleRoute is an issue whose route the case's setup set to role:<Role>, and the
