@@ -14,7 +14,7 @@
 # directory under RUNNER_TEMP or /tmp elsewhere. The run reads that directory's free space first and
 # ends void, exit 2, naming the bytes it needs and has, below volume_bytes. The driver ends the run
 # void, exit 2, too, where it measures this checkout's snapshot too short to set a budget below it:
-# it writes its reason to the evidence's `void`. Any other failure exits 1.
+# it writes its reason to the evidence's `void`.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 

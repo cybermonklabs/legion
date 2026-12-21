@@ -80,10 +80,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -144,10 +146,8 @@ const fullCheckoutIdleReleaseOff = "    idle_release:\n      idle_minutes: 0\n"
 
 // The daemon's lines the run reads.
 const (
-	fullCheckoutAdoptedLine = "supervise: the working copy was adopted for the phase task"
-	fullCheckoutKeptLine    = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
+	fullCheckoutKeptLine = "supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made; " +
 		"the round ends with no replacement, and the pod and its roles keep working on the old image and settings"
-	fullCheckoutReplacedLine = "supervise: the pod of this update round is replaced and the round is over"
 	// fullCheckoutStaleAddress is the runtime's word for a pod that holds an address the daemon no
 	// longer hands, which a relaunch replaces, ending every process in it.
 	fullCheckoutStaleAddress = "holds addresses a pod launched now is not handed"
@@ -710,7 +710,7 @@ func (f *fullCheckoutRun) overrides() overrides {
 	o.workflowTokens = f.tokens
 	o.streamListen = heldSocketListen(f.streamSocket, f.streamPort)
 	o.orphanSweep = fullCheckoutSweep
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, f.rc, listener, f.leakAPI, slog.New(r.daemon), fullCheckoutRepository,
 			func(opts *sandbox.Options) {
@@ -719,11 +719,6 @@ func (f *fullCheckoutRun) overrides() overrides {
 				opts.StreamURL = f.streamURL
 				opts.GitBaseURL, opts.GitCA = f.origin.base, f.gitCA
 			})
-		if err == nil {
-			r.built.mu.Lock()
-			r.built.conns, r.built.address = listener, address
-			r.built.mu.Unlock()
-		}
 		return rt, err
 	}
 	return o
@@ -751,7 +746,7 @@ func (f *fullCheckoutRun) podHoldsTheCheckout(s *fullCheckoutStep) {
 	}
 	f.report.Pod, f.report.PodName = f.pod.PodUID, f.pod.Name
 	adopted := f.awaitLine(s, fullCheckoutLaunchWait, "the adoption of the working copy for the implementer's phase task", 0, func(rec loggedRecord) bool {
-		return rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer)
+		return rec.Message == idleRigAdoptedLine && rec.Attrs["claim"] == string(f.implementer)
 	})
 	took, _ := adopted.Attrs["took"].(string)
 	f.report.AdoptionTook = took
@@ -895,18 +890,18 @@ func (f *fullCheckoutRun) restartSmallBudget(s *fullCheckoutStep) {
 	time.Sleep(2 * fullCheckoutSweep)
 	for _, rec := range r.daemon.matching(func(loggedRecord) bool { return true })[mark:] {
 		switch {
-		case rec.Message == fullCheckoutAdoptedLine && rec.Attrs["claim"] == string(f.implementer):
+		case rec.Message == idleRigAdoptedLine && rec.Attrs["claim"] == string(f.implementer):
 			s.fail("the restarted daemon adopted the working copy again, under the small setting: %+v", rec.Attrs)
-		case recordSays(rec, "refused adopt-working-copy") || rec.Attrs["outcome"] == string(runtime.OutcomeAdoptionRefused):
+		case recordSays(rec, "refused "+shimwire.TypeAdoptWorkingCopy) || rec.Attrs["outcome"] == string(runtime.OutcomeAdoptionRefused):
 			s.fail("the restarted daemon's adoption of the working copy was refused, which charges the claim: %s %+v", rec.Message, rec.Attrs)
 		case recordSays(rec, fullCheckoutStaleAddress) && (recordSays(rec, f.pod.PodUID) || recordSays(rec, f.pod.Name)):
 			s.fail("the restarted daemon reads the pod %s as holding addresses it no longer hands: %s %+v", f.pod.Name, rec.Message, rec.Attrs)
 		}
 	}
 	f.heldTurnStands(s)
-	pods := f.livePods(s)
-	if len(pods) != 1 || pods[0].UID != f.pod.PodUID {
-		s.fail("after the restart the issue runs in %+v, where the pod %s alone is wanted", pods, f.pod.PodUID)
+	live := f.livePods(s)
+	if len(live) != 1 || live[0].UID != f.pod.PodUID {
+		s.fail("after the restart the issue runs in %+v, where the pod %s alone is wanted", live, f.pod.PodUID)
 	}
 	f.watchmanCannotServe(s)
 	runs := f.snapshots(s)
@@ -957,10 +952,10 @@ func (f *fullCheckoutRun) oneTurn(s *fullCheckoutStep) {
 	if turns := f.model.turnsTaken(); turns != 1 {
 		s.fail("the stand-in was asked for %d turns, where it was asked for the implementer's first turn alone", turns)
 	}
-	if errored := f.r.daemon.matching(func(rec loggedRecord) bool {
+	if errored := f.r.daemon.firstAfter(0, func(rec loggedRecord) bool {
 		return rec.Message == providerErroredMessage && rec.Attrs["claim"] == string(f.implementer)
-	}); len(errored) > 0 {
-		s.fail("a turn of the implementer ended in a provider error: %+v", errored[0].Attrs)
+	}); errored != nil {
+		s.fail("a turn of the implementer ended in a provider error: %+v", errored.Attrs)
 	}
 }
 
@@ -974,7 +969,7 @@ func (f *fullCheckoutRun) planNamesASlot(s *fullCheckoutStep) {
 	}
 	f.planMark = f.r.daemon.count()
 	agent := f.nameSecondImplementer(s)
-	round := "pod:" + f.pod.PodUID
+	round := supervise.PodRound(f.pod.PodUID)
 	read := s.await(5*time.Minute, "the update round the plan's slot opens over the pod", func() (bool, string) {
 		f.round = f.roundOnRecord()
 		return f.round.Round == round && f.round.OpenedAt != nil, fmt.Sprintf("%+v", f.round)
@@ -1015,11 +1010,11 @@ func (f *fullCheckoutRun) nameSecondImplementer(s *fullCheckoutStep) claim.Agent
 // work, which passes, or the keep after a read that failed, which fails the run naming the read's
 // error.
 func (f *fullCheckoutRun) roundReads(s *fullCheckoutStep) {
-	round := "pod:" + f.pod.PodUID
+	round := supervise.PodRound(f.pod.PodUID)
 	bound := f.round.OpenedAt.Add(f.r.cfg.PodUpdateGrace)
 	deadline := bound.Add(fullCheckoutRoundBudget + fullCheckoutOutcomeMargin)
 	outcome := f.awaitLine(s, time.Until(deadline), "the outcome of the round "+round, f.planMark, func(rec loggedRecord) bool {
-		return (rec.Message == fullCheckoutKeptLine || rec.Message == fullCheckoutReplacedLine) && rec.Attrs["round"] == round
+		return (rec.Message == fullCheckoutKeptLine || rec.Message == podUpdateReplacedLine) && rec.Attrs["round"] == round
 	})
 	read, _ := outcome.Attrs["workspaceRead"].(string)
 	by, _ := outcome.Attrs["workspaceReadBy"].(string)
@@ -1047,12 +1042,12 @@ func (f *fullCheckoutRun) kept(s *fullCheckoutStep, round, read, by, readErr str
 	var decline *fullCheckoutDecline
 	s.await(2*time.Minute, "the workspace_unread decline of the pod", func() (bool, string) {
 		decline = f.decline()
-		return decline != nil && decline.Reason == "workspace_unread" && decline.PodUID == f.pod.PodUID, fmt.Sprintf("%+v", decline)
+		return decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID, fmt.Sprintf("%+v", decline)
 	})
 	f.report.Decline = decline
-	pods := f.livePods(s)
-	if len(pods) != 1 || pods[0].UID != f.pod.PodUID {
-		s.fail("the round that kept the pod %s did not keep it: the issue runs in %+v", f.pod.PodUID, pods)
+	live := f.livePods(s)
+	if len(live) != 1 || live[0].UID != f.pod.PodUID {
+		s.fail("the round that kept the pod %s did not keep it: the issue runs in %+v", f.pod.PodUID, live)
 	}
 	f.watchmanCannotServe(s)
 	timedOut := fmt.Sprintf("Command timed out after %d s (", int(f.small.Seconds()))
@@ -1096,26 +1091,26 @@ func (f *fullCheckoutRun) replaced(s *fullCheckoutStep, round, read, by string, 
 	if read != "found no work" || by != string(claim.RoleImplementer) {
 		s.fail("the round %s replaced the pod on a read by %q that %s, where the implementer's read finds no work", round, by, read)
 	}
-	if kept := f.r.daemon.matching(func(rec loggedRecord) bool { return rec.Message == fullCheckoutKeptLine && rec.Attrs["round"] == round }); len(kept) > 0 {
-		s.fail("the round %s was also kept: %+v", round, kept[0].Attrs)
+	if kept := f.r.daemon.firstAfter(0, func(rec loggedRecord) bool { return rec.Message == fullCheckoutKeptLine && rec.Attrs["round"] == round }); kept != nil {
+		s.fail("the round %s was also kept: %+v", round, kept.Attrs)
 	}
 	if fromBound >= fullCheckoutRoundBudget+fullCheckoutSweep {
 		s.fail("the round's outcome came %s after its bound, not within %s and a sweep", fromBound.Round(time.Second), fullCheckoutRoundBudget)
 	}
-	if decline := f.decline(); decline != nil && decline.Reason == "workspace_unread" && decline.PodUID == f.pod.PodUID {
+	if decline := f.decline(); decline != nil && decline.Reason == pods.DeclineWorkspaceUnread && decline.PodUID == f.pod.PodUID {
 		s.fail("the issue holds a workspace_unread decline of the pod %s: %+v", f.pod.PodUID, decline)
 	}
 	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
 	var replacement upgradePod
 	s.await(15*time.Minute, "the replacement of the pod by one built with the slot "+string(agent), func() (bool, string) {
-		pods := f.livePods(s)
-		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == f.pod.PodUID })
-		for _, p := range pods {
+		live := f.livePods(s)
+		gone := !slices.ContainsFunc(live, func(p upgradePod) bool { return p.UID == f.pod.PodUID })
+		for _, p := range live {
 			if p.UID != f.pod.PodUID {
 				replacement = p
 			}
 		}
-		return gone && replacement.UID != "", fmt.Sprintf("pods %+v", pods)
+		return gone && replacement.UID != "", fmt.Sprintf("pods %+v", live)
 	})
 	f.report.Replacement = &replacement
 	spec, err := json.Marshal(replacement.spec)
@@ -1146,14 +1141,14 @@ func (f *fullCheckoutRun) livePods(s *fullCheckoutStep) []upgradePod {
 	if err != nil {
 		s.fail("list the pods of %s: %v", f.issue, err)
 	}
-	var pods []upgradePod
+	var live []upgradePod
 	for _, pod := range list.Items {
 		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		pods = append(pods, upgradePodOf(pod))
+		live = append(live, upgradePodOf(pod))
 	}
-	return pods
+	return live
 }
 
 // decline is the issue's row of idle_release_declines, nil where none is on record.
@@ -1214,7 +1209,6 @@ func (f *fullCheckoutRun) asShim(command ...string) (string, error) {
 type fullCheckoutModel struct {
 	url      string
 	released chan struct{}
-	once     sync.Once
 
 	mu      sync.Mutex
 	turns   int
@@ -1228,7 +1222,7 @@ func serveFullCheckoutModel(t *testing.T) *fullCheckoutModel {
 	m := &fullCheckoutModel{released: make(chan struct{})}
 	server := httptest.NewServer(m)
 	t.Cleanup(server.Close)
-	t.Cleanup(m.release)
+	t.Cleanup(func() { close(m.released) })
 	m.url = server.URL
 	return m
 }
@@ -1245,9 +1239,8 @@ func (m *fullCheckoutModel) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
 		return
 	}
-	served := rigModelProvider + standinModelID
 	if isSideQuestion(string(body)) {
-		streamAnthropicBlocks(w, served, "end_turn", anthropicText("PROCEEDING"))
+		streamAnthropicText(w, rigModelProvider, "PROCEEDING")
 		return
 	}
 	m.mu.Lock()
@@ -1259,7 +1252,7 @@ func (m *fullCheckoutModel) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		m.holding--
 		m.mu.Unlock()
 	}()
-	stream := anthropicHead(w, served)
+	stream := anthropicHead(w, rigModelProvider+standinModelID)
 	ticker := time.NewTicker(fullCheckoutPing)
 	defer ticker.Stop()
 	for {
@@ -1274,9 +1267,6 @@ func (m *fullCheckoutModel) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		}
 	}
 }
-
-// release lets every held turn go, and answers every later turn at once.
-func (m *fullCheckoutModel) release() { m.once.Do(func() { close(m.released) }) }
 
 // turnsTaken is how many turns the stand-in was asked for.
 func (m *fullCheckoutModel) turnsTaken() int {
