@@ -197,11 +197,11 @@ export async function withRoom(
   /**
    * Hands `page` an Update frame, or the SyncStep2 that ends an answer where `last`, as the
    * transport does: the join window of the page's socket can take it and apply it once the window
-   * ends (`AnswerSeries.takes`).
+   * ends (`AnswerSeries.takes`), and the series gets the update with it (`AnswerSeries.arriving`).
    */
   const hand = (page: Page, frame: Uint8Array, last = false, shown = frame): void => {
     const apply = (): void => {
-      page.series.arriving(last);
+      page.series.arriving(last, frame);
       applying = shown;
       try {
         Y.applyUpdate(page.doc, frame, RELAY);

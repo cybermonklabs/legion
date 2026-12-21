@@ -1,0 +1,5 @@
+# Control: a name's writers are its typist alone, not the pages whose own edit wrote it again.
+@@ needle
+            ...(bobRestored.has(name) || bobs.breakWritten.has(name) ? ["Bob"] : []),
+            ...([...carolRewriteIds.values()].includes(name) ? ["Carol"] : []),
+@@ with

@@ -1,0 +1,11 @@
+# G reverted: beside a third writer or the Undo, that family leaves the rest as at main whatever
+# that writer's or the Undo's recorded edits touched, for letters and for order pairs.
+@@ needle
+      if (without === "the third-writer bound" || head.thirdEdited.has(name)) return true;
+@@ with
+      return true;
+@@ needle
+        without === "the third-writer bound" ||
+        head.thirdEdited.has(name) ||
+@@ with
+        true ||

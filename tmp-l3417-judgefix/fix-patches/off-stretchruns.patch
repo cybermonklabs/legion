@@ -1,0 +1,10 @@
+# Rule off: a stretch equal to the stretch beside it counts as no run of equal letters, in the order
+# and the looks.
+@@ needle
+      if (without === "stretch runs") return found;
+@@ with
+      return found;
+@@ needle
+      inEqualStretch(tokens, k, 1, without === "stretch runs" ? 1 : tokens.length);
+@@ with
+      inEqualStretch(tokens, k, 1, 1);

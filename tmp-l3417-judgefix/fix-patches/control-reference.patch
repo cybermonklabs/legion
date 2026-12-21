@@ -1,0 +1,5 @@
+# Control: the write check's mark clause no longer takes the reference look for the place.
+@@ needle
+        write.look !== referenceLook(against, j) &&
+@@ with
+        true &&

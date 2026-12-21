@@ -1,0 +1,9 @@
+# The either-order extension reverted: only Alice's later letters, and no bound by the run's nearest names in its writer's view.
+@@ needle
+            (without !== "either order by the record" &&
+@@ with
+            (false &&
+@@ needle
+            if (!whole || without === off || (label === "either order" && !between)) continue;
+@@ with
+            if (!whole || without === off) continue;

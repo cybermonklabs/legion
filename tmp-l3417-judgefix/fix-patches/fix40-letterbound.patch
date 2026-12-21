@@ -1,0 +1,12 @@
+# (5) reverted: a carried letter inside a run of equal letters stands for any writers and any run, and a carried run between two equal letters stands inside the run they form.
+@@ needle
+          bareKeys.has(each.key)
+      );
+@@ with
+          bareKeys.has(each.key) &&
+          !carried.has(each.token.id)
+      );
+@@ needle
+        ? inRun && head.twoWriters && lone && byDiff
+@@ with
+        ? inRun

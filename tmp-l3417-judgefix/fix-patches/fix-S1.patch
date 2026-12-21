@@ -1,0 +1,26 @@
+# S1 reverted: the equal letters' family has one label, as at main or not, and an order finding is
+# as at main wherever main's order of the items both read differs from the run with no structural
+# edit's, whatever the items it names.
+@@ needle
+              mainLoses
+                ? "the equal letters' family"
+                : "the equal letters' family (worse than main)"
+@@ with
+              "the equal letters' family"
+@@ needle
+            mainHas(name) >= has(name)
+              ? "the equal letters' family"
+              : "the equal letters' family (worse than main)";
+@@ with
+            "the equal letters' family";
+@@ needle
+        atMain:
+          against === "" &&
+          pairs.length > 0 &&
+          pairs.every(
+            ([one, other]) =>
+              (mainPlace.get(one.key) ?? Number.POSITIVE_INFINITY) <
+              (mainPlace.get(other.key) ?? Number.NEGATIVE_INFINITY)
+          ),
+@@ with
+        atMain: against === "" && text(shared(main, bare)) !== text(shared(bare, main)),

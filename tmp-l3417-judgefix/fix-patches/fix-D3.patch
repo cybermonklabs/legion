@@ -1,0 +1,19 @@
+# D3 reverted: the gap-start and either-order swaps walk the head's side and the other run's side
+# in opposite directions.
+@@ needle
+            // The block is every letter beside the run on that side in that run's read; the head
+            // holds exactly that block, in its order, on the other side of the run.
+            const near = (k: number) => (back ? out[p + r + k] : out[p - 1 - k]);
+            let x = 0;
+            while (near(x) !== undefined && beside(near(x).name)) x++;
+            if (x === 0) continue;
+            const block = back ? out.slice(p + r, p + r + x) : out.slice(p - x, p);
+            const other = back ? ours.slice(q - x, q) : ours.slice(q + r, q + r + x);
+            if (other.length !== x || other.some(({ key }, k) => key !== block[k].key)) continue;
+@@ with
+            let x = 0;
+            const at = (k: number) => (back ? ours[q - 1 - k] : ours[q + r + k]);
+            const there = (k: number) => (back ? out[p + r + k] : out[p - 1 - k]);
+            while (at(x) !== undefined && at(x).key === there(x)?.key && beside(at(x).name)) x++;
+            if (x === 0) continue;
+            const block = back ? out.slice(p + r, p + r + x) : out.slice(p - x, p);

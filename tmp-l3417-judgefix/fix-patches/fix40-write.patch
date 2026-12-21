@@ -1,0 +1,12 @@
+# The write-record check reverted: no item the carry's write record names is checked against the
+# record, by identity or by mark.
+@@ needle
+    ) =>
+      findings.push({
+        atMain: false,
+        kind: "write",
+@@ with
+    ) =>
+      [].push({
+        atMain: false,
+        kind: "write",

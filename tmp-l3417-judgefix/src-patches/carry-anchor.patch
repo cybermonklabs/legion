@@ -1,0 +1,183 @@
+--- a/packages/proof-editor/src/structural-carry-alignment.ts
++++ b/packages/proof-editor/src/structural-carry-alignment.ts
+@@ -746,40 +746,6 @@
+   return embedding;
+ }
+ 
+-/**
+- * For each token of the copy (`copyIndexes`), by its target index, the indexes of the `members` it
+- * may copy, in ascending order: each member of equal content, whatever its look, since an edit can
+- * write a letter again in another look. Any copy token may also copy a letter the page never had.
+- * Where `frameDeleted` is given, a collected copy token may copy a character member it names, what
+- * the frame itself deleted. Undefined where the copy and the members would pass `ALIGNMENT_BOUND`.
+- */
+-export function copyOptions(
+-  target: readonly TargetToken[],
+-  replacer: number,
+-  members: readonly Member[],
+-  frameDeleted?: (id: ItemId) => boolean
+-): ReadonlyMap<number, readonly number[]> | undefined {
+-  const copy = copyIndexes(target, replacer, members.length);
+-  if (copy === undefined) return undefined;
+-  const options = new Map<number, readonly number[]>();
+-  for (const at of copy) {
+-    const { key } = target[at];
+-    const places: number[] = [];
+-    for (const [j, member] of members.entries()) {
+-      const copies =
+-        key === WILDCARD
+-          ? frameDeleted !== undefined &&
+-            !isInlineKey(member.key) &&
+-            member.key !== COLLECTED &&
+-            frameDeleted(member)
+-          : !contentGone(member.key) && key === member.key;
+-      if (copies) places.push(j);
+-    }
+-    options.set(at, places);
+-  }
+-  return options;
+-}
+-
+ /** Which of the three moves a cell of the alignment took. */
+ const UP = 1;
+ const LEFT = 2;
+--- a/packages/proof-editor/src/structural-carry.ts
++++ b/packages/proof-editor/src/structural-carry.ts
+@@ -33,7 +33,6 @@
+   ALIGNMENT_BOUND,
+   alignTokens,
+   alignTokensBanded,
+-  copyOptions,
+   explainLogged,
+   inCopy,
+   type TargetToken,
+@@ -199,14 +198,6 @@
+   readonly clock: number;
+ }
+ 
+-/** What a unit's target may hold of its members (`Carry.heldMembers`). */
+-interface HeldMembers {
+-  /** Each target token's members it may copy, in ascending order, by target index. */
+-  readonly options: ReadonlyMap<number, readonly number[]>;
+-  /** Each member's place in their order, by id. */
+-  readonly placeOf: ReadonlyMap<string, number>;
+-}
+-
+ /** The reading of one transaction. */
+ class Carry {
+   private readonly reading: Reading;
+@@ -431,13 +422,8 @@
+    * its sender had collected (`collectedArrived`), or an element `members` cannot read.
+    */
+   private membersOf(input: AlignmentInput, replacer: number): Member[] | undefined {
+-    return this.collectedArrived() ? undefined : this.readMembers(input, replacer);
+-  }
+-
+-  /** The members of `input`'s replaced element as the page reads them, once for the transaction. */
+-  private readMembers(input: AlignmentInput, replacer: number): Member[] | undefined {
+     const { element } = input;
+-    if (element === undefined) return undefined;
++    if (element === undefined || this.collectedArrived()) return undefined;
+     if (this.memberReadings.has(element)) return this.memberReadings.get(element);
+     const found = members(
+       this.reading,
+@@ -451,46 +437,6 @@
+   }
+ 
+   /**
+-   * The members of `unit`'s replaced element, or of the cut a paste takes, each by its place in
+-   * their order, and the members each target token may copy: a copy token those of `copyOptions`,
+-   * and any token the alignment matched with a page token that token's member too, since a target
+-   * token that is no copy, such as an item a promotion kept, stands where that token stands. Where a
+-   * struct its sender had collected arrived, the members are those the page reads, and a collected
+-   * copy token copies only one the frame's own delete set names, or none: so there only where the
+-   * frame's bytes tell that. Null where the unit took the fallback, the members are unread, or the
+-   * copy and the members pass the alignment's bound.
+-   */
+-  private heldMembers(unit: AlignedUnit): HeldMembers | null {
+-    const { fallback, matches, record, replacer, targetTokens, tokens } = unit;
+-    if (
+-      fallback !== undefined ||
+-      replacer === undefined ||
+-      (this.collectedArrived() && this.frameDeleted === undefined)
+-    ) {
+-      return null;
+-    }
+-    const found = record === undefined ? this.readMembers(unit, replacer) : record.members;
+-    const copied =
+-      found === undefined
+-        ? undefined
+-        : copyOptions(targetTokens, replacer, found, this.frameDeleted);
+-    if (found === undefined || copied === undefined) return null;
+-    const placeOf = new Map(found.map((member, k): [string, number] => [itemKey(member), k]));
+-    const options = new Map<number, number[]>();
+-    for (const [at, places] of copied) options.set(at, [...places]);
+-    tokens.forEach((token, at) => {
+-      const index = matches[at];
+-      const member = placeOf.get(itemKey(token));
+-      if (index < 0 || member === undefined) return;
+-      const places = options.get(index);
+-      if (places === undefined) options.set(index, [member]);
+-      else if (!places.includes(member)) places.push(member);
+-    });
+-    for (const places of options.values()) places.sort((a, b) => a - b);
+-    return { options, placeOf };
+-  }
+-
+-  /**
+    * The page's logged deletes in an aligned unit, aligned with the replacer's characters the first
+    * alignment left over (`explainLogged`), once every unit's evidence is read. A fallback explains
+    * no logged delete: with no match, a logged delete could explain only within a gap that spans
+@@ -706,13 +652,7 @@
+ 
+   /**
+    * The page's own characters and inline nodes of `unit` above the boundary that the alignment
+-   * left unmatched, each run placed after every target token that may copy a member before it and
+-   * before every target token that may copy a member after it (`heldMembers`), so after the
+-   * tokens between those that may copy no member, or at the end of the target where no token may
+-   * copy a member after it. Where the unit took the fallback, the members are unread, the
+-   * character is no member, a target token may copy it, those two sets of tokens cross, or no
+-   * token may copy a member on either side of it, each run goes after the counterpart of the
+-   * nearest matched one to its left, as the alignment paired them.
++   * left unmatched, each run placed after the counterpart of the nearest matched one to its left.
+    * A character the page put back where it had deleted a logged one, by its Undo or by typing it
+    * again, is not carried where the update holds a spare equal one, in content and in its own
+    * marks or the logged one's (`DeletionLog.restoredLook`), that no token matched, no delete takes
+@@ -814,24 +754,6 @@
+       unlike ??= new UnlikePool(unit);
+       return unlike.take(token.key, look, at, lastMatched, anywhere) ? "unlike" : undefined;
+     };
+-    let held: HeldMembers | null | undefined;
+-    const provenOffset = (token: UnitCharacter): number | undefined => {
+-      if (held === undefined) held = this.heldMembers(unit);
+-      const p = held?.placeOf.get(itemKey(token));
+-      if (held === null || p === undefined) return undefined;
+-      const { targetLength, targetTokens } = unit;
+-      // The last target token that may copy a member before it, and the first that may copy one after.
+-      let before = -1;
+-      let after = targetTokens.length;
+-      for (const [at, places] of held.options) {
+-        if (places.includes(p)) return undefined;
+-        if (places.length === 0) continue;
+-        if (places[0] < p) before = Math.max(before, at);
+-        if (places[places.length - 1] > p) after = Math.min(after, at);
+-      }
+-      if (before >= after || (before < 0 && after === targetTokens.length)) return undefined;
+-      return after === targetTokens.length ? targetLength : targetTokens[after].offset;
+-    };
+     unit.tokens.forEach((token, at) => {
+       const index = unit.matches[at];
+       if (index >= 0) {
+@@ -864,10 +786,9 @@
+         }
+         return;
+       }
+-      const place = (absent === undefined ? provenOffset(token) : undefined) ?? anchor;
+       let run = runs.at(-1);
+-      if (run?.offset !== place) {
+-        run = { content: [], offset: place };
++      if (run?.offset !== anchor) {
++        run = { content: [], offset: anchor };
+         runs.push(run);
+         sources?.push([]);
+       }
