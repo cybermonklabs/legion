@@ -484,7 +484,12 @@ func TestIdleReleasedA24ReadsTheSavedFactInTheModelRequestAndPostedReply(t *test
 			dir := t.TempDir()
 			omp := testbin.OMP(t)
 			testbin.OMPHome(t, omp, filepath.Join(dir, "home"))
-			host, err := answer.ReadHostOMP(t.Context(), omp, os.Getenv, procgroup.NoReaper)
+			host, err := answer.ReadHostOMP(t.Context(), "", func(name string) string {
+				if name == "LEGION_OMP_PATH" {
+					return omp
+				}
+				return os.Getenv(name)
+			}, procgroup.NoReaper)
 			if err != nil {
 				t.Fatal(err)
 			}

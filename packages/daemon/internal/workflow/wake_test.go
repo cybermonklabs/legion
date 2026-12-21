@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1705,20 +1706,13 @@ func TestA28RoleMessageIndependentOperatorAndControllerBypassesQueueAStart(t *te
 			}
 			// Bypass only the classification that protects the still-held claim. The
 			// real exit-route writer receives the same role and publishes its normal start.
-			ctx := t.Context()
-			tx, err := rig.pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			held, found, err := rig.engine.cfg.Pods.ClaimByToken(ctx, tx, string(token))
-			if err != nil || !found || held.SuspendedBy != source {
-				t.Fatalf("read original held claim: %+v, %t, %v", held, found, err)
-			}
-			if err := rig.engine.listenerWakeExited(ctx, tx, held, pods.WakeRoleMessage, report.Role, report.Kind); err != nil {
-				t.Fatal(err)
-			}
-			if err := tx.Commit(ctx); err != nil {
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				held, found, err := rig.engine.cfg.Pods.ClaimByToken(ctx, tx, string(token))
+				if err != nil || !found || held.SuspendedBy != source {
+					return fmt.Errorf("read original held claim: %+v, %t, %v", held, found, err)
+				}
+				return rig.engine.listenerWakeExited(ctx, tx, held, pods.WakeRoleMessage, report.Role, report.Kind)
+			}); err != nil {
 				t.Fatal(err)
 			}
 			exitWakeStart(t, rig.pool, pods.WakeRoleMessage)
