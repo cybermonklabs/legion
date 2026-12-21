@@ -1,0 +1,21 @@
+# proxy-owner-nodes-lookup-rateless: the stored token's nodes(ids:) read writes its owner_lookup
+# line with no rate headers, so an hour of lookups cannot be counted against the budget GitHub
+# charged them to.
+# must fail: TestANodesLookupLineNamesItsCallerRouteAndRate
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_owner.go b/packages/envoy/internal/cipher/proxy/github_owner.go
+index 03304ac48d9..aa43ff0a78c 100644
+--- a/packages/envoy/internal/cipher/proxy/github_owner.go
++++ b/packages/envoy/internal/cipher/proxy/github_owner.go
+@@ -173,7 +173,9 @@ func (l githubOwnerLookup) RepositoriesOfNodes(ctx context.Context, secret route
+ 	value := secret.Values[0]
+ 	status, read, rate, err := l.s.askNodeRepositories(ctx, ids, pull, value.token)
+ 	if l.line != nil {
+-		asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, graphql: true, nodes: len(ids), status: status, rate: rate}
++		// MUTANT: a nodes(ids:) read's line names no rate headers.
++		asked := ownerAsk{secret: secret.Name, slot: value.slot, account: value.account, installation: value.installation, graphql: true, nodes: len(ids), status: status}
++		_ = rate
+ 		if err != nil {
+ 			asked.reason = err.Error()
+ 		}
