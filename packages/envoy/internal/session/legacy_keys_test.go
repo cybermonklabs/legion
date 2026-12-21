@@ -41,7 +41,7 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 	t.Cleanup(reg.StopWatch)
 	// The keys were stored before the registry opened, and a scan the idle timer ended releases
 	// readiness too (kvwatch.Watcher.WaitReady): wait for a read that completed.
-	waitFollowing(t, reg)
+	cacheReady(t, reg)
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
 		if _, err := reg.Get(sessionID); err != nil {
 			t.Fatalf("get the %d-byte session: %v", len(sessionID), err)
