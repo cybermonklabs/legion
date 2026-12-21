@@ -89,23 +89,24 @@ func contractServed(t *testing.T, body []byte) (mark map[string]any, carried boo
 
 // narrowingState is the state golden with two more issues and its record's pause: LEGION-213, a
 // member of the waiting line that is a started issue that gave its slot back to wait on another
-// issue (waitingOnIssueContract), LEGION-230, an issue held because its owner stopped its task
-// (OwnerPlanContract's `task-stopped`), with its row of `admission.held` under `task_stopped`, and
-// `paused` as the same record serves it ten seconds into a pause (pausedState). The golden itself
-// stands none of these values, so without them the strips of the waiting line's `kind`, of
-// `holdReason`, of the held words and of the pause would find nothing to take and write no line,
-// and the rows below could not say that every strip writes its own. Each entry's band finds its
-// keys there too, written by the entry's own test rows (entryTestRows.carry).
+// issue (waitingOnIssueContract), childrenIssue, a parent held before its retro for the issues
+// beneath it (OwnerPlanContract's `children`), with its row of `admission.held` under
+// `children_before_retro`, held by beneath, and `paused` as the same record serves it ten seconds
+// into a pause (pausedState). The golden itself stands none of these values, so without them the
+// strips of the waiting line's `kind`, of `holdReason`, of the held words and of the pause would
+// find nothing to take and write no line, and the rows below could not say that every strip writes
+// its own. Each entry's band finds its keys there too, written by the entry's own test rows
+// (entryTestRows.carry).
 func narrowingState(t *testing.T) State {
 	t.Helper()
 	state := carriedState(t)
 	issues := make(map[string]Issue, len(state.Issues)+2)
 	maps.Copy(issues, state.Issues)
 	issues["LEGION-213"] = waitingOnIssueMember()
-	issues[taskStoppedIssue] = heldFor(taskStoppedIssue, phase.Testing, record.HoldTaskStopped)
+	issues[childrenIssue] = heldFor(childrenIssue, phase.Retro, record.HoldForChildren)
 	state.Issues = issues
 	state.Admission.Held = append(slices.Clone(state.Admission.Held),
-		HeldIssue{Issue: taskStoppedIssue, Reason: record.HeldTaskStopped})
+		HeldIssue{Issue: childrenIssue, Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{beneath}})
 	state.Paused = pausedState(t).Paused
 	return state
 }
@@ -152,8 +153,8 @@ func droppedAt(t *testing.T, contract int) string {
 // (tookOff), the one place their conditions are written, in the order of their table. The
 // fixture carries no wait answered by a value younger than the floor, and the
 // repository-cache-room row of the source `caches`, and narrowingState adds a member of
-// the kind `waiting_on_issue` and an issue held for `task-stopped` with its held row under
-// `task_stopped`. So a caller from whyAndLineFieldsContract up to below waitingOnIssueContract is
+// the kind `waiting_on_issue`, an issue held for `children` and its held row under
+// `children_before_retro`. So a caller from whyAndLineFieldsContract up to below waitingOnIssueContract is
 // expected the line of the waiting line's `kind`; below whyAndLineFieldsContract the band of that
 // contract takes `kind` first, and the strip finds nothing left to take. Every caller a pod places is below
 // cachesSourceContract, so each is expected the caches source's line as well. Every caller below

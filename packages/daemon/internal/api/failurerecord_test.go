@@ -457,3 +457,15 @@ func TestAClaimWithACauseAndNoSentenceCarriesNoRecord(t *testing.T) {
 		t.Errorf("the same claim with its sentence carries %+v, want the cause, the sentence and the moment it failed at", view)
 	}
 }
+
+func TestRoleUnavailableKeepsThePublicLaunchRefusedCause(t *testing.T) {
+	at := time.Date(2026, 9, 22, 8, 47, 3, 0, time.UTC)
+	failed := supervise.Claim{
+		State: supervise.StateFailed, FailureCause: supervise.CauseRoleUnavailable, FailedAt: at,
+		Failure: "the reviewer role has no configured model",
+	}
+	view := FailureViewOf(failed)
+	if view == nil || view.Cause != "launch_refused" || view.Detail != failed.Failure || view.At == nil || !view.At.Equal(at) {
+		t.Fatalf("the public failure is %+v, want launch_refused with the original detail and failure time", view)
+	}
+}

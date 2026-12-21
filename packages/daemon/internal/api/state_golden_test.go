@@ -899,12 +899,10 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "review-assign.json", EmptyResponse{})
 }
 
-// The two routes of the owner's plan (contract 219) each have a fixture, named for its route as
-// the routes above are. register_plan answers the plan it took, the tasks its version added and
-// each task with the steps its block names as the plan writes them and the tasks it needs
-// (registeredPlan), and stop_task answers the empty object of a
-// fact route. `@legion/contracts` parses both, so a field the daemon adds to either is caught
-// there.
+// The route of the owner's plan (contract 219) has a fixture, named for its route as the routes
+// above are: register_plan answers the plan it took, the tasks its version added and each task
+// with the steps its block names as the plan writes them and the tasks it needs (registeredPlan).
+// `@legion/contracts` parses it, so a field the daemon adds to it is caught there.
 func TestOwnerPlanRouteGoldens(t *testing.T) {
 	golden(t, "plan-register.json", PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
 		ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
@@ -914,7 +912,6 @@ func TestOwnerPlanRouteGoldens(t *testing.T) {
 			Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
 		}},
 	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})})
-	golden(t, "task-stop.json", EmptyResponse{})
 }
 
 // The table of answers a plugin parses (answers.go): one row per response schema, the routes
