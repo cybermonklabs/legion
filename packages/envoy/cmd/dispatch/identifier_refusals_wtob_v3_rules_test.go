@@ -29,6 +29,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-34-35", wtobV3TestWB34WB35)
 	t.Run("WB-36", wtobV3TestWB36)
 	t.Run("WB-37", wtobV3TestWB37)
+	t.Run("WB-39", wtobV3TestWB39)
 }
 
 func wtobV3TestWB9d(t *testing.T) {
@@ -757,4 +758,31 @@ func wtobV3TestWB36(t *testing.T) {
 		wtobFxExpect(t, "the error-log line in B-to-H", false, compare(compareBToH, w, b))
 		wtobFxExpect(t, "the error-log line with another page", false, compare(compareWToB, w, head+"list workflow runs (page 2): status 422: R4P10CAL1REPAIRSHRINKS"))
 	})
+}
+
+func wtobV3TestWB39(t *testing.T) {
+	// The members both builds' /healthz answers carry on a healthy start, and B's missing_streams.
+	const w = `{"ok":true,"db":true,"nats":true,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":null,"outbox_publisher":true,"idempotency_keys":true}`
+	withStreams := func(body, streams string) string {
+		return strings.Replace(body, `"nats":true,`, `"nats":true,"missing_streams":`+streams+`,`, 1)
+	}
+	build := func(pattern, wBody, bBody string) identifierWToBCase {
+		answer := func(win identifierTimeWindow, body string) identifierObservedAnswer {
+			a := wtobFxAnswer(http.MethodGet, http.StatusOK, body+"\n", nil, nil, nil)
+			a.Window = win
+			return a
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "TestIdentifierRefusalsLive/r4/native/healthz", Answer: "healthz",
+			Request: identifierWToBRequest{Method: http.MethodGet, Pattern: pattern, Path: pattern}, W: answer(wtobFxLWin, wBody), B: answer(wtobFxRWin, bBody)}
+	}
+	recorded := build("/healthz", w, withStreams(w, "[]"))
+	wtobFxExpect(t, "the recorded /healthz: B's missing_streams []", true, wtobFxAnswers(compareWToB, recorded, wtobWB39Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB39Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+	wtobV3ExpectNamed(t, "the notification stream missing", `B's missing_streams is ["ENVOY_NOTIFICATIONS"]`,
+		wtobFxAnswers(compareWToB, build("/healthz", w, withStreams(w, `["ENVOY_NOTIFICATIONS"]`)), wtobWB39Answer))
+	wtobV3ExpectNamed(t, "presence unknown", "B's missing_streams is null", wtobFxAnswers(compareWToB, build("/healthz", w, withStreams(w, "null")), wtobWB39Answer))
+	wtobFxExpect(t, "another member that differs", false,
+		wtobFxAnswers(compareWToB, build("/healthz", w, strings.Replace(withStreams(w, "[]"), `"nats":true`, `"nats":false`, 1)), wtobWB39Answer))
+	wtobFxExpect(t, "the member on another route", false, wtobFxAnswers(compareWToB, build("/api/v1/me", w, withStreams(w, "[]")), wtobWB39Answer))
 }
