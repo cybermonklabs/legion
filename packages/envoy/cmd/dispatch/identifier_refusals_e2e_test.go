@@ -2079,14 +2079,22 @@ func captureEffectSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 }
 
 // captureEffectSnapshotResult is captureEffectTables, with readTables read beside extraTables and
-// not compared, and the probes' counters and, where calls, their call logs and the notification
-// stream's messages. Inventory collection returns errors instead of changing the caller's test
-// verdict.
+// not compared, and then what the probes recorded (readEffectFronts). Inventory collection returns
+// errors instead of changing the caller's test verdict.
 func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes *identifierExternalProbes, extraTables []string, calls bool, readTables ...string) (identifierEffectSnapshot, error) {
 	snap, err := captureEffectTables(ctx, pool, extraTables, readTables)
 	if err != nil {
 		return identifierEffectSnapshot{}, err
 	}
+	if err := readEffectFronts(ctx, &snap, probes, calls); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	return snap, nil
+}
+
+// readEffectFronts puts on snap, whose Probes it fills, the probes' counters and, where calls,
+// their call logs and the notification stream's messages. It reads no table.
+func readEffectFronts(ctx context.Context, snap *identifierEffectSnapshot, probes *identifierExternalProbes, calls bool) error {
 	if probes != nil {
 		if probes.ListenerProxy != nil {
 			snap.Probes["listener_requests"] = probes.ListenerProxy.totalRequests.Load()
@@ -2107,7 +2115,7 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 		}
 		if probes.AgentRelay != nil {
 			if err := probes.AgentRelay.probe(ctx, snap.Probes); err != nil {
-				return identifierEffectSnapshot{}, err
+				return err
 			}
 		}
 		if probes.BlobStore != nil {
@@ -2116,7 +2124,7 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 		if probes.NATSJetStream != nil {
 			info, err := probes.NATSJetStream.StreamInfo(bus.Stream, natsgo.Context(ctx))
 			if err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
-				return identifierEffectSnapshot{}, fmt.Errorf("read the notification stream: %w", err)
+				return fmt.Errorf("read the notification stream: %w", err)
 			}
 			if info != nil {
 				snap.Probes["nats_stream_head"] = int64(info.State.LastSeq)
@@ -2150,7 +2158,7 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 		snap.Calls = captureIdentifierProbeCalls(probes)
 		snap.Minted = captureIdentifierMintedTokens(probes)
 	}
-	return snap, nil
+	return nil
 }
 
 func assertEffectSnapshotEqual(t *testing.T, label string, before, after identifierEffectSnapshot) {

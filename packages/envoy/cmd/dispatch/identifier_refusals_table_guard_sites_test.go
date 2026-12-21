@@ -786,18 +786,17 @@ func r4WindowReachesRateReading(opened, current, end time.Time) bool {
 }
 
 // readFronts reads what the stack's fronts have recorded as the core's capture reads them
-// (captureEffectSnapshotResult with its calls): their counters, their call logs, each call whole as
-// the first reading of it converted it (r4KeepWindowLogs), and the notification stream, whose
-// messages the snapshot reads on ctx.
+// (readEffectFronts with its calls): their counters, their call logs, each call whole as the first
+// reading of it converted it (r4KeepWindowLogs), and the notification stream, whose messages the
+// snapshot reads on ctx. It reads no table: the window's rows are its own snapshots'.
 func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
-	snap, err := captureEffectSnapshotResult(identifierAgentRelayCaseContext(ctx, t), w.pool, w.stack.Probes, nil, true)
-	if err != nil {
+	snap := identifierEffectSnapshot{Probes: map[string]int64{}}
+	if err := readEffectFronts(identifierAgentRelayCaseContext(ctx, t), &snap, w.stack.Probes, true); err != nil {
 		t.Fatalf("%s R4 window calls: %v", w.label, err)
 	}
 	snap.Calls = r4KeepWindowLogs(w.stack.Probes, snap.Calls)
-	snap.Tables, snap.Rows, snap.Unlisted, snap.Partitions = nil, nil, nil, nil
 	snap.At = time.Now()
 	return snap
 }
@@ -6230,13 +6229,17 @@ func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
 	})
 }
 
-// TestIdentifierR4WindowSnapshotsHoldEveryRow holds a whole-schema window's two snapshots
-// (captureSchemaRows), whose rows a pool of decoders keys, to every row of the schema, each as its
-// table's own read gives it, with its xmin, in a keyed and a keyless table of more rows than
-// several decoder batches: a row inserted, one updated and one deleted between the two snapshots
-// are the window's delta, and no other row is.
-func TestIdentifierR4WindowSnapshotsHoldEveryRow(t *testing.T) {
-	t.Parallel()
+// TestIdentifierR4WindowHoldsEveryRowAndReadsItsFrontsAlone holds a whole-schema window's two
+// snapshots (captureSchemaRows), whose rows a pool of decoders keys, to every row of the schema,
+// each as its table's own read gives it, with its xmin, in a keyed and a keyless table of more rows
+// than several decoder batches: a row inserted, one updated and one deleted between the two
+// snapshots are the window's delta, and no other row is. The window's reading of its fronts
+// (readFronts) reads no table, here on a window with no database at all, and the delta still holds
+// the call a front logged between its two readings.
+func TestIdentifierR4WindowHoldsEveryRowAndReadsItsFrontsAlone(t *testing.T) {
+	capturing := idRefEffectCapture.Load()
+	idRefEffectCapture.Store(true)
+	t.Cleanup(func() { idRefEffectCapture.Store(capturing) })
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, storetest.Empty(t))
 	if err != nil {
@@ -6297,6 +6300,15 @@ func TestIdentifierR4WindowSnapshotsHoldEveryRow(t *testing.T) {
 			}
 		}
 	}
+
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"sent"}`)
+	}))
+	t.Cleanup(listener.Close)
+	proxy := startIdentifierListenerProxy(t, listener.URL)
+	w := &identifierR4Window{label: "control", stack: &identifierRoleStack{Probes: &identifierExternalProbes{ListenerProxy: proxy}}}
+	fronts := w.readFronts(t, ctx)
 	for _, statement := range []string{
 		fmt.Sprintf(`insert into r4_keyed values (%d, 'inserted')`, rows+1),
 		`update r4_keyed set body = 'updated' where id = 1`,
@@ -6306,8 +6318,26 @@ func TestIdentifierR4WindowSnapshotsHoldEveryRow(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
+	resp, err := http.Post(proxy.URL()+"/v1/messages/send", "application/json", strings.NewReader(`{"target_session":"r4-window-control"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	r4PreparedPoll(t, "the listener proxy logging the send", 10*time.Second, func() (string, bool) {
+		proxy.mu.Lock()
+		defer proxy.mu.Unlock()
+		return fmt.Sprintf("logged=%d", len(proxy.inventoryCalls)), len(proxy.inventoryCalls) == 1
+	})
 	delta, err := identifierRequestEffectsDelta(before, snapshot())
 	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := url.Parse(proxy.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r4WindowFronts(delta, fronts, w.readFronts(t, ctx), map[string]string{"listener": endpoint.Host}, &identifierEffectConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	changed := map[string]string{}
@@ -6323,5 +6353,8 @@ func TestIdentifierR4WindowSnapshotsHoldEveryRow(t *testing.T) {
 	want := []string{"r4_keyed added inserted", "r4_keyed changed updated", "r4_keyless deleted keyless 2"}
 	if !slices.Equal(slices.Sorted(maps.Keys(changed)), want) {
 		t.Fatalf("the window's delta holds %v, want %v alone", slices.Sorted(maps.Keys(changed)), want)
+	}
+	if len(delta.Calls["listener"]) != 1 {
+		t.Fatalf("the window's fronts hold %d listener calls, want the one send", len(delta.Calls["listener"]))
 	}
 }
