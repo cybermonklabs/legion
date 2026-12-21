@@ -7,13 +7,14 @@ import Cores.Workflow.SettlePasses
 `settleAttestations` replaced by a pass `p`, through `MovesBody` (defined beside `settle_moves`, with
 `moves_of_settled` and `copy_settled` in SettlePasses.lean, so that `Workflow.SettleDetermined` reads them without
 importing an acceptance module); `SettlePassesFor f` is the statement of `Workflow.settle_passes`
-(SettlePasses.lean:369-372) with the copy's `settle` replaced by `f`. The controls `settleMovesFor_copy` and
+(SettlePasses.lean) with the copy's `settle` replaced by `f`. The controls `settleMovesFor_copy` and
 `settlePassesFor_copy` are the registered theorems' own proof terms: they type-check only because the predicates are
 the registered statements word for word.
 
 `patched bad out` is the copy's pass everywhere but at the one input `bad`, where it gives `out`. Where
 `AttestationsSettled bad out` holds (the first pass of `settle_passes`), `patched bad out` satisfies `settle_moves`'s
 statement for every input, and `settle` with that first pass satisfies `settle_passes`' statement for every input.
+The later passes include releasing blocking attesters and ending the runs they made over.
 -/
 
 namespace Workflow.Acceptance.Settle
@@ -30,16 +31,17 @@ theorem settleMovesFor_copy : SettleMovesFor settleAttestations := fun st hN => 
 /-- `Workflow.settle_passes`' statement for a settle `f`. -/
 def SettlePassesFor (f : State → Core.Time → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
+    ∃ A B C D E F : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s t = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧ f s t = (F.s, F.effects)
 
 /-- Control: the registered theorem's proof term proves `SettlePassesFor` of the copy's `settle`. -/
 theorem settlePassesFor_copy : SettlePassesFor settle := fun s t hN => settle_passes s t hN
 
 /-- The copy's `settle` (Step.lean) with its first pass `p`. -/
 def settleWith (p : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (p { s, effects := [], «at» := at_ }) none)))
+  let st := endOverRuns (releaseBlockingAttesters
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (p { s, effects := [], «at» := at_ }) none))))) none
   (st.s, st.effects)
 
 /-- Control: with the copy's first pass, `settleWith` is the copy's `settle`. -/
@@ -57,7 +59,8 @@ theorem settleWith_passes (p : Stepping → Stepping)
     show ((p { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup
     rw [hA.2.2.2.2.1]
     exact hN
-  exact ⟨_, _, _, _, hA, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _, rfl⟩
+  exact ⟨_, _, _, _, _, _, hA, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _,
+    agentsReleased_release _, runsEnded_endOverRuns _ none, rfl⟩
 
 open Classical in
 /-- The copy's settle of the attestations, except at the input `bad`, where it gives `out`. -/
@@ -90,8 +93,10 @@ theorem patched_passes {bad out : Stepping} (hb : AttestationsSettled bad out) :
 /-- At `bad` (an input with no effects yet), the planted `settle` runs the copy's later passes on `out`. -/
 theorem settleWith_patched_at (bad out : Stepping) (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) :
     settleWith (patched bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))).effects) := by
+      ((endOverRuns (releaseBlockingAttesters
+          (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none))))) none).s,
+       (endOverRuns (releaseBlockingAttesters
+          (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none))))) none).effects) := by
   unfold settleWith
   rw [← hb, patched_bad]
 

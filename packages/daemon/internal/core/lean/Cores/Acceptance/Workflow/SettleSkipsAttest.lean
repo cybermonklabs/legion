@@ -20,7 +20,8 @@ open Workflow SettleRules SettleKeeps SettlePasses SettleAttest
 /-- `settle` without its first pass: no attestation settle. -/
 def skipAttest (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := joinCarried (releaseHeldRetro (endOverRuns st none))
+  let st := endOverRuns (releaseBlockingAttesters
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns st none))))) none
   (st.s, st.effects)
 
 /-- On the attesting `soloCase` (one task waiting for its attestation, its row completed), the copy's `settle` moves
@@ -44,11 +45,13 @@ theorem joinedTask_wait (t : Task) : (joinedTask t).wait = t.wait := by
 /-- `settle_passes`' statement, with `skipAttest` for `settle`, fails on `soloCase`. -/
 theorem skip_fails_settle_passes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A B C D : Stepping,
+      ∃ A B C D E F : Stepping,
         AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-          JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
+          JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
+          skipAttest s t = (F.s, F.effects) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
+  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ :=
+    h SettleFrame.soloCase.s 300 (by decide)
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
     chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
@@ -82,9 +85,22 @@ theorem skip_fails_settle_passes :
     show ((C.s.tasks.map joinedTask).getD 0 default).wait = ""
     rw [getD_map_task _ _ (by rw [hCB, hBlen]; decide), joinedTask_wait, hCB, hBt]
     exact hAw
+  have hB0 : B = endOverRuns A none := hB.trans (runsEnded_endOverRuns A none).symm
+  have hD0 : D = joinCarried C := (hD.2 hCl).trans ((joinedAgain_joinCarried C).2 hCl).symm
+  have hDval : D = joinCarried (endOverRuns
+      (settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 }) none) := by
+    rw [hD0, hCB, hB0, hAc]
+  have hNoRuns : (returnLacking D).s.openRuns = [] := by
+    rw [hDval]
+    decide +kernel
+  have hE0 : E = returnLacking D := hE.eq_of_noOpenRuns hNoRuns
+  have hF0 : F = endOverRuns E none := hF.trans (runsEnded_endOverRuns E none).symm
+  have hFw : (F.s.tasks.getD 0 default).wait = (D.s.tasks.getD 0 default).wait := by
+    rw [hF0, hE0, hDval]
+    decide +kernel
   have hT := skip_differs.2.2.2.2.2.1
   rw [hS] at hT
-  rw [hDw] at hT
+  rw [hFw, hDw] at hT
   exact absurd hT (by decide)
 
 /--

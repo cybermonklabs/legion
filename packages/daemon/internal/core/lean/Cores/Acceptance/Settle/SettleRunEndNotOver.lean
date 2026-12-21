@@ -176,27 +176,35 @@ theorem runs_end_rejects : ¬ SettleStartRunsEnd broken := by
 retro, the rule's `Settle` writes one effect, `broken` three. -/
 theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h.at_newSettle s0 300 (by decide)
-  obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
-  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle (Or.inl rfl)
+  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := h.at_newSettle s0 300 (by decide)
+  have hA0 : A = { s := s0, effects := [], «at» := 300 } := hA.2.1 (Or.inl rfl)
   subst hA0
-  have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
-  obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin
-  have hDa : D.s.attests = false := (SettlePasses.later_attests hK rfl hB hC hD hfin).trans rfl
+  have hB0 : B = endOverRuns { s := s0, effects := [], «at» := 300 } none :=
+    hB.trans (runsEnded_endOverRuns _ none).symm
+  subst B
+  have hC0 : C = releaseHeldRetro (endOverRuns { s := s0, effects := [], «at» := 300 } none) :=
+    SettlePasses.HeldReleased.unique hC (SettlePasses.heldReleased_releaseHeldRetro _ (by decide +kernel))
+  subst C
+  have hD0 : D = joinCarried (releaseHeldRetro (endOverRuns { s := s0, effects := [], «at» := 300 } none)) := by
+    have hc := SettleKeeps.joinedAgain_joinCarried
+      (releaseHeldRetro (endOverRuns { s := s0, effects := [], «at» := 300 } none))
+    cases hl : (releaseHeldRetro (endOverRuns { s := s0, effects := [], «at» := 300 } none)).s.lingers
+    · exact (hD.2 hl).trans (hc.2 hl).symm
+    · exact (hD.1 hl).trans (hc.1 hl).symm
+  subst D
+  have hDa : (joinCarried (releaseHeldRetro (endOverRuns { s := s0, effects := [], «at» := 300 } none))).s.attests =
+      false := by decide +kernel
+  rw [returnLacking_not_attests hDa] at hE
+  have hE0 := hE.eq_of_not_attests hDa
+  subst E
+  have hF0 : F = endOverRuns
+      (joinCarried (releaseHeldRetro (endOverRuns { s := s0, effects := [], «at» := 300 } none))) none :=
+    hF.trans (runsEnded_endOverRuns _ none).symm
+  subst F
   have he : NewSettle 300 = eS := rfl
-  rw [Workflow.returnLacking_not_attests hDa, he, broken_at (Or.inr rfl)] at hS
-  have h1 : (endsB eS).2.length = 3 := by decide +kernel
-  have h2 : (runEnds s0 [] none).1.length = 1 := by decide +kernel
-  have h3 : SettleKeeps.carriedJoins s0.tasks = [] := by decide +kernel
-  have hD1 : D.effects.length = 1 := by
-    rw [hDe]
-    show ([] ++ (runEnds s0 [] none).1 ++ SettleKeeps.numbered B.s.lastEffect (SettleKeeps.carriedJoins s0.tasks)).length = 1
-    rw [h3]
-    simp only [List.nil_append, SettleKeeps.numbered, List.append_nil]
-    exact h2
-  have hE := congrArg (fun p => p.2.length) hS
-  simp only at hE
-  omega
+  rw [he, broken_at (Or.inr rfl)] at hS
+  have hlen := congrArg (fun p => p.2.length) hS
+  exact absurd hlen (by decide +kernel)
 
 /-- info: 'Workflow.Acceptance.Settle.SettleRunEndNotOver.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms facts

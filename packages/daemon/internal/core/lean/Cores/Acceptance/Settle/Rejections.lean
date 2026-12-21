@@ -33,7 +33,7 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
+  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := h completeCase.s 0 (by decide)
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hA0 := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have hlen : A.s.tasks.length = 1 := by
@@ -80,8 +80,19 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     rw [ht, joinedTask_state, haS]
   have hD0 : returnLacking D = D :=
     returnLacking_none fun t ht => returnsLacking_state (by rw [hts t ht]; decide) (by rw [hts t ht]; decide)
+  have hDr : D.s.openRuns = [] := by
+    rw [hD']
+    change C.s.openRuns = []
+    rw [hCB, hB']
+    change A.s.openRuns.filter _ = []
+    simp [hK.2.1, completeCase]
+  rw [hD0] at hE
+  have hE0 : E = D := hE.eq_of_noOpenRuns hDr
+  have hFt : F.s.tasks = D.s.tasks := by rw [hF, hE0]
   have hT : ((settleWith id completeCase.s 0).1.tasks.getD 0 default).state = TaskPassed := by decide +kernel
-  rw [hS, hD0] at hT
+  rw [hS] at hT
+  change (F.s.tasks.getD 0 default).state = TaskPassed at hT
+  rw [hFt] at hT
   have := hDt.symm.trans hT
   exact absurd this (by decide)
 

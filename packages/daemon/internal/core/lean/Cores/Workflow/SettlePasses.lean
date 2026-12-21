@@ -1,16 +1,27 @@
 import Cores.Workflow.SettleAttest
 import Cores.Workflow.SettleKeeps
+import Cores.Workflow.LackingRules
 
 /-!
-# The four passes of a `Settle`, in the order doc.go gives them
+# The seven passes of a `Settle`, in the order doc.go gives them
 
 doc.go "A Settle at time t" (lines 671-695): the attestations settle; then each open run that is over ends; then,
 where the issue is in the workflow and its tree neither lingers nor waits, each task held for its children at its
 retro (or at its merge on the line of the retro beside the merge) is released; then, where the tree does not linger,
-each carried join is made again. `settle_passes` states that a `Settle` is these four passes in this order, each one
-from the stepping the one before it left: `AttestationsSettled` (what `settle_moves` states, keeping the time, the open
-runs and the settings), `RunsEnded`, `HeldReleased` and `JoinedAgain`. A release enters the task's place as a move
-enters it (`Entry` of Proofs.lean), and a hold that still holds the task is told as a move tells it.
+each carried join is made again; then the tasks whose own head's read lacks an input return (`returnLacking`, whose
+rule `LackingRules.returnLacking_spec` states); then the attesters holding the agent a held start of a returned input
+waits for are rejoined (INFRA-6532); then each open run that is over ends again. `settle_passes` states that a
+`Settle` is these seven passes in this order, each one from the stepping the one before it left: `AttestationsSettled`
+(what `settle_moves` states, keeping the time, the open runs and the settings), `RunsEnded`, `HeldReleased`,
+`JoinedAgain`, the return pass (the copy's `returnLacking`, applied as a function), `AgentsReleased` and `RunsEnded`;
+the six relations name six steppings. A release enters the task's place as a move enters it (`Entry` of Proofs.lean),
+and a hold that still holds the task is told as a move tells it.
+
+`AgentsReleased` states the release of the attesters whole: every test it makes reads the stepping the pass begins
+with; each task it releases is rejoined (`LackingRules.RejoinedBy`) and every other task stays; and its output is the
+chain of those rejoins in the order the pass makes them, each exact (`SettleAttest.rejoinedFrom`).
+`agentsReleased_release` proves the copy's `releaseBlockingAttesters` meets it, and `AgentsReleased.unique` that it
+fixes the pass's output.
 -/
 
 namespace Workflow
@@ -253,6 +264,50 @@ theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id
     obtain ⟨X, h0, hX, hR, -, -⟩ := hP
     exact ⟨X, h0, hX, hR⟩
 
+/-! ## The release pass fixes its output -/
+
+/-- Two steppings of one state, one list of effects and one time are one. -/
+theorem stepping_eq_of_fields {Y Z : Stepping} (h1 : Y.s = Z.s) (h2 : Y.effects = Z.effects)
+    (h3 : Y.«at» = Z.«at») : Y = Z := by
+  cases Y; cases Z
+  simp only at h1 h2 h3
+  subst h1 h2 h3
+  rfl
+
+/-- A release states its output whole: two outputs of one task's release are one. -/
+theorem ReleaseOne.unique {k : Nat} {X Y1 Y2 : Stepping} (h1 : ReleaseOne k X Y1) (h2 : ReleaseOne k X Y2) :
+    Y1 = Y2 := by
+  by_cases hh : HeldAtRetro (X.s.tasks.getD k default)
+  · cases hr : (retroHoldOf X.s (X.s.tasks.getD k default)).2
+    · obtain ⟨ha1, -, he1⟩ := h1.2.2 hh hr
+      obtain ⟨ha2, -, he2⟩ := h2.2.2 hh hr
+      obtain ⟨hs, he⟩ := SettleAttest.entry_unique he1 he2
+      exact stepping_eq_of_fields hs he (ha1.trans ha2.symm)
+    · obtain ⟨ha1, hs1, he1⟩ := h1.2.1 hh hr
+      obtain ⟨ha2, hs2, he2⟩ := h2.2.1 hh hr
+      exact stepping_eq_of_fields (hs1.trans hs2.symm) (he1.trans he2.symm) (ha1.trans ha2.symm)
+  · exact (h1.1 hh).trans (h2.1 hh).symm
+
+/-- The release pass fixes its output: two outputs of one stepping are one. -/
+theorem HeldReleased.unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : HeldReleased B C2) : C1 = C2 := by
+  by_cases hs : B.s.outOfWorkflow = true ∨ B.s.lingers = true ∨ B.s.treeWaits = true
+  · exact (h1.2.1 hs).trans (h2.2.1 hs).symm
+  · simp only [not_or, Bool.not_eq_true] at hs
+    obtain ⟨X, hx0, hxn, hX⟩ := h1.2.2 hs.1 hs.2.1 hs.2.2
+    obtain ⟨Z, hz0, hzn, hZ⟩ := h2.2.2 hs.1 hs.2.1 hs.2.2
+    have key : ∀ k, k ≤ B.s.tasks.length → X k = Z k := by
+      intro k
+      induction k with
+      | zero => intro _; rw [hx0, hz0]
+      | succ k ih =>
+        intro hk
+        have hk' := ih (by omega)
+        have hz := hZ k (by omega)
+        rw [← hk'] at hz
+        exact (hX k (by omega)).unique hz
+    rw [← hxn, ← hzn]
+    exact key _ (Nat.le_refl _)
+
 /-! ## A pass only adds effects -/
 
 theorem output_prefix {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suffix : List Effect}
@@ -396,6 +451,853 @@ theorem later_attests {st A B C D : Stepping} (hK : SettleKeeps.Kept st A) (hl :
   show B.s.attests = A.s.attests
   rw [hB]
 
+/-! ## The release of the attesters holding an agent a returned input waits for (INFRA-6532)
+
+Go's `releaseBlockingAttesters` (`settle.go`), the sixth pass, read from the stepping `D` it begins with. Each test
+below reads `D`: the pass rejoins a task only where, in `D`, a held start passes the release's test
+(`WaiterReleases`) and the task is an attester of that start's task holding that start's agent (`BlockingAttester`).
+The copy reads the stepping its loops leave; `agentsReleased_release` shows the two readings agree, because a rejoin
+writes no field those tests read but the rejoined task, which then waits for its join and so passes neither test. -/
+
+/-- The task the held start `w` is for in `s`: the task of the start's task id, as the release finds it
+(`taskIndex`). -/
+def waiterTask (s : State) (w : AgentWaiter) : Task := s.tasks.getD (taskIndex s.tasks w.task).1 default
+
+/-- Go's test, in `releaseBlockingAttesters`, of the held start `w` read in `s`: a start the core holds waiting for its
+agent (`episode` not 0), of the issue's generation, held by none of the issue's children, a valid wait
+(`invalidAgentWait` gives no withdrawal), whose task is found, stands at a step of its line, runs, is held by none of
+the issue's children and stands at its last implementation step. -/
+def WaiterReleases (s : State) (w : AgentWaiter) : Prop :=
+  w.episode ≠ 0 ∧ w.generation = s.generation ∧ w.childrenHeld = false ∧ invalidAgentWait s w = "" ∧
+    (taskIndex s.tasks w.task).2 = true ∧ (stepAt (waiterTask s w) (waiterTask s w).«at»).2 = true ∧
+    (waiterTask s w).state = TaskRunning ∧ (waiterTask s w).agentHeldByChildren = false ∧
+    (waiterTask s w).«at» = lastImplementation (waiterTask s w)
+
+/-- The agent the held start `w` runs under in `s`: `startIdentity` at its task's step, with the start's claim, as
+`agentWaitReady` reads it. -/
+def waiterIdentity (s : State) (w : AgentWaiter) : AgentIdentity :=
+  startIdentity s (waiterTask s w) (stepAt (waiterTask s w) (waiterTask s w).«at»).1 w.claim
+
+/-- Go's test, in `rejoinBlockingAttesters`, of the task `t` read in `s`, for the task `input` and the agent
+`identity`: `t` stands at a step of its line, is another task than `input`, runs waiting for nothing, is held by none
+of the issue's children, implements nothing, its step there is no owner's and no merge and attests `input`
+(`attestedInputs`), its agent there (`startIdentity` with its claim, `claimOf`) matches `identity` (`agentsMatch`),
+and `s.openRuns` holds a run of the issue's generation of `t` at its place and its step's role. Whether `t`'s own work
+is on main is not read (LEGION 2026-12-18 20:16Z). -/
+def BlockingAttester (s : State) (input : String) (identity : AgentIdentity) (t : Task) : Prop :=
+  (stepAt t t.«at»).2 = true ∧ t.id ≠ input ∧ t.state = TaskRunning ∧ t.wait = "" ∧
+    t.agentHeldByChildren = false ∧ implements t = false ∧ (stepAt t t.«at»).1.owner = false ∧
+    (stepAt t t.«at»).1.phase ≠ Merging ∧ (attestedInputs s t t.«at»).contains input = true ∧
+    agentsMatch identity (startIdentity s t (stepAt t t.«at»).1 (claimOf s t t.«at»)) = true ∧
+    (s.openRuns.any fun r => r.generation == s.generation && r.task == t.id && r.place == t.«at» &&
+      r.role == (stepAt t t.«at»).1.role) = true
+
+/-- The `k`-th held start of `s` (in `s.agentWaiters`) passes the release's test, and the task at index `j` of `s` is
+an attester of that start's task holding that start's agent; both read in `s`. -/
+def ReleasesAt (s : State) (k j : Nat) : Prop :=
+  WaiterReleases s (s.agentWaiters.getD k default) ∧
+    BlockingAttester s (waiterTask s (s.agentWaiters.getD k default)).id
+      (waiterIdentity s (s.agentWaiters.getD k default)) (s.tasks.getD j default)
+
+/-- The `k`-th held start of `s` releases the task at index `j`, and no held start before it does: the release
+rejoins that task while it reads the `k`-th start. -/
+def FirstReleaseAt (s : State) (k j : Nat) : Prop := ReleasesAt s k j ∧ ∀ i < k, ¬ ReleasesAt s i j
+
+/-- Some held start of `s` releases the task at index `j`. -/
+def ReleasedAttester (s : State) (j : Nat) : Prop := ∃ k < s.agentWaiters.length, ReleasesAt s k j
+
+/-- The rejoin of the task at index `j` of `X`, giving `Y` (`rejoinAttester`, doc.go lines 654-656, stated as
+`SettleAttest.rejoinedFrom`). Where the task's first attesting place is a step of its line: each task owed for it is
+mooted as entry superseded, in `owed`'s order, numbered after `X`'s last effect, and withdrawn; the task stands at that
+place, running, waiting for its join, its Pass and JoinAttempt raised (`SettleAttest.Rejoined`); each row of that
+step's role there keeps of its report the completion's time and verdict alone (`rejoinedRow`), and at a reviewer's
+step no linked pull request keeps a decision; its join is asked at that place, from where it stood, numbered after the
+moots; nothing else changes. Where that place is no step of its line, `Y` is `X`. -/
+def AttesterRejoined (j : Nat) (X Y : Stepping) : Prop :=
+  ((stepAt (X.s.tasks.getD j default) (firstAttesting (X.s.tasks.getD j default))).2 = true →
+    Y = SettleAttest.rejoinedFrom X j) ∧
+  ((stepAt (X.s.tasks.getD j default) (firstAttesting (X.s.tasks.getD j default))).2 = false → Y = X)
+
+/-- The release's read of the task at index `j` while it reads the `k`-th held start of `s`: the task is rejoined
+(`AttesterRejoined`) where that start is the first that releases it (`FirstReleaseAt`); otherwise nothing changes, so a
+task an earlier start released is not rejoined again. -/
+def AttesterStep (s : State) (k j : Nat) (X Y : Stepping) : Prop :=
+  (FirstReleaseAt s k j → AttesterRejoined j X Y) ∧ (¬ FirstReleaseAt s k j → Y = X)
+
+/-- `B` is `A` after the steps `R 0`, ..., `R (n - 1)` in turn, each from the stepping the one before it left. -/
+def PassChain (R : Nat → Stepping → Stepping → Prop) (A : Stepping) (n : Nat) (B : Stepping) : Prop :=
+  ∃ X : Nat → Stepping, X 0 = A ∧ X n = B ∧ ∀ i < n, R i (X i) (X (i + 1))
+
+/-- The release's read of the `k`-th held start of `s`: each task of `s`, in index order (`AttesterStep`). -/
+def WaiterPass (s : State) (k : Nat) (Y Z : Stepping) : Prop := PassChain (AttesterStep s k) Y s.tasks.length Z
+
+/-- The release pass from `D`: each held start of `D`, in `D.s.agentWaiters`' order (`WaiterPass`), every test read
+in `D`. -/
+def ReleaseChain (D E : Stepping) : Prop := PassChain (WaiterPass D.s) D D.s.agentWaiters.length E
+
+/-- The fields of a state the release does not write: all but its tasks, owed tasks, rows, linked pull requests and
+last effect id. -/
+def releaseFrame (s : State) : State :=
+  { s with tasks := [], owed := [], rows := [], linked := [], lastEffect := 0 }
+
+/-- Go's `releaseBlockingAttesters` (`settle.go`, INFRA-6532), from the stepping `D` to `E`. On a plan that does not
+attest, or a tree that lingers, nothing. Else the event's time is kept, and every field of the state but its tasks,
+owed tasks, rows, linked pull requests and last effect id (`releaseFrame`: the open runs, the generation, the settings,
+the held starts and the running agents among them); there are as many tasks; each task some held start of `D` releases
+(`ReleasedAttester`: the start passes `WaiterReleases` and the task is a `BlockingAttester` of the start's task under
+the start's agent, both read in `D`) is rejoined (`LackingRules.RejoinedBy`: where its first attesting place is a step
+of its line, back there, running, waiting for its join, its Pass and JoinAttempt raised), and every other task is as
+it was; and `E` is the chain of those rejoins in the order the pass makes them (`ReleaseChain`: the held starts in
+order, the tasks in index order, each task at the first start that releases it), each rejoin whole
+(`AttesterRejoined`: its owed tasks mooted and withdrawn, its step's round cleared, its join asked). -/
+def AgentsReleased (D E : Stepping) : Prop :=
+  ((D.s.attests = false ∨ D.s.lingers = true) → E = D) ∧
+  (D.s.attests = true → D.s.lingers = false →
+    E.«at» = D.«at» ∧ releaseFrame E.s = releaseFrame D.s ∧ E.s.tasks.length = D.s.tasks.length ∧
+    (∀ j < D.s.tasks.length,
+      (ReleasedAttester D.s j →
+        LackingRules.RejoinedBy (D.s.tasks.getD j default) (E.s.tasks.getD j default)) ∧
+      (¬ ReleasedAttester D.s j → E.s.tasks.getD j default = D.s.tasks.getD j default)) ∧
+    ReleaseChain D E)
+
+/-! ### The relation fixes the pass's output -/
+
+theorem PassChain.refl {R : Nat → Stepping → Stepping → Prop} (A : Stepping) : PassChain R A 0 A :=
+  ⟨fun _ => A, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+
+theorem PassChain.extend {R : Nat → Stepping → Stepping → Prop} {A b b' : Stepping} {k : Nat}
+    (h : PassChain R A k b) (hR : R k b b') : PassChain R A (k + 1) b' := by
+  obtain ⟨X, h0, hk, hX⟩ := h
+  refine ⟨fun j => if j ≤ k then X j else b', by simp [h0], by simp only [show ¬ k + 1 ≤ k by omega, ↓reduceIte],
+    fun j hj => ?_⟩
+  by_cases hjk : j < k
+  · simp only [Nat.le_of_lt hjk, ↓reduceIte, show j + 1 ≤ k by omega]
+    exact hX j hjk
+  · have hj' : j = k := by omega
+    subst hj'
+    simp only [Nat.le_refl, ↓reduceIte, show ¬ j + 1 ≤ j by omega]
+    rw [hk]
+    exact hR
+
+/-- A chain of steps each of which fixes its output fixes its output. -/
+theorem PassChain.unique {R : Nat → Stepping → Stepping → Prop}
+    (hR : ∀ i X Y1 Y2, R i X Y1 → R i X Y2 → Y1 = Y2) {A B1 B2 : Stepping} {n : Nat}
+    (h1 : PassChain R A n B1) (h2 : PassChain R A n B2) : B1 = B2 := by
+  obtain ⟨X, hx0, hxn, hX⟩ := h1
+  obtain ⟨Z, hz0, hzn, hZ⟩ := h2
+  have key : ∀ k, k ≤ n → X k = Z k := by
+    intro k
+    induction k with
+    | zero => intro _; rw [hx0, hz0]
+    | succ k ih =>
+      intro hk
+      have hk' := ih (by omega)
+      have hz := hZ k (by omega)
+      rw [← hk'] at hz
+      exact hR k _ _ _ (hX k (by omega)) hz
+  rw [← hxn, ← hzn]
+  exact key n (Nat.le_refl n)
+
+theorem attesterStep_unique (s : State) (k : Nat) :
+    ∀ j X Y1 Y2, AttesterStep s k j X Y1 → AttesterStep s k j X Y2 → Y1 = Y2 := by
+  intro j X Y1 Y2 h1 h2
+  rcases Classical.em (FirstReleaseAt s k j) with hF | hF
+  · by_cases hok : (stepAt (X.s.tasks.getD j default) (firstAttesting (X.s.tasks.getD j default))).2 = true
+    · exact ((h1.1 hF).1 hok).trans ((h2.1 hF).1 hok).symm
+    · have hok' := Bool.eq_false_iff.mpr hok
+      exact ((h1.1 hF).2 hok').trans ((h2.1 hF).2 hok').symm
+  · exact (h1.2 hF).trans (h2.2 hF).symm
+
+theorem waiterPass_unique (s : State) : ∀ k X Y1 Y2, WaiterPass s k X Y1 → WaiterPass s k X Y2 → Y1 = Y2 :=
+  fun k _ _ _ h1 h2 => PassChain.unique (attesterStep_unique s k) h1 h2
+
+theorem attests_of_not {D : Stepping} (hc : ¬ (D.s.attests = false ∨ D.s.lingers = true)) :
+    D.s.attests = true ∧ D.s.lingers = false := by
+  constructor
+  · cases hx : D.s.attests
+    · exact absurd (Or.inl hx) hc
+    · rfl
+  · cases hx : D.s.lingers
+    · rfl
+    · exact absurd (Or.inr hx) hc
+
+/-- The release relation fixes its output: two outputs of one stepping are one. -/
+theorem AgentsReleased.unique {D E1 E2 : Stepping} (h1 : AgentsReleased D E1) (h2 : AgentsReleased D E2) :
+    E1 = E2 := by
+  by_cases hc : D.s.attests = false ∨ D.s.lingers = true
+  · exact (h1.1 hc).trans (h2.1 hc).symm
+  · obtain ⟨ha, hl⟩ := attests_of_not hc
+    exact PassChain.unique (waiterPass_unique D.s) (h1.2 ha hl).2.2.2.2 (h2.2 ha hl).2.2.2.2
+
+/-- On a plan that does not attest, the release changes nothing. -/
+theorem AgentsReleased.eq_of_not_attests {D E : Stepping} (h : AgentsReleased D E) (ha : D.s.attests = false) :
+    E = D :=
+  h.1 (Or.inl ha)
+
+/-- On a tree that lingers, the release changes nothing. -/
+theorem AgentsReleased.eq_of_lingers {D E : Stepping} (h : AgentsReleased D E) (hl : D.s.lingers = true) : E = D :=
+  h.1 (Or.inr hl)
+
+/-- Where no held start releases a task, the chain is the stepping it begins with. -/
+theorem releaseChain_none {D : Stepping} (hn : ∀ k j, ¬ ReleasesAt D.s k j) : ReleaseChain D D :=
+  ⟨fun _ => D, rfl, rfl, fun k _ =>
+    ⟨fun _ => D, rfl, rfl, fun j _ => ⟨fun hF => absurd hF.1 (hn k j), fun _ => rfl⟩⟩⟩
+
+/-- Where no held start releases a task, the release changes nothing. -/
+theorem AgentsReleased.eq_of_none {D E : Stepping} (h : AgentsReleased D E) (hn : ∀ k j, ¬ ReleasesAt D.s k j) :
+    E = D := by
+  by_cases hc : D.s.attests = false ∨ D.s.lingers = true
+  · exact h.1 hc
+  · obtain ⟨ha, hl⟩ := attests_of_not hc
+    exact PassChain.unique (waiterPass_unique D.s) (h.2 ha hl).2.2.2.2 (releaseChain_none hn)
+
+/-- Where `OpenRuns` holds no run, no task holds an agent in an open run, and the release changes nothing. -/
+theorem AgentsReleased.eq_of_noOpenRuns {D E : Stepping} (h : AgentsReleased D E) (hr : D.s.openRuns = []) :
+    E = D :=
+  h.eq_of_none fun _ _ hR => by
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h11⟩ := hR
+    rw [hr] at h11
+    simp at h11
+
+/-- Where the core holds no start waiting for its agent, the release changes nothing. -/
+theorem AgentsReleased.eq_of_noWaiters {D E : Stepping} (h : AgentsReleased D E) (hw : D.s.agentWaiters = []) :
+    E = D := by
+  by_cases hc : D.s.attests = false ∨ D.s.lingers = true
+  · exact h.1 hc
+  · obtain ⟨ha, hl⟩ := attests_of_not hc
+    obtain ⟨X, h0, hn, -⟩ := (h.2 ha hl).2.2.2.2
+    rw [hw] at hn
+    exact hn.symm.trans h0
+
+theorem releaseFrame_eq {a b : State} (h : releaseFrame a = releaseFrame b) :
+    a.generation = b.generation ∧ a.attests = b.attests ∧ a.lingers = b.lingers ∧
+      a.ownArchitect = b.ownArchitect ∧ a.runningAgentsKnown = b.runningAgentsKnown ∧
+      a.runningAgents = b.runningAgents ∧ a.openRuns = b.openRuns ∧ a.agentWaiters = b.agentWaiters ∧
+      a.mergeCannotLand = b.mergeCannotLand ∧ a.outOfWorkflow = b.outOfWorkflow ∧ a.treeWaits = b.treeWaits := by
+  have h1 := congrArg State.generation h
+  have h2 := congrArg State.attests h
+  have h3 := congrArg State.lingers h
+  have h4 := congrArg State.ownArchitect h
+  have h5 := congrArg State.runningAgentsKnown h
+  have h6 := congrArg State.runningAgents h
+  have h7 := congrArg State.openRuns h
+  have h8 := congrArg State.agentWaiters h
+  have h9 := congrArg State.mergeCannotLand h
+  have h10 := congrArg State.outOfWorkflow h
+  have h11 := congrArg State.treeWaits h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩
+
+/-- The release keeps what `SettleKeeps.Kept` names. -/
+theorem AgentsReleased.kept {D E : Stepping} (h : AgentsReleased D E) : SettleKeeps.Kept D E := by
+  by_cases hc : D.s.attests = false ∨ D.s.lingers = true
+  · rw [h.1 hc]
+    exact SettleKeeps.Kept.refl D
+  · obtain ⟨ha, hl⟩ := attests_of_not hc
+    obtain ⟨hat, hfr, -⟩ := h.2 ha hl
+    obtain ⟨hg, -, hli, -, -, -, hor, -, hm, hoo, htw⟩ := releaseFrame_eq hfr
+    exact ⟨hat, hor, hg, hli, hm, hoo, htw⟩
+
+/-! ### The copy's loops, in its own words -/
+
+/-- The body of `rejoinBlockingAttesters`' loop, in the copy's own words, for the task at index `ti`. -/
+def attesterBody (input : String) (identity : AgentIdentity) (ti : Nat) (st : Stepping) :
+    Id (ForInStep Stepping) := do
+  let t := st.s.tasks.getD ti default
+  let (step, ok) := stepAt t t.«at»
+  if !ok || t.id == input || t.state != TaskRunning || t.wait != "" || t.agentHeldByChildren || implements t ||
+      step.owner || step.phase == Merging || !(attestedInputs st.s t t.«at»).contains input ||
+      !agentsMatch identity (startIdentity st.s t step (claimOf st.s t t.«at»)) ||
+      !(st.s.openRuns.any fun r => r.generation == st.s.generation && r.task == t.id && r.place == t.«at» &&
+        r.role == step.role) then
+    return .yield st
+  return .yield (rejoinAttester st ti)
+
+/-- The body of `releaseBlockingAttesters`' loop, in the copy's own words, for the held start `w`. -/
+def releaseBody (w : AgentWaiter) (st : Stepping) : Id (ForInStep Stepping) := do
+  if w.episode == 0 || w.generation != st.s.generation || w.childrenHeld || invalidAgentWait st.s w != "" then
+    return .yield st
+  let (ui, ok) := taskIndex st.s.tasks w.task
+  if !ok then
+    return .yield st
+  let input := st.s.tasks.getD ui default
+  let (step, ok) := stepAt input input.«at»
+  if !ok || input.state != TaskRunning || input.agentHeldByChildren || input.«at» != lastImplementation input then
+    return .yield st
+  return .yield (rejoinBlockingAttesters st input.id (startIdentity st.s input step w.claim))
+
+theorem rejoinBlockingAttesters_eq (st : Stepping) (input : String) (identity : AgentIdentity) :
+    rejoinBlockingAttesters st input identity =
+      Id.run (forIn [0:st.s.tasks.length] st (attesterBody input identity)) := by
+  unfold rejoinBlockingAttesters
+  rfl
+
+theorem releaseBlockingAttesters_eq (st : Stepping) :
+    releaseBlockingAttesters st = if (!st.s.attests || st.s.lingers) = true then st
+      else Id.run (forIn st.s.agentWaiters st releaseBody) := by
+  unfold releaseBlockingAttesters
+  rfl
+
+/-- A loop over `[0:n]` that never leaves early, read at each index. -/
+theorem forIn_range_pos {β : Type} (n : Nat) (init : β) (f : Nat → β → Id (ForInStep β))
+    (P : Nat → β → Prop) (h0 : P 0 init)
+    (hs : ∀ k b, k < n → P k b → ∃ b', f k b = ForInStep.yield b' ∧ P (k + 1) b') :
+    P n (Id.run (forIn [0:n] init f)) := by
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  have hsize : [0:n].size = n := by simp [Std.Legacy.Range.size]
+  rw [hsize]
+  exact SettleKeeps.forIn_range_induct n init f P h0 hs
+
+theorem rel_beq_false {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : a ≠ b) : (a == b) = false :=
+  Bool.eq_false_iff.mpr fun h' => h (beq_iff_eq.mp h')
+
+theorem rel_bne_false {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : a = b) : (a != b) = false :=
+  Bool.eq_false_iff.mpr fun h' => (bne_iff_ne.mp h') h
+
+theorem rel_beq_true {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : a = b) : (a == b) = true :=
+  beq_iff_eq.mpr h
+
+theorem rel_bne_true {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : a ≠ b) : (a != b) = true :=
+  bne_iff_ne.mpr h
+
+/-- A held start that passes the release's test in the stepping the loop holds has its attesters rejoined. -/
+theorem releaseBody_go {b : Stepping} {w : AgentWaiter} (h : WaiterReleases b.s w) :
+    releaseBody w b =
+      ForInStep.yield (rejoinBlockingAttesters b (waiterTask b.s w).id (waiterIdentity b.s w)) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  have b1 : (w.episode == 0) = false := rel_beq_false h1
+  have b2 : (w.generation != b.s.generation) = false := rel_bne_false h2
+  have b4 : (invalidAgentWait b.s w != "") = false := rel_bne_false h4
+  unfold waiterIdentity
+  unfold waiterTask at h6 h7 h8 h9 ⊢
+  unfold releaseBody
+  dsimp only [Id.run, pure, bind]
+  split
+  · next hc =>
+    simp only [b1, b2, h3, b4, Bool.or_false] at hc
+    all_goals exact absurd hc (by decide)
+  · generalize taskIndex b.s.tasks w.task = q at h5 h6 h7 h8 h9 ⊢
+    obtain ⟨ui, ok⟩ := q
+    dsimp only at h5 h6 h7 h8 h9 ⊢
+    split
+    · next hc =>
+      rw [h5] at hc
+      exact absurd hc (by decide)
+    · generalize stepAt (b.s.tasks.getD ui default) (b.s.tasks.getD ui default).«at» = p at h6 ⊢
+      obtain ⟨step, ok'⟩ := p
+      dsimp only at h6 ⊢
+      have b7 : ((b.s.tasks.getD ui default).state != TaskRunning) = false := rel_bne_false h7
+      have b9 : ((b.s.tasks.getD ui default).«at» != lastImplementation (b.s.tasks.getD ui default)) = false :=
+        rel_bne_false h9
+      split
+      · next hc =>
+        simp only [h6, b7, h8, b9, Bool.not_true, Bool.or_false] at hc
+        all_goals exact absurd hc (by decide)
+      · rfl
+
+/-- A held start that fails the release's test in the stepping the loop holds changes nothing. -/
+theorem releaseBody_skip {b : Stepping} {w : AgentWaiter} (h : ¬ WaiterReleases b.s w) :
+    releaseBody w b = ForInStep.yield b := by
+  unfold releaseBody
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  · next hc1 =>
+    generalize hq : taskIndex b.s.tasks w.task = q
+    obtain ⟨ui, ok⟩ := q
+    dsimp only
+    split
+    · rfl
+    · next hc2 =>
+      generalize hp : stepAt (b.s.tasks.getD ui default) (b.s.tasks.getD ui default).«at» = p
+      obtain ⟨step, ok'⟩ := p
+      dsimp only
+      split
+      · rfl
+      · next hc3 =>
+        exfalso
+        apply h
+        have hX : waiterTask b.s w = b.s.tasks.getD ui default := by
+          unfold waiterTask
+          rw [hq]
+        refine ⟨fun he => hc1 (by simp only [rel_beq_true he, Bool.true_or, Bool.or_true]),
+          Classical.byContradiction fun hne => hc1 (by simp only [rel_bne_true hne, Bool.true_or, Bool.or_true]),
+          Bool.eq_false_iff.mpr fun hx => hc1 (by simp only [hx, Bool.true_or, Bool.or_true]),
+          Classical.byContradiction fun hne => hc1 (by simp only [rel_bne_true hne, Bool.true_or, Bool.or_true]),
+          ?_, ?_, ?_, ?_, ?_⟩
+        · rw [hq]
+          show ok = true
+          exact Classical.byContradiction fun hne =>
+            hc2 (by simp only [Bool.eq_false_iff.mpr hne, Bool.not_false])
+        · rw [hX, hp]
+          show ok' = true
+          exact Classical.byContradiction fun hne =>
+            hc3 (by simp only [Bool.eq_false_iff.mpr hne, Bool.not_false, Bool.true_or])
+        · rw [hX]
+          exact Classical.byContradiction fun hne =>
+            hc3 (by simp only [rel_bne_true hne, Bool.true_or, Bool.or_true])
+        · rw [hX]
+          exact Bool.eq_false_iff.mpr fun hx => hc3 (by simp only [hx, Bool.true_or, Bool.or_true])
+        · rw [hX]
+          exact Classical.byContradiction fun hne => hc3 (by simp only [rel_bne_true hne, Bool.or_true])
+
+/-- An attester that passes the test in the stepping the loop holds is rejoined. -/
+theorem attesterBody_go {input : String} {identity : AgentIdentity} {j : Nat} {c : Stepping}
+    (h : BlockingAttester c.s input identity (c.s.tasks.getD j default)) :
+    attesterBody input identity j c = ForInStep.yield (rejoinAttester c j) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := h
+  unfold attesterBody
+  dsimp only [Id.run, pure, bind]
+  generalize c.s.tasks.getD j default = T at h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 ⊢
+  generalize stepAt T T.«at» = p at h1 h7 h8 h10 h11 ⊢
+  obtain ⟨step, ok⟩ := p
+  dsimp only at h1 h7 h8 h10 h11 ⊢
+  have b2 : (T.id == input) = false := rel_beq_false h2
+  have b3 : (T.state != TaskRunning) = false := rel_bne_false h3
+  have b4 : (T.wait != "") = false := rel_bne_false h4
+  have b8 : (step.phase == Merging) = false := rel_beq_false h8
+  split
+  · next hc =>
+    simp only [h1, b2, b3, b4, h5, h6, h7, b8, h9, h10, h11, Bool.not_true, Bool.or_false] at hc
+    all_goals exact absurd hc (by decide)
+  · rfl
+
+/-- A task that fails the test in the stepping the loop holds is left. -/
+theorem attesterBody_skip {input : String} {identity : AgentIdentity} {j : Nat} {c : Stepping}
+    (h : ¬ BlockingAttester c.s input identity (c.s.tasks.getD j default)) :
+    attesterBody input identity j c = ForInStep.yield c := by
+  unfold attesterBody
+  dsimp only [Id.run, pure, bind]
+  generalize c.s.tasks.getD j default = T at h ⊢
+  generalize hp : stepAt T T.«at» = p
+  obtain ⟨step, ok⟩ := p
+  dsimp only
+  split
+  · rfl
+  · next hc =>
+    exfalso
+    apply h
+    unfold BlockingAttester
+    rw [hp]
+    dsimp only
+    refine ⟨?_, fun he => hc (by simp only [rel_beq_true he, Bool.true_or, Bool.or_true]),
+      Classical.byContradiction fun hne => hc (by simp only [rel_bne_true hne, Bool.true_or, Bool.or_true]),
+      Classical.byContradiction fun hne => hc (by simp only [rel_bne_true hne, Bool.true_or, Bool.or_true]),
+      Bool.eq_false_iff.mpr fun hx => hc (by simp only [hx, Bool.true_or, Bool.or_true]),
+      Bool.eq_false_iff.mpr fun hx => hc (by simp only [hx, Bool.true_or, Bool.or_true]),
+      Bool.eq_false_iff.mpr fun hx => hc (by simp only [hx, Bool.true_or, Bool.or_true]),
+      fun he => hc (by simp only [rel_beq_true he, Bool.true_or, Bool.or_true]), ?_, ?_, ?_⟩
+    · exact Classical.byContradiction fun hne =>
+        hc (by simp only [Bool.eq_false_iff.mpr hne, Bool.not_false, Bool.true_or])
+    · exact Classical.byContradiction fun hne =>
+        hc (by simp only [Bool.eq_false_iff.mpr hne, Bool.not_false, Bool.true_or, Bool.or_true])
+    · exact Classical.byContradiction fun hne =>
+        hc (by simp only [Bool.eq_false_iff.mpr hne, Bool.not_false, Bool.true_or, Bool.or_true])
+    · exact Classical.byContradiction fun hne =>
+        hc (by simp only [Bool.eq_false_iff.mpr hne, Bool.not_false, Bool.true_or, Bool.or_true])
+
+/-! ### What the tests read -/
+
+/-- A held start `invalidAgentWait` keeps names a task waiting for its agent. -/
+theorem invalidAgentWait_waits {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
+    (s.tasks.getD (taskIndex s.tasks w.task).1 default).wait = WaitAgent := by
+  unfold invalidAgentWait at h
+  simp only [Id.run] at h
+  split at h
+  · exact absurd h (by decide)
+  split at h
+  · exact absurd h (by decide)
+  split at h
+  · exact absurd h (by decide)
+  · next hw =>
+    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hw
+    exact hw.1
+
+/-- The release's test of a held start reads, of the state, its generation, the owner's architect, the tasks' ids, the
+task of the start's id and the running agents. -/
+theorem waiterReleases_congr {s s' : State} (hg : s'.generation = s.generation)
+    (ho : s'.ownArchitect = s.ownArchitect) (hids : s'.tasks.map (·.id) = s.tasks.map (·.id))
+    (hk : s'.runningAgentsKnown = s.runningAgentsKnown) (hr : s'.runningAgents = s.runningAgents) (w : AgentWaiter)
+    (ht : waiterTask s' w = waiterTask s w) :
+    (WaiterReleases s' w ↔ WaiterReleases s w) ∧ waiterIdentity s' w = waiterIdentity s w := by
+  have hi : taskIndex s'.tasks w.task = taskIndex s.tasks w.task := SettleAttest.taskIndex_ids hids w.task
+  have hw : invalidAgentWait s' w = invalidAgentWait s w := by
+    have ht' : s'.tasks.getD (taskIndex s.tasks w.task).1 default =
+        s.tasks.getD (taskIndex s.tasks w.task).1 default := by
+      have h := ht
+      unfold waiterTask at h
+      rw [hi] at h
+      exact h
+    unfold invalidAgentWait claimOf
+    rw [hi, hg, ho]
+    generalize taskIndex s.tasks w.task = p at ht' ⊢
+    obtain ⟨ti, ok⟩ := p
+    dsimp only at ht' ⊢
+    rw [ht']
+  refine ⟨?_, ?_⟩
+  · unfold WaiterReleases
+    rw [hg, hw, hi, ht]
+  · unfold waiterIdentity
+    rw [ht]
+    unfold startIdentity
+    rw [hk, hr]
+
+/-- The test of an attester reads, of the state, whether the plan attests, the tasks' ids, needs, lines and heads, the
+running agents, the owner's architect, the open runs and the generation. -/
+theorem blockingAttester_congr {s s' : State} (ha : s'.attests = s.attests)
+    (hv : s'.tasks.map SettleAttest.view = s.tasks.map SettleAttest.view)
+    (hk : s'.runningAgentsKnown = s.runningAgentsKnown) (hr : s'.runningAgents = s.runningAgents)
+    (ho : s'.ownArchitect = s.ownArchitect) (hor : s'.openRuns = s.openRuns) (hg : s'.generation = s.generation)
+    (input : String) (identity : AgentIdentity) (t : Task) :
+    BlockingAttester s' input identity t ↔ BlockingAttester s input identity t := by
+  have h1 : attestedInputs s' t t.«at» = attestedInputs s t t.«at» := by
+    unfold attestedInputs
+    rw [ha, SettleAttest.implementationInputs_view hv t]
+  have h2 : ∀ (step : LineStep) (claim : String), startIdentity s' t step claim = startIdentity s t step claim := by
+    intro step claim
+    unfold startIdentity
+    rw [hk, hr]
+  have h3 : claimOf s' t t.«at» = claimOf s t t.«at» := by
+    unfold claimOf
+    rw [ho]
+  unfold BlockingAttester
+  rw [h1, h2, h3, hor, hg]
+
+/-- A rejoined task that ran keeps the fields the join readers read. -/
+theorem view_rejoined {T : Task} (hs : T.state = TaskRunning) :
+    SettleAttest.view (SettleAttest.Rejoined T) = SettleAttest.view T := by
+  simp [SettleAttest.view, SettleAttest.Rejoined, stepsPassed, hs]
+
+/-- A write of task `i` that keeps its view keeps the tasks' views. -/
+theorem view_set_keeps {l : List Task} {i : Nat} {x : Task}
+    (h : SettleAttest.view x = SettleAttest.view (l.getD i default)) :
+    (l.set i x).map SettleAttest.view = l.map SettleAttest.view := by
+  rw [List.map_set]
+  conv => rhs; rw [← SettleFrame.set_getD_self l i, List.map_set]
+  rw [h]
+
+/-- A rejoin of a running task that implements nothing keeps the time, every field `releaseFrame` keeps and the tasks'
+views. -/
+theorem rejoin_kept (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j default) = false)
+    (hs : (c.s.tasks.getD j default).state = TaskRunning) :
+    (rejoinAttester c j).«at» = c.«at» ∧ releaseFrame (rejoinAttester c j).s = releaseFrame c.s ∧
+      (rejoinAttester c j).s.tasks.map SettleAttest.view = c.s.tasks.map SettleAttest.view := by
+  by_cases hok : (stepAt (c.s.tasks.getD j default) (firstAttesting (c.s.tasks.getD j default))).2 = true
+  · rw [SettleAttest.rejoin_full c j hi hok]
+    refine ⟨rfl, rfl, ?_⟩
+    show (c.s.tasks.set j (SettleAttest.Rejoined (c.s.tasks.getD j default))).map SettleAttest.view =
+      c.s.tasks.map SettleAttest.view
+    exact view_set_keeps (view_rejoined hs)
+  · rw [SettleAttest.rejoin_noop c j (Bool.eq_false_iff.mpr hok)]
+    exact ⟨rfl, rfl, rfl⟩
+
+theorem attesterRejoined_rejoin (c : Stepping) (j : Nat) (hi : implements (c.s.tasks.getD j default) = false) :
+    AttesterRejoined j c (rejoinAttester c j) :=
+  ⟨fun hok => SettleAttest.rejoin_full c j hi hok, fun hok => SettleAttest.rejoin_noop c j hok⟩
+
+/-! ### The loops' invariant -/
+
+/-- The tasks the release has rejoined when it reads the `k`-th held start of `s` at the task of index `j`: those an
+earlier start releases, and those the `k`-th releases at an index before `j`. -/
+def ReleasedBefore (s : State) (k j i : Nat) : Prop :=
+  (∃ k' < k, ReleasesAt s k' i) ∨ (ReleasesAt s k i ∧ i < j)
+
+theorem before_zero (s : State) (i : Nat) : ¬ ReleasedBefore s 0 0 i := by
+  unfold ReleasedBefore
+  rintro (⟨k', hk', -⟩ | ⟨-, h⟩)
+  · exact Nat.not_lt_zero _ hk'
+  · exact Nat.not_lt_zero _ h
+
+theorem not_before_self_of_first {s : State} {k j : Nat} (hF : FirstReleaseAt s k j) :
+    ¬ ReleasedBefore s k j j := by
+  unfold ReleasedBefore
+  rintro (⟨k', hk', hr⟩ | ⟨-, h⟩)
+  · exact hF.2 k' hk' hr
+  · exact Nat.lt_irrefl j h
+
+theorem before_succ_of_first {s : State} {k j : Nat} (hF : FirstReleaseAt s k j) (i : Nat) :
+    ReleasedBefore s k (j + 1) i ↔ ReleasedBefore s k j i ∨ i = j := by
+  unfold ReleasedBefore
+  constructor
+  · rintro (h | ⟨h1, h2⟩)
+    · exact Or.inl (Or.inl h)
+    · by_cases hij : i = j
+      · exact Or.inr hij
+      · exact Or.inl (Or.inr ⟨h1, by omega⟩)
+  · rintro ((h | ⟨h1, h2⟩) | hij)
+    · exact Or.inl h
+    · exact Or.inr ⟨h1, by omega⟩
+    · rw [hij]
+      exact Or.inr ⟨hF.1, by omega⟩
+
+theorem before_iff_of_not_first {s : State} {k j : Nat} (hF : ¬ FirstReleaseAt s k j) (i : Nat) :
+    ReleasedBefore s k (j + 1) i ↔ ReleasedBefore s k j i := by
+  unfold ReleasedBefore
+  constructor
+  · rintro (h | ⟨h1, h2⟩)
+    · exact Or.inl h
+    · by_cases hij : i = j
+      · rw [hij] at h1
+        rw [hij]
+        exact Or.inl (Classical.byContradiction fun hn => hF ⟨h1, fun k' hk' hr => hn ⟨k', hk', hr⟩⟩)
+      · exact Or.inr ⟨h1, by omega⟩
+  · rintro (h | ⟨h1, h2⟩)
+    · exact Or.inl h
+    · exact Or.inr ⟨h1, by omega⟩
+
+theorem before_next (s : State) (k n i : Nat) (hi : i < n) :
+    ReleasedBefore s k n i ↔ ReleasedBefore s (k + 1) 0 i := by
+  unfold ReleasedBefore
+  constructor
+  · rintro (⟨k', hk', hr⟩ | ⟨hr, -⟩)
+    · exact Or.inl ⟨k', by omega, hr⟩
+    · exact Or.inl ⟨k, by omega, hr⟩
+  · rintro (⟨k', hk', hr⟩ | ⟨-, h⟩)
+    · by_cases hkk : k' < k
+      · exact Or.inl ⟨k', hkk, hr⟩
+      · have hkk' : k' = k := by omega
+        rw [hkk'] at hr
+        exact Or.inr ⟨hr, hi⟩
+    · exact absurd h (Nat.not_lt_zero _)
+
+theorem before_skip {s : State} {k : Nat} (hW : ¬ WaiterReleases s (s.agentWaiters.getD k default)) (i : Nat) :
+    ReleasedBefore s (k + 1) 0 i ↔ ReleasedBefore s k 0 i := by
+  unfold ReleasedBefore
+  constructor
+  · rintro (⟨k', hk', hr⟩ | ⟨-, h⟩)
+    · by_cases hkk : k' < k
+      · exact Or.inl ⟨k', hkk, hr⟩
+      · have hkk' : k' = k := by omega
+        rw [hkk'] at hr
+        exact absurd hr.1 hW
+    · exact absurd h (Nat.not_lt_zero _)
+  · rintro (⟨k', hk', hr⟩ | ⟨-, h⟩)
+    · exact Or.inl ⟨k', by omega, hr⟩
+    · exact absurd h (Nat.not_lt_zero _)
+
+theorem before_end (s : State) (i : Nat) :
+    ReleasedBefore s s.agentWaiters.length 0 i ↔ ReleasedAttester s i := by
+  unfold ReleasedBefore ReleasedAttester
+  constructor
+  · rintro (h | ⟨-, h⟩)
+    · exact h
+    · exact absurd h (Nat.not_lt_zero _)
+  · intro h
+    exact Or.inl h
+
+/-- What the release's loops keep when they read the `k`-th held start of `D` at the task of index `j`, holding `b`:
+the time, every field `releaseFrame` keeps and the tasks' views as in `D`; each task already rejoined
+(`ReleasedBefore`) rejoined from `D`'s, every other task as in `D`. -/
+def ReleaseInv (D : Stepping) (k j : Nat) (b : Stepping) : Prop :=
+  b.«at» = D.«at» ∧ releaseFrame b.s = releaseFrame D.s ∧
+    b.s.tasks.map SettleAttest.view = D.s.tasks.map SettleAttest.view ∧
+    ∀ i < D.s.tasks.length,
+      (ReleasedBefore D.s k j i →
+        LackingRules.RejoinedBy (D.s.tasks.getD i default) (b.s.tasks.getD i default)) ∧
+      (¬ ReleasedBefore D.s k j i → b.s.tasks.getD i default = D.s.tasks.getD i default)
+
+theorem releaseInv_zero (D : Stepping) : ReleaseInv D 0 0 D :=
+  ⟨rfl, rfl, rfl, fun i _ => ⟨fun h => absurd h (before_zero D.s i), fun _ => rfl⟩⟩
+
+theorem releaseInv_length {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) :
+    c.s.tasks.length = D.s.tasks.length :=
+  SettleFrame.length_of_ids (SettleAttest.ids_of_view h.2.2.1)
+
+theorem ReleaseInv.congr {D b : Stepping} {k j k' j' : Nat} (h : ReleaseInv D k j b)
+    (hiff : ∀ i < D.s.tasks.length, ReleasedBefore D.s k' j' i ↔ ReleasedBefore D.s k j i) :
+    ReleaseInv D k' j' b := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  exact ⟨h1, h2, h3, fun i hi => ⟨fun hb => (h4 i hi).1 ((hiff i hi).mp hb),
+    fun hb => (h4 i hi).2 fun hb' => hb ((hiff i hi).mpr hb')⟩⟩
+
+theorem ReleaseInv.stay {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) (hF : ¬ FirstReleaseAt D.s k j) :
+    ReleaseInv D k (j + 1) c :=
+  h.congr fun i _ => before_iff_of_not_first hF i
+
+theorem ReleaseInv.set {D c c' : Stepping} {k j : Nat} (h : ReleaseInv D k j c) (hF : FirstReleaseAt D.s k j)
+    (hat : c'.«at» = c.«at») (hfr : releaseFrame c'.s = releaseFrame c.s)
+    (hv : c'.s.tasks.map SettleAttest.view = c.s.tasks.map SettleAttest.view)
+    (hne : ∀ i, i ≠ j → c'.s.tasks.getD i default = c.s.tasks.getD i default)
+    (hjj : LackingRules.RejoinedBy (D.s.tasks.getD j default) (c'.s.tasks.getD j default)) :
+    ReleaseInv D k (j + 1) c' := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  refine ⟨hat.trans h1, hfr.trans h2, hv.trans h3, fun i hi => ⟨fun hb => ?_, fun hb => ?_⟩⟩
+  · by_cases hij : i = j
+    · rw [hij]
+      exact hjj
+    · rw [hne i hij]
+      exact (h4 i hi).1 (((before_succ_of_first hF i).mp hb).resolve_right hij)
+  · have hij : i ≠ j := fun he => hb ((before_succ_of_first hF i).mpr (Or.inr he))
+    rw [hne i hij]
+    exact (h4 i hi).2 fun hb' => hb ((before_succ_of_first hF i).mpr (Or.inl hb'))
+
+theorem ReleaseInv.rejoin {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) (hF : FirstReleaseAt D.s k j)
+    (hTc : c.s.tasks.getD j default = D.s.tasks.getD j default)
+    (hs : (D.s.tasks.getD j default).state = TaskRunning) (hi : implements (D.s.tasks.getD j default) = false)
+    (hjc : j < c.s.tasks.length) : ReleaseInv D k (j + 1) (rejoinAttester c j) := by
+  have hi' : implements (c.s.tasks.getD j default) = false := by rw [hTc]; exact hi
+  have hs' : (c.s.tasks.getD j default).state = TaskRunning := by rw [hTc]; exact hs
+  obtain ⟨-, hne, hrj, -⟩ := LackingRules.rejoinAttester_spec c j hjc hi'
+  obtain ⟨hat, hfr, hv⟩ := rejoin_kept c j hi' hs'
+  rw [hTc] at hrj
+  exact h.set hF hat hfr hv hne hrj
+
+theorem ReleaseInv.blocking {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) (input : String)
+    (identity : AgentIdentity) (t : Task) :
+    BlockingAttester c.s input identity t ↔ BlockingAttester D.s input identity t := by
+  obtain ⟨-, hfr, hv, -⟩ := h
+  obtain ⟨hg, ha, -, ho, hk, hr, hor, -⟩ := releaseFrame_eq hfr
+  exact blockingAttester_congr ha hv hk hr ho hor hg input identity t
+
+/-- Where either reading of a held start passes the release's test, the task it is for is the one of `D`: a task
+waiting for its agent is no attester the release rejoins, and a rejoined task waits for its join. -/
+theorem ReleaseInv.waiterTask_eq {D b : Stepping} {k : Nat} (h : ReleaseInv D k 0 b) {w : AgentWaiter}
+    (hw : WaiterReleases D.s w ∨ WaiterReleases b.s w) : waiterTask b.s w = waiterTask D.s w := by
+  obtain ⟨-, -, hv, ht⟩ := h
+  have hi : taskIndex b.s.tasks w.task = taskIndex D.s.tasks w.task :=
+    SettleAttest.taskIndex_ids (SettleAttest.ids_of_view hv) w.task
+  have hfound : (taskIndex D.s.tasks w.task).2 = true := by
+    rcases hw with hw | hw
+    · exact hw.2.2.2.2.1
+    · rw [← hi]
+      exact hw.2.2.2.2.1
+  have hwait : (D.s.tasks.getD (taskIndex D.s.tasks w.task).1 default).wait = WaitAgent ∨
+      (b.s.tasks.getD (taskIndex D.s.tasks w.task).1 default).wait = WaitAgent := by
+    rcases hw with hw | hw
+    · exact Or.inl (invalidAgentWait_waits hw.2.2.2.1)
+    · have hx := invalidAgentWait_waits hw.2.2.2.1
+      rw [hi] at hx
+      exact Or.inr hx
+  obtain ⟨hR, hS⟩ := ht _ (SettleFrame.taskIndex_bound hfound)
+  unfold waiterTask
+  rw [hi]
+  rcases Classical.em (ReleasedBefore D.s k 0 (taskIndex D.s.tasks w.task).1) with hrb | hrb
+  · exfalso
+    have hRB := hR hrb
+    rcases hrb with ⟨k', -, hr⟩ | ⟨-, h0⟩
+    · have hwD : (D.s.tasks.getD (taskIndex D.s.tasks w.task).1 default).wait = "" := hr.2.2.2.2.1
+      rcases hwait with hx | hx
+      · rw [hwD] at hx
+        exact absurd hx (by decide)
+      · by_cases ok0 : (stepAt (D.s.tasks.getD (taskIndex D.s.tasks w.task).1 default)
+            (firstAttesting (D.s.tasks.getD (taskIndex D.s.tasks w.task).1 default))).2 = true
+        · rw [hRB.1 ok0] at hx
+          have hj : (SettleAttest.Rejoined (D.s.tasks.getD (taskIndex D.s.tasks w.task).1 default)).wait =
+              WaitJoin := rfl
+          rw [hj] at hx
+          exact absurd hx (by decide)
+        · rw [hRB.2 (Bool.eq_false_iff.mpr ok0), hwD] at hx
+          exact absurd hx (by decide)
+    · exact Nat.not_lt_zero _ h0
+  · exact hS hrb
+
+/-! ### The loops meet the chain -/
+
+/-- One pass of `rejoinBlockingAttesters`' loop, at the task of index `j`, for a held start the release's test passes
+in `D`. -/
+theorem attester_step {D b c : Stepping} {k j : Nat}
+    (hW : WaiterReleases D.s (D.s.agentWaiters.getD k default)) (hj : j < D.s.tasks.length)
+    (hc : PassChain (AttesterStep D.s k) b j c ∧ ReleaseInv D k j c) :
+    ∃ c', attesterBody (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+        (waiterIdentity D.s (D.s.agentWaiters.getD k default)) j c = ForInStep.yield c' ∧
+      (PassChain (AttesterStep D.s k) b (j + 1) c' ∧ ReleaseInv D k (j + 1) c') := by
+  obtain ⟨hch, hinv⟩ := hc
+  have hT := hinv.2.2.2 j hj
+  have hBA := hinv.blocking (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+    (waiterIdentity D.s (D.s.agentWaiters.getD k default))
+  rcases Classical.em (FirstReleaseAt D.s k j) with hF | hF
+  · have hTc : c.s.tasks.getD j default = D.s.tasks.getD j default := hT.2 (not_before_self_of_first hF)
+    have hBD := hF.1.2
+    have hBc : BlockingAttester c.s (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+        (waiterIdentity D.s (D.s.agentWaiters.getD k default)) (c.s.tasks.getD j default) := by
+      rw [hBA, hTc]
+      exact hBD
+    obtain ⟨-, -, hs, -, -, hi, -⟩ := hBD
+    have hi' : implements (c.s.tasks.getD j default) = false := by rw [hTc]; exact hi
+    refine ⟨rejoinAttester c j, attesterBody_go hBc,
+      hch.extend ⟨fun _ => attesterRejoined_rejoin c j hi', fun hn => absurd hF hn⟩, ?_⟩
+    exact hinv.rejoin hF hTc hs hi (by rw [releaseInv_length hinv]; exact hj)
+  · refine ⟨c, ?_, hch.extend ⟨fun h => absurd h hF, fun _ => rfl⟩, hinv.stay hF⟩
+    rcases Classical.em (BlockingAttester c.s (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+        (waiterIdentity D.s (D.s.agentWaiters.getD k default)) (c.s.tasks.getD j default)) with hBc | hBc
+    · have hwait : (c.s.tasks.getD j default).wait = "" := hBc.2.2.2.1
+      have hok : (stepAt (c.s.tasks.getD j default) (firstAttesting (c.s.tasks.getD j default))).2 = false := by
+        rcases Classical.em (ReleasedBefore D.s k j j) with hrb | hrb
+        · have hR := hT.1 hrb
+          by_cases ok0 : (stepAt (D.s.tasks.getD j default) (firstAttesting (D.s.tasks.getD j default))).2 = true
+          · rw [hR.1 ok0] at hwait
+            have hjw : (SettleAttest.Rejoined (D.s.tasks.getD j default)).wait = WaitJoin := rfl
+            rw [hjw] at hwait
+            exact absurd hwait (by decide)
+          · rw [hR.2 (Bool.eq_false_iff.mpr ok0)]
+            exact Bool.eq_false_iff.mpr ok0
+        · have hEq := hT.2 hrb
+          have hB0 := (hBA _).mp hBc
+          rw [hEq] at hB0
+          have hex : ∃ i < k, ReleasesAt D.s i j :=
+            Classical.byContradiction fun hn => hF ⟨⟨hW, hB0⟩, fun i hi hr => hn ⟨i, hi, hr⟩⟩
+          exact (hrb (Or.inl hex)).elim
+      rw [attesterBody_go hBc, SettleAttest.rejoin_noop c j hok]
+    · exact attesterBody_skip hBc
+
+/-- `rejoinBlockingAttesters` for a held start the release's test passes in `D`: the start's pass of the chain. -/
+theorem attesters_released {D b : Stepping} {k : Nat}
+    (hW : WaiterReleases D.s (D.s.agentWaiters.getD k default)) (hb : ReleaseInv D k 0 b) :
+    WaiterPass D.s k b (rejoinBlockingAttesters b (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+        (waiterIdentity D.s (D.s.agentWaiters.getD k default))) ∧
+      ReleaseInv D k D.s.tasks.length (rejoinBlockingAttesters b
+        (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+        (waiterIdentity D.s (D.s.agentWaiters.getD k default))) := by
+  rw [rejoinBlockingAttesters_eq, releaseInv_length hb]
+  exact forIn_range_pos D.s.tasks.length b
+    (attesterBody (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+      (waiterIdentity D.s (D.s.agentWaiters.getD k default)))
+    (fun j c => PassChain (AttesterStep D.s k) b j c ∧ ReleaseInv D k j c) ⟨PassChain.refl b, hb⟩
+    (fun _ _ hj hc => attester_step hW hj hc)
+
+/-- One pass of `releaseBlockingAttesters`' loop, at the `k`-th held start of `D`. -/
+theorem waiter_step {D b : Stepping} {k : Nat}
+    (hb : PassChain (WaiterPass D.s) D k b ∧ ReleaseInv D k 0 b) :
+    ∃ b', releaseBody (D.s.agentWaiters.getD k default) b = ForInStep.yield b' ∧
+      (PassChain (WaiterPass D.s) D (k + 1) b' ∧ ReleaseInv D (k + 1) 0 b') := by
+  obtain ⟨hch, hinv⟩ := hb
+  obtain ⟨hg, -, -, ho, hkn, hra, -⟩ := releaseFrame_eq hinv.2.1
+  have hids : b.s.tasks.map (·.id) = D.s.tasks.map (·.id) := SettleAttest.ids_of_view hinv.2.2.1
+  rcases Classical.em (WaiterReleases D.s (D.s.agentWaiters.getD k default)) with hW | hW
+  · have ht := hinv.waiterTask_eq (Or.inl hW)
+    obtain ⟨hiff, hid⟩ := waiterReleases_congr hg ho hids hkn hra (D.s.agentWaiters.getD k default) ht
+    obtain ⟨hpass, hinv'⟩ := attesters_released hW hinv
+    refine ⟨rejoinBlockingAttesters b (waiterTask D.s (D.s.agentWaiters.getD k default)).id
+      (waiterIdentity D.s (D.s.agentWaiters.getD k default)), ?_, hch.extend hpass,
+      hinv'.congr fun i hi => (before_next D.s k D.s.tasks.length i hi).symm⟩
+    rw [releaseBody_go (hiff.mpr hW), ht, hid]
+  · have hWb : ¬ WaiterReleases b.s (D.s.agentWaiters.getD k default) := fun hWb =>
+      hW ((waiterReleases_congr hg ho hids hkn hra _ (hinv.waiterTask_eq (Or.inr hWb))).1.mp hWb)
+    exact ⟨b, releaseBody_skip hWb,
+      hch.extend ⟨fun _ => b, rfl, rfl, fun j _ => ⟨fun hF => absurd hF.1.1 hW, fun _ => rfl⟩⟩,
+      hinv.congr fun i _ => before_skip hW i⟩
+
+theorem release_waiters_loop (D : Stepping) :
+    ReleaseChain D (Id.run (forIn D.s.agentWaiters D releaseBody)) ∧
+      ReleaseInv D D.s.agentWaiters.length 0 (Id.run (forIn D.s.agentWaiters D releaseBody)) :=
+  SettleFrame.forIn_pos D.s.agentWaiters D releaseBody
+    (fun k b => PassChain (WaiterPass D.s) D k b ∧ ReleaseInv D k 0 b) ⟨PassChain.refl D, releaseInv_zero D⟩
+    (fun _ _ _ hb => waiter_step hb)
+
+/-- **The copy's release meets the rule**: `releaseBlockingAttesters` is the release `AgentsReleased` states, from any
+stepping, with no assumption. -/
+theorem agentsReleased_release (D : Stepping) : AgentsReleased D (releaseBlockingAttesters D) := by
+  refine ⟨fun h => ?_, fun ha hl => ?_⟩
+  · have hc : (!D.s.attests || D.s.lingers) = true := by
+      rcases h with h | h <;> simp [h]
+    rw [releaseBlockingAttesters_eq, if_pos hc]
+  · have hc : ¬ (!D.s.attests || D.s.lingers) = true := by simp [ha, hl]
+    rw [releaseBlockingAttesters_eq, if_neg hc]
+    obtain ⟨hch, hat, hfr, hv, ht⟩ := release_waiters_loop D
+    refine ⟨hat, hfr, SettleFrame.length_of_ids (SettleAttest.ids_of_view hv), fun j hj => ⟨fun hr => ?_, fun hr => ?_⟩,
+      hch⟩
+    · exact (ht j hj).1 ((before_end D.s j).mpr hr)
+    · exact (ht j hj).2 fun hb => hr ((before_end D.s j).mp hb)
+
 /-! ### Fixtures -/
 
 /-- Task `a` is held for its children at its retro, place 2, with no hold left on the acceptance, and an open run of
@@ -428,15 +1330,19 @@ is made again where Lingers is false (`JoinedAgain`); then each task whose own h
 task that implements, passed or at the merge's gate, no run of which stands at its place in the current generation
 (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z), returns to its last implementation step, and each such passed
 task that implements nothing is rejoined (08:05Z) (`returnLacking`, whose rule `LackingRules.returnLacking_spec`
-states). Each pass works on the stepping the pass before it left, and the `Settle`'s state and effects are the last
-one's.
+states); then, where the plan attests and the tree does not linger, each attester holding the agent that a start the
+core holds for a returned input waits for is rejoined (INFRA-6532, `AgentsReleased`: every test read in the stepping
+the return pass left, the rejoins in the pass's order, each exact); then each open run that is over ends again, in
+`OpenRuns`' order (`RunsEnded`). Each pass works on the stepping the pass before it left, and the `Settle`'s state and
+effects are the last one's.
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves` takes it: the step finds a task by its id.
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ A B C D : Stepping,
+    ∃ A B C D E F : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
+        settle s t = (F.s, F.effects) := by
   have hK := SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl { s, effects := [], «at» := t })
   obtain ⟨h1, h2, h3, h4, m, h5, h6⟩ := settle_moves { s, effects := [], «at» := t } hN
   have hR := runsEnded_endOverRuns (settleAttestations { s, effects := [], «at» := t }) none
@@ -445,24 +1351,27 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     show ((settleAttestations { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup
     rw [h4]
     exact hN
-  exact ⟨_, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hR, heldReleased_releaseHeldRetro _ hNB,
-    joinedAgain_joinCarried _, rfl⟩
+  exact ⟨_, _, _, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hR, heldReleased_releaseHeldRetro _ hNB,
+    joinedAgain_joinCarried _, agentsReleased_release _, runsEnded_endOverRuns _ none, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the five passes in their order from the
-event's time, the run end ending only the runs that are over. -/
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the seven passes in their order from the
+event's time (the attestation settle, the run end, the release of the held retros, the carried joins, the return pass,
+the release of the attesters holding an agent a returned input waits for, the run end), each run end ending only the
+runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
-    ∃ A B C D : Stepping,
+    ∃ A B C D E F : Stepping,
       AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧ f s e = (F.s, F.effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
-    ∃ A B C D : Stepping,
+    ∃ A B C D E F : Stepping,
       AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
-        JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
+        JoinedAgain C D ∧ AgentsReleased (returnLacking D) E ∧ RunsEnded none E F ∧
+        f s (NewSettle t) = (F.s, F.effects) :=
   h s (NewSettle t) rfl hN
 
 theorem step_settle_at (s : State) (t : Core.Time) : step s (NewSettle t) = settle s t := by
@@ -475,8 +1384,8 @@ theorem step_settle_kind {s : State} {e : Event} (he : e.kind = EventSettle) : s
 
 /-- The copy's `step` meets `SettlePassesAt`. -/
 theorem settle_passes_step : SettlePassesAt step := fun s e he hN => by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := settle_passes s e.«at» hN
-  exact ⟨A, B, C, D, hA, hB, hC, hD, (step_settle_kind he).trans hS⟩
+  obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ := settle_passes s e.«at» hN
+  exact ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, (step_settle_kind he).trans hS⟩
 
 /-- The return pass changes nothing where the plan does not attest. -/
 theorem returnLacking_not_attests {st : Stepping} (h : st.s.attests = false) : returnLacking st = st := by

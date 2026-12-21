@@ -16,7 +16,7 @@ once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 done, so the gate is shut) with a read of `m`'s own head `h` standing, a core-owned held start of `o` (episode 3) and
 the allocator at 3. The copy's settle of the attestations changes nothing there (`base_facts`). The read of `h` stands
 because a task that waits at the merge's gate whose read is due and can never be asked, no run of it standing, is
-returned by the settle's last pass (LEGION's decision of 2026-12-17 08:05Z), and this module reads a shut gate the
+returned by the settle's return pass (LEGION's decision of 2026-12-17 08:05Z), and this module reads a shut gate the
 later passes keep. Each planted output below changes one field the held move does not write, and the statements
 reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejected`
 through `settle_passes`', by `Acceptance.Settle.Common`'s `SettleMovesFor` and `SettlePassesFor`, which
@@ -81,8 +81,8 @@ theorem settled_chain {A : Stepping} (h : MovesBody gateBase A) : RoundsFrame ga
   obtain ⟨-, -, -, -, m, -, -, hr⟩ := h
   exact gate_chain (hr (by decide +kernel) (by decide +kernel)).2
 
-/-- The later passes of a `Settle` at `gateBase` keep what its first pass left: no run is open, no task is held at its
-retro and no join is carried, so each pass changes only the tasks' join marks. -/
+/-- The run end, held release and carried join of a `Settle` at `gateBase` keep what its first pass left: no run is
+open, no task is held at its retro and no join is carried, so these passes change only the tasks' join marks. -/
 theorem gate_later {A B C D : Stepping} (hA : AttestationsSettled gateBase A) (hB : RunsEnded none A B)
     (hC : HeldReleased B C) (hD : JoinedAgain C D) :
     RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
@@ -200,10 +200,12 @@ theorem planted_moves_rejected :
   · obtain ⟨h1, h2⟩ := key _ h; exact (chain_rejects h1 h2).2.2.2.2.2.2.2 rfl
 
 /-- The later passes of the copy's `Settle`, run on a planted first pass's output at `gateBase`. -/
-def later (out : Stepping) : Stepping := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+def later (out : Stepping) : Stepping :=
+  endOverRuns (releaseBlockingAttesters
+    (returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none))))) none
 
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
-left, so the `Settle` keeps each planted field, which no held move writes. -/
+left. No run stands, so the blocking-attester release and the final run end leave it unchanged too. -/
 theorem planted_passes_rejected :
     ¬ SettlePassesFor (settleWith (patched gateBase heldOut)) ∧
     ¬ SettlePassesFor (settleWith (patched gateBase doneOut)) ∧
@@ -219,11 +221,33 @@ theorem planted_passes_rejected :
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
-    obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    obtain ⟨A, B, C, D, E, F, hA, hB, hC, hD, hE, hF, hS⟩ :=
+      h gateBase.s gateBase.«at» (by decide +kernel)
     rw [settleWith_patched_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
-    rw [hD0] at hS
+    have hAr : A.s.openRuns = [] := by rw [hA.1.2.1]; decide +kernel
+    have hBr : B.s.openRuns = [] := by
+      rw [hB]
+      simp [hAr]
+    have hCr : C.s.openRuns = [] := hC.1.2.1.trans hBr
+    have hCl : C.s.lingers = false := lingers_released hA.1 (by decide +kernel) hB hC
+    have hDr : D.s.openRuns = [] := by rw [hD.2 hCl]; exact hCr
+    have hE0 : E = D := by
+      rw [hD0] at hE
+      exact hE.eq_of_noOpenRuns hDr
+    have hF0 : F = D := by
+      have hRn : SettleRules.runEnds D.s D.effects none = ([], D.s.owed, D.s.lastEffect) := by
+        unfold SettleRules.runEnds
+        rw [hDr]
+        rfl
+      have hfilter : D.s.openRuns.filter (fun r => !decide (RunOver D.s none r)) = D.s.openRuns := by
+        rw [hDr]
+        rfl
+      rw [hE0] at hF
+      rw [hF]
+      simp only [hfilter, hRn, List.append_nil]
+    rw [hF0] at hS
     have hs : (later out).s = D.s := congrArg Prod.fst hS
     have he : (later out).effects = D.effects := congrArg Prod.snd hS
     exact ⟨A, h1, h2, by rw [hs, h3], by rw [hs, h4], by rw [hs, h5], by rw [hs, h6], by rw [hs, h7], by rw [hs, h8],
