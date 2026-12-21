@@ -4,6 +4,7 @@ package testnats
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,8 @@ const catchupTestThreshold = 47 * time.Second
 // request's own subject with a reply subject nats-server mapped under _R_., and the answer comes
 // back to the session. A daemon's trusted read reaches the same responder directly, and the
 // answer comes back on the daemon's own reply prefix. Every member holds each session export with
-// the response threshold the cluster was given.
+// the response threshold the cluster was given, and keeps its store on a memory filesystem under
+// /dev/shm.
 func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUser(t *testing.T) {
 	sid, ctx := catchupSession(t, "ses_catchup_request")
 	const token = "infra"
@@ -36,6 +38,12 @@ func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUse
 		SessionIDs:        []string{sid},
 	})
 	for i, server := range cluster.Servers {
+		if rel, err := filepath.Rel(memoryRoot, server.StoreDir()); err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+			t.Fatalf("member %s keeps its store at %s, outside %s (%v)", cluster.Name(i), server.StoreDir(), memoryRoot, err)
+		}
+		if err := memoryFilesystem(server.StoreDir()); err != nil {
+			t.Fatalf("member %s keeps its store at %s, which %v", cluster.Name(i), server.StoreDir(), err)
+		}
 		store, err := server.natsServer().LookupAccount(CatchupStoreAccount)
 		if err != nil {
 			t.Fatalf("member %s has no store account: %v", cluster.Name(i), err)

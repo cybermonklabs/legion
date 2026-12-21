@@ -154,6 +154,11 @@ type CatchupCluster struct {
 //
 // Each user authenticates with an nkey of its own. A test opens a connection as any of them with
 // Connect, or with the user's Options.
+//
+// Each member's directory, and with it its JetStream store, is under /dev/shm, with the filesystem
+// check of StartClusterOnMemoryFilesystem: a member's shutdown waits for each replicated consumer to
+// write its last Raft snapshot, which on a loaded node's disk can outlast the stop's bound
+// (Server.stop), and on a memory filesystem waits on no disk.
 func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupCluster {
 	t.Helper()
 	if config.ResponseThreshold <= 0 {
@@ -198,7 +203,9 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		}
 		c.sessions[sid] = newCatchupUser(t, "")
 	}
-	c.Cluster = StartClusterConfig(t, 3, c.authorization(t, config))
+	requireMemoryFilesystem(t, memoryRoot)
+	c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
+	c.Cluster.awaitInitial(t)
 	return c
 }
 
