@@ -77,8 +77,11 @@ The window reads a list again if the pull request's head or base branch name cha
 `merge_window_base_force_pushes` records these base branch events.
 A recorded event makes listings that started before it unread, even if those listings finish after it.
 The next pass or an approval refresh reads the missing list with the normal bounds.
+If Dispatch cannot record the event within its retry limit, it logs the failure and keeps using the old lists until the head or base branch name changes or another recorded event invalidates them.
 When enabling this behavior, roll Dispatch first and finish draining old Dispatch processes before deploying a listener that forwards the force flag.
 Older Dispatch processes do not use the invalidation time when they read or record a file list.
+The migration marks each base with a saved list once to catch changes that happened before the listener reported them.
+The regular scheduler reads eligible lists again within its existing bounds.
 Dispatch records a list only if GitHub still reports the expected head and base branch name after listing.
 A pass forgets the files and failed file reads of a pull request that is no longer open.
 Each page of the list is read within 16 MiB, the bound of the other large GitHub listings.

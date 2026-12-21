@@ -735,11 +735,11 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&pushedAt); err != nil {
 				t.Fatal(err)
 			}
-			applyPush := func(delivery, before, after string) {
+			applyPush := func(delivery, before, after string, at time.Time) {
 				t.Helper()
 				push := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: map[string]any{
 					"ref": tc.ref, "before": strings.Repeat(before, 40), "after": strings.Repeat(after, 40), "forced": tc.forced,
-					"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": pushedAt.Format(time.RFC3339Nano)},
+					"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": at.Format(time.RFC3339Nano)},
 				}})
 				if _, err := RecordWindowEnvelope(withDeliveryID(t.Context(), delivery), r.pool, []string{repo, sibling}, push.Payload); err != nil {
 					t.Fatal(err)
@@ -754,7 +754,7 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 						step, g.listed[repo+"#9"], want, g.listed[sibling+"#9"], g.listed[repo+"#7"], g.listed[repo+"#8"])
 				}
 			}
-			applyPush("base-push", tc.before, tc.after)
+			applyPush("base-push", tc.before, tc.after, pushedAt)
 			snapshot := codeOwnersPass(t, r)
 			counts("first pass after push", tc.want)
 			var wantOwners []mergewindow.CodeOwnerSet
@@ -765,12 +765,18 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 			requireOwners(t, "on another base", snapshot[7], owned, nil, false)
 			want := tc.want
 			if tc.forced && want == 2 {
-				applyPush("second-base-push", "b", "c")
+				applyPush("same-push-new-delivery", tc.before, tc.after, pushedAt)
+				codeOwnersPass(t, r)
+				counts("after a duplicate push with a new delivery ID", want)
+				applyPush("second-base-push", "b", "c", pushedAt)
 				codeOwnersPass(t, r)
 				want++
 				counts("after a second push in the same second", want)
+				applyPush("older-push", "d", "e", pushedAt.Add(-time.Minute))
+				codeOwnersPass(t, r)
+				counts("after an older push with a different tip", want)
 			}
-			applyPush("base-push", tc.before, tc.after)
+			applyPush("base-push", tc.before, tc.after, pushedAt)
 			codeOwnersPass(t, r)
 			counts("after a replay", want)
 		})

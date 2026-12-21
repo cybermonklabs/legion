@@ -11,6 +11,10 @@ create table merge_window_base_force_pushes (
     primary key (repo, base_ref)
 );
 
+-- Lists saved before the listener reported base moves may already be stale.
+insert into merge_window_base_force_pushes (repo, base_ref, after_sha, pushed_at, invalidated_at)
+    select distinct repo, base_ref, '', now(), now() from pull_request_window_files;
+
 -- Use one freshness rule for approval refreshes, regular passes and evaluation.
 create view merge_window_current_file_lists as
     select f.repo, f.number, f.head_sha, f.base_ref, f.files, f.unread
