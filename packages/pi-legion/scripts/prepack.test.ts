@@ -142,7 +142,7 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
         exit: 0,
         stderr: "",
       });
-      expect(readFileSync(path.join(installed, file))).toEqual(archived.stdout);
+      expect(readFileSync(path.join(installed, file)).equals(archived.stdout)).toBe(true);
     }
   }, 120_000);
 
