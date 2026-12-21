@@ -163,7 +163,7 @@ theorem returnLacking_gate_frame (st : Stepping)
         cases hline : (lackingTask p t).line with
         | nil => exact absurd hline hempty
         | cons a l => simp [hline]
-      simp [hnonempty]
+      simp only [hnonempty, Bool.not_false, Bool.and_true]
 
 /-! ## A task whose own pull request merged to main -/
 
