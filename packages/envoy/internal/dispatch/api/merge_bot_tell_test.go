@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -54,7 +55,7 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 	}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	return NewMergeBotTeller(Deps{Store: database, System: database, Docs: documents, Events: broker}), database, left
 }
 

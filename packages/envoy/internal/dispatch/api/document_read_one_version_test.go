@@ -503,7 +503,10 @@ func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T,
 // without the header, since a version stores the kept form, by which the read names it
 // (documentText's versionOfText of docs.AskedText.Kept).
 func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
-	t.Parallel()
+	// Not parallel: its document service's shutdown settles every room it holds at once on the
+	// shared pool (docs.Service.Shutdown, store's shared pool), which held 76 connections in a build
+	// Job, more than one slot of the test connection budget (testdb.SlotConnections). A serial test
+	// holds every test slot its binary took.
 	f := newOneVersionReadFixture(t)
 	for _, read := range documentTextReads {
 		t.Run(read.name, func(t *testing.T) {
@@ -612,22 +615,16 @@ func TestADocumentTextReadNamesTheVersionOfItsText(t *testing.T) {
 				testcleanup.Add(t, func() { _, _ = f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit) })
 				edited := make(chan *httptest.ResponseRecorder, 1)
 				go func() { edited <- f.edit(artifactID) }()
-				parked, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				if err := f.documents.AwaitLiveWriteParked(parked, artifactID, docs.PauseAfterCommit); err != nil {
+				if err := f.documents.AwaitLiveWriteParked(testwait.Context(t), artifactID, docs.PauseAfterCommit); err != nil {
 					t.Fatalf("bob's edit never parked between its commit and its publish: %v", err)
 				}
 				answer := f.read(t, read, artifactID)
 				if released, err := f.documents.ReleaseLiveWritePause(artifactID, docs.PauseAfterCommit); err != nil || !released {
 					t.Fatalf("release bob's parked edit = %t, %v", released, err)
 				}
-				select {
-				case response := <-edited:
-					if response.Code != http.StatusOK {
-						t.Fatalf("bob's edit: status=%d body=%s", response.Code, response.Body.String())
-					}
-				case <-time.After(10 * time.Second):
-					t.Fatal("bob's edit did not finish once released")
+				response := testwait.Receive(t, "bob's edit to finish once released", edited)
+				if response.Code != http.StatusOK {
+					t.Fatalf("bob's edit: status=%d body=%s", response.Code, response.Body.String())
 				}
 				f.requireTheVersionOfItsText(t, read, artifactID, answer, readWant{})
 			})

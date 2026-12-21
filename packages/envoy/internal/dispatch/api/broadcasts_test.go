@@ -691,6 +691,46 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 	}
 }
 
+// A broadcast that selects a session id outside a session route's grammar (model.ParseRoute:
+// letters, digits, '-' and '_') is refused 400 BROADCAST_INPUT naming the id, before anything is
+// written or sent: the listener registers a session under ids such as priv=held, but a message's
+// target `session:priv=held` is no route Dispatch takes, and the write failed on it 500 after
+// reading the selection. The control, sent first: the same selection without that id is sent.
+func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	t.Parallel()
+	listener, sends := newBroadcastListener(t, `[
+		{"session_id":"planner","title":"Planner","capabilities":["btw","steer"],"last_seen":300},
+		{"session_id":"priv=held","title":"Held","capabilities":["btw","steer"],"last_seen":200}
+	]`)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	broadcasts := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from broadcasts`).Scan(&count); err != nil {
+			t.Fatalf("count broadcasts: %v", err)
+		}
+		return count
+	}
+	sent := postBroadcast(t, handler, map[string]any{"body": "hi", "delivery": "btw", "session_ids": []string{"planner"}}, "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("the control's broadcast to planner: status=%d body=%s, want 201", sent.Code, sent.Body.String())
+	}
+	awaitBroadcastDeliveries(t, handler, decodeBody[broadcastResponse](t, sent).ID)
+	before, sendsBefore := broadcasts(), len(sends.targets())
+
+	refused := postBroadcast(t, handler, map[string]any{"body": "hi", "delivery": "btw", "session_ids": []string{"planner", "priv=held"}}, "alice")
+	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"BROADCAST_INPUT"`) ||
+		!strings.Contains(refused.Body.String(), "priv=held") {
+		t.Errorf("a broadcast selecting priv=held: status=%d body=%s, want 400 BROADCAST_INPUT naming priv=held", refused.Code, refused.Body.String())
+	}
+	if after := broadcasts(); after != before {
+		t.Errorf("the refused broadcast left %d broadcasts, want %d", after, before)
+	}
+	if after := len(sends.targets()); after != sendsBefore {
+		t.Errorf("the listener took %d sends after the refused broadcast, want %d", after, sendsBefore)
+	}
+}
+
 // awaitBroadcastDeliveries reads the broadcast back until no recipient's attempt is pending:
 // delivery runs behind the create response, so a test that asserts on settled attempts waits for it.
 // The wait's one bound is the test binary's deadline less testwait's margin.

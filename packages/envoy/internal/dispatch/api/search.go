@@ -21,8 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -104,8 +104,9 @@ const (
 	// long document holds hundreds of them, and at a candidate depth of SearchKindDepth its
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
-	// is the one document's hundreds and the rest of the page's items beside them, and the arm
-	// still reads them through embeddings_cosine, nearest first.
+	// is the one document's hundreds and the rest of the page's items beside them. No statement of
+	// this build runs a document or comment window arm (searchMeaningUnindexedKinds), so none reads
+	// embeddings_cosine, which this release drops (store.RetiredIndexes).
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
@@ -1062,10 +1063,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
 	}
 	count := func(projects searchProjectScope, window searchWindow) string {
 		if missing.Has(searchBM25CountIndex) {
@@ -1294,8 +1295,7 @@ var searchClientConnectionCheck = `set local client_connection_check_interval = 
 // error - pgx answers that with the context's error - so a caller that tells a timeout from a
 // failure has to read the error as well as its context (relatedMeaningStage, searchFailed).
 func searchStatementEnded(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "57014"
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // errSearchTimedOut is what runSearch answers, wrapped around Postgres's own error, when Postgres
@@ -1344,13 +1344,14 @@ func searchEndedAt(err error, bound time.Duration) error {
 // handler answers it as it answers every request whose client closed it. Any other error is
 // answered as it came.
 func searchFailed(ctx context.Context, err error) error {
-	if !searchStatementEnded(err) {
+	switch store.ReadCancellation(ctx, err) {
+	case store.TimedOut:
+		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
+	case store.CallerLeft:
+		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
+	default:
 		return err
 	}
-	if ctx.Err() != nil {
-		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
-	}
-	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
 // beginMeaningScan opens a related-item check's bounded meaning transaction: searchMeaningScan
@@ -1397,8 +1398,9 @@ func (p searchParameters) countScan() []string {
 // project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
 // of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
 // exact: lossy, it makes the count test the words again on every row of each lossy block.
-// cmd/dispatch/README.md's keyword search section holds the measurement, the choice of 16 MB, why a
-// search of every project keeps the default and the memory it can take.
+// The "Ranking and paging" section of docs/site/src/content/docs/dispatch/server/search.md holds
+// the measurement, the choice of 16 MB, why a search of every project keeps the default and the
+// memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).
@@ -1481,8 +1483,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // `order by embedding <=> $9 limit n`, which pgvector's HNSW index serves directly
 // (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
-// per leg. The document and comment arms walk embeddings_cosine, which holds every kind's vectors
-// and most of them theirs. The issue, ask and message arms each have the HNSW index of its own
+// per leg. The document and comment arms are written for embeddings_cosine, which held every kind's
+// vectors; no statement of this build runs them (searchMeaningUnindexedKinds), and this release
+// drops that graph (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
@@ -2243,10 +2246,12 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 //
 // This arm is written apart from the three window arms beside it because its order differs
 // from theirs and that order is the whole of it: it takes the nearest comment windows through
-// the index first - under `embedding is not null`, which is embeddings_cosine's own partial
+// the index first - under `embedding is not null`, which was embeddings_cosine's own partial
 // predicate, and the kind, model and project filters, which the scan applies as it walks, so
 // the ordering stays the index's to serve - and joins comments, issues, artifacts and projects
-// above that limit, for the row's own fields alone.
+// above that limit, for the row's own fields alone. No statement of this build runs it
+// (searchMeaningUnindexedKinds), and this release drops embeddings_cosine (store.RetiredIndexes):
+// the test that keeps checking its join order builds the graph again in its own clone.
 //
 // That join is a filter as well as a read: `join comments` drops a window whose comment row is
 // gone, and above the limit it drops it after the window has taken a place in the candidate set,
@@ -2396,11 +2401,13 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // documents or both, answered by keywords while every meaning slot is held (runSearch);
 // keyword-degraded is that statement because no embedder answered; and the three meaning shapes
 // name meaningStatementFor's three statements.
-// A search at a cut names the same two keyword shapes for the keyword statement at the cut
-// (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
-// meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
-// searchAsOfMeaningScopedQuery. A query of stop words alone, which runs no statement, names
-// searchShapeNone.
+// A search at a cut names keyword, keyword-degraded and keyword-busy (below) for the keyword
+// statement at the cut (searchAsOfQuery), and keyword for searchAsOfKeywordQuery, which a search at
+// a cut whose kinds are comments, documents or both alone runs with no meaning slot and no
+// embedding call; for meaningStatementAtACut's two statements, which it runs in place of
+// meaningStatementFor's three, it names meaning-as-of for searchAsOfMeaningQuery and
+// meaning-as-of-scoped for searchAsOfMeaningScopedQuery. A query of stop words alone, which runs
+// no statement, names searchShapeNone.
 //
 // keyword-busy is the keyword statement an interactive search runs because every meaning slot
 // stayed held through its wait for one (runKeywordBusy), whether that answered hits or 503
@@ -2616,9 +2623,9 @@ func searchTextProblem(searchText string) *apiError {
 // is too complex" by the release that renamed it. The query is the person's to shorten, so search
 // answers 400 rather than a failure of its own (searchAnswer).
 func searchQueryTooComplex(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) &&
-		(pgErr.Code == "XX000" && pgErr.Message == "tsquery stack too small" || pgErr.Code == "54000" && pgErr.Message == "tsquery is too complex")
+	s := store.ReadSQLState(err)
+	return s.Is(pgerrcode.InternalError) && s.PgError().Message == "tsquery stack too small" ||
+		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
@@ -3521,14 +3528,16 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // failure is logged rather than swallowed: a progress row this process cannot read is a fact
 // about the deployment, not about this request.
 //
-// The read runs inside a savepoint of its own (pgx opens one per nested Begin) because a
+// The read runs inside a savepoint of its own (embeddingProjectKeysFilledSavepoint) because a
 // failure the server raises aborts the transaction it is raised in, and that is the
 // transaction the meaning statement is about to run on: without the savepoint the promise
 // above is not kept, and the search answers 500 rather than the joined statement's page. Both
 // failures were measured that way at this change's head (INFRA-988) - the progress table
 // missing, and a value this process cannot scan, whose first search on each pooled connection
 // met `cached plan must not change result type` (SQLSTATE 0A000), which pgx does not retry
-// inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was.
+// inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was,
+// and releasing it then hands the caller the transaction itself, not a subtransaction of it
+// (endEmbeddingProjectKeysFilledRead).
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
 // (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
@@ -3543,15 +3552,16 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // seconds before it degraded - 15,002 ms measured at this change's head, against 202 ms with
 // the setting below (INFRA-988). A search that is going to answer from the joined statement
 // anyway must not spend a quarter of a minute learning that, so the savepoint sets
-// embeddingProjectKeysFilledLockWait before the read and the deferred rollback takes it back
-// off the transaction the meaning statement then runs on.
+// embeddingProjectKeysFilledLockWait before the read and the rollback to it takes it back off
+// the transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
-// the lock bound and the rollback - for every search that reads it: a project-scoped meaning
-// search narrowing by none of q's filters, a project-scoped meaning search at a cut, filtered or
-// not (meaningStatementAtACut), and the related-item check of one project, which
-// narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
-// before beginSearchScan opens the transaction at all, which costs no savepoint
+// the lock bound, and the rollback to the savepoint sent together with its release, which go
+// apart at a cut for a fourth (endEmbeddingProjectKeysFilledRead) - for every search that reads
+// it: a project-scoped meaning search narrowing by none of q's filters, a project-scoped meaning
+// search at a cut, filtered or not (meaningStatementAtACut), and the related-item check of one
+// project, which narrows by none of them ever (relatedMeaningSearch). The other way out was to
+// read the row before beginSearchScan opens the transaction at all, which costs no savepoint
 // but a second acquisition from the pool per search, and the pool is the resource a deployment
 // under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
 // backends holding it full). This way also keeps the read where both callers already make it,
@@ -3563,25 +3573,64 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool
 			"error", err)
 		return false
 	}
-	read, err := tx.Begin(ctx)
-	if err != nil {
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
 		return degraded(err)
 	}
-	// Rolled back whether the read answered or failed: it wrote nothing either way, and the
-	// rollback is what hands the transaction back usable when it failed.
-	defer func() { _ = read.Rollback(ctx) }()
-	// Inside the savepoint, so the rollback above restores whatever the transaction had: a
-	// `set local` is undone by a rollback to the savepoint it was made in, exactly as the read's
-	// own failure is.
-	if _, err := read.Exec(ctx, embeddingProjectKeysFilledLockWait); err != nil {
+	// Ended whether the read answered or failed: it wrote nothing either way, and the rollback
+	// is what hands the transaction back usable when it failed.
+	defer endEmbeddingProjectKeysFilledRead(ctx, tx)
+	// Inside the savepoint, so the rollback restores whatever the transaction had: a `set local`
+	// is undone by a rollback to the savepoint it was made in, exactly as the read's own failure
+	// is.
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait); err != nil {
 		return degraded(err)
 	}
 	var done bool
-	if err := read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
+	if err := tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
 		return degraded(err)
 	}
 	return done
 }
+
+// endEmbeddingProjectKeysFilledRead ends the progress read's savepoint on every path the read
+// takes: it rolls back to the savepoint, which undoes the read's lock bound and, where the read
+// failed, the failure, and then releases it, so what the caller runs next - a search's keyword
+// read and its meaning statement - runs in the transaction itself. A savepoint only rolled back
+// to stays open, and every statement after it runs in a subtransaction, in which Postgres refuses
+// pg_export_snapshot (SQLSTATE 25001). pgx's nested transaction ends a savepoint one way and not
+// both: its Rollback sends ROLLBACK TO SAVEPOINT alone, and its Commit RELEASE SAVEPOINT alone,
+// which keeps the `set local` lock bound for the statements after the read and which Postgres
+// refuses once the read has failed (SQLSTATE 25P02). So the savepoint is one this read names.
+//
+// It sends the two in one Exec: they carry no argument, so pgx sends them as one list over the
+// simple protocol, as beginSearchScan sends its settings. A transaction at a cut runs through
+// the store's cutTx, which binds each statement to the cut and refuses a list (asof.Bind, a
+// *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
+// is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
+// transaction the read ran in, so a caller that opened the transaction under one context and
+// passed another here cannot send a cutTx a list it refuses. Any other error from the list leaves
+// the end there: a transaction that cannot end the savepoint fails the caller's next statement,
+// whose error is the one the caller reports.
+func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) {
+	var refused *asof.RefusedError
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
+		return
+	}
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err == nil {
+		_, _ = tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	}
+}
+
+// embeddingProjectKeysFilledSavepoint opens the savepoint the progress read runs in
+// (embeddingProjectKeysFilled), and embeddingProjectKeysFilledUndo and
+// embeddingProjectKeysFilledRelease end it (endEmbeddingProjectKeysFilledRead). Postgres takes a
+// savepoint's name to mean the latest savepoint of that name, so a caller's own of the same name
+// is not the one these end.
+const (
+	embeddingProjectKeysFilledSavepoint = `savepoint embedding_project_keys_filled`
+	embeddingProjectKeysFilledUndo      = `rollback to savepoint embedding_project_keys_filled`
+	embeddingProjectKeysFilledRelease   = `release savepoint embedding_project_keys_filled`
+)
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
 // queue behind, set inside the savepoint that read runs in (embeddingProjectKeysFilled). 200 ms

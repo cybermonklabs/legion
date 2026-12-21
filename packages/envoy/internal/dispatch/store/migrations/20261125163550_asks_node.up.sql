@@ -35,8 +35,9 @@
 -- order - an ask's row before its follower rows, in each create and in a follow, which reads the
 -- ask first - so no live writer closes a cycle with it. The half-second bound is 20261109022248's,
 -- for the reason it gives: a lock this migration cannot take at once fails it with 55P03 having
--- applied nothing, and the runner applies it again (pgmigrate.LockTimeoutAttempts), rather than
+-- applied nothing, and the runner retries within its shared run budget (internal/pgmigrate/doc.go), rather than
 -- holding every reader of asks behind it.
+-- replaces: 20261125163550_asks_node.up.sql sha256:da3bf18a516c849e5f5c16870107888bdb11354b2c6909052d86abe0171a7d76
 set local lock_timeout = '500ms';
 
 alter table asks add column node_kind text, add column node_address text,

@@ -23,6 +23,11 @@ const (
 	// but these caches and proofs:
 	//
 	//   - the insert into dpop_proofs that spends a broker token's proof;
+	//   - the insert into session_owners that ties the session of a broker token naming a person to
+	//     that person, wherever the process holds no memory of that tie: on the session's first
+	//     request in the process, when the token names another person than the one the process last
+	//     tied the session to, or when its memory of 4096 sessions dropped the session
+	//     (recordSessionToken);
 	//   - the update of a personal token's last_used_at;
 	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes;
 	//   - the upsert of a stale route_roster;

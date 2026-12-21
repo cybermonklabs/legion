@@ -154,8 +154,8 @@ export interface PhaseHookEndpoint {
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
   readonly waitDeclared: (id: string) => void
-  /** Drops the armed timer, so a 15-minute WAITING wait never holds a shutting-down server
-   * open (the server's own `stop`). */
+  /** Drops the armed timer, so a reminder's wait never holds a shutting-down server open (the
+   * server's own `stop`). */
   readonly stop: () => void
 }
 
@@ -213,6 +213,10 @@ export interface PhaseHookDeps {
    * `LEGION_WORKSPACE_RECREATED`. */
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
+  /** Handed what each fired timer set going, which settles once that run has ended: its owed check
+   *  answered and its reminder written or its wake cleared. Undefined in production, where nothing
+   *  waits for a timer's run; a test passes it to wait for the run before asserting what it did. */
+  readonly timerRan?: (run: Promise<void>) => void
 }
 
 /** `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<session id>.json`, the path the Go bridge built while
@@ -420,7 +424,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     dropTimer()
     timer = setTimeout(() => {
       timer = undefined
-      void callback()
+      const run = callback()
+      deps.timerRan?.(Promise.resolve(run))
     }, delayMs)
   }
 

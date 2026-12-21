@@ -73,8 +73,8 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
-// RepairIssueAsks brings every issue's asks to what its last close or reopen leaves them, for the
-// issues a process older than the withdrawal closed or reopened:
+// RepairIssueAsks repairs asks left in the wrong state by a build older than the withdrawal
+// rule. Dispatch uses this code at boot and during a roll, rather than a data migration:
 //   - a closed issue holding open asks gets them withdrawn exactly as a close withdraws them,
 //     attributed to the actor of its latest issue.closed event, every field as the event stores
 //     it, and its documents the close's final sweep below;
@@ -92,20 +92,21 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 //     attributed to its latest closer. The sweep's write arms the document's settlement, which
 //     saves what the sweep wrote whether or not the issue is closed. A deleted document's pending
 //     row is no reason to sweep: no settlement of it runs, and the sweep writes none of its blocks
-//     (docs.issueDocumentIDs).
+//     (docs.issueDocumentIDs). The sweep (sweepIssueAskBlocksTx) writes block attributes only,
+//     never an ask row or an ask event, and a document whose stored history does not load is
+//     logged and left as it is (docs.Service.WriteIssueAskStates).
 //
 // A closed issue's repair writes each of its documents once, the withdrawn asks' blocks beside
 // the sweep's, and counts every unindexed block it marks resolved as swept.
 //
 // An issue with no event naming the closer or the reopener is logged and left as it is: no actor
-// is invented. Every record is dated when the pass writes it. Each issue is repaired in a
-// transaction of its own that holds the issue's owner lock and reads its state and asks again
-// under it, so two passes running at once serialise on that lock and the second finds nothing
-// left; a pass that finds nothing writes nothing and appends no event. One issue's failure is
-// logged and the pass goes on to the next; the returned error names how many failed. A restore
-// judges an approval request's form as a reopen does (spec_form.go), so deps are the routes' own
-// (routes.AppContext.APIDeps in cmd/dispatch), roots of The Spec included, never a set built
-// beside them.
+// is invented. Each repair runs in a transaction under the issue's owner lock, then rereads
+// its state and asks (store.LockOwnerAndRead). It dates new records when it writes them.
+// Concurrent repairs serialize on that lock. A pass with nothing to repair writes nothing.
+// A failed issue is logged and the pass continues; its error counts the failures.
+// A restore uses the same form gate as a reopen (prepareRestoration). A withdrawn approval request
+// whose covered document fails that gate stays resolved with the findings as its reason.
+// Both runners use routes.AppContext.APIDeps, including the Spec roots from DISPATCH_SPEC_ROOTS.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
 	s := &server{deps: deps.systemWork()}
 	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
@@ -117,8 +118,10 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // serve the database; leases is required, as it is of every leased loop. The ticks are
 // duty.RunLeased's, a ticker's: the first one interval after the call, then one each interval;
 // the first tick a pass overran comes at once with the moment it was due, and only the ones after
-// it are dropped. A pass that fails or runs out of time is logged, and the next interval's pass
-// repairs what it left. The boot runs its own pass before this starts (cmd/dispatch).
+// it are dropped.
+// This loop uses issueAskRepairTimeout for each pass and logs
+// "dispatch: repaired the asks of closed and reopened issues" with withdrawn, restored, swept and
+// left_resolved when a pass changed something. An error is logged and a later pass retries.
 //
 // The sweeps are bounded the same way. A closed issue's document settles as an open one's does,
 // so it owes its settlement only until the resumption arms it

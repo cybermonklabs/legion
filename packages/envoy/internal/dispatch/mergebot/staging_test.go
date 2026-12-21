@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -184,12 +183,13 @@ func (g *stagingReads) PullRequest(_ context.Context, _ string, n int) (mergebot
 
 type stagingBuilder struct {
 	mu            sync.Mutex
-	sent          []conflicts.StageRequest
+	sent          []conflicts.StageRequest // every push the bot sent, as it sent it, whether the builder took it or not
 	calls         int
 	deleted       []string
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
+	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 }
 
@@ -200,17 +200,23 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	commits := make([]string, len(req.Members))
 	for i := range commits {
 		commits[i] = "sha"
+		if g.memberCommits {
+			commits[i] = fmt.Sprintf("member-commit-%d", i+1)
+		}
 	}
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
+	if g.memberCommits && len(commits) > 0 {
+		out.SHA = commits[len(commits)-1]
+	}
 	if req.Push {
-		if req.ExpectSHA != "sha" {
+		g.sent = append(g.sent, req)
+		if req.ExpectSHA != out.SHA {
 			return out, errors.New("pushing another SHA")
 		}
 		if g.changed {
 			out.Changed = true
 			return out, nil
 		}
-		g.sent = append(g.sent, req)
 		if g.runs != nil {
 			g.runs.calls = append(g.runs.calls, stagingPush{req.Repo, req.Ref, req.Base})
 		}
@@ -233,8 +239,8 @@ type stagingTokens struct {
 	err error
 }
 
-func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "test-token", g.err
+func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
 type stagingTeller struct{ pool *store.Pool }
@@ -479,7 +485,7 @@ func TestMergeBotStagingAConflictLeavesTheConflictingMember(t *testing.T) {
 func TestMergeBotStagingARefusedTokenPushesNothing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.tokens.err = githubapp.ErrNoContentsWrite
+	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("Contents: write")) {
 		t.Fatalf("refusal made writes or no permission log: %s", r.logs.String())
@@ -529,16 +535,28 @@ func TestMergeBotStagingGroupEqualityIncludesLower(t *testing.T) {
 	}
 }
 
-type refusingStagingChanges struct{ *stagingReads }
+// refusingStagingChanges answers each read of a member's changed files made before the staging's
+// push, the reads that decide the access its writes take, and refuses every read after it, which
+// only the run's cause-finding makes.
+type refusingStagingChanges struct {
+	*stagingReads
+	builder *stagingBuilder
+}
 
-func (g refusingStagingChanges) Changes(context.Context, string, int, string) (mergebot.MemberChange, error) {
-	return mergebot.MemberChange{}, errors.New("changes unavailable")
+func (g refusingStagingChanges) Changes(ctx context.Context, repo string, n int, head string) (mergebot.MemberChange, error) {
+	g.builder.mu.Lock()
+	pushed := len(g.builder.sent) > 0
+	g.builder.mu.Unlock()
+	if pushed {
+		return mergebot.MemberChange{}, errors.New("changes unavailable")
+	}
+	return g.stagingReads.Changes(ctx, repo, n, head)
 }
 func TestMergeBotStagingAnUnreadableChangeCannotDelayAnUnexplainedRun(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.jobs[100] = redStagingJobs()
-	r.b.StagingGitHub = refusingStagingChanges{r.g}
+	r.b.StagingGitHub = refusingStagingChanges{stagingReads: r.g, builder: r.builder}
 	r.step(t)
 	if s := r.first(t); s.Verdict != mergebot.StagingSplits {
 		t.Fatalf("unexplained run waited for irrelevant changes: %+v; %s", s, r.logs.String())

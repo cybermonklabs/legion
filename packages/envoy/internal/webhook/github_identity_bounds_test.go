@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
 func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
@@ -14,7 +16,7 @@ func TestGitHubDeliveryLogBodyFieldsAreBounded(t *testing.T) {
 		t.Run(event, func(t *testing.T) {
 			logged := captureLog(t)
 			recorder := &mockRecorder{}
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			var body map[string]any
 			if event == "check_run" {
 				body = githubFixture(t, "check-run-first")

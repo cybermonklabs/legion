@@ -327,6 +327,24 @@ func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	return at
 }
 
+// checkedThrough moves fake through n heartbeats of the sockets open, as driveHeartbeats does, and
+// waits until every one of those sockets' checks of each of the n heartbeats has returned, by the
+// server's count of finished checks (server.heartbeatChecks). driveHeartbeats returns once one
+// socket has armed the heartbeat after them, and a socket arms it before it checks the last one, so
+// a check of the last heartbeat may still be running then: a row that changes what the check reads
+// right after would have that check read the change and close its socket a heartbeat early. The
+// count is read before the first move, so the row calls it with no check running, before any
+// heartbeat has fired.
+func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
+	t.Helper()
+	checked := served.heartbeatChecks.Load()
+	next := driveHeartbeats(t, fake, first, n, every, sockets)
+	waitUntil(t, fmt.Sprintf("the %d sockets' checks of the %d heartbeats the row moved through to return", sockets, n), func() bool {
+		return served.heartbeatChecks.Load() >= checked+int64(n*sockets)
+	})
+	return next
+}
+
 // The document socket admits its caller by the sign-in cookie alone (docs.Service.requestActor),
 // so its heartbeat re-checks that cookie and nothing the request carries beside it
 // (signInStillReadsRoom). A token sent beside the cookie admitted nothing, and the broker holding

@@ -15,8 +15,9 @@ import * as contract from "./dispatch-api";
  * - `readers`: the entries. The ids are the inventory's: G for Dispatch's own Go shapes, writers
  *   and wrappers, D for the Legion daemon's reads, C for this package's contracts and the
  *   published OpenAPI documents, T for the deployed TypeScript readers. Each entry names what it
- *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file and the
- *   text it cites there), how it parses (`mode`), the tests in this tree that hold the entry
+ *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file, or a
+ *   package directory ending in `/` for an envoy anchor, and the text it cites there), how it
+ *   parses (`mode`), the tests in this tree that hold the entry
  *   (`held`, each `[file, name]`), and the tests the change that alters its shape adds (`later`,
  *   named so that change knows what it owes). Where a later change deleted the reader, or a part
  *   of it, the entry keeps its id and says what went and the pull request that took it
@@ -39,15 +40,17 @@ import * as contract from "./dispatch-api";
  * so does a daemon file that starts decoding a JSON member named approval
  * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
  * `packages/daemon/internal/dispatch`, over the daemon trees that test names). In the envoy
- * module, a declaration that starts holding `model.ArtifactReview` fails until the text of an
- * entry's anchor stands inside it (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`), and a
- * non-test file whose strings start naming `artifact_reviews` fails until the text of an entry's
- * anchor stands in the file (`TestEveryEnvoyReviewSelectIsInTheApprovalInventory`), both in
- * `packages/envoy/internal/dispatch/api`. An anchor whose text is empty or not in its file, or
- * whose file is gone, fails the test of the package that owns that file: both envoy arms for an
- * envoy file, the daemon's scan for a daemon file, the deployed scan (`deadAnchors`) in the test
- * of the package whose tree holds the file, and "every anchor of a contracts file cites text that
- * file holds" below for a file of this package. Real parser replay
+ * module, the code-rule analyzer `approvalreaders` (`packages/envoy/internal/lint/approvalreaders`)
+ * refuses a declaration that starts holding `model.ArtifactReview` until the text of an entry's
+ * anchor stands inside it, and a non-test file whose strings start naming `artifact_reviews` until
+ * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
+ * anchors (`approvalreaders.Anchors`), which
+ * `TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys` (`packages/envoy/internal/dispatch/api`)
+ * holds to this file. An anchor whose text is empty or not in its file, or whose file is gone,
+ * fails the check of the package that owns that file: the analyzer and its tests for an envoy
+ * file, the daemon's scan for a daemon file, the deployed scan
+ * (`deadAnchors`) in the test of the package whose tree holds the file, and "every anchor of a
+ * contracts file cites text that file holds" below for a file of this package. Real parser replay
  * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
  * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
@@ -206,8 +209,8 @@ const REVIEW_ROUTES = [
 ] as const;
 /**
  * The Go route that declares each route of REVIEW_ROUTES, in its order, relative to `packages/`.
- * Each declares `Response: model.ArtifactReview{}`, which the envoy holding scan
- * (`TestEveryEnvoyReviewHolderIsInTheApprovalInventory`) holds to an anchor, G15's.
+ * Each declares `Response: model.ArtifactReview{}`, which the holding arm of the code-rule
+ * analyzer `approvalreaders` holds to an anchor, G15's.
  */
 const REVIEW_ROUTE_FILES = [
   "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",

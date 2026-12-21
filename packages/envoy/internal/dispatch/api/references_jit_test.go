@@ -152,18 +152,18 @@ var closureJITOff = jitOffRead{
 	statement: func(sql string) bool { return strings.HasPrefix(sql, refs.ClosureTag) },
 }
 
-// listJITOff is the references list read (inReferencesListRead), found by the heads of its two
-// statements of its own: readEdgeRows's over graph_edges and StoredExcerpts's of the excerpts
-// stored on document mentions, which refs does not export, so they are written again here. The
-// statements of the loaders refs.Edges runs for the far ends of its edges have no head of their
-// own and run after the first. No statement of the read carries a tag, and nor does its setting.
+// listJITOff is the references list read (inReferencesListRead), found by its two statements of its
+// own: readEdgeRows's over graph_edges, which opens with `select` and then refs.EdgesTag, and
+// StoredExcerpts's of the excerpts stored on document mentions, found by its head, which refs does
+// not export, so it is written again here. The statements of the loaders refs.Edges runs for the
+// far ends of its edges carry no tag and run after the first. Its setting carries no tag.
 var listJITOff = jitOffRead{
 	name:    "the list read",
 	none:    "neither its statement over graph_edges nor its read of stored excerpts",
 	jitOff:  "set local jit = off",
 	outside: "the route read its edges or their stored excerpts outside inReferencesListRead's transaction",
 	statement: func(sql string) bool {
-		return strings.HasPrefix(sql, "select kind, other_kind, other_id, created_at, source_seq, at_block from (") ||
+		return strings.HasPrefix(sql, "select "+refs.EdgesTag) ||
 			strings.HasPrefix(strings.TrimSpace(sql), "select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r")
 	},
 }

@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch's migration `20261220063613_vector_0_8_7` moves the extension `vector` (pgvector) to
+  0.8.7 in a database that holds an older version, where the server has an update path from that
+  version to 0.8.7. Migration 0072 installed the version the server offered when the database was
+  created and never moved it, so a production database created at 0.8.5 moves to 0.8.7 on the next
+  Dispatch release, and holds the version a database created now gets. Between 0.8.5 and 0.8.7 the
+  update only adds comments to the extension's objects. The migration does nothing where vector is
+  already at 0.8.7 or later, so it runs no `alter extension` there, which only the extension's
+  owner may run; nor where the database holds no vector, nor where the server has no update path
+  to 0.8.7. Its rollback script changes nothing, since pgvector ships no downgrade script; the
+  release before this one runs on 0.8.7 as it ran on 0.8.5.
+time: 2026-12-19T08:48:24Z
+custom:
+    Issue: pr10807

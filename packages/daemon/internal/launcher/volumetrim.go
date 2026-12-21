@@ -118,7 +118,8 @@ const (
 	volumeFaultLimit = 3
 	// volumeSettingsWait is how often a trimmer with no settings it can run asks for settings
 	// again (awaitSettings). It is no part of how fast an operator's change reaches the pod:
-	// the launcher redials once a second (reconnectDelay) and an acknowledgement is put in
+	// the launcher redials a second after its connection ends (reconnectDelay), and at most
+	// reconnectCap apart while the daemon stays away, and an acknowledgement is put in
 	// force the moment it arrives (manager.applyAck), so this is only how long a pod goes on
 	// guarding nothing after the settings it may run by are already in force — ten seconds
 	// against an interval that is sixty by default, and against a volume that took hours to

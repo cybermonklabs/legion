@@ -25,14 +25,14 @@ type stay struct {
 	run mergewindowtest.PostedCheckRun
 }
 
-// newStay builds a stay. With alias, pull request #3, of a P3 issue, is opened at P's own head,
-// approved and settled there, so P's check is the check of two pull requests.
+// newStay builds a stay. With alias, pull request #3, of an issue below P's and Q's, is opened at
+// P's own head, approved and settled there, so P's check is the check of two pull requests.
 func newStay(t *testing.T, alias bool) *stay {
 	t.Helper()
 	x := newPair(t)
 	h := x.h
 	if alias {
-		h.Issue("ACME-3", "ACME", 3, "A")
+		h.Issue("ACME-3", "ACME", 3, "0040")
 		h.Open(3, "ACME-3", x.p, "b3", "main")
 		h.Approve(3, x.p)
 		h.Settle(3, x.p)
@@ -121,7 +121,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		t.Parallel()
 		s := newStay(t, false)
 		other := s.h.Commit(s.base, "r adds a file", map[string]string{"r.txt": "r\n"})
-		s.h.Issue("ACME-3", "ACME", 3, "A")
+		s.h.Issue("ACME-3", "ACME", 3, "0040")
 		s.h.Open(3, "ACME-3", other, "b3", "main")
 		s.h.GitHub.FailQueueReads(1)
 		if err := s.h.TryQueue(3, true); err == nil {
@@ -142,7 +142,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		x := newPair(t)
 		h := x.h
 		lower := h.Commit(x.base, "lower layer", map[string]string{"lower.txt": "lower\n"})
-		h.Issue("ACME-3", "ACME", 3, "Z")
+		h.Issue("ACME-3", "ACME", 3, "0049")
 		h.Open(3, "ACME-3", lower, "b3", "main")
 		h.Stack(3, 7, "main")
 		x.p = h.Commit(lower, "p edits s", map[string]string{"s.txt": "p\n"})
@@ -234,7 +234,7 @@ func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.
 		x := newPair(t)
 		h := x.h
 		r := h.Commit(x.base, "r edits s", map[string]string{"s.txt": "r\n"})
-		h.Issue("ACME-3", "ACME", 3, "A")
+		h.Issue("ACME-3", "ACME", 3, "0040")
 		h.Open(3, "ACME-3", r, "b3", "main")
 		h.Approve(3, r)
 		h.Settle(3, r)

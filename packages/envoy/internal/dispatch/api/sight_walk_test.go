@@ -246,6 +246,10 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		// The file seedHiddenSnippet keeps, at every project's values, so the call at HIDDEN's
 		// pairs with the same call at EMPTY's, whose path names a repository no project names.
 		return []string{url.Values{"blob": {sightSnippetCommit + "/" + sightSnippetPath}, "from": {"1"}}.Encode()}
+	case strings.HasSuffix(pattern, "/design-gate-changes"):
+		// The day seedHiddenDesignGateChange records a change of HIDDEN's issue on, at every
+		// project's values, as the route reads no project from its query.
+		return []string{"day=" + sightDesignGateDay}
 	}
 	return nil
 }

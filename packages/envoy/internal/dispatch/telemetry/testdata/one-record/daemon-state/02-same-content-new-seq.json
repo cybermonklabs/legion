@@ -1,0 +1,23 @@
+{
+  "route": "listener-publish",
+  "topic": "notifications.legion.lg.state",
+  "message": "LG state event 10",
+  "source": "legion",
+  "dedupe_key": "legion-outbox:32",
+  "payload": {
+    "project": "LG",
+    "run": "8a7f1d2e-3b4c-4d5e-8f60-718293a4b5c6",
+    "stateId": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+    "firstSeq": 10,
+    "seq": 10,
+    "at": "2026-12-16T06:21:39.228716Z",
+    "events": [
+      {
+        "seq": 10,
+        "kind": "change",
+        "issue": "LG-1",
+        "changes": [{ "field": "phase", "old": "admitted", "new": "planning" }]
+      }
+    ]
+  }
+}

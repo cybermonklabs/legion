@@ -159,7 +159,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enabled := newMergeBot(enabledBoot, nil, client, api.Deps{}, nil)
+	enabled := newMergeBot(enabledBoot, nil, client, api.Deps{}, nil, mergeBotWriter{})
 	if enabled.Flaky == nil {
 		t.Fatal("the enabled boot wires no retry policy")
 	}
@@ -174,7 +174,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot := newMergeBot(boot, nil, client, api.Deps{}, nil)
+	bot := newMergeBot(boot, nil, client, api.Deps{}, nil, mergeBotWriter{})
 	if bot.Flaky == nil {
 		t.Fatal("the boot wires no retry policy")
 	}
@@ -205,14 +205,14 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		boot.MergeBotModes = mergebot.Modes{repo: mergebot.ModeStage}
 		boot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
 		boot.MergeWindowWorkerURL = base
-		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database, System: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil))
+		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database, System: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil), mergeBotWriter{})
 		var passAt time.Time
 		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 			t.Fatal(err)
 		}
 		head := strings.Repeat("2", 40)
 		pr := mergewindow.PullRequest{Number: 1, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "feature", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, Proof: mergewindow.Readiness{Ready: true}}},
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
 		const inputFingerprint = "retry-fixture-input"
 		if _, err := database.Pool.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2)`, repo, inputFingerprint); err != nil {

@@ -10,6 +10,16 @@ import (
 	"time"
 )
 
+// earliestNextTick bounds a monitor's next tick using a ready line before the ticker was armed and
+// a monitor line after it was armed. A recreate inside a possible tick interval has no safe bound.
+func earliestNextTick(ready, monitor, origin, interval int64) (int64, bool) {
+	if interval <= 0 || ready == 0 || monitor < ready || monitor-ready >= interval || origin < monitor {
+		return 0, false
+	}
+	tick := ready + ((origin-monitor)/interval+1)*interval
+	return tick, tick > origin
+}
+
 // judgeRecreateLive judges a bucket recreated under a live watcher well before the self-health
 // monitor's next tick, so that tick's Check cannot be what reads it: the watcher must find the
 // recreate itself (its stream probe) and complete its read of the new bucket before that tick, with
@@ -30,7 +40,8 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	before := flags.String("before", "", "sets the old bucket held")
 	after := flags.String("after", "", "sets the new bucket holds")
 	fillPath := flags.String("fill-log", "", "the fill log recreate wrote")
-	ready := flags.Int64("ready-ns", 0, "the listener's ready line, from which its self-health monitor ticks")
+	ready := flags.Int64("ready-ns", 0, "the listener's ready line, before the monitor's ticker is armed")
+	monitor := flags.Int64("monitor-ns", 0, "the monitor started line, after its ticker is armed")
 	interval := flags.Duration("tick", 30*time.Second, "the self-health monitor's interval")
 	renewed := flags.String("renewed", "", "the set whose old record would expire inside the read and which the new bucket renews")
 	renewedFrom := flags.Int64("renewed-from-ns", 0, "when the rig began writing the renewed set's old record")
@@ -43,8 +54,8 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	if err := flags.Parse(args); err != nil {
 		return v, err
 	}
-	if *ready == 0 || *ttl <= 0 || *renewed == "" || *renewedFrom == 0 || *renewedTo == 0 {
-		return v, errors.New("-ready-ns, -ttl, -renewed, -renewed-from-ns and -renewed-to-ns are required")
+	if *ready == 0 || *interval <= 0 || *monitor < *ready || *monitor-*ready >= int64(*interval) || *ttl <= 0 || *renewed == "" || *renewedFrom == 0 || *renewedTo == 0 {
+		return v, errors.New("ordered -ready-ns and -monitor-ns less than one tick apart, -ttl, -renewed, -renewed-from-ns and -renewed-to-ns are required")
 	}
 	e, err := newExpectation(*before, *after)
 	if err != nil {
@@ -69,7 +80,10 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	}
 	origin := fill.Deleted
 	since := func(t int64) string { return fmt.Sprintf("%+.3fs", float64(t-origin)/float64(time.Second)) }
-	tick := *ready + ((origin-*ready)/int64(*interval)+1)*int64(*interval)
+	tick, tickKnown := earliestNextTick(*ready, *monitor, origin, int64(*interval))
+	if !tickKnown {
+		invalid("the recreate fell inside a possible self-health tick")
+	}
 	if (*shape == "shorter" && fill.OldLastSeq >= fill.NewLastSeq) || (*shape == "longer" && fill.OldLastSeq <= fill.NewLastSeq) {
 		invalid("the old stream ended at sequence %d and the new one at %d: not the %s old stream this shape needs", fill.OldLastSeq, fill.NewLastSeq, *shape)
 	}
@@ -106,17 +120,17 @@ func judgeRecreateLive(args []string) (verdict, error) {
 	switch {
 	case !hasFound:
 		v.fail("the watcher never found the bucket recreated under it: no %q line", *registry+" bucket was recreated under its watcher")
-	case found.at >= tick:
+	case tickKnown && found.at >= tick:
 		v.fail("the watcher found the recreated bucket only at %s, after the self-health tick at %s", since(found.at), since(tick))
 	}
 	switch {
 	case !hasInstall:
 		v.fail("no read of the new bucket began: no %q line", installText(*registry))
-	case install.at >= tick:
+	case tickKnown && install.at >= tick:
 		v.fail("the read of the new bucket began only at %s, after the self-health tick at %s%s", since(install.at), since(tick), healthText)
 	case !hasCompleted:
 		v.fail("the read of the new bucket that began at %s never completed", since(install.at))
-	case completed.at >= tick:
+	case tickKnown && completed.at >= tick:
 		invalid("the self-health tick at %s fell inside the read of the new bucket, from %s to %s: the run missed its window", since(tick), since(install.at), since(completed.at))
 	case hasHealth:
 		v.fail("the self-health monitor took part before the read of the new bucket completed: %q at %s", health.msg, since(health.at))

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -59,6 +59,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass.
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
@@ -83,6 +84,7 @@ func (startup *startupState) openDatabase() {
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
+	// Boot pass.
 	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
 	// A test process told to creates the elements its manifest stages for the next version. The
@@ -100,6 +102,7 @@ func (startup *startupState) openDatabase() {
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (poolguard.WithTransactionTracking).
+	// Boot pass.
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
@@ -112,6 +115,7 @@ func (startup *startupState) openDatabase() {
 	// this boot is what moves them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
+	// Boot pass.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
 	} else if moved > 0 {
@@ -152,6 +156,7 @@ func (startup *startupState) openDatabase() {
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
 	// serving.
+	// Boot fill.
 	if filled, err := database.FillDocumentSearch(ctx); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
@@ -167,6 +172,7 @@ func (startup *startupState) openDatabase() {
 	// The old build reads titles from events, and the trigger stores the titles the old pods write.
 	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
 	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
+	// Boot fill.
 	if filled, err := database.FillSessionTitles(ctx); err != nil {
 		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
 		os.Exit(1)
@@ -196,6 +202,7 @@ func (startup *startupState) openDatabase() {
 	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
 	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
 	// never reads issue_sessions.
+	// Boot fill.
 	if filled, err := database.FillIssueSessions(ctx); err != nil {
 		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
 		os.Exit(1)
@@ -218,6 +225,7 @@ func (startup *startupState) openDatabase() {
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
+		// Boot fill.
 		if err := decisionStep.Boot(ctx); err != nil {
 			slog.Error("dispatch: the decisions step's backfill", "error", err)
 			os.Exit(1)
@@ -334,35 +342,25 @@ func defaultWebDistDir(configured string) (string, error) {
 //     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
 //     cloudsql.enable_pg_textsearch does.
 //
-// Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
-// checks): by the stable SQLSTATE code, not by matching the fully wrapped error's text, which a
-// locale or Postgres version could change; pgErr.Message is Postgres's own unwrapped message, so
-// the extension-name check still narrows each code to its one failure rather than every error of
-// that code any migration could ever raise.
+// The classifier reads the stable SQLSTATE rather than matching the full error text, which a
+// locale or Postgres version could change; Postgres's own unwrapped message names the extension,
+// so each check still narrows to its one failure rather than every error of that code any
+// migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return err
-	}
-	const (
-		insufficientPrivilege = "42501"
-		featureNotSupported   = "0A000"
-		raiseException        = "P0001"
-	)
+	s := store.ReadSQLState(err)
 	switch {
-	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
 			err,
 		)
-	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
-		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
+		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
 		return fmt.Errorf(
 			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
 				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+

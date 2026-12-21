@@ -183,6 +183,15 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.project(t), tour.project(t)
+				lower := seedLegionIssue(t, tour.database, first, 1, "Issue lower on the board", "b", nil, "")
+				higher := seedLegionIssue(t, tour.database, second, 1, "Issue higher on the board", "a", nil, "")
+				return tourRequest{Body: deliveryRankOrderRequest{Issues: []string{lower, higher}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},
@@ -310,7 +319,7 @@ func miscTourSteps() []tourStep {
 				`)
 				caller := newBrokerCaller(t)
 				token := "a-tour-token-for-a-service-" + uuid.NewString()
-				tour.brokerTokens.Says(token, personlessAccountToken(caller.jkt))
+				tour.brokerSays(token, personlessAccountToken(caller.jkt))
 				return tourRequest{Query: url.Values{"limit": {"5"}}, As: tourCaller{Token: token, Broker: caller}}
 			},
 		},

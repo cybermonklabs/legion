@@ -19,9 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1634,8 +1636,8 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 			if attr.Key != "error" {
 				return true
 			}
-			var failure *pgconn.PgError
-			if err, ok := attr.Value.Any().(error); ok && errors.As(err, &failure) {
+			err, _ := attr.Value.Any().(error)
+			if failure := store.ReadSQLState(err).PgError(); failure != nil {
 				ended = append(ended, failure.Code)
 			} else {
 				ended = append(ended, attr.Value.String())
@@ -1643,9 +1645,9 @@ func scopedSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 			return true
 		})
 	}
-	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return code != "55P03" }) {
-		t.Errorf("the scoped search's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want each to end at its own lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (55P03): a read the statement bound ends (57014) waited out the 15 s the server allows a meaning statement",
-			ended)
+	if len(ended) == 0 || slices.ContainsFunc(ended, func(code string) bool { return !store.SQLStateOf(code).Is(pgerrcode.LockNotAvailable) }) {
+		t.Errorf("the scoped search's reads of the fill's progress row behind an ACCESS EXCLUSIVE lock ended with %q, want each to end at its own lock bound (embeddingProjectKeysFilledLockWait), lock_not_available (%s): a read the statement bound ends (%s) waited out the 15 s the server allows a meaning statement",
+			ended, pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled)
 	}
 	if response.Degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", response.Degraded)
@@ -1666,5 +1668,105 @@ func cacheTheProgressRead(t *testing.T, database *store.Store) {
 	var done bool
 	if err := database.Pool.QueryRow(t.Context(), embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
 		t.Fatalf("read the fill's progress to prepare its plan: %v", err)
+	}
+}
+
+// The progress read hands the search's transaction back at the level it took it: the read's
+// savepoint is gone once embeddingProjectKeysFilled returns, whether the read answered done, not
+// done, or failed, so what the search runs after it - its keyword read and its meaning statement -
+// runs in the transaction itself and not in a subtransaction of it. pg_export_snapshot is the
+// probe: Postgres refuses it inside a subtransaction with SQLSTATE 25001 ("cannot export a
+// snapshot from a subtransaction") and exports the snapshot otherwise. A savepoint that is only
+// rolled back to stays open, which is what pgx's nested Rollback sends (ROLLBACK TO SAVEPOINT).
+//
+// The read's lock bound is held to the savepoint too: lock_timeout reads after the read what it
+// read before it, so a release that kept the read's `set local` would fail here, and the
+// statements after the read would give up on any lock they wait for after 200 ms.
+//
+// Each transaction is the one each caller opens - a meaning search of the present, one at a cut,
+// a related-item check - and each is read with the fill done, still labelling, and behind a lock
+// that ends the read with 55P03. That last one records the fill done first, so the false it
+// answers is the failed read's and not the row's.
+//
+// The last caller opens its transaction at a cut but passes the read a present-time context: the
+// end of the savepoint must follow the transaction it ran in, not that context, so a cut
+// transaction still ends the savepoint in two statements rather than one list its cut refuses.
+func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	served := directServer(deps)
+	present := testwait.Context(t)
+	cut := databaseCut(t, database)
+	atCut := asof.WithCut(present, cut)
+	for _, caller := range []struct {
+		name    string
+		ctx     context.Context
+		readCtx context.Context
+		begin   func(context.Context) (pgx.Tx, error)
+	}{
+		{"meaning search of the present", present, present, func(ctx context.Context) (pgx.Tx, error) {
+			bound, _ := served.searchBounds(ctx)
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}, bound)
+		}},
+		{"meaning search at a cut", atCut, atCut, func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
+		}},
+		{"related-item check", present, present, func(ctx context.Context) (pgx.Tx, error) { return served.beginMeaningScan(ctx) }},
+		{"a cut transaction read with a present context", atCut, present, func(ctx context.Context) (pgx.Tx, error) {
+			return served.beginMeaningRead(ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
+				versions: &store.TextVersions{Cut: cut.Time()}}, searchStatementBound)
+		}},
+	} {
+		for _, read := range []struct {
+			name   string
+			done   bool
+			locked bool
+			want   bool
+		}{
+			{"the fill is done", true, false, true},
+			{"the fill is still labelling", false, false, false},
+			{"the read fails behind a lock", true, true, false},
+		} {
+			// Not parallel: the subtests share this test's one progress row and its lock.
+			t.Run(caller.name+"/"+read.name, func(t *testing.T) {
+				recordEmbeddingProjectKeyFill(t, database, read.done)
+				if read.locked {
+					defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
+				}
+				ctx := caller.ctx
+				tx, err := caller.begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the caller's transaction: %v", err)
+				}
+				defer func() { _ = tx.Rollback(present) }()
+				var before string
+				if err := tx.QueryRow(ctx, "show lock_timeout").Scan(&before); err != nil {
+					t.Fatalf("read lock_timeout before the progress read: %v", err)
+				}
+
+				if filled := served.embeddingProjectKeysFilled(caller.readCtx, tx); filled != read.want {
+					t.Fatalf("embeddingProjectKeysFilled = %v, want %v", filled, read.want)
+				}
+
+				var after string
+				if err := tx.QueryRow(ctx, "show lock_timeout").Scan(&after); err != nil {
+					t.Fatalf("read lock_timeout after the progress read: %v", err)
+				}
+				if after != before {
+					t.Errorf("lock_timeout = %q after the progress read, want the transaction's own %q: the read's bound outlived its savepoint",
+						after, before)
+				}
+				var snapshot string
+				err = tx.QueryRow(ctx, "select pg_export_snapshot()").Scan(&snapshot)
+				switch refused := store.ReadSQLState(err); {
+				case refused.Is(pgerrcode.ActiveSQLTransaction):
+					t.Errorf("pg_export_snapshot() after the progress read failed with SQLSTATE %s (%s): the transaction is still inside the read's savepoint",
+						refused.PgError().Code, refused.PgError().Message)
+				case err != nil:
+					t.Fatalf("pg_export_snapshot() after the progress read: %v", err)
+				}
+			})
+		}
 	}
 }
