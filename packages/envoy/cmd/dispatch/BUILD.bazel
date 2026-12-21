@@ -945,8 +945,8 @@ go_source_tree(
 )
 
 # The previous release: every test the twobuild tag adds, this tree beside the release
-# PREVIOUS_RELEASE_COMMIT pins, with the first-rollout build for the one row that reads it, the
-# keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for the rollback rows of
+# PREVIOUS_RELEASE_COMMIT pins, with the protocol-0 first-rollout build for the owner lock refusal
+# rows (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for
 # TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first build
 # (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
@@ -1002,29 +1002,6 @@ dispatch_build_test(
     ],
 )
 
-# The owner lock gate's boot row beside the first-rollout build, protocol 0, as the previous
-# build: beside the newest release the row skips (skipGateRowBeside), so it runs here, and the
-# target fails unless that one test passed.
-# resources:memory: its processes held 2,376 MB at once (run 50601219288's test-x86_64 (3), its
-# leg's `ci-leg: machine` line at 08:34:12Z), with a tenth more (INFRA-6469).
-# keep
-dispatch_build_test(
-    name = "dispatch_twobuild_first_rollout_gate_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release"},
-    data = _CURRENT_DATA,
-    deadline = 1800,
-    declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
-    inner = ":dispatch_twobuild_inner",
-    services = ["postgres"],
-    tags = [
-        "release-comparison",
-        "resources:memory:2700",
-        "x86_64",
-    ],
-    test = "TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept",
-)
-
 # The stamp of this tree's server beside the base release: headBuildStamp of
 # previous_build_answer_test.go, the commit the basebuild rows ask cmdtest.BuildStamped for.
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
@@ -1075,9 +1052,9 @@ dispatch_build_test(
 
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
-# it rather than once a release carries that change. The first-rollout row skips here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
-# is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
+# it rather than once a release carries that change. The owner lock refusal rows skip here, since
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
+# DISPATCH_RANK_FIRST_BUILD is unset.
 # Its builds held 3,362 MB at once (run 50592398535's test-x86_64 (13), 06:57:24Z),
 # so it reserves 3,700 MB and two CPUs.
 # keep
