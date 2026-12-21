@@ -725,10 +725,13 @@ func (c *actorRowCase) buildArtifactRestore(prefix string) identifierBuiltReques
 
 func (c *actorRowCase) buildApprovalRequest(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
+	// The request opens an ask on the issue's primary document, which an issue owns
+	// (ownerForArtifact, api/owner.go:47-52 at e510ed74), naming no asked_of.
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + issue.PrimaryArtifactID + "/approval-requests",
 		body:    map[string]any{"summary": "Ready for review", "actor": c.actorMap()},
 		sources: actorRowReviewSources,
+		seeds:   c.askSeeds("ask.opened", c.actorID, true),
 	})
 }
 

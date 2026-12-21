@@ -298,6 +298,54 @@ type actorRowReq struct {
 	deriveETag func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
 	// bearer is a token the request is sent on in place of the harness's credentials.
 	bearer string
+	// seeds is what the case's seeds give B's recipient selection for the request
+	// (identifierBuiltRequest.RecipientSeeds); nil where the builder gives none.
+	seeds *identifierRecipientSeeds
+}
+
+// recipientSeeds is the recipient seeds of a write by the case's actor whose answer names one event
+// of each of kinds, each owned by an issue the case seeded where onIssue, else by a document. The
+// case's actor is a session, and a session's event does not notify (events.Broker.Notify,
+// events/broker.go:634-646 at e510ed74), so selectEventDestinations reads no route, claimant or
+// author for it: the seeds hold what the other rules read, which each builder adds.
+func (c *actorRowCase) recipientSeeds(onIssue bool, kinds ...string) *identifierRecipientSeeds {
+	seeds := &identifierRecipientSeeds{Actor: identifierSelectActor{Kind: "session", ID: c.actorID}}
+	for _, kind := range kinds {
+		seeds.Events = append(seeds.Events, identifierSelectEvent{Kind: kind, Owned: true, OnIssue: onIssue})
+	}
+	return seeds
+}
+
+// askSeeds is the recipient seeds of a write of kind on an ask author opened on an issue the case
+// seeded: the asker follows the ask it opened (asks.PlanFollowNewAsk, asks/followers.go:236 at
+// e510ed74), and where the ask is still open after the write the Inbox lists it, asked of
+// coalesce(asked_of, the issue's assignee, the project's default assignee) (api/ask_rows.go:101,
+// api/inbox.go:109-111): the case's seeded issue names no assignee and its project's default
+// assignee is idRefPersonEmail (identifierRoleStack.ensureSeedProject), and no seed names an
+// asked_of.
+func (c *actorRowCase) askSeeds(kind, author string, open bool) *identifierRecipientSeeds {
+	seeds := c.recipientSeeds(true, kind)
+	seeds.AskFollowers = []string{author}
+	if open {
+		seeds.AskPerson = idRefPersonEmail
+	}
+	return seeds
+}
+
+// redeliverySeeds is the recipient seeds of a request that delivers item, a comment or a message,
+// again to target, a session whose listener the case lapsed (lapseDeliveryTarget): the seed's own
+// send made attempt 1, so the request makes attempt 2 in the mode it asks for (steer), and the
+// listener answers the lapsed session's send stopped, which settles the attempt queued
+// (deliveryOutcome, api/envoy_resolve.go:536-552 at e510ed74). Nil where the route does not lapse
+// its target.
+func (c *actorRowCase) redeliverySeeds(kind, item, target string) *identifierRecipientSeeds {
+	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
+		return nil
+	}
+	session := strings.TrimPrefix(target, "session:")
+	seeds := c.recipientSeeds(true, kind)
+	seeds.Deliveries = []expectedRecipientAttempt{{ItemID: item, Target: target, SessionID: &session, State: "queued", Delivery: "steer", Attempt: 2}}
+	return seeds
 }
 
 // expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
@@ -371,6 +419,7 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		ExpectedWarningField: wField,
 		IDPaths:              map[string]string{},
 		TimestampPaths:       map[string]identifierTimestampBinding{},
+		RecipientSeeds:       r.seeds,
 	}
 	if c.isControlForm() {
 		stored := r.stored

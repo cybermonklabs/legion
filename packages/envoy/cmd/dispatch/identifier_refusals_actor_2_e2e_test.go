@@ -533,6 +533,7 @@ func (c *actorRowCase) buildAskResolveV1() identifierBuiltRequest {
 		path:    "/api/v1/asks/" + askID + "/resolve",
 		body:    map[string]any{"kind": "resolved", "reason": "Settled.", "actor": c.actorMap()},
 		sources: actorRowAskSources,
+		seeds:   c.askSeeds("ask.resolved", c.seedActorID(), false),
 	})
 }
 
@@ -543,6 +544,8 @@ func (c *actorRowCase) buildAskStateV2(state string) identifierBuiltRequest {
 		path:    "/api/v2/asks/" + askID + "/state",
 		body:    map[string]any{"state": state, "reason": "Settled.", "actor": c.actorMap()},
 		sources: actorRowAskSources,
+		// Either arm writes ask.resolved (api/ask_transitions.go:469 at e510ed74).
+		seeds: c.askSeeds("ask.resolved", c.seedActorID(), false),
 	})
 }
 
@@ -552,15 +555,20 @@ func (c *actorRowCase) buildIssueAskCreate(prefix string) identifierBuiltRequest
 		path:    prefix + "/issues/" + issue.Key + "/asks",
 		body:    map[string]any{"question": "Ready to cut this release?", "actor": c.actorMap()},
 		sources: actorRowAskSources,
+		seeds:   c.askSeeds("ask.opened", c.actorID, true),
 	})
 }
 
 func (c *actorRowCase) buildArtifactAskCreate(prefix string) identifierBuiltRequest {
 	doc := c.seedProjectDoc(c.docName("ask"))
+	// A document's ask is asked of its project's default assignee (api/ask_rows.go:101).
+	seeds := c.recipientSeeds(false, "ask.opened")
+	seeds.AskFollowers, seeds.AskPerson = []string{c.actorID}, idRefPersonEmail
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/asks",
 		body:    map[string]any{"question": "Does this section hold?", "actor": c.actorMap()},
 		sources: actorRowAskSources,
+		seeds:   seeds,
 	})
 }
 
@@ -571,6 +579,7 @@ func (c *actorRowCase) buildAskReword(prefix string) identifierBuiltRequest {
 		path:    prefix + "/asks/" + askID,
 		body:    map[string]any{"question": "Should this batch ship tonight?", "actor": c.actorMap()},
 		sources: actorRowAskSources,
+		seeds:   c.askSeeds("ask.edited", c.seedActorID(), true),
 	})
 }
 
@@ -581,6 +590,7 @@ func (c *actorRowCase) buildCommentEdit(prefix string) identifierBuiltRequest {
 		path:    prefix + "/comments/" + id,
 		body:    map[string]any{"body": "Edited comment body.", "actor": c.actorMap()},
 		sources: actorRowCommentSources,
+		seeds:   c.recipientSeeds(true, "comment.edited"),
 	})
 }
 
@@ -591,6 +601,7 @@ func (c *actorRowCase) buildCommentDelete(prefix string) identifierBuiltRequest 
 		path:    prefix + "/comments/" + id,
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowCommentSources,
+		seeds:   c.recipientSeeds(true, "comment.deleted"),
 	})
 }
 
@@ -630,6 +641,7 @@ func (c *actorRowCase) buildCommentBodyPutV2() identifierBuiltRequest {
 		headers:    http.Header{"If-Match": {etag}},
 		sources:    actorRowCommentSources,
 		deriveETag: actorRowCommentBodyETag,
+		seeds:      c.recipientSeeds(true, "comment.edited"),
 	})
 }
 
@@ -713,6 +725,7 @@ func (c *actorRowCase) buildCommentDelivery(prefix string) identifierBuiltReques
 		path:    prefix + "/comments/" + commentID + "/deliveries",
 		body:    map[string]any{"target": target, "delivery": "steer", "actor": c.actorMap()},
 		sources: actorRowCommentSources,
+		seeds:   c.redeliverySeeds("comment.delivery", commentID, target),
 	}))
 }
 
@@ -734,6 +747,7 @@ func (c *actorRowCase) buildMessageDelivery(prefix string) identifierBuiltReques
 		path:    prefix + "/messages/" + msgID + "/deliveries",
 		body:    map[string]any{"delivery": "steer", "actor": c.actorMap()},
 		sources: actorRowMessageSources,
+		seeds:   c.redeliverySeeds("message.delivery", msgID, "session:"+actorRowOtherSession),
 	}))
 }
 
@@ -792,11 +806,16 @@ func (c *actorRowCase) buildAskFollower(prefix string, ownSession, isDelete bool
 			c.seedSQL(`INSERT INTO ask_followers (ask_id, session_id) VALUES ($1::uuid, $2) ON CONFLICT DO NOTHING`, askID, pathSession)
 		}
 	}
-	return c.built(actorRowReq{
+	r := actorRowReq{
 		path:    prefix + "/asks/" + askID + "/followers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowAskSources,
-	})
+	}
+	if !isDelete {
+		r.seeds = c.recipientSeeds(true, "ask.follower_added")
+		r.seeds.AuthorSessions = []string{pathSession}
+	}
+	return c.built(r)
 }
 
 func (c *actorRowCase) buildCommentFollower(ownSession, isDelete bool) identifierBuiltRequest {
