@@ -77,7 +77,7 @@ type startupState struct {
 	documentService *docs.Service
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.LazyVerifier
+	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
@@ -125,6 +125,7 @@ type startupLeases struct {
 	searchTermStats         duty.Leases
 	referenceExcerpt        duty.Leases
 	documentCompaction      duty.Leases
+	hnswFreeze              duty.Leases
 	editNotices             duty.Leases
 	blockIndex              duty.Leases
 	refsForms               duty.Leases

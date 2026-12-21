@@ -68,7 +68,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -87,14 +87,12 @@ jobs:
         with:
           node-version: "24"
       # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
-      # the screenshots step builds the Dispatch server; both modules name the same Go.
+      # the screenshots step builds the Dispatch server, with the host go setup-bazel puts on PATH
+      # below. This step gives the go-docs key its Go version, the one go.work names.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        name: Read the Go version go.work names
+        run: bash .github/actions/setup-bazel/go-version.sh --output
       # go-docs is a cache family of its own. This build compiles the daemon's legion command and
       # envoy's dispatch, broker and agent-secrets commands. The go-envoy entry holds the listener
       # and natsd alone, so one key for both let whichever job saved first own
@@ -152,6 +150,7 @@ jobs:
           # The generator's builds of six Go commands are the host go's, outside the sandbox: they
           # read the go-docs entry restored above.
           export-go-env: 'true'
+          host-go: 'true'
       # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
       # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
       # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails
@@ -192,12 +191,12 @@ jobs:
             docs/site/media/.work/harness
           if-no-files-found: ignore
       # The built site, generated reference pages and copied media captions include no private
-      # deployment repository, company, internal host or Tailscale MagicDNS host. This job runs
+      # deployment repository, company or internal host. This job runs
       # dependency code (Bun, Astro, the Go builds) and holds no secret, so the check runs
       # public-only; docs-pages.yaml's site_names job checks the site it deploys for the
       # deployment's own term list too, in a job of its own. It runs before both uploads below, so
       # docs-pages.yaml's deploy publishes nothing it refused.
-      - name: Check the built site has no private name, internal host or tailnet host
+      - name: Check the built site has no private name or internal host
         env:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |

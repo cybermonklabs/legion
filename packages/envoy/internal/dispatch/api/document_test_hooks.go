@@ -31,6 +31,7 @@ type documentTestHooks interface {
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)
+	SchemaRechecks() (docs.SchemaRecheckCounts, error)
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -126,6 +127,22 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, counters)
+}
+
+// getSchemaRechecks answers {"passes": n, "closed": n, "live_window_ms": n}: the passes this
+// process's schema-admission re-check made since it started, the writable document sockets they
+// closed, and the live window that paces them (docs.Service.SchemaRechecks).
+func (s *server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	counts, err := hooks.SchemaRechecks()
+	if err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, counts)
 }
 
 // getYjsState answers {"live": base64, "stored": base64}: this process's live room of the

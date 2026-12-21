@@ -10,20 +10,21 @@
 // skips, except on GitHub Actions, where a skip would hide the only run of the check
 // (`GITHUB_ACTIONS`, not `CI`: agent harnesses export `CI=true`). In CI the release .codex-pin
 // names is the declared codex tool of bun_test_alone (bazel/tools/defs.bzl). Measured on Codex
-// CLI 0.154.0 and 0.171.0. The reference rows (`real references: …`) also need a NATS server:
-// the one at `LEGION_TEST_NATS_URL`, else one they start with Docker. The SessionStart/inbox,
-// side-question and Stop rows need neither.
+// CLI 0.154.0 and 0.171.0; the `--no-daemon` row, which idles past Codex's 60 s unload delay, on
+// 0.171.0, 0.172.0, 0.174.0 and 0.179.0. The reference rows (`real
+// references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, else one they start
+// with Docker. The SessionStart/inbox, side-question and Stop rows need neither.
 
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { span, until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
@@ -35,6 +36,7 @@ import {
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
+import { buildPlugin } from "./plugin-build"
 import {
   type Cleanup,
   exerciseRealTakeRetention,
@@ -66,10 +68,21 @@ const binary = (): string => {
   return codex
 }
 
-const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const processLog = join(root, "take-processes.jsonl")
 const WAIT_MS = 60_000
+/** Codex's wait for the plugin's required MCP server before a turn's first request: half of a
+ *  run's WAIT_MS, so a server that never starts ends codex with its own error inside the run's
+ *  bound, and a server that starts in time leaves the turn the other half. */
+const MCP_STARTUP_SEC = WAIT_MS / 2000
+/** How long the `--no-daemon` row's terminal idles before its Envoy message: past Codex's own
+ *  `thread_unload_delay_secs` default of 60 s, a clock in the Codex process that no fake timer of
+ *  this test reaches. */
+const UNLOAD_IDLE_MS = 75_000
+/** How a spawned Codex ended: its exit code, or the signal that killed it, as Bun's spawn
+ *  `timeout` does, which leaves `exitCode` null; null while it runs. */
+const endOf = (child: Pick<Bun.Subprocess, "exitCode" | "signalCode">) =>
+  child.exitCode ?? child.signalCode
 /** What the plugin's MCP server answers an Envoy tool call while Envoy is off for the session. It
  *  gives that answer only once its start has removed the lines waiting in the session's inbox
  *  (`startCodexThreadRuntime` in `src/codex/codex-server.ts`), and before then answers that the
@@ -237,26 +250,17 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       }),
     )
     const released = process.env["LEGION_TEST_CODEX_PLUGIN_DIR"]
+    const pluginDir = join(market, "plugins", "codex-envoy")
+    const manifest = join(pluginDir, ".codex-plugin", "plugin.json")
     if (released === undefined) {
-      const build = Bun.spawnSync(
-        [
-          process.execPath,
-          "scripts/build.ts",
-          "--codex-out",
-          join(market, "plugins", "codex-envoy"),
-        ],
-        { cwd: packageRoot, stderr: "pipe" },
-      )
-      if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
+      buildPlugin(pluginDir, "--codex-out")
       // Observe the actual built entries in their real host-spawned processes. The launcher
       // logs only process ids/times, then loads the unmodified entry with its original argv.
       const launcher = join(import.meta.dir, "real-answers-process.ts")
-      const built = join(market, "plugins", "codex-envoy")
-      const manifest = join(built, ".codex-plugin", "plugin.json")
       const definition = JSON.parse(readFileSync(manifest, "utf8"))
       definition.mcpServers.envoy.args.unshift(launcher, processLog)
       writeFileSync(manifest, JSON.stringify(definition))
-      const hooks = join(built, "hooks", "hooks.json")
+      const hooks = join(pluginDir, "hooks", "hooks.json")
       const entries = JSON.parse(readFileSync(hooks, "utf8"))
       // The shipped PostToolUse command, run through the launcher: `bun <entry>` becomes
       // `bun <launcher> <log> <entry>`.
@@ -267,10 +271,21 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       postToolUse.command = `bun "${launcher}" "${processLog}" ${shipped[1]}`
       writeFileSync(hooks, JSON.stringify(entries))
     } else {
-      // Codex resolves local sources inside the marketplace. Stage the unmodified release
-      // there, rather than an absolute source path its marketplace lookup does not admit.
-      cpSync(released, join(market, "plugins", "codex-envoy"), { recursive: true })
+      // Codex resolves local sources inside the marketplace. Stage the release there, rather than
+      // an absolute source path its marketplace lookup does not admit; its entries stay unmodified.
+      cpSync(released, pluginDir, { recursive: true })
     }
+    // Codex 0.171.0 starts a plugin's MCP server beside the turn, waits at most 1 s for a server
+    // that is not required (`mcp_optional_startup_grace_ms`), and sends the turn's first request
+    // with the servers that have started by then. On a loaded machine the plugin's server had not,
+    // so the stand-in saw no envoy_whoami to call, answered with text, and the turn ended before the
+    // plugin said Envoy is off. A required server is one Codex waits for before the first request,
+    // up to its startup timeout, and ends the run with its own error if the server has not
+    // started by then, so every request lists the plugin's tools.
+    const plugin = JSON.parse(readFileSync(manifest, "utf8"))
+    plugin.mcpServers.envoy.required = true
+    plugin.mcpServers.envoy.startup_timeout_sec = MCP_STARTUP_SEC
+    writeFileSync(manifest, JSON.stringify(plugin))
     for (const argv of [
       ["plugin", "marketplace", "add", market],
       ["plugin", "add", "codex-envoy@legion-test"],
@@ -312,6 +327,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       ],
       { cwd: work, env: environment(), stderr: "pipe", stdout: "pipe" },
     )
+    const stderr = new Response(exec.stderr).text()
     // A row that ends before its line is in lets the held call go and leaves no codex running.
     onTestFinished(() => {
       published = undefined
@@ -323,10 +339,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     // record the hook wrote before codex ended counts, and a codex that ended with none written
     // ends the wait at once.
     const record = await until("the SessionStart hook's session record", async () => {
-      const ended = exec.exitCode ?? exec.signalCode
+      const ended = endOf(exec)
       const written = await processRecord(exec.pid)
       if (written === undefined && ended !== null)
-        throw new Error(`codex exec ended (${ended}) before SessionStart recorded the session`)
+        throw new Error(
+          `codex exec ended (${ended}) before SessionStart recorded the session\n${await stderr}`,
+        )
       return written
     })
     expect(record).toMatchObject({ codex_home: codexHome, cwd: work, source: "startup" })
@@ -336,10 +354,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     // then never reaches the hook. It answers that Envoy is off only once that removal has ended.
     await until(
       "the plugin's answer that Envoy is off, which it gives once it has emptied the inbox",
-      () => {
-        const ended = exec.exitCode ?? exec.signalCode
+      async () => {
+        const ended = endOf(exec)
         if (ended !== null)
-          throw new Error(`codex exec ended (${ended}) before the plugin said Envoy is off`)
+          throw new Error(
+            `codex exec ended (${ended}) before the plugin said Envoy is off\n${await stderr}`,
+          )
         return requests.slice(before).some((request) => envoyOffAnswered(request.input ?? []))
       },
     )
@@ -589,9 +609,10 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
               const record = await until(
                 `SessionStart record for real Codex PID ${child.pid}`,
                 async () => {
-                  if (child.exitCode !== null)
+                  const ended = endOf(child)
+                  if (ended !== null)
                     throw new Error(
-                      `Codex exited before SessionStart record (${child.exitCode})\\n${await stdout}\\n${await stderr}`,
+                      `Codex exited before SessionStart record (${ended})\n${await stdout}\n${await stderr}`,
                     )
                   return processRecord(child.pid)
                 },
@@ -644,6 +665,53 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
           type: "function_call",
         },
       ]
+    }
+
+    /** Starts an interactive Codex with `args` in a terminal of the row's own, binds the row's
+     *  session to the session it records, and waits until its first turn has ended. `running`
+     *  throws, with the screen, once Codex has exited. */
+    async function terminalSession(
+      setup: Awaited<ReturnType<typeof realSetUp>>,
+      args: readonly string[],
+    ) {
+      const from = requests.length
+      let screen = ""
+      const terminal = new Bun.Terminal({
+        cols: 110,
+        rows: 32,
+        data(pty, data) {
+          const text = new TextDecoder().decode(data)
+          screen += text
+          if (text.includes("\u001b[6n")) pty.write("\u001b[1;1R")
+          if (text.includes("\u001b[c")) pty.write("\u001b[?1;2c")
+        },
+      })
+      const child = Bun.spawn([binary(), ...args], {
+        cwd: work,
+        env: { ...setup.env, TERM: "xterm-256color" },
+        terminal,
+      })
+      cleanup.push(async () => {
+        child.kill()
+        await child.exited
+        terminal.close()
+      })
+      const running = (): void => {
+        const ended = endOf(child)
+        if (ended !== null) throw new Error(`Codex TUI exited ${ended}: ${screen}`)
+      }
+      const record = await until("the terminal's SessionStart record", async () => {
+        running()
+        return processRecord(child.pid)
+      })
+      setup.bindSession(record.session_id)
+      const transcript = record.transcript_path as string
+      await until("the terminal's first task_complete", async () => {
+        running()
+        const text = await readFile(transcript, "utf8")
+        return requests.length > from && text.includes('"task_complete"') ? true : undefined
+      })
+      return { child, from, running, transcript }
     }
 
     test("real references: same-id stopped/resume NATS barrier, PostToolUse Send and targeted issue card, then a later SessionStart list", async () => {
@@ -939,45 +1007,12 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     test("real references: Codex idle queue and end-turn sweep require actual transcript user takes before the later SessionStart list", async () => {
       const began = performance.now()
       const setup = await realSetUp()
-      const from = requests.length
-      let screen = ""
-      const terminal = new Bun.Terminal({
-        cols: 110,
-        rows: 32,
-        data(pty, data) {
-          const text = new TextDecoder().decode(data)
-          screen += text
-          if (text.includes("\u001b[6n")) pty.write("\u001b[1;1R")
-          if (text.includes("\u001b[c")) pty.write("\u001b[?1;2c")
-        },
-      })
-      const child = Bun.spawn(
-        [
-          binary(),
-          "--no-alt-screen",
-          "--dangerously-bypass-hook-trust",
-          "--dangerously-bypass-approvals-and-sandbox",
-          "Establish the idle queue terminal.",
-        ],
-        { cwd: work, env: { ...setup.env, TERM: "xterm-256color" }, terminal },
-      )
-      cleanup.push(async () => {
-        child.kill()
-        await child.exited
-        terminal.close()
-      })
-      const record = await until("the real terminal's SessionStart record", async () => {
-        if (child.exitCode !== null)
-          throw new Error(`Codex TUI exited ${child.exitCode}: ${screen}`)
-        return processRecord(child.pid)
-      })
-      setup.bindSession(record.session_id)
-      const transcript = record.transcript_path as string
-      await until("the initial terminal turn's task_complete", async () => {
-        if (child.exitCode !== null) throw new Error(`Codex TUI exited: ${screen}`)
-        const text = await readFile(transcript, "utf8")
-        return requests.length > from && text.includes('"task_complete"') ? true : undefined
-      })
+      const { child, from, transcript } = await terminalSession(setup, [
+        "--no-alt-screen",
+        "--dangerously-bypass-hook-trust",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "Establish the idle queue terminal.",
+      ])
       const idle = personMessage("CODEX-IDLE-QUEUE")
       const swept = personMessage("CODEX-END-TURN-SWEEP")
       const items = [idle, swept].map((message) =>
@@ -1056,6 +1091,45 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
       )
       console.log(
         `Codex ${setup.session}: idle queue actual UserMessage -> provider ${requests.indexOf(idleRequest) + 1}; end-turn sweep queued/${sweptName} -> actual UserMessage -> provider ${requests.indexOf(sweptRequest) + 1}; later SessionStart ${later.from + 1}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
+      )
+    })
+
+    // An interactive `codex --no-daemon` that waits between turns until an Envoy message wakes it.
+    // The message comes once Codex's `thread_unload_delay_secs`, 60 s by default, has passed, and
+    // once the rollout has been copied and removed from its path while Codex still appends to the
+    // file it opened.
+    test("real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn after more than 60 s idle", async () => {
+      const setup = await realSetUp()
+      const { from, running, transcript } = await terminalSession(setup, [
+        "--no-daemon",
+        "-m",
+        "standin-model",
+        "-c",
+        "check_for_update_on_startup=false",
+        "-c",
+        `projects."${work}".trust_level="trusted"`,
+        "--dangerously-bypass-hook-trust",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "-C",
+        work,
+        "Establish the idle terminal.",
+      ])
+      const idleFrom = Date.now()
+      await span(UNLOAD_IDLE_MS, "the terminal idles past Codex's 60 s thread unload delay")
+      cpSync(transcript, join(setup.directory, "moved-rollout.jsonl"))
+      rmSync(transcript)
+      const body = `CODEX-IDLE-${randomUUID()}`
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      await relay.send(body)
+      const sentAt = Date.now()
+      const woke = await until("the idle terminal's turn with the Envoy message", () => {
+        running()
+        return requests
+          .slice(from + 1)
+          .find((request) => providerTexts(request).some((text) => text.includes(body)))
+      })
+      console.log(
+        `Codex --no-daemon ${setup.session}: idle ${((sentAt - idleFrom) / 1000).toFixed(1)} s, rollout copied and removed; Envoy message -> provider ${requests.indexOf(woke) + 1} ${((Date.now() - sentAt) / 1000).toFixed(1)} s later`,
       )
     })
 
@@ -1381,8 +1455,10 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
             child.kill()
             await child.exited
           })
-          await until("the separate Codex cleanup session's provider request", () => {
-            if (child.exitCode !== null) throw new Error(`cleanup session exited ${child.exitCode}`)
+          await until("the separate Codex cleanup session's provider request", async () => {
+            const ended = endOf(child)
+            if (ended !== null)
+              throw new Error(`cleanup session exited ${ended}\n${await stdout}\n${await stderr}`)
             return requests[from]
           })
           await until(`production cleanup to remove ${gone}`, async () =>

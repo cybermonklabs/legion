@@ -6,12 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -93,6 +91,13 @@ type lostAnswer struct {
 	at  time.Time
 }
 
+// awaitRelayedReconnect waits, until the test's deadline, for the reconnect
+// testnats.UnansweredRelay.DropAndWatchReconnect watches, and returns its moment.
+func awaitRelayedReconnect(t *testing.T, reconnected <-chan time.Time) time.Time {
+	t.Helper()
+	return testwait.Receive(t, "the connection to reconnect through the relay", reconnected)
+}
+
 // String prints the error alone. A wait prints an answer that came too early with %v
 // (awaitBeforeTheAnswer), and %v of a lostAnswer would print its error's address, since fmt calls
 // no Error method through an unexported field.
@@ -102,32 +107,29 @@ func (a lostAnswer) String() string { return fmt.Sprint(a.err) }
 // conn has reconnected through it.
 func cutAndAwaitReconnect(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn) time.Time {
 	t.Helper()
-	before := conn.Stats().Reconnects
-	relay.Drop()
-	testwait.Until(t, "the connection to reconnect through the relay", func() (uint64, bool) {
-		reconnects := conn.Stats().Reconnects
-		return reconnects, reconnects > before
-	})
-	return time.Now()
+	return awaitRelayedReconnect(t, relay.DropAndWatchReconnect(t, conn))
 }
 
-// requireLostAtTheReconnect requires the call to have answered ErrRequestLostWithConnection no
-// later than lostRequestAfterReconnect after the reconnect, a bound an answer at the drop meets.
-func requireLostAtTheReconnect(t *testing.T, what string, answers <-chan lostAnswer, reconnected time.Time) {
+// requireLostAtTheReconnect requires the call that began at began, within bound, to have answered
+// ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the reconnect, and
+// sooner than bound less lostRequestAfterReconnect after it began. An answer at the drop meets
+// both; one at the bound misses the second however late the reconnect came.
+func requireLostAtTheReconnect(t *testing.T, what string, answers <-chan lostAnswer, began time.Time, bound time.Duration, reconnected time.Time) {
 	t.Helper()
 	answer := testwait.Receive(t, what+", whose connection was cut, to answer", answers)
-	after := answer.at.Sub(reconnected)
-	if !errors.Is(answer.err, ErrRequestLostWithConnection) || after > lostRequestAfterReconnect {
-		t.Fatalf("%s whose connection was cut under it answered %v, %s after the reconnect; want %v within %s of it, not the %s deadline",
-			what, answer.err, after.Round(time.Millisecond), ErrRequestLostWithConnection, lostRequestAfterReconnect, lostRequestWait)
+	took, after := answer.at.Sub(began), answer.at.Sub(reconnected)
+	if !errors.Is(answer.err, ErrRequestLostWithConnection) || after > lostRequestAfterReconnect || took >= bound-lostRequestAfterReconnect {
+		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v within %s of the reconnect and sooner than %s after it began, not at its %s bound",
+			what, answer.err, took.Round(time.Millisecond), after.Round(time.Millisecond), ErrRequestLostWithConnection, lostRequestAfterReconnect, bound-lostRequestAfterReconnect, bound)
 	}
 }
 
 // loseWithTheConnection arms relay to drop the next send of its subject, makes call, which what
 // names, within bound on conn's client, and cuts relay's links once that send is out: the order of
-// a request whose bytes reached the socket and then died with it. It returns when call began, when
-// conn reconnected, and where call's answer comes.
-func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, bound time.Duration, what string, call func(context.Context) error) (began, reconnected time.Time, answers <-chan lostAnswer) {
+// a request whose bytes reached the socket and then died with it. It returns when call began, where
+// the moment conn reconnects comes (testnats.UnansweredRelay.DropAndWatchReconnect), and where
+// call's answer comes.
+func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, bound time.Duration, what string, call func(context.Context) error) (began time.Time, reconnected <-chan time.Time, answers <-chan lostAnswer) {
 	t.Helper()
 	relay.Arm(1)
 	began = time.Now()
@@ -139,46 +141,63 @@ func loseWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *
 		answered <- lostAnswer{err: err, at: time.Now()}
 	}()
 	awaitRelaySent(t, relay, 1, what, answered)
-	return began, cutAndAwaitReconnect(t, relay, conn), answered
+	return began, relay.DropAndWatchReconnect(t, conn), answered
 }
 
 // requireLostWithTheConnection makes call within lostRequestWait on conn's client, loses its
 // request with the connection (loseWithTheConnection), and requires call to answer
-// ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the reconnect. It
-// suits a call whose request waits on nats.go's response subscription with no flush behind it - a
-// KV read or write, a JetStream publish - which nats.go fails at no cut, so the one thing that can
-// end it early is the connection watch, which ends it at the drop.
+// ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the reconnect and
+// before its bound (requireLostAtTheReconnect). It suits a call whose request waits on nats.go's
+// response subscription with no flush behind it - a KV read or write, a JetStream publish - which
+// nats.go fails at no cut, so the one thing that can end it early is the connection watch, which
+// ends it at the drop.
 func requireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, call func(context.Context) error) {
 	t.Helper()
-	_, reconnected, answers := loseWithTheConnection(t, relay, conn, lostRequestWait, what, call)
-	requireLostAtTheReconnect(t, what, answers, reconnected)
+	began, reconnected, answers := loseWithTheConnection(t, relay, conn, lostRequestWait, what, call)
+	requireLostAtTheReconnect(t, what, answers, began, lostRequestWait, awaitRelayedReconnect(t, reconnected))
 }
 
 // lostReadBound is the bound the reads requireLostBeforeHalfItsBound loses are held to: well above
 // the reconnect the row cuts its connection into (nats.go dials the same server again after its
-// ReconnectWait, 1 s), which the row requires to take at most a quarter of it, so a read that fails
-// before half of it failed at the drop, or at the latest at the reconnect, and not at its bound.
-// roles.Buckets holds its reads to 2 s (readTimeout), which leaves no such margin over that second;
-// the takeover records are read within their caller's context, the claim route's handover window
-// of 10 minutes among them.
+// ReconnectWait, 1 s), so a read that fails before half of it failed at the drop, or at the latest
+// at the reconnect, and not at its bound. roles.Buckets holds its reads to 2 s (readTimeout), which
+// leaves no such margin over that second; the takeover records are read within their caller's
+// context, the claim route's handover window of 10 minutes among them.
 const lostReadBound = 8 * time.Second
 
 // requireLostBeforeHalfItsBound makes call within bound on conn's client, loses its request with
-// the connection (loseWithTheConnection), and requires the reconnect to come within a quarter of
-// bound from call's start and call to answer ErrRequestLostWithConnection before half of it: a call
-// that fails that soon failed at the drop, or at the latest at the reconnect, and one that waited
-// for its bound fails the row.
+// the connection (loseWithTheConnection), and requires call to answer ErrRequestLostWithConnection
+// before half of bound from its start: a call that waited for its bound answers no sooner than the
+// bound, so one that answers before half of it failed at the drop, or at the latest at the
+// reconnect.
+//
+// How long the reconnect took does not decide the verdict, and is read only to name a failure:
+// when the call missed half its bound and the reconnect came past a quarter of it, the row says it
+// cannot tell a call that failed at a slow reconnect from one that failed at its bound. The row
+// once required the reconnect within a quarter of bound before it read the answer, and failed a run
+// whose call had answered the loss at the drop because nats.go's redial, a second's wait and then a
+// dial and a handshake on a loaded runner, came 2.5 s after the call began.
 func requireLostBeforeHalfItsBound(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, bound time.Duration, call func(context.Context) error) {
 	t.Helper()
 	began, reconnected, answers := loseWithTheConnection(t, relay, conn, bound, what, call)
-	if took := reconnected.Sub(began); took > bound/4 {
-		t.Fatalf("the connection reconnected %s after %s began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
-			took.Round(time.Millisecond), what, bound)
-	}
 	answer := testwait.Receive(t, what+", whose connection was cut, to answer", answers)
-	if took := answer.at.Sub(began); !errors.Is(answer.err, ErrRequestLostWithConnection) || took >= bound/2 {
+	took := answer.at.Sub(began)
+	if errors.Is(answer.err, ErrRequestLostWithConnection) && took < bound/2 {
+		// The rows' second read needs the connection back.
+		awaitRelayedReconnect(t, reconnected)
+		return
+	}
+	select {
+	case at := <-reconnected:
+		if reconnect := at.Sub(began); reconnect > bound/4 {
+			t.Fatalf("%s whose connection was cut under it answered %v, %s after it began, and the connection reconnected %s after it began, past a quarter of its %s bound: the row cannot tell a call that failed at the reconnect from one that failed at its bound",
+				what, answer.err, took.Round(time.Millisecond), reconnect.Round(time.Millisecond), bound)
+		}
 		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v before half its %s bound",
-			what, answer.err, took.Round(time.Millisecond), answer.at.Sub(reconnected).Round(time.Millisecond), ErrRequestLostWithConnection, bound)
+			what, answer.err, took.Round(time.Millisecond), answer.at.Sub(at).Round(time.Millisecond), ErrRequestLostWithConnection, bound)
+	default:
+		t.Fatalf("%s whose connection was cut under it answered %v, %s after it began, before the connection reconnected; want %v before half its %s bound",
+			what, answer.err, took.Round(time.Millisecond), ErrRequestLostWithConnection, bound)
 	}
 }
 
@@ -211,6 +230,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	conn := consumers.client.Connection()
 
 	relay.Arm(1)
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancel()
 	answers := make(chan lostAnswer, 1)
@@ -222,7 +242,7 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	awaitFlushedSinceDrop(t, relay)
 	reconnected := cutAndAwaitReconnect(t, relay, conn)
 
-	requireLostAtTheReconnect(t, "a consumer info", answers, reconnected)
+	requireLostAtTheReconnect(t, "a consumer info", answers, began, lostRequestWait, reconnected)
 }
 
 // lostRelayedJetStream is a client's connection through relay, on the wall clock, and the
@@ -445,10 +465,11 @@ func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) 
 // that read's whole bound. The read is the one Buckets makes - a direct get of the role's claim on
 // a handle opened on the client's connection - held to lostReadBound; the relay drops its request,
 // and the cut comes once that request is out, by when the watch, which starts beside the call, has
-// taken the connection's life and its reconnect count. The reconnect takes at most a quarter of the
-// bound, and the read fails before half of it.
+// taken the connection's life and its reconnect count. The read fails before half the bound
+// (requireLostBeforeHalfItsBound).
 func TestARoleReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
-	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
+	// Not parallel: it cuts a connection of its own through a relay, and a loaded process slows the
+	// redial the verdict's failure message reads.
 	const role = "reviewer"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+RoleClaimBucket+".$KV."+RoleClaimBucket+"."+role)
 	client, err := Connect([]string{relay.URL()})
@@ -507,10 +528,11 @@ func TestARoleReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T)
 // nats.go waits for on its shared response subscription. The bus ends that wait at the loss even
 // though nats.go leaves a bare request waiting out its bound. The read is
 // GetFromLeader of a role's claim on a handle opened on the client's connection, held to
-// lostReadBound; the relay drops its request, and the cut comes once that request is out. The
-// reconnect takes at most a quarter of the bound, and the read fails before half of it.
+// lostReadBound; the relay drops its request, and the cut comes once that request is out. The read
+// fails before half the bound (requireLostBeforeHalfItsBound).
 func TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
-	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
+	// Not parallel: it cuts a connection of its own through a relay, and a loaded process slows the
+	// redial the verdict's failure message reads.
 	const (
 		role  = "reviewer"
 		claim = `{"holder_session_id":"ses_leader_read_lost"}`
@@ -576,10 +598,11 @@ func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 // the claim route's handover makes that read under the role's guard and within its 10-minute
 // window (cmd/listener's runTakenRoleDrain), and nats.go fails no request its connection drops, so
 // without the connection watch a read whose answer died with the old socket would hold the guard
-// for that whole window. The relay drops the STREAM.INFO, and the cut comes once it is out. The
-// reconnect takes at most a quarter of the read's bound, and the read fails before half of it.
+// for that whole window. The relay drops the STREAM.INFO, and the cut comes once it is out. The read
+// fails before half its bound (requireLostBeforeHalfItsBound).
 func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
-	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
+	// Not parallel: it cuts a connection of its own through a relay, and a loaded process slows the
+	// redial the verdict's failure message reads.
 	relay, client := streamInfoThroughRelay(t)
 	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of the takeover records", lostReadBound, func(ctx context.Context) error {
 		_, err := client.TakeoverRecords(ctx, "")
@@ -597,10 +620,10 @@ func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t 
 // ErrRequestLostWithConnection at the reconnect when its connection is cut under its STREAM.INFO,
 // as the read of the takeover records above does. Without the connection bound, a read whose
 // answer died with the old socket would hold the role's guard for roleKeepDrainWindow without
-// walking any keep-time lane. The reconnect takes at most a quarter of the read's bound, and the
-// read fails before half of it.
+// walking any keep-time lane. The read fails before half its bound (requireLostBeforeHalfItsBound).
 func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheReconnectNotAtItsBound(t *testing.T) {
-	// Not parallel: the reconnect must come within 2 s, a quarter of lostReadBound.
+	// Not parallel: it cuts a connection of its own through a relay, and a loaded process slows the
+	// redial the verdict's failure message reads.
 	relay, client := streamInfoThroughRelay(t)
 	role := fmt.Sprintf("lost-keep-time-lanes-%d", time.Now().UnixNano())
 	requireLostBeforeHalfItsBound(t, relay, client.Connection(), "a read of a role's keep-time lanes", lostReadBound, func(ctx context.Context) error {
@@ -657,6 +680,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testin
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 
 	relay.Arm(1)
+	began := time.Now()
 	readCtx, cancelRead := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancelRead()
 	answers := make(chan lostAnswer, 1)
@@ -675,7 +699,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testin
 		})
 	reconnected := cutAndAwaitReconnect(t, relay, conn)
 
-	requireLostAtTheReconnect(t, "a read of a kept lane", answers, reconnected)
+	requireLostAtTheReconnect(t, "a read of a kept lane", answers, began, lostRequestWait, reconnected)
 	if sent := relay.Sent(); sent != 1 {
 		t.Fatalf("the lost read sent %d requests, want one: a request that may have reached the server is not sent again", sent)
 	}
@@ -779,6 +803,7 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 	client.AddReconnectHook(link.hook)
 	conn := client.Connection()
 
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancel()
 	answers := make(chan lostAnswer, 1)
@@ -800,14 +825,15 @@ func TestARequestWhoseWatchReadTheDisconnectFailsAtTheDrop(t *testing.T) {
 		})
 	reconnected := link.cut(t)
 
-	requireLostAtTheReconnect(t, "a request to a subscriber that never answers", answers, reconnected)
+	requireLostAtTheReconnect(t, "a request to a subscriber that never answers", answers, began, lostRequestWait, reconnected)
 }
 
 // A pull whose watch reads the disconnect ends with ErrSessionPullReconnected at the drop, while
 // the link still refuses every reconnect, rather than at the silence of twice its heartbeat, and so
 // no later than lostRequestAfterReconnect after the reconnect that follows once it has answered
-// (reconnectAfterTheAnswer): a disconnect alone ends a pull (connWatch.lost), as it ends a request
-// (connWatch.bound).
+// (reconnectAfterTheAnswer), and sooner than its deadline less that span after it began: that
+// reconnect comes only after the answer, so the span after it alone fails no late answer. A
+// disconnect alone ends a pull (connWatch.lost), as it ends a request (connWatch.bound).
 //
 // The control is a watch that reads a disconnect as none of the pull's loss and ends it only at the
 // reconnect that follows: the cut link brings no reconnect until the pull has answered, so the pull
@@ -842,6 +868,7 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 		t.Fatalf("ack %d: %v", msg.StreamSeq, err)
 	}
 
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), lostRequestWait)
 	defer cancel()
 	answers := make(chan lostAnswer, 1)
@@ -853,9 +880,10 @@ func TestAPullWhoseWatchReadTheDisconnectEndsAtTheDrop(t *testing.T) {
 	reconnected := link.cut(t)
 
 	answer := testwait.Receive(t, "the pull whose connection was cut to answer", answers)
-	if after := answer.at.Sub(reconnected); !errors.Is(answer.err, ErrSessionPullReconnected) || after > lostRequestAfterReconnect {
-		t.Fatalf("the pull whose connection was cut under it answered %v, %s after the reconnect; want %v within %s of it",
-			answer.err, after.Round(time.Millisecond), ErrSessionPullReconnected, lostRequestAfterReconnect)
+	took, after := answer.at.Sub(began), answer.at.Sub(reconnected)
+	if !errors.Is(answer.err, ErrSessionPullReconnected) || after > lostRequestAfterReconnect || took >= lostRequestWait-lostRequestAfterReconnect {
+		t.Fatalf("the pull whose connection was cut under it answered %v, %s after it began and %s after the reconnect; want %v within %s of the reconnect and sooner than %s after it began, not at its %s deadline",
+			answer.err, took.Round(time.Millisecond), after.Round(time.Millisecond), ErrSessionPullReconnected, lostRequestAfterReconnect, lostRequestWait-lostRequestAfterReconnect, lostRequestWait)
 	}
 }
 
@@ -1011,7 +1039,10 @@ type heldFlushLink struct {
 // heldFlushRelay drops the selected request and holds its following PING on the same link. The
 // PING's arrival proves FlushWithContext registered its pending flush before the link is cut.
 // forward passes the selected request on instead of dropping it, so its reply can come before the
-// cut; refuse closes every link the client dials, so a reconnect cannot finish.
+// cut; refuse closes every link the client dials, so a reconnect cannot finish. replied reports
+// the selected request's reply once the relay has written it to the client, with how many messages
+// (MSG and HMSG) it had written on that link by then, the reply included: the relay knows the reply
+// by the request's reply subject, whatever else the server sends the client.
 type heldFlushRelay struct {
 	url      string
 	subject  string
@@ -1020,8 +1051,13 @@ type heldFlushRelay struct {
 	refuse   atomic.Bool
 	sends    atomic.Int64
 	pending  chan heldFlushLink
+	replied  chan uint64
 	stop     chan struct{}
 	stopOnce sync.Once
+
+	mu        sync.Mutex
+	reply     string
+	replyOnce sync.Once
 }
 
 func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
@@ -1040,6 +1076,7 @@ func startHeldFlushRelay(t *testing.T, target, subject string) *heldFlushRelay {
 		url:     relayed.String(),
 		subject: subject,
 		pending: make(chan heldFlushLink, 1),
+		replied: make(chan uint64, 1),
 		stop:    make(chan struct{}),
 	}
 	t.Cleanup(func() {
@@ -1071,37 +1108,27 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 	defer client.Close()
 	defer server.Close()
 	go func() {
-		_, _ = io.Copy(client, server)
+		r.down(client, server)
 		_ = client.Close()
 	}()
 	reader := bufio.NewReader(client)
 	dropped := false
 	for {
-		line, err := reader.ReadString('\n')
+		line, payload, fields, err := testnats.ReadMessage(reader, "PUB", "HPUB")
 		if err != nil {
 			return
 		}
-		fields := strings.Fields(line)
-		var payload []byte
-		if len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB") {
-			size, err := strconv.Atoi(fields[len(fields)-1])
-			if err != nil {
-				return
-			}
-			payload = make([]byte, size+2)
-			if _, err := io.ReadFull(reader, payload); err != nil {
-				return
-			}
-			if r.armed.Load() && fields[1] == r.subject {
-				if r.sends.Add(1) == 1 {
-					dropped = true
-					if !r.forward.Load() {
-						continue
-					}
+		isPub := len(fields) >= 3 && (strings.EqualFold(fields[0], "PUB") || strings.EqualFold(fields[0], "HPUB"))
+		if isPub && r.armed.Load() && fields[1] == r.subject {
+			if r.sends.Add(1) == 1 {
+				dropped = true
+				if !r.forward.Load() {
+					continue
 				}
+				r.noteReply(fields)
 			}
 		}
-		if dropped && strings.TrimSpace(line) == "PING" {
+		if dropped && len(fields) == 1 && strings.EqualFold(fields[0], "PING") {
 			select {
 			case r.pending <- heldFlushLink{client: client, server: server}:
 			case <-r.stop:
@@ -1110,13 +1137,46 @@ func (r *heldFlushRelay) relay(client, server net.Conn) {
 			<-r.stop
 			return
 		}
-		if _, err := io.WriteString(server, line); err != nil {
+		if _, err := server.Write(append(line, payload...)); err != nil {
 			return
 		}
-		if len(payload) != 0 {
-			if _, err := server.Write(payload); err != nil {
-				return
-			}
+	}
+}
+
+// noteReply notes the reply subject of the selected request it forwards, from its PUB or HPUB line
+// (fields), before the request reaches the server, so no reply can come first.
+func (r *heldFlushRelay) noteReply(fields []string) {
+	// `PUB <subject> <reply> <bytes>` and `HPUB <subject> <reply> <header bytes> <bytes>`.
+	if (strings.EqualFold(fields[0], "PUB") && len(fields) == 4) || (strings.EqualFold(fields[0], "HPUB") && len(fields) == 5) {
+		r.mu.Lock()
+		r.reply = fields[2]
+		r.mu.Unlock()
+	}
+}
+
+// down relays what the server sends to client, a protocol line at a time, counting the messages
+// (MSG and HMSG) it writes, and reports the selected request's reply through replied once written.
+func (r *heldFlushRelay) down(client, server net.Conn) {
+	reader := bufio.NewReader(server)
+	var msgs uint64
+	for {
+		line, payload, fields, err := testnats.ReadMessage(reader, "MSG", "HMSG")
+		if err != nil {
+			return
+		}
+		if _, err := client.Write(append(line, payload...)); err != nil {
+			return
+		}
+		isMsg := len(fields) >= 4 && (strings.EqualFold(fields[0], "MSG") || strings.EqualFold(fields[0], "HMSG"))
+		if !isMsg {
+			continue
+		}
+		msgs++
+		r.mu.Lock()
+		reply := r.reply
+		r.mu.Unlock()
+		if reply != "" && fields[1] == reply {
+			r.replyOnce.Do(func() { r.replied <- msgs })
 		}
 	}
 }
@@ -1179,7 +1239,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 					if err != nil {
 						t.Fatalf("subscribe the core responder: %v", err)
 					}
-					if err := owner.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+					if err := owner.Connection().FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatalf("flush the core responder: %v", err)
 					}
 				} else if _, err := owner.JS().Publish(KeptRoleSubject("held-flush"), []byte(replyData)); err != nil {
@@ -1199,7 +1259,6 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
 			before := conn.Stats().Reconnects
-			incomingBefore := conn.Stats().InMsgs
 			subscriptionsBefore := conn.NumSubscriptions()
 			connected := conn.StatusChanged(nats.CONNECTED)
 			defer conn.RemoveStatusListener(connected)
@@ -1231,12 +1290,24 @@ func interruptedFlushCases(t *testing.T, core bool) {
 				if subscriptions := conn.NumSubscriptions(); subscriptions != subscriptionsBefore+1 {
 					t.Fatalf("the request connection has %d subscriptions, want exactly one more than its initial %d", subscriptions, subscriptionsBefore)
 				}
-				// The reply is the only message this connection can receive. Its read loop must
-				// finish enqueueing it before it processes EOF and reconnects after the cut.
-				testwait.Until(t, "the response to reach the request connection", func() (uint64, bool) {
+				// The relay counts the messages it writes to this connection, which has used one
+				// link through it (checked below), and names how many it had written once it wrote
+				// the reply; once the connection's read loop has taken that many, it is handing the
+				// reply to the request's subscription, which it finishes before it processes EOF and
+				// reconnects after the cut.
+				// A count alone would not do: a late answer to the client's connect-time read of the
+				// stream's subjects can reach its response subscription in the same window.
+				replyAt := testwait.Receive(t, "the relay to write the request's reply to the client", relay.replied)
+				testwait.Until(t, "the request connection to take the reply (the last read is the messages it took)", func() (uint64, bool) {
 					in := conn.Stats().InMsgs
-					return in, in > incomingBefore
+					return in, in >= replyAt
 				})
+				// nats.go counts a reconnect once the new link's socket is up, before it reads a
+				// message on it, so none counted now means every message the connection took came
+				// over the one link the relay counted.
+				if reconnects := conn.Stats().Reconnects; reconnects != 0 {
+					t.Fatalf("control: the connection reconnected %d times before it took the reply, so the relay's count of one link is not the connection's", reconnects)
+				}
 			}
 			relay.refuse.Store(row.refuse)
 			if row.close {
@@ -1393,12 +1464,18 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 // drops between its publish and its flush answers that answer, not the loss: the server took the
 // request in and answered it, and the request reads its inbox at the loss (readyReply, and
 // PendingForward.Wait for a stored forward, whose acknowledgement wins over the loss). Each row
-// holds the request at its flush (pausedFlushClock), waits until the server's answer has reached a
-// subscription on every inbox of the client's connection and flushes that connection once more,
-// so the request's own inbox holds the answer too, then cuts the link, waits for RECONNECTING,
-// restores the link, waits for the reconnect, and lets the flush go. The request must answer
-// before its own window, flushAfterDropWindow, ends; every other wait is the test's own deadline
-// (testwait).
+// holds the request at its flush (pausedFlushClock), waits until the hold has forwarded the
+// server's answer to the request to the client (ReplyHold.WatchReply, which knows the answer by the
+// request's reply subject), and flushes the connection: the PONG of that flush reaches the client
+// behind the answer, and nats.go's read loop hands a message to its subscription before it reads
+// the next, so the flush's answer says the request's inbox holds it. A flush sent before the answer
+// came says nothing, since the server can answer the flush first, and neither does a count of the
+// messages the connection took, since a late answer to the client's own read of the stream's
+// subjects when it connected can come in the same window. The row then cuts the link, waits for
+// RECONNECTING, restores the link, waits for the reconnect, and lets the flush go. Every wait is the
+// test's own deadline (testwait), and the request runs under it too, through testnats.Context, which
+// shows a deadline even under -timeout 0, as a stored forward needs: a request that answers the
+// loss fails the row by its answer, however long the cut and the reconnect take.
 //
 // The negative control is a stored forward whose flush the loss ended answering that loss
 // without reading its inbox (startStoredForward), where the stored forward row fails.
@@ -1423,21 +1500,14 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			t.Cleanup(client.Close)
 			t.Cleanup(gate.unblock)
 			conn := client.Connection()
-			answered := make(chan *nats.Msg, 16)
-			if _, err := conn.ChanSubscribe("_INBOX.>", answered); err != nil {
-				t.Fatalf("subscribe to every inbox of the client's connection: %v", err)
-			}
-			flushConn(t, "the client's subscription to its inboxes", conn)
 			reconnects := conn.Stats().Reconnects
-			ctx, cancel := context.WithTimeout(context.Background(), flushAfterDropWindow)
-			defer cancel()
+			answered := hold.WatchReply(form.prefix)
+			ctx := testnats.Context(t)
 			gate.armed.Store(true)
 			answers := make(chan error, 1)
 			go func() { answers <- form.call(ctx, client) }()
 			testwait.Receive(t, "the request's flush", gate.entered)
-			testwait.Receive(t, "the server's answer to the request on the client's connection", answered)
-			// nats.go's one read loop hands on every message the server sent before this flush's
-			// PONG, the copy for the request's own inbox among them.
+			testwait.Receive(t, "the hold to forward the server's answer to the request to the client", answered)
 			flushConn(t, "the client's connection once the answer came", conn)
 			hold.Cut()
 			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
@@ -1451,8 +1521,8 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			})
 			gate.unblock()
 			got := testwait.Receive(t, "the request's answer", answers)
-			if got != nil || ctx.Err() != nil {
-				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t, its window ended: %v), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got), ctx.Err())
+			if got != nil {
+				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got))
 			}
 		})
 	}
@@ -1586,9 +1656,11 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 }
 
 // flushConn flushes conn within the test's deadline, failing the test naming what the flush was for.
+// The context is testnats.Context, which shows a deadline even under -timeout 0, as nats.go's
+// FlushWithContext requires.
 func flushConn(t *testing.T, what string, conn *nats.Conn) {
 	t.Helper()
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s: %v", what, err)
 	}
 }

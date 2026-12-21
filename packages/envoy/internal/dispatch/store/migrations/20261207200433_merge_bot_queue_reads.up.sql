@@ -16,8 +16,9 @@
 -- No trigger: the queue read writes every read here, and nothing wakes on it.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations").
+-- neither reads nor writes it, so it rolls beside this one
+-- (packages/envoy/internal/dispatch/store/README.md, "Rolling releases").
+-- replaces: 20261207200433_merge_bot_queue_reads.up.sql sha256:d79619a44fbbf8865397f6ff2be2504e76cc1036ca8342411dbbc6b50936084e
 create table merge_bot_queue_reads (
     repo text not null,
     read_at timestamptz not null,

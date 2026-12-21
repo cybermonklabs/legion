@@ -166,8 +166,8 @@ type searchRecordsQuery struct {
 
 // searchRecordRead is one item of the read: one search's record, every column of its row as the
 // record holds it (search_record.go), with what the read adds beside them: less_embed_us, the
-// search's time less its query embedding's step; real_caller (realCallerSQL); the ranked results,
-// and the hits a person opened from it, oldest first.
+// search's time less the time it waited for its query embedding (read); real_caller
+// (realCallerSQL); the ranked results, and the hits a person opened from it, oldest first.
 type searchRecordRead struct {
 	ID              string                `json:"id"`
 	SearchedAt      time.Time             `json:"searched_at"`
@@ -476,7 +476,10 @@ func (row *searchRecordRow) targets() []any {
 }
 
 // read is the record a row of a record holds, its results by rank and no opened hit yet; each
-// column the table holds not null is read as it is, and the read adds less_embed_us.
+// column the table holds not null is read as it is, and the read adds less_embed_us: total_us less
+// the time the search waited on its query embedding, which is embed_us where the search embedded
+// before its statement, and its embed_wait step where it embedded beside its BM25 read
+// (queryEmbedding), whose embedding's own time overlaps the read's.
 func (row *searchRecordRow) read() (searchRecordRead, error) {
 	record := searchRecordRead{
 		ID: *row.id, SearchedAt: *row.searchedAt, Source: *row.source, CallerKind: *row.callerKind,
@@ -487,14 +490,16 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 		HTTPStatus: row.httpStatus, PipelineVersion: *row.pipeline, RealCaller: *row.realCaller,
 		Results: make([]searchRecordResult, len(row.kinds)), OpenedHits: []searchRecordOpening{},
 	}
-	if row.embedUS != nil {
-		record.LessEmbedUS -= *row.embedUS
-	}
 	if err := json.Unmarshal(row.filters, &record.Filters); err != nil {
 		return searchRecordRead{}, fmt.Errorf("decode the filters of search record %s: %w", record.ID, err)
 	}
 	if err := json.Unmarshal(row.steps, &record.Steps); err != nil {
 		return searchRecordRead{}, fmt.Errorf("decode the steps of search record %s: %w", record.ID, err)
+	}
+	if wait := slices.IndexFunc(record.Steps, func(step searchStep) bool { return step.Name == searchStepEmbedWait }); wait >= 0 {
+		record.LessEmbedUS -= record.Steps[wait].US
+	} else if row.embedUS != nil {
+		record.LessEmbedUS -= *row.embedUS
 	}
 	for index := range row.kinds {
 		record.Results[index] = searchRecordResult{Rank: record.PageOffset + index + 1,

@@ -1,0 +1,15 @@
+diff --git a/packages/proof-editor/src/clipboard-paste.ts b/packages/proof-editor/src/clipboard-paste.ts
+index bc700b6c963c2..24d83e41e8ed9 100644
+--- a/packages/proof-editor/src/clipboard-paste.ts
++++ b/packages/proof-editor/src/clipboard-paste.ts
+@@ -376,9 +376,7 @@ export const clipboardPastePlugin = $prose((ctx) => {
+         }
+         // HTML without the slice ProseMirror parses: Milkdown's clipboard plugin parses it.
+         if (html.length > 0) return false;
+-        const opened = parsePlainText(text);
+-        if (!opened) return false;
+-        return pasteKeepingIsolating(view, Slice.maxOpen(opened.content, false), schema);
++        return true;
+       },
+     },
+   });

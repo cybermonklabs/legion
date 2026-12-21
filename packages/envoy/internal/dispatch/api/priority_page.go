@@ -468,7 +468,7 @@ func (s *server) readPriorityPage(w http.ResponseWriter, r *http.Request, source
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false, false
 	}
-	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "")
+	issues, ok = s.finishIssueListing(w, r, issues, page != nil, "", nil)
 	return issues, total, more, ok
 }
 

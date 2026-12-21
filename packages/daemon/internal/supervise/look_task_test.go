@@ -1346,7 +1346,7 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 				before := reads()
 				// Ending the fence posts no event; the message mark is the next decision.
 				fence.end()
-				h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+				h.markMessage(h.m, h.clock.Now())
 
 				wantReadyUnsent("the message mark while look 1 has ended")
 				if got := reads(); got != before {
