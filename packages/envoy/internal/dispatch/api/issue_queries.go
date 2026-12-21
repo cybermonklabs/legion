@@ -313,7 +313,7 @@ var listingValuesWalked = listingValues{
 // resolves no priority for holds null in both, as the walk's left join reads, and an issue with no
 // stored row, which no write leaves once the fill is done, reads as one that resolves nothing.
 var listingValuesResolved = listingValues{
-	priorityColumns: `res.priority, res.priority_source`,
+	priorityColumns: `res.priority, res.issue_key`,
 	repoColumns:     refs.IssueRepoColumnsOver(`res.repo`, `res.repo_too_deep`),
 	joins: issueComponentsJoin + `
 	` + issueResolvedJoin,
