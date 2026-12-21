@@ -321,10 +321,10 @@ start_postgres`,
   });
 });
 
-host.describe("a Legion role's own environment (drop_role_environment)", () => {
+host.describe("the caller's own environment (drop_role_environment)", () => {
   // A role's own variables, as a Legion issue pod hands them to every process it starts: its Oh My
-  // Pi session and profile, its Envoy and Dispatch, its GitHub routing and its Legion role. Every
-  // value is a stand-in.
+  // Pi session and profile, its Envoy, Dispatch and NATS, its GitHub routing and its Legion role.
+  // Every value is a stand-in.
   const role: Record<string, string> = {
     LEGION_ROLE: "implementer",
     LEGION_ISSUE: "ACME-1",
@@ -343,6 +343,7 @@ host.describe("a Legion role's own environment (drop_role_environment)", () => {
     ENVOY_TOKEN_FILE: "/legion/role/envoy-token",
     DISPATCH_URL: "https://dispatch.internal.example",
     DISPATCH_TOKEN_FILE: "/legion/role/dispatch-token",
+    NATS_AUTH: "broker",
     GH_CONFIG_DIR: "/legion/role/gh",
     GH_TOKEN: "",
     GH_HOST: "",
@@ -394,21 +395,20 @@ fact path "$PATH"`;
   );
 
   test(
-    "with LEGION_ROLE unset, as in an operator's own session: the session's Oh My Pi variables are gone, named, and its Envoy, Dispatch and GitHub routing stay",
+    "with LEGION_ROLE unset, as in an operator's own session: the session's Oh My Pi, Envoy, Dispatch, NATS and Legion variables are gone, named, and its GitHub routing stays",
     () => {
+      const routing = /^(GH_CONFIG_DIR|GH_TOKEN|GH_HOST|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+)$/;
       const session = Object.fromEntries(
-        Object.entries(role).filter(([name]) => /^(PI_|OMP_|OMPCODE$)/.test(name))
+        Object.entries(role).filter(([name]) => name !== "LEGION_ROLE" && !routing.test(name))
       );
-      const own = Object.fromEntries(
-        Object.entries(role).filter(([name]) => !/^(PI_|OMP_|OMPCODE$|LEGION_ROLE$)/.test(name))
-      );
-      const r = run(scrub, [hostBin], { ...own, ...session, ...kept });
+      const github = Object.fromEntries(Object.entries(role).filter(([name]) => routing.test(name)));
+      const r = run(scrub, [hostBin], { ...session, ...github, ...kept });
       expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
       expect(r.code).toBe(0);
       expect((r.facts.get("dropped") ?? "").split(" ").sort()).toEqual(Object.keys(session).sort());
       const left = (r.facts.get("left") ?? "").split(" ");
       for (const name of Object.keys(session)) expect(left).not.toContain(name);
-      for (const name of [...Object.keys(own), ...Object.keys(kept), "PATH"]) expect(left).toContain(name);
+      for (const name of [...Object.keys(github), ...Object.keys(kept), "PATH"]) expect(left).toContain(name);
     },
     slow
   );
