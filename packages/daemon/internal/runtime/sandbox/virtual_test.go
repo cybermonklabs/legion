@@ -57,8 +57,8 @@ func TestVirtualPodShape(t *testing.T) {
 	if template.Metadata.Labels["legion.dev/sandbox"] != "microvm" || template.Metadata.Labels["theorem.dev/metadata"] != "denied" {
 		t.Errorf("virtual pod labels = %v, want microvm and metadata denied", template.Metadata.Labels)
 	}
-	if got := template.Metadata.Annotations[kataKernelParamsAnnotation]; got != kataGuestKernelParams {
-		t.Errorf("the virtual pod asks Kata for the guest kernel parameters %q, want %s", got, kataGuestKernelParams)
+	if got, present := template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]; present {
+		t.Errorf("the virtual pod asks Kata for the guest kernel parameters %q, want none", got)
 	}
 	if pod.SecurityContext == nil || pod.SecurityContext.SeccompProfile == nil || pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Errorf("virtual pod security context = %+v, want RuntimeDefault seccomp", pod.SecurityContext)
