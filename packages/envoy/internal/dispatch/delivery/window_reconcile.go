@@ -1989,12 +1989,14 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // read that answers a head other than this read's leaves the row and the facts apart, which the
 // window reads as a state it has not read whole, never as a verdict.
 //
-// In a repository whose merge bot reads claims, a failed repair owes the window a retry of the
-// claim (windowClaimRetryOwed) only where the stored open row still disagrees with this read when
-// the failure is written: a claim an event published while the read was in flight owes nothing.
+// In a repository whose merge bot reads claims (Attributor.WithMergeBotClaims, the same list the
+// read that stores a claim reads), a row whose claim is not current at this read's update time is
+// read again, and a failed repair owes the window a retry of the claim (windowClaimRetryOwed) only
+// where the stored open row still disagrees with this read when the failure is written: a claim an
+// event published while the read was in flight owes nothing.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
 	var differs, linkOwed bool
-	needsClaim := open && slices.Contains(r.every, repo.full)
+	needsClaim := open && r.attributor.readsMergeBotClaims(repo.full)
 	err := r.pool.QueryRow(ctx, `
 		select `+windowHeadDisagrees+`,
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
