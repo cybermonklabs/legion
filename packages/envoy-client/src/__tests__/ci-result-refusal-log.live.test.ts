@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   type CIResultsStack,
@@ -105,7 +106,13 @@ describe.skipIf(!dispatchStackEnabled)("a CI job's refusal, as its log holds it"
         sha,
       ]),
       {
-        env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+        env: {
+          PATH: SHELL_PATH,
+          HOME: cliState,
+          DISPATCH_STATE_DIR: cliState,
+          ...env,
+          ...bunCacheOff,
+        },
         stdout: "pipe",
         stderr: "pipe",
       }
