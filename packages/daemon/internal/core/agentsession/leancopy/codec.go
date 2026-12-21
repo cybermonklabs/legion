@@ -149,7 +149,6 @@ func markRewindReq(p int64, r agentsession.RewindReq) agentsession.RewindReq {
 
 // PutState writes the link's framed state. Unlike a standalone core_state, it always
 // has the rewind fields, so a decoder can find the effects that follow it.
-
 func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(s.Seq)
 	w.String(s.Parent)

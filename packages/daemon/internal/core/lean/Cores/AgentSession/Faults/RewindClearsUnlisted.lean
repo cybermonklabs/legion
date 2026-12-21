@@ -12,7 +12,7 @@ private def waiting : State := { (default : State) with seq := 4, waiting := [2,
 
 theorem breaks_noLostInput : ¬ NoLostInput fault := by
   intro h
-  have bad := h.1.2.2 waiting 5 4 4 [2] [] (by decide) (by decide)
+  have bad := h.1.1 waiting (.rewound 5 4 4 [2] []) rfl
   revert bad
   decide
 

@@ -109,7 +109,7 @@
 // turn, an owed rewind can go ahead; otherwise the next input tries again.
 //
 // Rewinding. Only a root that is not one-turn can rewind. Requests stop a turn as a cancel does
-// and wait in log order. A rewind starts no turn and defers compaction until the queue clears.
+// and wait in log order. A rewind starts no turn.
 // When idle, with no compaction or unresolved tool call, Rewind lists the waiting wake inputs.
 // No new input can reach the log between that effect and the checkpoint it writes: after a crash
 // Recovered can send the same list. Rewound removes exactly the listed inputs. The log commits
