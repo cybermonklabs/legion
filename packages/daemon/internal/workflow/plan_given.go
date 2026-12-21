@@ -235,7 +235,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if err != nil {
 			return givenVersion{}, nil, err
 		}
-		if takesNoPlan(group) {
+		if group.UsesDefaultPlan() {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
 				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
 			}

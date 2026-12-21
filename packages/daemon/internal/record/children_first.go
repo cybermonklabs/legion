@@ -76,18 +76,42 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 	}
 	first := waitsOf(waits, candidates)
 	if len(first) > 0 {
-		explicit, err := store.ExplicitPlansOf(ctx, tx, slices.Collect(maps.Keys(first)))
+		keys := slices.Collect(maps.Keys(first))
+		groups, err := store.AssignmentsFor(ctx, tx, keys)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		for key := range first {
-			if !childwait.Needed(explicit[key], false) {
+		versions, err := store.CurrentPlanVersions(ctx, tx, keys)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		byIssue := pass.own()
+		for _, key := range keys {
+			explicit, err := firstStartUsesOwnerPlan(ctx, tx, store, byIssue[key], PlanGroupOf(groups[key]), versions[key])
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if !childwait.Needed(explicit, false) {
 				delete(first, key)
 			}
 		}
 	}
 	return first, withoutHeldUnderAccepted(waitsOf(waits, parents), records, pass),
 		withoutHeldUnderAccepted(waitsOf(waits, held), records, pass), nil
+}
+
+func firstStartUsesOwnerPlan(ctx context.Context, tx pgx.Tx, store Store, issue Issue, group Assignment, current PlanVersion) (bool, error) {
+	if group.UsesDefaultPlan() || current.Source == PlanSourceDefault {
+		return false, nil
+	}
+	if current.Source == PlanSourceOwner {
+		earlier, err := GivenByEarlierOwners(ctx, store, tx, current, issue)
+		if err != nil || !earlier {
+			return !earlier, err
+		}
+	}
+	earlier, err := EarlierPlanForFirstStep(ctx, store, tx, issue)
+	return earlier.Source == PlanSourceOwner, err
 }
 
 // RetroHeldParents is every issue of issues in the workflow held before its retro

@@ -300,7 +300,7 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if takesNoPlan(group) {
+	if group.UsesDefaultPlan() {
 		return intake.Result{Refusal: intake.TaskNotStopped(issue.Key, group)}, nil
 	}
 	// The stopped task is read on its own scope (scopeOrNoPlan), whatever the plan's count of tasks;

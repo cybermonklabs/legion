@@ -126,6 +126,7 @@ go_test(
         "kept_changes_request_test.go",
         "label_test.go",
         "late_settlement_carry_test.go",
+        "legacy_child_wait_test.go",
         "line_order_test.go",
         "linger_snapshot_test.go",
         "look_task_retire_test.go",

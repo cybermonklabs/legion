@@ -9,8 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -71,27 +69,13 @@ func (e *Engine) passOverEarlierOwners(ctx context.Context, tx pgx.Tx, issue rec
 	return earlier, nil
 }
 
-// groupOf is the group of issue: the row of its experiment assignments that says how it is done
-// (experiment.GroupOf), or the zero row, an issue of no group. The row was written at the issue's
-// draw, once, so the group is the one the issue was drawn into whatever the project's file says
-// now, and no reader of the workflow asks that file for it.
+// groupOf reads the issue's recorded plan assignment, not the current project configuration.
 func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.Assignment, error) {
 	rows, err := e.store.AssignmentsFor(ctx, tx, []string{issue})
 	if err != nil {
 		return record.Assignment{}, err
 	}
-	return experiment.GroupOf(rows[issue]), nil
-}
-
-// takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
-// runs the project's default steps, and the issue takes from its owner no plan but a version that
-// changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped) —
-// and it holds only the word this release carries out: the loader refuses `owner-alone`
-// (config's readVariants), so no draw of this release writes it.
-func takesNoPlan(group record.Assignment) bool {
-	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
+	return record.PlanGroupOf(rows[issue]), nil
 }
 
 // planFirstStep settles the plan the first step of issue's run walks, in the transaction that
@@ -125,7 +109,7 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	if takesNoPlan(group) {
+	if group.UsesDefaultPlan() {
 		owners, stored, err := e.passOverOwners(ctx, tx, issue, stored)
 		if err != nil {
 			return err
@@ -145,14 +129,13 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.takeFirstPlan(ctx, tx, issue, stored, earlier)
 }
 
-// ownersPlanForFirstStep reads the owner's fallback plan when issue's current generation holds
-// none. A next change takes no earlier generation's plan, since that plan describes the work that
-// merged, so without its own plan it takes the project's default steps.
+// ownersPlanForFirstStep loads the fallback selected by the same rule as admission.
 func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
-	if record.OnNextChange(issue) {
-		return nil, nil
+	version, err := record.EarlierPlanForFirstStep(ctx, e.store, tx, issue)
+	if err != nil || version.Source == "" {
+		return nil, err
 	}
-	return record.OwnersNewestPlan(ctx, e.store, tx, issue)
+	return e.store.Plan(ctx, tx, issue.Key, version.Generation)
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
