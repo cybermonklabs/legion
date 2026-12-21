@@ -198,16 +198,54 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
 }
 
-// assertOpen fails unless key stands short of done and out of status done: no fact closed it.
-func assertOpen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after string) {
-	t.Helper()
-	if issue := issueOf(t, pool, engine, key); issue.Phase == phase.Done || issue.Status == "done" {
-		t.Fatalf("after %s %s stands in %s at status %s, want it open: no fact of a stopped task's pull request closes it", after, key, issue.Phase, issue.Status)
+// The merge of the pull request of the task that merges is the issue's merge even while that task
+// is held from merging: the merge is the one fact GitHub never sends again, and a hold from merging
+// still awaits it (TaskScope.awaitsMerge, closeMerged). Task a needs b, so a is the plan's one task
+// that merges (record.StoredPlan.MergingTask); a's pull request is #42 on the issue's branch and
+// b's is #45 on legion/LEGION-208.b. b is done, a stands at its merge, and its merger's claim fails,
+// which holds a there and the issue from merging. The merge of #42 then moves the issue into
+// verifying, at status testing, where its close waits as after any merge, and a is done.
+//
+// The fault it catches is a merge handler that drops the merge of a merging task that does not run
+// (its control: closeMerged answering nothing for a held task, under which the issue stays held).
+func TestAMergeOfTheMergingTaskHeldFromMergingIsTheIssuesMerge(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Merging)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"},
+			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}},
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"},
+			state: record.TaskDone, place: stepPlace(2)})
+	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+	seedTaskBranch(t, pool, root.Key, "b", "legion/LEGION-208.b")
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
+		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
+	apply := applyFacts(t, pool, engine)
+
+	mustTake(t, "the merger's failed claim", apply("merger-failed", failedClaim(root.Key, claim.RoleMerger)))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
+		t.Fatalf("%s after its merger's failed claim stands in %s with hold %+v, want held from merging (the case's premise)", root.Key, issue.Phase, issue.Hold)
+	}
+	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPlace{Kind: record.PlaceMerge}, "")
+
+	mustTake(t, "the merge of #42", apply("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
+
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying || issue.Status != "testing" || issue.Hold != nil {
+		t.Fatalf("after the merge of #42 %s stands in %s at status %s with hold %+v, want verifying at status testing with no hold: the merge of the task that merges is the issue's merge though that task was held from merging",
+			root.Key, issue.Phase, issue.Status, issue.Hold)
+	}
+	if got := tasksOf(t, pool, engine, root.Key)["a"]; got.State != record.TaskDone {
+		t.Fatalf("after the merge of #42 task a is %s at %+v, want done", got.State, got.Place)
+	}
+	if notices := noticesOf(t, pool, root.Key, "pr-merged"); len(notices) != 0 {
+		t.Fatalf("the pr-merged notices = %+v, want none: the merge was taken from the hold from merging", notices)
 	}
 }
 
 // Tasks a and b run reviewer steps under different claims. Both role rows deliberately name b's
-// agents. A settlement of a's pull request must tell a's reviewer (running or stopped), a's
+// agents. A settlement of a's pull request must tell a's reviewer (running or held), a's
 // implementer and the architect, never either of b's agents.
 //
 // Negative control: replace taskWorker's result in tellChecks with the empty claim. addressRoles

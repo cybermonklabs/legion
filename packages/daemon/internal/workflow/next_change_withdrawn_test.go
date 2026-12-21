@@ -239,8 +239,8 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 					t.Helper()
 					got := rig.issue(waitRoot)
 					if got.Phase != phase.Held || got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != before.NextChanges ||
-						got.Hold == nil || got.Hold.From != phase.Implementing {
-						t.Fatalf("%s %s stands in %s at generation %d with change %d and hold %+v, want the same change held",
+						got.Hold == nil || got.Hold.From != phase.Implementing || got.Hold.Reason != "" {
+						t.Fatalf("%s %s stands in %s at generation %d with change %d and hold %+v, want the same change held from implementing for its worker's failed claim",
 							waitRoot, when, got.Phase, got.Generation, got.NextChange, got.Hold)
 					}
 					if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.State != record.TaskHeld ||

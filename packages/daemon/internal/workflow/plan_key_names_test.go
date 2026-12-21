@@ -90,6 +90,9 @@ func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "tester", "tester"}) {
 		t.Fatalf("the agents of version 1 = %q, want key k named tester", got)
 	}
+	// Task a runs at step 1, the implementer's, so version 2 may change each step after it
+	// (plan.RunningChange): it drops key k and its steps.
+	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 	before := planStandingOf(t, pool, engine, key, gen)
 	if got := storedAgentNames(t, before.plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "reviewer"}) {
 		t.Fatalf("the agents of version 2 = %q, want implementer and reviewer, and no row showing key k's name", got)

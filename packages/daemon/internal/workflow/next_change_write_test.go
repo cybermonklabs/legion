@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -216,6 +217,55 @@ func TestTheMarkedEventOfTheFirstOfTwoChangesMovesNothing(t *testing.T) {
 				t.Fatalf("the stored wait's end = %+v, want change %d ended with no pull request", ended, changeGeneration+1)
 			}
 		})
+	}
+}
+
+// A root's next change is held: its planner's failed claim holds its one task, the project's
+// default steps, in planning. The event of the change's own todo write then comes back. It moves
+// nothing: the hold stands, at the change's generation, and the task stays held. Read as a
+// person's todo on a held root, it would release the hold and start the planner again
+// (releaseHeldRoot). The control is that person's todo, unmarked, at the next sequence: it
+// releases the hold at the same generation, and the planner's start is queued there.
+func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	startedChange(t, rig, waitRoot)
+	write := rig.keepWrite(waitRoot)
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	rig.stands(waitRoot, phase.Planning, "in_progress")
+	mustTake(t, "the planner's failed claim", rig.fact(failedClaim(waitRoot, claim.RolePlanner)))
+	before := rig.standing(waitRoot)
+	if before.phase != phase.Held || before.hold == nil || before.hold.Reason != "" || before.hold.From != phase.Planning {
+		t.Fatalf("%s after its planner's failed claim stands in %s with hold %+v, want held from planning for the failed claim", waitRoot, before.phase, before.hold)
+	}
+	planners := len(roleStartsOf(t, rig.pool, waitRoot, claim.RolePlanner))
+
+	event := rig.markedEvent(waitRoot, write, rig.issue(waitRoot).LastDispatchSeq+1)
+	rig.fact(event)
+
+	rig.movedNothing(waitRoot, before, event)
+	if task := taskOf(t, rig.pool, rig.engine, waitRoot); task.State != record.TaskHeld {
+		t.Fatalf("the change's task after the event = %+v, want it still held", task)
+	}
+	if got := len(roleStartsOf(t, rig.pool, waitRoot, claim.RolePlanner)); got != planners {
+		t.Fatalf("the event queued %d starts of the planner, want none", got-planners)
+	}
+
+	entry := roleEntryOf(t, rig.pool, rig.engine, waitRoot, claim.RolePlanner).Entry.Entry
+	todo := rig.markedEvent(waitRoot, "", event.Seq+1)
+	todo.DaemonActor, todo.WriteID, todo.WriteSeq, todo.PersonActor = false, "", 0, "a-person"
+	mustTake(t, "a person's todo on the held root", rig.fact(todo))
+	released := rig.issue(waitRoot)
+	if released.Generation != changeGeneration || released.NextChange != changeGeneration || released.Phase != phase.Planning || released.Hold != nil {
+		t.Fatalf("%s after the person's todo stands at generation %d (change %d) in %s with hold %+v, want its change %d in planning, unheld",
+			waitRoot, released.Generation, released.NextChange, released.Phase, released.Hold, changeGeneration)
+	}
+	run := roleEntryOf(t, rig.pool, rig.engine, waitRoot, claim.RolePlanner)
+	starts := roleStartsOf(t, rig.pool, waitRoot, claim.RolePlanner)
+	if run.Entry.Entry <= entry || len(starts) == 0 || starts[len(starts)-1].Phase != phase.Planning ||
+		starts[len(starts)-1].Generation != changeGeneration || starts[len(starts)-1].Entry != run.Entry.Entry {
+		t.Fatalf("the planner's entry after the person's todo = %d (before %d) and its starts %+v, want a raised entry whose start of planning is queued at generation %d",
+			run.Entry.Entry, entry, starts, changeGeneration)
 	}
 }
 
