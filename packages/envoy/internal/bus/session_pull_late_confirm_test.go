@@ -25,7 +25,10 @@ import (
 // then takes UNSUB. A later Release (as sessionRelays.handOver with a live no-deadline handOverCtx)
 // must report an error rather than answering nil while a delivered message was never returned.
 // The ack wait ends after the test deadline, so only Release's NAKs can deliver the queued
-// messages again. Both must return as second deliveries, while the third remains unacked.
+// messages again. Both must return as second deliveries, while the third remains unacked. The
+// pull's request waits at the server past the test deadline too (pastTheDeadline, as the
+// consumers' pullExpires): one that expired while the link was frozen would leave the server
+// nothing to deliver the third message on, however late it comes.
 func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -42,6 +45,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	}
 	t.Cleanup(consumers.Close)
 	consumers.ackWait = pastTheDeadline(t)
+	consumers.pullExpires = pastTheDeadline(t)
 	drainBegun := make(chan struct{}, 1)
 	consumers.SetDrainObserver(func() { drainBegun <- struct{}{} })
 	// The detach clock holds still from just before the first Detach, so that Detach's flush waits

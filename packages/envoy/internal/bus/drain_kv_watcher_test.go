@@ -52,6 +52,9 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
+			// A start whose stream request draws no answer in time logs a WARN as it sends it again,
+			// and a late answer is no fault of the drain: the row reads what is logged from here on.
+			logs = logs.fromHere()
 			kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
 			if err != nil {
 				t.Fatalf("create bucket: %v", err)

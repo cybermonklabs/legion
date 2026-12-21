@@ -114,7 +114,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			client, proxy, kv := kvPlaceClient(t, nil)
-			arrived := jetStreamPlaceArrivals(t, row.subject)
+			arrived := jetStreamPlaceArrivals(t, testnats.URL(t), row.subject)
 			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
 			defer cancel()
 			proxy.FreezeServerReplies()
@@ -163,7 +163,7 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
 	// Not parallel: the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 	client, proxy, kv := kvPlaceClient(t, nil)
-	arrived := jetStreamPlaceArrivals(t, jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket))
+	arrived := jetStreamPlaceArrivals(t, testnats.URL(t), jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket))
 	proxy.FreezeServerReplies()
 	answered := make(chan jetStreamPlaceAnswer, 1)
 	go func() {

@@ -30,19 +30,20 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	subject := jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket)
 	for _, row := range []struct {
 		name string
-		// handle is the row's bucket handle, the connection its page goes out on, and the proxy
-		// that connection goes through.
-		handle func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy)
+		// handle is the row's bucket handle, the connection its page goes out on, the proxy that
+		// connection goes through, and the URL of the server behind that proxy.
+		handle func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy, string)
 	}{
-		{"owned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy) {
+		{"owned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy, string) {
 			client, proxy, kv := kvPlaceClient(t, nil)
 			if kv.owner != client {
 				t.Fatal("the bucket's handle names no owning client")
 			}
-			return kv, client.Connection(), proxy
+			return kv, client.Connection(), proxy, testnats.URL(t)
 		}},
-		{"unowned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy) {
-			proxy := testnats.StartProxy(t, testnats.URL(t))
+		{"unowned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy, string) {
+			uri := unauthenticatedServer(t)
+			proxy := testnats.StartProxy(t, uri)
 			t.Cleanup(proxy.Restore)
 			conn, err := nats.Connect(proxy.URL(), nats.MaxReconnects(-1), nats.Timeout(untilGiveUp(t)))
 			if err != nil {
@@ -57,12 +58,12 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 			if kv.owner != nil {
 				t.Fatal("a connection no client made has an owning client")
 			}
-			return kv, conn, proxy
+			return kv, conn, proxy, uri
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			kv, conn, proxy := row.handle(t)
-			arrived := jetStreamPlaceArrivals(t, subject)
+			kv, conn, proxy, uri := row.handle(t)
+			arrived := jetStreamPlaceArrivals(t, uri, subject)
 			report := watchDropReport(t, conn)
 			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
 			defer cancel()
@@ -89,4 +90,18 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unauthenticatedServer is the URL of a NATS server of the test's own that asks no client for a
+// credential, for a row whose connection goes through a proxy, relay or hold that may keep its
+// handshake from finishing. The shared server (testnats.URL) authenticates every client, and
+// nats-server closes a connection that must authenticate when its CONNECT has not come within the
+// auth timeout, 2 s (AUTH_TIMEOUT, server/const.go:122 in v2.15.4), armed once it has sent the
+// connection its INFO (server.go:4384-4386): that one expiry ends a nats.Connect, which makes one
+// pass, whatever the client's own timeout. A server that asks for no credential arms no such timer,
+// so such a connect ends only at its own timeout (untilGiveUp).
+func unauthenticatedServer(t *testing.T) string {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	return uri
 }

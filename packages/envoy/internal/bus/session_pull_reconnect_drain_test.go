@@ -13,10 +13,16 @@ import (
 
 // A confirmed UNSUB leaves the drain open while receive is held. A reconnect in
 // that state must be reported even when Release returns every held message by NAK.
+// The row calls no Next, so the pull sends one request, at Pull, and every publish reaches the
+// pull only on it, and its wait counts what nats.go holds for the inbox: that request draws
+// deliveries alone while the row runs (pullsGetOnlyDeliveries), since one that expired before the
+// publishes would leave the server nothing to deliver them on, and a status held behind receive
+// would count as a delivery.
 func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndReturnsItsMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	const session = "ses_reconnect_during_drain"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(rowWait(t), session, []string{agent}, 0); err != nil {

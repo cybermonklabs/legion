@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -214,10 +216,16 @@ func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
 
 // With no reader but the retention durable, a non-CI message is stored and leaves at MaxAge.
 // Under interest retention nothing else removes it: no consumer acknowledges it and none is
-// deleted.
+// deleted. The row judges that on the server's own clock, the time the stream gives the message
+// and the time the server answers each read of the stream (serverRead), and a loaded machine that
+// delays a read changes neither: a read that finds the message gone before MaxAge fails the row,
+// and one that holds it at three quarters of MaxAge or later shows it stored that long. A try
+// whose reads all came too late to show that ends with no verdict when a read finds the message
+// gone, and the next try publishes again, until the shared give-up, whose failure counts those
+// tries (ageTries).
 func TestTheRetentionDurableKeepsANonCIMessageUntilMaxAge(t *testing.T) {
 	t.Parallel()
-	_, js := startClusterJetStream(t)
+	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
 	cfg.Retention = nats.InterestPolicy
 	cfg.Replicas = 1
@@ -230,21 +238,104 @@ func TestTheRetentionDurableKeepsANonCIMessageUntilMaxAge(t *testing.T) {
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatal(err)
 	}
-	ack, err := js.Publish("notifications.dispatch.issue.TEST-1.updated", []byte("event"))
+	ctx := testwait.Context(t)
+	read := serverReads(t, ctx, testnats.Connect(t, cluster.URL()))
+	// cut reports whether err ended a call the shared give-up cut short, which leaves the verdict
+	// to the wait's own failure, the one that counts the tries; any other error fails the row.
+	cut := func(call string, err error) bool {
+		if err != nil && ctx.Err() == nil {
+			t.Fatalf("%s: %v", call, err)
+		}
+		return err != nil
+	}
+	tries := ageTries{maxAge: cfg.MaxAge}
+	testwait.Until(t, "a try with a read that holds the message at three quarters of MaxAge or later on the server's clock, then one that finds it gone", func() (ageTries, bool) {
+		r, err := read()
+		if cut("read the stream", err) {
+			return tries, false
+		}
+		if tries.seq == 0 {
+			tries.before = r.At
+			ack, err := js.Publish("notifications.dispatch.issue.TEST-1.updated", []byte("event"), nats.Context(ctx))
+			if cut("publish", err) {
+				return tries, false
+			}
+			tries.seq = ack.Sequence
+			return tries, false
+		}
+		if r.Msgs > 0 && r.FirstSeq == tries.seq {
+			tries.stored, tries.lastHeld = r.FirstTime, r.At
+			return tries, false
+		}
+		// The stream gives the message a time after it answered the read before the publish.
+		earliest := tries.before
+		if !tries.stored.IsZero() {
+			earliest = tries.stored
+		}
+		if r.At.Before(earliest.Add(cfg.MaxAge)) {
+			t.Fatalf("non-CI message removed before MaxAge: a read found it gone at %s on the server's clock, before %s, MaxAge after it was stored at %s or later", r.At, earliest.Add(cfg.MaxAge), earliest)
+		}
+		// This read found the message gone after MaxAge, which shows nothing about three quarters
+		// of it: only a read that held it then proves the try.
+		ended := tries
+		proved := !ended.stored.IsZero() && ended.lastHeld.Sub(ended.stored) >= cfg.MaxAge*3/4
+		if !proved {
+			tries = ageTries{maxAge: cfg.MaxAge, withoutProof: ended.withoutProof + 1}
+		}
+		return ended, proved
+	})
+}
+
+// serverRead is one read of the test stream: the server's clock as it answered (StreamInfo's
+// TimeStamp), and its message count and first message, with the time the stream gave that message.
+type serverRead struct {
+	At        time.Time
+	Msgs      uint64
+	FirstSeq  uint64
+	FirstTime time.Time
+}
+
+// ageTries is the state of the row's tries, each a publish read on the server's clock until the
+// message is gone: how many tries ended with no read that held the message at three quarters of
+// maxAge or later, and the current try's message (seq, 0 before its publish), the server's clock
+// at the read before that publish, and when the stream stored the message and the last read that
+// held it, both zero while no read has held it.
+type ageTries struct {
+	maxAge           time.Duration
+	withoutProof     int
+	seq              uint64
+	before           time.Time
+	stored, lastHeld time.Time
+}
+
+// String is the reading a give-up of the row's wait prints.
+func (a ageTries) String() string {
+	current := "no read has held its message yet"
+	if !a.stored.IsZero() {
+		current = fmt.Sprintf("its message stored at %s and last held at %s, %s later", a.stored, a.lastHeld, a.lastHeld.Sub(a.stored))
+	}
+	return fmt.Sprintf("%d tries ended with no read between three quarters of MaxAge (%s) and the message's removal on the server's clock; the current try: %s", a.withoutProof, a.maxAge*3/4, current)
+}
+
+// serverReads reads the test stream on conn under ctx, and closes conn when the test ends.
+func serverReads(t *testing.T, ctx context.Context, conn *nats.Conn) func() (serverRead, error) {
+	t.Helper()
+	t.Cleanup(conn.Close)
+	streams, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	published := time.Now()
-	// Near the age limit, three quarters of it, the message is still stored: nothing but MaxAge
-	// removes it. A removal any time before that fails here.
-	time.Sleep(time.Until(published.Add(cfg.MaxAge * 3 / 4)))
-	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-		t.Fatalf("non-CI message removed before MaxAge: %v", err)
+	stream, err := streams.Stream(ctx, Stream)
+	if err != nil {
+		t.Fatal(err)
 	}
-	testwait.Eventually(t, "message to expire at MaxAge", func() bool {
-		_, err := js.GetMsg(Stream, ack.Sequence)
-		return errors.Is(err, nats.ErrMsgNotFound)
-	})
+	return func() (serverRead, error) {
+		info, err := stream.Info(ctx)
+		if err != nil {
+			return serverRead{}, err
+		}
+		return serverRead{At: info.TimeStamp, Msgs: info.State.Msgs, FirstSeq: info.State.FirstSeq, FirstTime: info.State.FirstTime}, nil
+	}
 }
 
 // A CI copy two readers cover stays until both acknowledge it, then leaves.
