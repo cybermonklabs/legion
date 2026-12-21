@@ -256,12 +256,17 @@ An empty commit with no description is no work, so the empty working copies that
 A side head the clone made is a visible head no working copy and no bookmark reaches that `origin`'s branches and tags did not reach at the jj operation that made it, such as a role's change it left with `jj new <base>`.
 An otherwise-unreferenced commit that an origin fetch left visible is no work: the clone keeps unreachable commits (`git.abandon-unreachable-commits = false`), so after a role's `jj git fetch` the old commits of a branch `origin` rewrote or deleted stay visible with no bookmark, and `origin` held each of them when the fetch brought it in.
 An older pod's reader can answer the ordinary read without counting side heads.
-When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead. A launcher that cannot affirm that scope makes the read fail. A nonbreaking round keeps the pod for a failed read; breaking drift follows the replacement rule below.
+When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
+A launcher that cannot affirm that scope makes the read fail.
+A nonbreaking round keeps the pod for a failed read; breaking drift follows the replacement rule below.
 The all-head read also counts commits a fetch left visible, so it can keep a pod for those commits.
 The read is sent the same merged heads as the idle release's read and leaves each and its ancestors out ([Idle release](idle-release.md#idle-release)).
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
 Which commits a branch or tag reaches is Git's answer, not jj's alone: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.
-Where jj lists work, the pod's read asks jj for origin's known tag targets, then leaves out each listed commit that Git, reading each commit's own parents, reaches from an origin branch, an origin tag or a merged head. A local tag does not prove that origin holds its target. A failed origin-tag query fails the read. On a clone with a `.git/shallow` whose Git lacks part of the history `origin`'s refs reach, a read that still lists work fails, naming `git fetch --unshallow origin` (`lessGitReaches` and `historyWhole`, `internal/workspace/work.go`).
+Where jj lists work, the pod's read asks jj for origin's known tag targets, then leaves out each listed commit that Git, reading each commit's own parents, reaches from an origin branch, an origin tag or a merged head.
+A local tag does not prove that origin holds its target.
+A failed origin-tag query fails the read.
+On a clone with a `.git/shallow` whose Git lacks part of the history `origin`'s refs reach, a read that still lists work fails, naming `git fetch --unshallow origin` (`lessGitReaches` and `historyWhole`, `internal/workspace/work.go`).
 That weighing comes before the daemon's read of `origin` below, whose tips name no commit of `main`'s older history.
 The pod ordinarily fetches only the default branch and the issue's branches; its configuration does not fetch origin tags.
 A tag a role fetches into the clone with Git can count as local work even while origin holds it, since jj sees the tag but does not record origin as its source.

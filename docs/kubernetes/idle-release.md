@@ -402,7 +402,8 @@ An otherwise-unreferenced commit that an origin fetch left visible after origin 
 An older pod's reader can answer the ordinary read without counting side heads.
 When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
 That read also counts commits a fetch left visible, so it can keep a pod for those commits.
-If the launcher cannot affirm the all-head read, the read fails. A release that would delete the disk keeps the pod, while a release that retains its volume follows the retained-volume rule described above.
+If the launcher cannot affirm the all-head read, the read fails.
+A release that would delete the disk keeps the pod, while a release that retains its volume follows the retained-volume rule described above.
 jj alone can be wrong about which commits a remote branch reaches: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it.
 A role's `git fetch --depth=1 origin main` in the pod's whole clone writes `main`'s new tip into `.git/shallow`, and jj then reads every older commit of `main` as one no remote branch reaches; Legion's own fetches ask for no depth.
 Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`, `internal/workspace/work.go`).

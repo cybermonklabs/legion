@@ -14,8 +14,10 @@ A pod has no reader where each of its connected, ready launchers says nothing of
 The error records whether a role's shim refused the read (`runtime.NoWorkspaceReaderError`), so the hold and the notices say what the evidence shows.
 Every other failure is a read that failed: a read that runs out of time, a refusal inside `workspace-work-result`, a launcher that refuses, and a pod with no connected, ready launcher, of which the daemon cannot tell yet whether it has a reader.
 An older shim's clean answer that does not affirm it counted side heads is also a partial read, not a no-reader decline.
-The daemon asks that pod's launcher for the all-head read. If the launcher cannot make it, the read is an ordinary failed read, not a `workspace_no_reader` decline.
-The [idle-release rules](idle-release.md#idle-release) decide the hold and retry for a failed read, including the case where the volume is retained. A [replacement round](the-disk-dies-with-its-pod.md) applies its existing rules for breaking drift.
+The daemon asks that pod's launcher for the all-head read.
+If the launcher cannot make it, the read is an ordinary failed read, not a `workspace_no_reader` decline.
+The [idle-release rules](idle-release.md#idle-release) decide the hold and retry for a failed read, including the case where the volume is retained.
+A [replacement round](the-disk-dies-with-its-pod.md) applies its existing rules for breaking drift.
 
 Where no reader of the pod can read it, the daemon records the decline `workspace_no_reader` for that pod (`pods.DeclineWorkspaceNoReader`).
 That decline keeps the head, the count of commits and the change that an earlier read of the same pod found, as a read that failed keeps them, so work that a read through a role's shim found stays on record after a read that finds no reader.
