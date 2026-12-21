@@ -500,7 +500,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	var timing cloneTiming
 	defer clones.record(&timing)
 	began := time.Now()
-	template = createTestDatabase(t, name, template, again, &timing)
+	t.Logf("TESTER-REACH clone-nodb from %s", template) // tester's fault: clone makes no database
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
