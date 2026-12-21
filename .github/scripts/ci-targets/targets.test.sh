@@ -1191,44 +1191,131 @@ class WorkThatRuns(unittest.TestCase):
                          [["//e:first_test"], ["//e:second_test"]])
         self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], exclusive + short)
 
-    def test_reached_resource_tagged_tests_count_whole_and_spread(self):
-        # A test that reserves CPUs or memory holds what several ordinary tests would, so its leg
-        # runs fewer tests beside it: the packing counts it whole, as it counts exclusive and
-        # external work. Untagged, the same two 250 s tests and five 10 s tests are a quarter of
-        # 550 s, one leg; with any resource tag each heavy test takes a leg of its own.
+    def fresh_legs(self, fixture, rows, rc="build:ci --local_resources=memory=9600\n"):
+        """test-arm64's legs where a fresh full run, which runs every test, selects fixture under a
+        .bazelrc whose lines are rc (the leg's memory budget)."""
+        graph = Graph(graph=fixture, table={"targets": rows})
+        graph.change(".bazelrc", rc)
+        self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true").returncode, 0,
+                         graph.stderr)
+        legs = graph.selection()["legs"]["test-arm64"]
+        self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], fixture)
+        return legs
+
+    def test_a_run_costs_the_share_of_the_machine_its_test_reserves(self):
+        # A leg's runner has four CPUs and, here, a 9,600 MB budget. A run costs its estimate times
+        # the share of that machine the test reserves: the larger of its CPUs (one unless a cpu: or
+        # resources:cpu: tag says) out of four and its memory (its size's unless a
+        # resources:memory: tag says) out of the budget, at most the whole machine, which an
+        # exclusive test holds. An external test counts whole. One 400 s test fills one leg, whose
+        # expected work is that cost.
+        budget = "build:ci --local_resources=memory=9600\n"
+        for rule, rc, cost in (
+                ({"tags": ["cpu:4"]}, budget, 400),
+                ({"tags": ["resources:cpu:4"]}, budget, 400),
+                ({"tags": ["cpu:1"]}, budget, 100),
+                ({}, budget, 100),
+                ({"tags": ["resources:cpu:2"]}, budget, 200),
+                ({"tags": ["cpu:3"]}, budget, 300),
+                ({"tags": ["cpu:8"]}, budget, 400),
+                ({"tags": ["resources:memory:4800"]}, budget, 200),
+                ({"tags": ["cpu:2", "resources:memory:7200"]}, budget, 300),
+                ({"tags": ["cpu:4", "resources:memory:2400"]}, budget, 400),
+                ({"tags": ["resources:memory:9600"]}, budget, 400),
+                ({"tags": ["resources:memory:12000"]}, budget, 400),
+                ({"tags": ["exclusive"]}, budget, 400),
+                ({"tags": ["external"]}, budget, 400),
+                ({"tags": ["resources:gpu:1"]}, budget, 100),
+                # A test whose tags reserve no memory holds its size's: Bazel's 800 MB for enormous.
+                ({"size": "enormous"}, "build:ci --local_resources=memory=1600\n", 200),
+                ({"size": "small"}, "build:ci --local_resources=memory=1600\n", 100),
+                # With no budget in .bazelrc, Bazel's own depends on the machine: memory counts nothing.
+                ({"tags": ["resources:memory:4800"]}, "build:ci --jobs=4\n", 100)):
+            with self.subTest(rule=rule, rc=rc):
+                legs = self.fresh_legs({"//p:one_test": {"kind": "sh_test", **rule}},
+                                       {"//p:one_test": {"uncached_seconds": 400}}, rc)
+                self.assertEqual(list(legs), ["1"])
+                self.assertAlmostEqual(legs["1"]["expected_test_seconds"], cost, places=6)
+        for tag, unit in (("cpu:two", "CPUs"), ("resources:memory:lots", "MB")):
+            with self.subTest(tag=tag):
+                graph = Graph(graph={"//p:one_test": {"kind": "sh_test", "tags": [tag]}},
+                              table={"targets": {"//p:one_test": {"uncached_seconds": 400}}})
+                graph.change(".bazelrc", budget)
+                self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 1)
+                self.assertIn(f"//p:one_test carries {tag}, whose value is no number of {unit}", graph.stderr)
+
+    def test_a_legs_packed_work_never_exceeds_its_machine(self):
+        # Each leg's expected work, in seconds of the whole machine, is at least the CPU-seconds
+        # its tests reserve over four CPUs, the MB-seconds over the 9,600 MB budget, and its
+        # exclusive tests one after another; over all legs it is the sum of the tests' costs. A
+        # mix of cpu:4, cpu:2, cpu:1, untagged, memory-reserving and exclusive tests.
+        mix = {**{f"//x:whole_{n}_test": (["cpu:4"], 300, 300) for n in range(3)},
+               **{f"//x:half_{n}_test": (["cpu:2"], 240, 120) for n in range(4)},
+               **{f"//x:one_{n}_test": (["cpu:1"], 120, 30) for n in range(8)},
+               **{f"//x:plain_{n}_test": ([], 90, 22.5) for n in range(8)},
+               **{f"//x:memory_{n}_test": (["resources:memory:4800"], 200, 100) for n in range(3)},
+               "//x:heavy_test": (["cpu:2", "resources:memory:7200"], 260, 195),
+               "//x:alone_test": (["exclusive"], 150, 150)}
+        legs = self.fresh_legs({label: {"kind": "sh_test", "tags": tags} for label, (tags, _, _) in mix.items()},
+                               {label: {"uncached_seconds": seconds} for label, (_, seconds, _) in mix.items()})
+        self.assertGreater(len(legs), 1)
+
+        def amount(tags, prefixes, default):
+            values = [float(tag.rsplit(":", 1)[1]) for tag in tags if tag.startswith(prefixes)]
+            return values[0] if values else default
+
+        for number, leg in legs.items():
+            held = [mix[label] for label in leg["labels"]]
+            cpu_seconds = sum(seconds * amount(tags, ("cpu:", "resources:cpu:"), 1) for tags, seconds, _ in held)
+            memory_seconds = sum(seconds * amount(tags, ("resources:memory:",), 100) for tags, seconds, _ in held)
+            alone = sum(seconds for tags, seconds, _ in held if "exclusive" in tags)
+            with self.subTest(leg=number):
+                self.assertGreaterEqual(leg["expected_test_seconds"] + 1e-6, cpu_seconds / 4)
+                self.assertGreaterEqual(leg["expected_test_seconds"] + 1e-6, memory_seconds / 9600)
+                self.assertGreaterEqual(leg["expected_test_seconds"] + 1e-6, alone)
+                self.assertAlmostEqual(leg["expected_test_seconds"], sum(cost for _, _, cost in held), places=6)
+
+    def test_reached_tests_that_hold_the_whole_machine_spread(self):
+        # A test that holds the whole machine (cpu:4, or all of the memory budget) runs with nothing
+        # beside it, as an exclusive test does, so two 250 s ones go to legs of their own and the
+        # five 10 s tests beside them. A test that reserves part of the machine costs that part: two
+        # cpu:2 tests run at once in four CPUs, 125 s each, and share one leg with the short tests,
+        # as two untagged ones (62.5 s each) do; a resources:gpu tag reserves no CPU or memory. Two
+        # resources:memory:5500 tests (143.2 s each) cannot run at once in 9,600 MB, so the memory
+        # rule gives them a leg each.
         heavy = ["//h:first_test", "//h:second_test"]
         short = [f"//h:short_{n}_test" for n in range(5)]
         rows = {label: {"uncached_seconds": 250} for label in heavy}
         rows.update({label: {"uncached_seconds": 10} for label in short})
-        for tags, legs_wanted in (([], [1]), (["cpu:2"], [1, 2]), (["resources:cpu:2"], [1, 2]),
-                                  (["resources:memory:5500"], [1, 2]), (["resources:gpu:1"], [1])):
+        for tags, count, heavy_cost in (([], 1, 62.5), (["cpu:2"], 1, 125), (["resources:cpu:2"], 1, 125),
+                                        (["resources:gpu:1"], 1, 62.5), (["cpu:4"], 2, 250),
+                                        (["resources:cpu:4"], 2, 250), (["resources:memory:9600"], 2, 250),
+                                        (["resources:memory:5500"], 2, 250 * 5500 / 9600)):
             with self.subTest(tags=tags):
                 fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
                 fixture.update({label: {"kind": "sh_test"} for label in short})
-                graph = Graph(graph=fixture, table={"targets": rows})
-                self.assertEqual(graph.select("pull_request", impacted=heavy + short).returncode, 0, graph.stderr)
-                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
-                legs = graph.selection()["legs"]["test-arm64"]
-                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
-                if legs_wanted == [1, 2]:
+                legs = self.fresh_legs(fixture, rows)
+                self.assertEqual(len(legs), count)
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()),
+                                       2 * heavy_cost + 5 * 10 / 4, places=6)
+                if count == 2:
                     self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
                                      [["//h:first_test"], ["//h:second_test"]])
-                    self.assertGreaterEqual(min(leg["expected_test_seconds"] for leg in legs.values()), 250)
 
-    def test_resource_tagged_tests_count_whole_in_a_merge_group(self):
+    def test_a_merge_group_prices_a_run_at_its_machine_share(self):
         # A merge group cannot see what its change reaches, so each test costs its measured chance
-        # of running times its run cost plus a cache check otherwise. A resource-tagged test's run
-        # cost is its whole estimate, an untagged one's a quarter of it. Two 1,100 s tagged tests
-        # then cost about 0.19 x 1,100 s each, more than a third of a leg's share, so each takes a
-        # leg of its own; untagged, they and five 10 s tests share one leg.
+        # of running times its run cost plus a cache check otherwise. A run costs its estimate times
+        # the share of the machine the test holds. Two 1,100 s cpu:4 tests then cost about
+        # 0.19 x 1,100 s each, more than a third of a leg's share, so each takes a leg of its own;
+        # cpu:2 ones cost half that and share one leg with five 10 s tests, as untagged ones do.
         heavy = ["//h:first_test", "//h:second_test"]
         short = [f"//h:short_{n}_test" for n in range(5)]
         rows = {label: {"uncached_seconds": 1100} for label in heavy}
         rows.update({label: {"uncached_seconds": 10} for label in short})
         chance, cache = 0.19, 0.7
         short_cost = 5 * (chance * 10 / 4 + (1 - chance) * cache)
-        for tags, legs_wanted, heavy_run in (([], [1], 1100 / 4), (["cpu:2"], [1, 2], 1100),
-                                             (["resources:memory:5500"], [1, 2], 1100)):
+        for tags, legs_wanted, heavy_run in (([], [1], 1100 / 4), (["cpu:2"], [1], 1100 / 2),
+                                             (["cpu:4"], [1, 2], 1100)):
             with self.subTest(tags=tags):
                 fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
                 fixture.update({label: {"kind": "sh_test"} for label in short})
