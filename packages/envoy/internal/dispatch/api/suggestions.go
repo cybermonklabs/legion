@@ -828,8 +828,8 @@ func (s *server) relatedKeywordSearch(
 // runs the same arms, and searchMeaningScan, which that transaction sets, is what either of them
 // needs of the index scan (searchMeaningScan says what each setting is for). beginSearchScan
 // sets the bound the server holds on the statement (searchStatementBound) ahead of those
-// settings, and relatedMeaningStage, the caller, reports a statement that bound ends as the
-// meaning search not answering.
+// settings, the statement runs to its end (queryWithin), and relatedMeaningStage, the caller,
+// reports a statement that bound ends as the meaning search not answering.
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
@@ -838,10 +838,15 @@ func (s *server) relatedMeaningSearch(
 		// The flag is read only where it can change the statement, as search reads it
 		// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 		filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
-		var err error
-		response, err = s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
+		query, args, err := relatedSearchStatement(ctx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
 			embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
-		return err
+		if err != nil {
+			return err
+		}
+		return queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) (err error) {
+			response, err = scanRelatedRows(rows, picked)
+			return err
+		}, query, args...)
 	})
 	return response, err
 }
@@ -886,8 +891,25 @@ func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	excluded []string, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
-	if err := requireSearchViewer(viewer); err != nil {
+	query, args, err := relatedSearchStatement(ctx, statement, project, viewer, picked, excluded, meaning...)
+	if err != nil {
 		return displaymodel.SearchResponse{}, err
+	}
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	defer rows.Close()
+	return scanRelatedRows(rows, picked)
+}
+
+// relatedSearchStatement is the text and the arguments of relatedSearch's statement.
+func relatedSearchStatement(
+	ctx context.Context, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
+	excluded []string, meaning ...any,
+) (string, []any, error) {
+	if err := requireSearchViewer(viewer); err != nil {
+		return "", nil, err
 	}
 	snippetTerm := ""
 	if len(picked.Terms) > 0 {
@@ -914,15 +936,13 @@ func (s *server) relatedSearch(
 	// searchOriginLateral's two come last, as a search of the present that draws no tree binds
 	// them: the check draws no tree, so its statements select no snippet's source.
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
-	args = appendSearchOrigins(ctx, args, false)
-	rows, err := q.Query(ctx, query, args...)
-	if err != nil {
-		return displaymodel.SearchResponse{}, err
-	}
-	defer rows.Close()
-	// A document hit's link opens the document with these words highlighted.
-	// A write's related-item check shows no snippet tree: nothing reads one, and the trees are
-	// the dashboard's to ask for.
+	return query, appendSearchOrigins(ctx, args, false), nil
+}
+
+// scanRelatedRows is the check's answer from its statement's rows. A document hit's link opens the
+// document with these words highlighted. A write's related-item check shows no snippet tree:
+// nothing reads one, and the trees are the dashboard's to ask for.
+func scanRelatedRows(rows pgx.Rows, picked relatedTerms) (displaymodel.SearchResponse, error) {
 	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, false)
 }
 

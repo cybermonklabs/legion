@@ -113,7 +113,7 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
-	if read, err = countBM25(ctx, tx, parameters, read, time.Now().Add(SearchStatementBound), true); err != nil {
+	if read, err = countBM25(ctx, tx, parameters, read, true); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
 	return read
@@ -328,12 +328,11 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 			if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(parameters.readScan(searchKeywordScan), searchStatementBound), "; ")); err != nil {
 				t.Fatalf("set the search's settings: %v", err)
 			}
-			deadline := time.Now().Add(searchStatementBound)
-			read, err := readBM25(ctx, tx, parameters, deadline)
+			read, err := readBM25(ctx, tx, parameters, time.Now().Add(searchStatementBound))
 			if err != nil {
 				t.Fatalf("run the bm25 read: %v", err)
 			}
-			if read, err = countBM25(ctx, tx, parameters, read, deadline, true); err != nil {
+			if read, err = countBM25(ctx, tx, parameters, read, true); err != nil {
 				t.Fatalf("run the capped count: %v", err)
 			}
 			rows, err := tx.Query(ctx, page, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)

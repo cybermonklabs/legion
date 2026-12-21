@@ -65,8 +65,9 @@ var searchAsOfWindowSettings = []string{`set local enable_indexscan = off`, `set
 
 // runCappedAtACut runs the capped read of parameters' search at a cut in a transaction of its own
 // under bound, where the search's exact statement ran past its own (runKeywordSearch): its windows
-// (readAsOfWindows) and then its page statement (searchAsOfCappedQuery) once its indexes are valid
-// (asOfCappedIndexesReady), and the page statement alone in the GIN indexes' order before.
+// (readAsOfWindows) and then its page statement (searchAsOfCappedQuery), to the end of the bound
+// (queryWithin), once its indexes are valid (asOfCappedIndexesReady), and the page statement alone
+// in the GIN indexes' order before.
 func (s *server) runCappedAtACut(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	newest, err := s.asOfCappedIndexesReady(ctx)
 	if err != nil {
@@ -82,18 +83,12 @@ func (s *server) runCappedAtACut(ctx context.Context, parameters searchParameter
 			if err != nil {
 				return searchEndedAt(err, bound)
 			}
-			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(deadline))); err != nil {
-				return searchEndedAt(err, bound)
-			}
 			arguments = append(arguments, windowed.kinds, windowed.ids, windowed.seqs, windowed.documents)
 		}
-		rows, err := tx.Query(ctx, statement, arguments...)
-		if err != nil {
-			return searchEndedAt(err, bound)
-		}
-		defer rows.Close()
-		response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
-		return searchEndedAt(err, bound)
+		return searchEndedAt(queryWithin(ctx, tx, searchStatementLeft, func(rows pgx.Rows) (err error) {
+			response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+			return err
+		}, statement, arguments...), bound)
 	})
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)

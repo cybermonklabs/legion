@@ -258,7 +258,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 					if memory := showWorkMem(t, tx, "after the bm25 read"); memory != pooled {
 						t.Errorf("work_mem = %q after the bm25 read, want the default %s", memory, pooled)
 					}
-					if read, err = countBM25(ctx, tx, row.parameters, read, deadline, true); err != nil {
+					if read, err = countBM25(ctx, tx, row.parameters, read, true); err != nil {
 						return fmt.Errorf("run the capped count: %w", err)
 					}
 					if read.matched == nil {
