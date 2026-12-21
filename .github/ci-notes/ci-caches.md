@@ -1151,10 +1151,13 @@ A nonempty native `BuildStarted` command must match `--command`, which defaults 
 A confirmed failed test attempt or target build remains `FAIL` after a passing retry, a missing requested target or a truncated suffix.
 Native failed/timed-out/flaky test statuses and nonzero check-action exits are failure evidence; an invocation's nonzero `BuildFinished` alone is not.
 Missing or aborted payloads, unknown statuses without other failure evidence, missing configurations, test runs/shards/attempts or invocation end leave evidence incomplete.
+A `BuildFinished` exit other than 0, 1 and 3 leaves the invocation incomplete, also beside a confirmed failure: Bazel ends with 1 (`BUILD_FAILURE`) or 3 (`TESTS_FAILED`) only where every target it asked for ran to a result, and an exit such as 34 (remote), 36 (local environment), 37 (internal) or 39 (remote cache eviction) says one did not. The report names that exit as `infrastructure_exit`, absent for any other run, so `merge-bot-check failed-targets` marks the leg's file infrastructure.
 In `test` mode, a test target needs its summary and all native attempt identities, not just a successful build or shard.
 In `build` mode, a compile-only test target with one successful own build completion and no announced test execution needs no test events, but still needs complete build and invocation evidence.
 Where test execution is present, either mode judges all its native results.
 A failed native build of a test target is its terminal `FAIL` when no test result or summary was announced: Bazel posts neither for a test that failed to build.
+Each target whose own build failed carries `failure`: its `class`, the category and code of the failure detail of its `TargetCompleted` (`spawn.NON_ZERO_EXIT`, or the category alone where it names no code), and its `log`, the first line that holds text of the stderr of the failed action the event names as its root cause, cut to 500 bytes, empty where that stderr cannot be read.
+Bazel writes that stderr under `bazel-out/_tmp/actions`, which the next command of the output base empties, so `--action-logs DIR` reads each from `DIR` by its base name, where `leg-evidence.sh` keeps them; without it, and with `--follow`, each is read where the BEP names it.
 A summary's attempt count must equal Bazel's: each shard's attempts summed across runs, the largest of those totals.
 An empty requested file does not prove that selection completed.
 Reasons use native statuses and identities, not diagnostic matching.
@@ -1276,7 +1279,7 @@ With `--rewind_lost_inputs`, one of the `build:ci` lines of `.bazelrc`, Bazel ru
 Run 49183301731 failed that way in five of its seven legs, on the GoLink of infra's host, render and pulumilive tests, which read the Pulumi AWS and GCP SDKs' archives (`ec2.a`, 721,691,088 bytes, and `compute.a`, 315,842,090 bytes), and on daemon_group1_test's link.
 A command Bazel restarts after a lost input (`--experimental_remote_cache_eviction_retries`, 5 by default) opens `--build_event_json_file` anew on each attempt, truncating it (Bazel 8.9.0's `BuildEventServiceModule`, `Files.newOutputStream`, and the retry loop of `BlazeCommandDispatcher.exec`), so a test that failed before the restart would leave no trace in the BEP the verdict reads.
 So a test leg's ordinary run sets that to 0: rewinding recovers the input inside the one command, and the BEP holds every result of the run.
-A loss that rewinding cannot recover (`--experimental_max_repeated_lost_inputs`, 20 by default) still fails the action, and the verdict reads each target it reaches as FAILED TO BUILD.
+A loss that rewinding cannot recover (`--experimental_max_repeated_lost_inputs`, 20 by default) still fails the action, and the verdict reads each target it reaches as FAILED TO BUILD, of the class `actionRewinding.LOST_INPUT_TOO_MANY_TIMES`, which `merge-bot-check failed-targets` lists as infrastructure, so it names no member of a group.
 
 bazel-remote runs until the runner ends the job's processes after its last step: no step stops it, and an upload still queued then is lost.
 So every job that uses the remote cache drains it at its end, whatever Bazel commands it ran and whether they passed: once setup-bazel decides that the job uses the cache, it runs `.github/actions/remote-cache-drain`, a JavaScript action whose `post:` runs `.github/actions/setup-bazel/remote-cache.sh drain`.
