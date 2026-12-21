@@ -46,8 +46,9 @@
 #     version 2 adds f, which needs nothing, changes the steps of g, which waits for a, and removes
 #     k, which waits for a: Legion takes it, f's first step is given to its agent, g waits with its
 #     new steps, and k is gone, never started; version 3, which changes the steps of the running a,
-#     is refused 409 PLAN_REFUSED with the one reason `task a is running, so a later version can
-#     change only its text.`, and a keeps the steps it started with;
+#     is refused 409 PLAN_REFUSED with the one reason `task a has started and is not done (it runs, is
+#     held, or passed its own steps), so a later version can change only its text.`, and a keeps the
+#     steps it started with;
 #   - cycle-refused: on the fourth issue, at admitted, a plan whose a needs b and b needs a is
 #     refused 409 PLAN_REFUSED among whose reasons is `task a needs itself: a needs b, b needs a.`,
 #     and the issue holds no plan row.

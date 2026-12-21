@@ -491,10 +491,11 @@ func RunningChange(held, next Plan, task string) *Refusal {
 }
 
 // RunningTaskChanged is the reason a later version of the plan is refused when it removes task,
-// which is running, or changes more of it than its text (RunningChange): it names the task and says
-// that it runs, so a later version can change only its text.
+// which has started and is not done (it runs, is held, or passed its own steps; compareVersion
+// sends all three here), or changes more of it than its text (RunningChange): it names the task and
+// says where it stands, so a later version can change only its text.
 func RunningTaskChanged(task string) Refusal {
-	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text.", task)}
+	return Refusal{Task: task, Reason: fmt.Sprintf("task %s has started and is not done (it runs, is held, or passed its own steps), so a later version can change only its text.", task)}
 }
 
 // sameRoles says whether each role a step of t names is the same in both versions: defined by

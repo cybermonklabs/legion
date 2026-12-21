@@ -154,8 +154,8 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 			if got == nil {
 				t.Fatal("RunningChange took the change, want it refused")
 			}
-			if got.Task != "a" || !strings.Contains(got.Reason, "task a is running") {
-				t.Fatalf("RunningChange = %+v, want a refusal of task a whose reason says that task a is running", *got)
+			if got.Task != "a" || !strings.Contains(got.Reason, "task a has started and is not done") {
+				t.Fatalf("RunningChange = %+v, want a refusal of task a whose reason says that task a has started and is not done", *got)
 			}
 		})
 	}

@@ -23,7 +23,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		return record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}, Starts: starts}
 	}
 	running := plan.RunningTaskChanged("a")
-	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text."}); running != want {
+	if want := (plan.Refusal{Task: "a", Reason: "task a has started and is not done (it runs, is held, or passed its own steps), so a later version can change only its text."}); running != want {
 		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
 	}
 	reasons := []plan.Refusal{
@@ -37,7 +37,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	}{
 		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
-				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text.",
+				"This release of Legion does not carry it out yet. task a has started and is not done (it runs, is held, or passed its own steps), so a later version can change only its text.",
 			Reasons: reasons}},
 		{"a version at or below the one in force", PlanVersionOld("LEGION-208", 3, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_VERSION_OLD",
 			Message: "the plan in force of LEGION-208 is version 3, and Legion takes only a later version: version 2 changed nothing."}},
@@ -56,7 +56,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 				"to stop it, call stop_task again once the person has answered. This stop changed nothing."}},
 		{"a task of an issue whose merged work verifies", TaskWhileWorkVerifies("LEGION-208", "t"), Refusal{Status: http.StatusConflict, Code: "MERGED_WORK_VERIFIES",
 			Message: "the merged work of LEGION-208 verifies, and no task of it runs until its close or its next change, so Legion cannot stop task t now. " +
-				"A later version of the plan that adds a task opens the issue's next change (register_plan); one that removes task t drops it only while it waits or is stopped. This stop changed nothing."}},
+				"A later version of the plan that adds a task opens the issue's next change (register_plan). This stop changed nothing."}},
 		{"a retry of a task its owner stopped", RetryOfStoppedTask("LEGION-208", "a", "task a of LEGION-208 was stopped by its owner"), Refusal{Status: http.StatusConflict, Code: "TASK_STOPPED",
 			Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), " +
 				"and a task that never started waits for its gate and its line first. This retry changed nothing."}},

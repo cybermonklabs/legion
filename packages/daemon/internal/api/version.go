@@ -3621,9 +3621,8 @@ const DaemonAPIFirstFloor = 293
 // not hold is refused before anything is written. A root that waits on a person before its first
 // step is refused `409 TASK_AWAITING_PERSON` with nothing written: its owner changes the task with a
 // later version of the plan, or stops it once the person has answered. An issue whose merged work
-// verifies is refused `409 MERGED_WORK_VERIFIES` with nothing written: no task of it runs then, a
-// later version of the plan that adds a task opens its next change, and one that removes the task
-// drops it only while it waits or is stopped. A
+// verifies is refused `409 MERGED_WORK_VERIFIES` with nothing written: no task of it runs then, and
+// a later version of the plan that adds a task opens its next change. A
 // stopped task starts again at its first step on a later version of the plan that changes it
 // (register_plan), or on a root on a person's `todo`; one that never started waits for its gate
 // and its line first, as any task does before its first step. `POST

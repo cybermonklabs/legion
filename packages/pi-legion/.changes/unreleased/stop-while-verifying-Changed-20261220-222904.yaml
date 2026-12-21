@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    The stop_task tool's description names the daemon's new refusal `MERGED_WORK_VERIFIES`: a stop of a task of an issue whose merged work verifies changes nothing; a later version of the plan that adds a task opens the issue's next change, and one that removes the task drops it only while it waits or is stopped.
+    The stop_task tool's description names the daemon's new refusal `MERGED_WORK_VERIFIES`: a stop of a task of an issue whose merged work verifies changes nothing, and a later version of the plan that adds a task opens the issue's next change.
 time: 2026-12-20T22:29:04Z
 custom:
     Issue: INFRA-3570
