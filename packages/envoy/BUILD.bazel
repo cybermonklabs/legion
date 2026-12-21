@@ -2230,7 +2230,7 @@ go_srcs(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/cmdtest:offlinedial",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/containerhelper",
         "//packages/envoy/internal/containerhelper/containerlog",
