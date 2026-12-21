@@ -693,9 +693,33 @@ def class_of(tags):
     return "x86_64" if "x86_64" in tags else "arm64"
 
 
+# How many items a refusal or a notice names before it counts the rest.
+NAMED = 10
+
+
+def first_named(items, separator=", "):
+    """The first NAMED of items, joined, and how many more there are."""
+    return separator.join(items[:NAMED]) + (f" and {len(items) - NAMED} more" if len(items) > NAMED else "")
+
+
 def set_text(pair):
     """A pair: a JSON object, keys sorted."""
     return json.dumps(dict(pair), sort_keys=True)
+
+
+# Biome's line width for this repository's files (biome.json's formatter.lineWidth).
+BIOME_LINE_WIDTH = 100
+
+
+def list_text(pairs):
+    """The pairs as Biome lays out property-sets.json, so a proposal pasted as is passes its check:
+    a space inside each object's braces, and the array on one line where it fits in Biome's line
+    width, else one pair a line."""
+    items = ["{ " + set_text(pair)[1:-1] + " }" for pair in pairs]
+    line = f"[{', '.join(items)}]"
+    if len(line) <= BIOME_LINE_WIDTH:
+        return line
+    return "[\n" + ",\n".join(f"  {item}" for item in items) + "\n]"
 
 
 def property_set(label, rule, klass):
@@ -716,6 +740,41 @@ def property_set(label, rule, klass):
     return tuple(sorted({**properties, "arch": CLASS_ARCH[klass]}.items()))
 
 
+def refuse_on_client(rules):
+    """Refuses each test Bazel would run on the machine that runs it, never on an executor, named
+    with what keeps it there. It reads every test the route reads, those the route then leaves out
+    included, so a pull request that reaches such a test refuses before the group reads it."""
+    client = []
+    for label, rule in sorted(rules.items()):
+        reasons = [f"the {tag} tag" for tag in CLIENT_TAGS if tag in rule["tags"]] + (["local = True"] if rule["local"] else [])
+        if reasons:
+            client.append(f"{label} sets {' and '.join(reasons)}")
+    if client:
+        raise Refusal(first_named(client, "; ")
+                      + ", with which Bazel runs a test on the machine that runs Bazel and never on an executor, so "
+                        "a runner would run it on its own host: tag a test that must run alone exclusive-if-local "
+                        "with cpu:16 (bazel/remote/README.md), and take the other tags off")
+
+
+def refuse_unserved_sets(rules, kept, listed, group):
+    """Refuses each test whose (architecture, set) pair the list does not hold: on the group route,
+    which reads all of //..., every test, and there also each listed pair no test asks for, since an
+    operator serves each pair it lists and no other; elsewhere each test the route keeps, with those
+    a pull request leaves to the group, which the group runs."""
+    asked = {label: property_set(label, rule, class_of(rule["tags"])) for label, rule in sorted(rules.items())}
+    unlisted = [f"{label} asks for {set_text(asked[label])}, which {PROPERTY_SETS} does not list"
+                for label in sorted(asked if group else kept) if asked[label] not in listed]
+    if unlisted:
+        raise Refusal(first_named(unlisted, "; ")
+                      + ", so no executor pool of an operator serves it: list the pair, or take the property off "
+                        "the test")
+    unused = sorted(listed - set(asked.values())) if group else []
+    if unused:
+        raise Refusal("; ".join(f"{PROPERTY_SETS} lists {set_text(asks)}, which no test of //... asks for"
+                                for asks in unused)
+                      + ", so an operator would keep a pool that no test uses: take it off the list")
+
+
 def read_property_sets(path=PROPERTY_SETS):
     """The pairs the list holds, each as property_set gives a test's. The list is a JSON array of
     objects of strings, each with the arch of a class and no test.-prefixed key, sorted by their
@@ -730,12 +789,12 @@ def read_property_sets(path=PROPERTY_SETS):
     arches = sorted(set(CLASS_ARCH.values()))
     for entry in listed:
         if entry.get("arch") not in arches or any(key.startswith(TEST_PROPERTY) for key in entry):
-            raise Refusal(f"{path}: {json.dumps(entry, sort_keys=True)} is no set of an architecture: each names its "
+            raise Refusal(f"{path}: {set_text(entry)} is no set of an architecture: each names its "
                           f"arch ({' or '.join(arches)}) and its properties without the {TEST_PROPERTY} prefix")
     pairs = [tuple(sorted(entry.items())) for entry in listed]
     if pairs != sorted(set(pairs)):
         raise Refusal(f"{path}: want each pair once, sorted by its sorted keys and values, as "
-                      f"{json.dumps([dict(pair) for pair in sorted(set(pairs))])}")
+                      f"{list_text(sorted(set(pairs)))}")
     return set(pairs)
 
 
@@ -1090,8 +1149,8 @@ def select(args):
         widening = sorted(changed & execution_inputs(args.execution))
         runtime_keys_changed = runtime_key_options_changed(args.base, widening)
         if widening and universe is not None:
-            print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
-                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
+            print(f"select: the change touches what a run of ci.yaml executes ({first_named(widening)}), so every "
+                  f"test is selected",
                   file=sys.stderr)
             universe = None
         options_changed = ".bazelrc" in changed and bazelrc_options_changed(args.base)
@@ -1125,9 +1184,8 @@ def select(args):
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
         # the change, and a green verdict over it would test nothing.
         names = sorted(changed)
-        raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
-                      f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
-                      f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
+        raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({first_named(names)}) and the impacted "
+                      f"targets in {args.impacted} hold no test, so which tests it reaches is unknown, not none")
     table = read_table()
 
     chosen = {job: [] for job in JOBS}
@@ -1135,22 +1193,13 @@ def select(args):
     readers = []
     expected = []
     pr_left_out = {}
+    # The tests the route keeps, with those a pull request leaves to the group, which the group runs.
+    kept = []
     rules = {**tests, **steps}
-    # Each (architecture, set) pair by the tests that ask for it: of every test read, and of the
-    # tests the route keeps, with those a pull request leaves to the group, which the group runs.
-    asked_all, asked = {}, {}
-    # Each test Bazel would run on the machine that runs it, by what keeps it there: of every test
-    # read, so a pull request that reaches such a test refuses before the group reads it.
-    client = {}
     for label in sorted(rules):
         tags = rules[label]["tags"]
         klass = class_of(tags)
         job = class_job(klass)
-        asks = property_set(label, rules[label], klass)
-        asked_all.setdefault(asks, []).append(label)
-        on_client = [f"the {tag} tag" for tag in CLIENT_TAGS if tag in tags] + (["local = True"] if rules[label]["local"] else [])
-        if on_client:
-            client[label] = on_client
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
         if prepared and job not in LEG_PREPARE_JOBS:
             raise Refusal(f"{label} carries {', '.join(prepared)} and runs in the {klass} class, but only a "
@@ -1165,7 +1214,7 @@ def select(args):
                           f"{DOCKER_TAG} tag")
         if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
-        asked.setdefault(asks, []).append(label)
+        kept.append(label)
         if args.route == "pull_request":
             reason = pull_request_left_out(rules[label])
             if reason:
@@ -1190,33 +1239,14 @@ def select(args):
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
-    if client:
-        raise Refusal("; ".join(f"{label} sets {' and '.join(reasons)}" for label, reasons in sorted(client.items())[:10])
-                      + (f" and {len(client) - 10} more" if len(client) > 10 else "")
-                      + ", with which Bazel runs a test on the machine that runs Bazel and never on an executor, so "
-                        "a runner would run it on its own host: tag a test that must run alone exclusive-if-local "
-                        "with cpu:16 (bazel/remote/README.md), and take the other tags off")
+    refuse_on_client(rules)
     if pr_left_out:
         print(f"select: the pull_request route leaves out {len(pr_left_out)} reached test(s) that its legs do not "
               f"run (a long or eternal timeout, the external tag, or the listener image), which the merge group or "
               f"the train runs: "
               f"{', '.join(f'{label} ({reason})' for label, reason in sorted(pr_left_out.items()))}", file=sys.stderr)
 
-    # The group route reads all of //..., so there the list is held to every test of //... and
-    # every test to the list: an operator serves each pair it lists, and no other.
-    held = asked_all if args.route == "group" else asked
-    unlisted = sorted((label, asks) for asks, labels in held.items() if asks not in listed for label in labels)
-    if unlisted:
-        raise Refusal("; ".join(f"{label} asks for {set_text(asks)}, which {PROPERTY_SETS} does not list"
-                                for label, asks in unlisted[:10])
-                      + (f" and {len(unlisted) - 10} more" if len(unlisted) > 10 else "")
-                      + ", so no executor pool of an operator serves it: list the pair, or take the property off "
-                        "the test")
-    unused = sorted(listed - set(asked_all)) if args.route == "group" else []
-    if unused:
-        raise Refusal("; ".join(f"{PROPERTY_SETS} lists {set_text(asks)}, which no test of //... asks for"
-                                for asks in unused)
-                      + ", so an operator would keep a pool that no test uses: take it off the list")
+    refuse_unserved_sets(rules, kept, listed, args.route == "group")
 
     selected = [label for labels in chosen.values() for label in labels]
     # What the pull request's `build` job builds, over its legs; no other route's run has that job,

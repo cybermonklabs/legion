@@ -56,5 +56,4 @@ A test that must run alone carries `exclusive-if-local` and `cpu:16`.
 On a developer's machine or in a CI leg, Bazel runs it alone, as it ran an `exclusive` test.
 Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends an `exclusive-if-local` one to the executor with the platform's properties alone: `cpu:16` is a tag, not an execution property, so no pool reads it.
 
-Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
-So on every route the test selection refuses such a test and names it, and a pull request that adds one fails before a runner's staging would run it on the runner's own host.
+On every route the test selection refuses a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, and names it, so a pull request that adds one fails before a runner's staging would run it on the runner's own host.

@@ -77,5 +77,18 @@ export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
-check "the remote configuration" 120 bash -c 'out=$("$BAZEL" test --config=remote //bazel/remote:all_files 2>&1); status=$?; [ "$status" -eq 4 ] && exit 0; printf "%s\n" "$out" >&2; echo "::error::bazel test --config=remote exited $status where a run that takes every option of the remote lines and finds no test exits 4: its ERROR line above names what it refused" >&2; exit 1'
+# remote_configuration: Bazel exits 4 once it took every option of the remote lines and found no
+# test; on any other exit its output names what it refused.
+# shellcheck disable=SC2329 # check runs it through bash -c, after export -f
+remote_configuration() {
+  local out status
+  out=$("$BAZEL" test --config=remote //bazel/remote:all_files 2>&1)
+  status=$?
+  [ "$status" -eq 4 ] && return 0
+  printf '%s\n' "$out" >&2
+  echo "::error::bazel test --config=remote exited $status where a run that takes every option of the remote lines and finds no test exits 4: its ERROR line above names what it refused" >&2
+  return 1
+}
+export -f remote_configuration
+check "the remote configuration" 120 bash -c remote_configuration
 exit "$failed"

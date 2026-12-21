@@ -2267,17 +2267,21 @@ class LegCounts(unittest.TestCase):
             self.assertTrue(graph.selection()["legs"][job]["1"]["docker"], job)
 
 
-class PropertySets(unittest.TestCase):
+class Refusals(unittest.TestCase):
+    def assertRefused(self, graph, route, *texts, **kwargs):
+        """The selection exits 1, its stderr holds each text, and it writes no selection."""
+        self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
+        for text in texts:
+            self.assertIn(text, graph.stderr)
+        self.assertFalse((graph.out / "selection.json").exists())
+
+
+class PropertySets(Refusals):
     """bazel/remote/property-sets.json lists each (architecture, set) pair a test asks for: the
     test.-prefixed keys of its exec_properties without the prefix, and the architecture of its
     class. The selection refuses a selected test whose pair the list does not hold, and the group
     route, which reads all of //..., a listed pair no test asks for."""
     PLAIN = [{"arch": "arm64"}, {"arch": "x86_64"}]
-
-    def assertRefused(self, graph, route, text, **kwargs):
-        self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
-        self.assertIn(text, graph.stderr)
-        self.assertFalse((graph.out / "selection.json").exists())
 
     def test_a_test_whose_set_the_list_does_not_hold_refuses(self):
         fixture = dict(GRAPH)
@@ -2382,16 +2386,10 @@ class PropertySets(unittest.TestCase):
                 self.assertRefused(graph, "pull_request", text, impacted=EVERYTHING)
 
 
-class OnTheClient(unittest.TestCase):
+class OnTheClient(Refusals):
     """A test Bazel runs on the machine that runs Bazel, never on an executor, refuses the selection
     on every route, named with what keeps it there: the local, no-remote, no-remote-exec or
     exclusive tag, or local = True. A test that runs alone carries exclusive-if-local."""
-
-    def assertRefused(self, graph, route, texts, **kwargs):
-        self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
-        for text in texts:
-            self.assertIn(text, graph.stderr)
-        self.assertFalse((graph.out / "selection.json").exists())
 
     def test_each_tag_and_the_local_attribute_that_keep_a_test_on_the_client_refuse(self):
         cases = {
@@ -2407,7 +2405,7 @@ class OnTheClient(unittest.TestCase):
             for route, kwargs in routes:
                 with self.subTest(name=name, route=route):
                     fixture = {**GRAPH, "//c:client_test": {"kind": "sh_test", **attributes}}
-                    self.assertRefused(Graph(fixture), route, [text], **kwargs)
+                    self.assertRefused(Graph(fixture), route, text, **kwargs)
 
     def test_a_test_the_route_leaves_out_refuses_too_and_each_is_named(self):
         # A pull request leaves a long test to the group, and the group leaves out
@@ -2415,10 +2413,10 @@ class OnTheClient(unittest.TestCase):
         # fails before a staging would run it.
         fixture = {**GRAPH, "//c:long_test": {"kind": "sh_test", "timeout": "long", "tags": ["no-remote-exec"]},
                    "//c:excluded_test": {"kind": "sh_test", "tags": ["local", "merge-group-excluded"]}}
-        self.assertRefused(Graph(fixture), "pull_request", ["//c:long_test sets the no-remote-exec tag"],
+        self.assertRefused(Graph(fixture), "pull_request", "//c:long_test sets the no-remote-exec tag",
                            impacted=["//c:long_test"])
-        self.assertRefused(Graph(fixture), "group", ["//c:excluded_test sets the local tag",
-                                                    "//c:long_test sets the no-remote-exec tag"], event="merge_group")
+        self.assertRefused(Graph(fixture), "group", "//c:excluded_test sets the local tag",
+                           "//c:long_test sets the no-remote-exec tag", event="merge_group")
 
     def test_a_test_that_runs_alone_or_outside_the_sandbox_is_selected(self):
         # The controls: exclusive-if-local runs a test alone and still sends it to an executor;
