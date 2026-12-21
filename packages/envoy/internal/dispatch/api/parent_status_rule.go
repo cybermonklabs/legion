@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,7 +36,7 @@ import (
 // deployment dependency lock, the first lock each of them takes (lockIssueDependencyWrite): the
 // close of an issue of such a project is a dependency write (writeIssue), as every create with a
 // parent and every move already is, so the second of two such writes reads what the first
-// committed. A reopen holds the owner lock of every issue above it (lockPatchOwnersAndChain), so a
+// committed. A reopen holds the owner lock of every issue above it (lockPatchOwnersAndParent), so a
 // close of one of them runs before it or after it. No write takes a lock out of the order every
 // write keeps: the dependency locks, then the rank lock, then the owner locks in one sorted call.
 //
@@ -80,22 +80,13 @@ func statusGroup(status string) group {
 type ParentStatusRule struct {
 	// projects is the projects the rule holds in, sorted.
 	projects []string
-	// every is that the rule holds in every project: a dry run of a status change judges its plan
-	// so, whatever the setting (everyProjectRule).
-	every bool
 }
 
-// everyProjectRule is the rule in every project, which a dry run of a status change judges with.
-var everyProjectRule = ParentStatusRule{every: true}
-
 // On reports whether the rule holds in some project.
-func (rule ParentStatusRule) On() bool { return rule.every || len(rule.projects) > 0 }
+func (rule ParentStatusRule) On() bool { return len(rule.projects) != 0 }
 
 // holds reports whether the rule holds in project.
 func (rule ParentStatusRule) holds(project string) bool {
-	if rule.every {
-		return true
-	}
 	_, listed := slices.BinarySearch(rule.projects, project)
 	return listed
 }
@@ -167,35 +158,6 @@ func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWri
 // request and no credential.
 func parentStatusRuleWriter() issueWriter {
 	return issueWriter{actor: parentStatusRuleActor}
-}
-
-const childReopenRuleText = "A closed child in a listed project or below an issue of a listed project can be reopened " +
-	"only by a person or the child's project controller; another writer receives 409 ISSUE_CLOSED. "
-
-func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
-	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
-		return false
-	}
-	return rule.holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {
-		return rule.holds(legionProjectOf(key))
-	})
-}
-
-func requireChildReopenController(ctx context.Context, q queryer, writer issueWriter, project string, lock bool) error {
-	if canUseControllerRole(writer, project) {
-		statement := controllerSessionSelect
-		if lock {
-			statement += ` for share`
-		}
-		role, err := queryControllerRole(ctx, q, statement, project, writer.actor.ID)
-		if err != nil {
-			return fmt.Errorf("read controller for child reopen in %s: %w", project, err)
-		}
-		if role != "" {
-			return nil
-		}
-	}
-	return errorf(apicode.IssueClosed, "only a person or the project's controller can reopen a closed child issue")
 }
 
 // statusChangeOptions is the two options of a status change (POST
@@ -356,8 +318,8 @@ func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[stri
 // no parent, and it leaves an issue that is done or that is no longer under parent as it stands.
 func (call *issueWriteCall) unlinkFrom(parent string) {
 	call.fields.Parent = json.RawMessage("null")
-	call.step.leaves = func(before model.Issue) bool {
-		return before.Status == "done" || before.Parent == nil || *before.Parent != parent
+	call.step.leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+		return before.Status == "done" || before.Parent == nil || *before.Parent != parent, nil
 	}
 }
 
@@ -408,43 +370,35 @@ func readRuleSubtrees(ctx context.Context, q queryer, roots []string) ([]*planne
 // under the deployment dependency lock (lockIssueDependencyWrite), which every move and every close
 // of an issue of a project the rule holds in takes first too, so the chain and the closed issues
 // of such projects in it stand until the caller commits. It answers [] for a key no row has.
-func readRuleChain(ctx context.Context, q queryer, key string) ([]*plannedIssue, error) {
-	rows, err := q.Query(ctx, `
-		with recursive chain as (
-			select i.key, i.parent_key, 0 as depth from issues i where i.key = $1
-			union all
-			select i.key, i.parent_key, c.depth + 1
-			from issues i join chain c on i.key = c.parent_key
-			where c.depth < $2
-		)
-		select i.key, i.title, i.status, i.parent_key, i.project_key, p.visibility = 'private'
-		from chain c
-		join issues i on i.key = c.key
-		join projects p on p.key = i.project_key
-		order by c.depth
-	`, key, refs.IssueDepthCap)
+func readRuleChain(ctx context.Context, q queryer, key string) ([]issueWriteRow, error) {
+	above, err := refs.IssueAncestors(ctx, q, key)
 	if err != nil {
-		return nil, fmt.Errorf("read %s and the issues above it: %w", key, err)
+		return nil, fmt.Errorf("read the issues above %s: %w", key, err)
 	}
-	chain, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*plannedIssue, error) {
-		var issue plannedIssue
-		err := row.Scan(&issue.key, &issue.title, &issue.status, &issue.parent, &issue.project, &issue.private)
-		return &issue, err
-	})
+	keys := make([]string, 1, len(above)+1)
+	keys[0] = key
+	keys = append(keys, above...)
+	rows, err := readIssueWriteRows(ctx, q, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read %s and the issues above it: %w", key, err)
+		return nil, err
+	}
+	var chain []issueWriteRow
+	if _, found := rows[key]; found {
+		chain = make([]issueWriteRow, 0, len(keys))
+		for _, ancestor := range keys {
+			if row, found := rows[ancestor]; found {
+				chain = append(chain, row)
+			}
+		}
 	}
 	return chain, nil
 }
 
-// closedUnderTheRule reports whether chain, an issue and the issues above it (readRuleChain), puts
-// an open issue under its first under the rule: the first is closed, and it or an issue above it is
-// a closed issue of a project the rule holds in.
-func closedUnderTheRule(chain []*plannedIssue, rule ParentStatusRule) bool {
-	if len(chain) == 0 || chain[0].open() {
-		return false
-	}
-	return slices.ContainsFunc(chain, func(issue *plannedIssue) bool { return !issue.open() && rule.holds(issue.project) })
+// closedUnderTheRule reports whether the closed first issue has a listed closed issue at or above it.
+func closedUnderTheRule(chain []issueWriteRow, holds func(string) bool) bool {
+	return len(chain) != 0 && chain[0].status == "done" && slices.ContainsFunc(chain, func(issue issueWriteRow) bool {
+		return issue.status == "done" && holds(issue.project)
+	})
 }
 
 // childrenOf is the children of each issue of issues, by parent, in the order of issues.
@@ -508,13 +462,13 @@ func openBelow(key string, children map[string][]*plannedIssue) []parentStatusCo
 // (reopenAbove). A plan with no such step reads nothing. The rule judges every issue, an issue that
 // caller, the one project the request's credential names (empty where it names none), cannot see
 // included. The answer leaves out each such issue (seenConflictIssues).
-func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, rule ParentStatusRule, caller string) (*parentStatusConflict, error) {
-	if !rule.On() {
+func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, holds func(string) bool, caller string) (*parentStatusConflict, error) {
+	if holds == nil {
 		return nil, nil
 	}
 	var closes, moves []issueWriteStep
 	for _, step := range plan.steps {
-		if step.changesStatus() && *step.statusAfter == "done" && rule.holds(step.project) {
+		if step.changesStatus() && *step.statusAfter == "done" && holds(step.project) {
 			closes = append(closes, step)
 		}
 		if step.changesParent() && step.parentAfter != nil {
@@ -525,7 +479,10 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 		return nil, nil
 	}
 	roots := make([]string, 0, len(closes)+len(moves))
-	for _, step := range append(slices.Clone(closes), moves...) {
+	for _, step := range closes {
+		roots = append(roots, step.key)
+	}
+	for _, step := range moves {
 		roots = append(roots, step.key)
 	}
 	read, err := readRuleSubtrees(ctx, q, roots)
@@ -564,12 +521,12 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 		if err != nil {
 			return nil, err
 		}
-		for _, above := range chain {
+		for i, above := range chain {
 			if planned, ok := issues[above.key]; ok {
-				above.status = planned.status
+				chain[i].status = planned.status
 			}
 		}
-		if !closedUnderTheRule(chain, rule) {
+		if !closedUnderTheRule(chain, holds) {
 			continue
 		}
 		parent := chain[0]
@@ -586,35 +543,26 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 }
 
 // seenConflictIssues is issues without each issue of a private project that caller, the one
-// project the request's credential names, does not name (seenAnswered). The rule has judged every
-// issue already, so a conflict refuses the write whatever this leaves, and its list can be empty.
+// project the request's credential names, does not name (seenBy). The rule already judged every
+// issue, so a conflict refuses the write even if its answer lists none.
 // Every builder of a conflict answers through here (parentStatusConflictOf, createParentConflict).
 func seenConflictIssues(issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
-	return seenAnswered(caller, issues, func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private })
+	return seenBy(caller, issues, func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private })
 }
 
-// seenAnswered is seenBy for an answer whose caller may name no project: a caller whose credential
-// names none, "", sees every item, and any other caller what seenBy leaves. Each answer that names
-// issues the rule judged or moved goes through here: a conflict's issues (seenConflictIssues) and
-// the closed issues a status change's reopen moved (statusChangeRun.steps, statusChangePlan).
-func seenAnswered[T any](caller string, items []T, projectOf func(T) (string, bool)) []T {
+func seesAnswerProject(caller, project string, private bool) bool {
+	return caller == "" || access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private)
+}
+
+// seenBy filters an answer by the named project scope. A caller with no named project scope
+// sees every item. The rule checks all issues before the answer hides any of them.
+func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) []T {
 	if caller == "" {
 		return items
 	}
-	return seenBy(caller, items, projectOf)
-}
-
-// seenBy is items without each item of a private project that caller, the one project a
-// request's credential names, does not name (access.CredentialCovers), projectOf reading an item's
-// project and whether that project is private. An answer that can name an issue of such a project
-// leaves it out through here: the issues of a 409 PARENT_STATUS_CONFLICT (seenConflictIssues), the
-// children of a 409 FOREIGN_CHILD_OPEN (seenForeignChildren), and the checks that a result's
-// check value matches (resolveCheck). Each caller answers a caller that names no project, "",
-// before it calls this, since such a caller sees every item.
-func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) []T {
 	seen := make([]T, 0, len(items))
 	for _, item := range items {
-		if project, private := projectOf(item); access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+		if project, private := projectOf(item); seesAnswerProject(caller, project, private) {
 			seen = append(seen, item)
 		}
 	}
@@ -625,8 +573,8 @@ func seenBy[T any](caller string, items []T, projectOf func(T) (string, bool)) [
 // parent: the parent is closed, and it or an issue above it is a closed issue of a project rule
 // holds in. chain is the parent and the issues above it, parent first, which the create read
 // plainly under the deployment dependency lock (readRuleChain).
-func createParentConflict(chain []*plannedIssue, rule ParentStatusRule) *parentStatusConflict {
-	if !closedUnderTheRule(chain, rule) {
+func createParentConflict(chain []issueWriteRow, rule ParentStatusRule) *parentStatusConflict {
+	if !closedUnderTheRule(chain, rule.holds) {
 		return nil
 	}
 	parent := chain[0]
@@ -749,12 +697,64 @@ type reopenMove struct {
 type reopenedIssue struct {
 	issue           model.Issue
 	previousLastSeq int
-	project         string
 	private         bool
 }
 
+type reopenedIssues []reopenedIssue
+
+// appendEntries records the same visible issues in the live answer and the request's recovery point.
+// During recovery the write batch supplies the event sequence; a finished write already has it.
+func (moved reopenedIssues) appendEntries(entries []statusChangeEntry, caller string, seqOf func(string) int) []statusChangeEntry {
+	for _, move := range moved {
+		issue := move.issue
+		if !seesAnswerProject(caller, issue.Project, move.private) {
+			continue
+		}
+		if seqOf != nil {
+			issue.LastSeq = seqOf(issue.Key)
+		}
+		entries = append(entries, answeredStatusChangeEntry(issue, move.previousLastSeq))
+	}
+	return entries
+}
+
+func (rule ParentStatusRule) ancestorsToReopen(chain []string, rows map[string]issueWriteRow) iter.Seq[issueWriteRow] {
+	return func(yield func(issueWriteRow) bool) {
+		for _, key := range chain {
+			if row, found := rows[key]; found && row.status == "done" && rule.holds(row.project) && !yield(row) {
+				return
+			}
+		}
+	}
+}
+
+// previewReopenAbove names the closed ancestors that a reopen would move. It filters the
+// answer for the caller and writes nothing.
+func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer issueWriter, rule ParentStatusRule, issue model.Issue) ([]statusChangeEntry, error) {
+	above, err := refs.IssueAncestors(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	if rule.childReopenNeedsController(writer, issue, above) {
+		if err := requireChildReopenController(projectStatusControllerMatches(ctx, tx, writer, issue.Project)); err != nil {
+			return nil, err
+		}
+	}
+	rows, err := readIssueWriteRows(ctx, tx, above)
+	if err != nil {
+		return nil, err
+	}
+	var entries []statusChangeEntry
+	for row := range rule.ancestorsToReopen(above, rows) {
+		if seesAnswerProject(writer.callerProject, row.project, row.private) {
+			entries = append(entries, statusChangeEntry{Key: row.key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
+		}
+	}
+	return entries, nil
+}
+
 // planReopenAbove plans reopenAbove for the reopen of cause, whose write holds the owner locks of
-// cause and of each issue of chain, the issues above it, parent first (lockPatchOwnersAndChain).
+// cause and of each issue of chain, the issues above it, parent first (lockPatchOwnersAndParent).
 // It reads each issue of chain under those locks and plans the move of each closed one of a
 // project rule holds in: its asks' restoration, whose document work runs here, before the write's
 // first write, as the reopen's own does (prepareRestoration, recordRestoredAsksTx).
@@ -769,13 +769,11 @@ func (s *server) planReopenAbove(
 	if err != nil {
 		return reopenAbove{}, err
 	}
-	for _, key := range chain {
+	for row := range rule.ancestorsToReopen(chain, rows) {
+		key := row.key
 		before, err := s.loadIssue(documentCtx, tx, key)
 		if err != nil {
 			return reopenAbove{}, err
-		}
-		if before.ClosedAt == nil || !rule.holds(before.Project) {
-			continue
 		}
 		restore, err := s.prepareRestoration(documentCtx, tx, key, parentStatusRuleActor)
 		if err != nil {
@@ -785,7 +783,7 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		above.moves = append(above.moves, reopenMove{before: before, private: rows[key].private, restore: restore, restored: restored})
+		above.moves = append(above.moves, reopenMove{before: before, private: row.private, restore: restore, restored: restored})
 	}
 	return above, nil
 }
@@ -817,7 +815,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 	return restored
 }
 
-// queueEvents queues, after the reopened issue's own events, what each move writes beside its row:
+// queueReopenAboveEvents queues what each move writes after the reopened issue's own events:
 // its issue.updated, which names the logins of its open asks as a reopen's does, the child.status
 // on its parent, and the comment of Dispatch's system actor. It answers each issue it moved, as
 // the write leaves it, with its last_seq before the write, the events it queued, and each
@@ -826,9 +824,9 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 // fills in once every event of the write is queued (appendedIssueLastSeq).
 func (s *server) queueReopenAboveEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove,
-) ([]reopenedIssue, []*model.Event, map[string]string, error) {
+) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
-	moved := make([]reopenedIssue, 0, len(above.moves))
+	moved := make(reopenedIssues, 0, len(above.moves))
 	comments := make(map[string]string, len(above.moves))
 	for _, move := range above.moves {
 		key := move.before.Key
@@ -836,23 +834,17 @@ func (s *server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		changes, err := issueEdgeChanges(ctx, tx, move.before, after, false)
+		payload, err := buildIssueWriteEventPayload(ctx, tx, move.before, after, issueChangedFields(move.before, after))
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		payload, err := newIssueEventPayload(ctx, tx, after, changes, issueChangedFields(move.before, after))
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		updated, err := s.queueLoggedEvent(ledger, issueOwner(key).event("issue.updated", parentStatusRuleActor, payload), events.IssueLoginsOf(key), "", "")
+		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", parentStatusRuleActor, payload, events.IssueLoginsOf(key))
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		appended = append(appended, updated)
 		if after.Parent != nil {
-			child, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
-				"child.status", parentStatusRuleActor, map[string]any{"child_key": key, "from": move.before.Status, "to": after.Status},
-			))
+			child, err := s.queueChildStatusEvent(ledger, parentStatusRuleActor, move.before.Status, after)
 			if err != nil {
 				return nil, nil, nil, err
 			}
@@ -860,13 +852,21 @@ func (s *server) queueReopenAboveEvents(
 		}
 		commented, stored, err := s.queueIssueComment(ctx, tx, ledger, key, parentStatusRuleActor, fmt.Sprintf(
 			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
-			move.before.Status, above.cause, statusChangeRuleSentence))
+			move.before.Status, issueBelowForComment(move.before.Project, above.cause), statusChangeRuleSentence))
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		appended = append(appended, commented)
 		comments[key] = stored
-		moved = append(moved, reopenedIssue{issue: after, previousLastSeq: move.before.LastSeq, project: after.Project, private: move.private})
+		moved = append(moved, reopenedIssue{issue: after, previousLastSeq: move.before.LastSeq, private: move.private})
 	}
 	return moved, appended, comments, nil
+}
+
+func issueBelowForComment(commentProject, key string) string {
+	// Readers of this stored comment need not have access to the other project's issues.
+	if legionProjectOf(key) != commentProject {
+		return "an issue"
+	}
+	return key
 }

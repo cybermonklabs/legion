@@ -2022,11 +2022,27 @@ func clientWrites() []clientWrite {
 		{
 			method: "PutProjectController", route: "PUT /api/v1/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.PutProjectController(ctx, "OTHER", new("ses-controller"), 7)
+				record, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
+					Session: new("ses-controller"), StatusSession: new("ses-controller"), Revision: 7,
+				})
+				if err == nil && (record.StatusSession == nil || *record.StatusSession != "ses-controller") {
+					return fmt.Errorf("controller status session = %v, want ses-controller", record.StatusSession)
+				}
 				return err
 			},
-			body:   `{"session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
-			answer: `{"session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+			body:   `{"session":"ses-controller","status_session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":"ses-controller","status_session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+		},
+		{
+			method: "PutProjectControllerWithoutP0", route: "PUT /api/v1/projects/OTHER/controller",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
+					StatusSession: new("ses-controller"), Revision: 8,
+				})
+				return err
+			},
+			body:   `{"session":null,"status_session":"ses-controller","revision":8,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":null,"written_at":null,"revision":8}`,
 		},
 		{
 			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",

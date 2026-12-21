@@ -34,7 +34,10 @@ type MovePlan = (
 /** One PATCH of a move, made by a keyed write of the board's. */
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
+/** What a move tells its caller. A drag does not supply a listener. */
 interface MoveListener {
+  /** Called when the board places the card, including a move that leaves the card in its cell.
+   *  A canceled move or a refusal before placement does not call it. */
   readonly placed: () => void;
   /** Called before the rollback renders, while the moved card can still hold focus. */
   readonly restored: () => void;

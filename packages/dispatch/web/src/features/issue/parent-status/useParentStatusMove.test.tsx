@@ -30,9 +30,8 @@ import {
   useParentStatusMove,
 } from "./useParentStatusMove";
 
-// The page's state table of the parent-status question (INFRA-4731's plan, "Lists named before
-// code"): each row is one state and one event. The route's answers are the ones the real server
-// wrote (`status-change-fixtures.ts`): ACME-4 closed over an open child (`conflict`), its
+// The page's state table of the parent-status question: each row is one state and one event.
+// The answers come from the real server (`status-change-fixtures.ts`): ACME-4 closed over an open child (`conflict`), its
 // `include_children` dry run (`dry-run`), and so on.
 
 /** Which request of the route `input` is: the dry run of the move itself, the dry run of one

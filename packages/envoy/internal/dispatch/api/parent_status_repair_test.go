@@ -285,6 +285,33 @@ func TestTheRepairTouchesOnlyTheListedProjects(t *testing.T) {
 	requireLoggedReopened(t, records, len(repairMovedIn("ACME")))
 }
 
+func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	seedExec(t, rig.database, "make ZETA private", `update projects set visibility = 'private', owner = 'alice' where key = 'ZETA'`)
+	rig.repair(t, "ACME")
+	named := storedComments(t, rig.database, "ACME-901")
+	if len(named) != 1 || !strings.Contains(named[0], "ACME-902") {
+		t.Fatalf("same-project repair comment = %q, want it to name ACME-902", named)
+	}
+	checkCrossProject := func(t *testing.T, comments []string, hidden string) {
+		t.Helper()
+		if len(comments) != 1 || !strings.Contains(comments[0], "below it") || strings.Contains(comments[0], hidden) {
+			t.Errorf("repair comment = %q, want an explanation that does not name %s", comments, hidden)
+		}
+	}
+	checkCrossProject(t, storedComments(t, rig.database, "ACME-951"), "ZETA-2002")
+
+	// An ordinary reopen restores an ancestor with the same boundary for its comment.
+	other := newListedRuleRig(t)
+	parent := other.fileIn(t, ruleProject, "Public parent", "in_progress", "")
+	child := other.fileIn(t, ruleUnlistedProject, "Private child", "done", parent)
+	setIssueStatus(t, other.handler, parent, "done")
+	seedExec(t, other.database, "make the child's project private", `update projects set visibility = 'private', owner = 'alice' where key = $1`, ruleUnlistedProject)
+	setIssueStatus(t, other.handler, child, "todo")
+	checkCrossProject(t, storedComments(t, other.database, parent), child)
+}
+
 // TestASecondStartRepairsNothing: the repair runs at every start, and a start after one that
 // repaired the fixture changes nothing: no row, no event and no comment is written.
 func TestASecondStartRepairsNothing(t *testing.T) {

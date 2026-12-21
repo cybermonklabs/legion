@@ -43,6 +43,8 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -164,16 +166,12 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 	}, nil
 }
 
-// changeIssueStatus answers POST /api/v1/issues/{key}/status-change: the call changeIssueStatusFrom
-// makes, once the body is read. A body that still sends include_parent, an option a release
-// removed, is taken as the same call without it: the decoder ignores a member the body type does
-// not declare, as it does every such member, so clients of earlier releases that still send it
-// (the web app's move of an epic into work, the dispatch command's --include-parent and the
-// dispatch_issue_update tool, at legion-envoy-v37.0.0) still write the status they ask for, and
-// no issue above it moves (TestIncludeParentIsAcceptedAndIgnored).
+// changeIssueStatus answers POST /api/v1/issues/{key}/status-change. Older clients still send
+// include_parent. The decoder ignores it, so the call writes the requested status without
+// selecting an ancestor move through that field.
 func (s *server) changeIssueStatus(w http.ResponseWriter, r *http.Request) {
 	var input statusChangeInput
-	if _, err := decodeJSONBody(r, &input); err != nil {
+	if err := decodeJSON(r, &input); err != nil {
 		s.writeStatusChangeRefusal(w, r, err, []statusChangeEntry{})
 		return
 	}
@@ -526,11 +524,13 @@ func (s *server) planStatusChangeUnderLocks(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	rule := s.deps.ParentStatusRule
+	var holds func(string) bool
 	if change.dryRun {
-		rule = everyProjectRule
+		holds = func(string) bool { return true }
+	} else if rule := s.deps.ParentStatusRule; rule.On() {
+		holds = rule.holds
 	}
-	conflict, err := parentStatusConflictOf(ctx, tx, writes, rule, writer.callerProject)
+	conflict, err := parentStatusConflictOf(ctx, tx, writes, holds, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -541,32 +541,9 @@ func (s *server) planStatusChangeUnderLocks(
 	// write of a project no setting lists moves nothing.
 	var reopens []statusChangeEntry
 	if named.ClosedAt != nil && change.status != "done" && s.deps.ParentStatusRule.On() && !resumed.holds(key) {
-		above, err := refs.IssueAncestors(ctx, tx, named.Key)
+		reopens, err = previewReopenAbove(ctx, tx, writer, s.deps.ParentStatusRule, named)
 		if err != nil {
 			return statusChangePlan{}, nil, err
-		}
-		if s.deps.ParentStatusRule.childReopenNeedsController(writer, named, above) {
-			if err := requireChildReopenController(ctx, tx, writer, named.Project, false); err != nil {
-				return statusChangePlan{}, nil, err
-			}
-		}
-		rows, err := readIssueWriteRows(ctx, tx, above)
-		if err != nil {
-			return statusChangePlan{}, nil, err
-		}
-		for _, key := range above {
-			row, read := rows[key]
-			if !read || row.status != "done" || !s.deps.ParentStatusRule.holds(row.project) {
-				continue
-			}
-			if len(seenAnswered(writer.callerProject, []issueWriteRow{row}, func(row issueWriteRow) (string, bool) {
-				return row.project, row.private
-			})) == 0 {
-				// A closed issue of a private project that the credential does not name: the
-				// write moves it, and neither the dry run nor the answer names it.
-				continue
-			}
-			reopens = append(reopens, statusChangeEntry{Key: key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
 		}
 	}
 	return statusChangePlan{named: named, steps: steps, reopens: reopens, conflict: conflict}, nil, nil
@@ -633,17 +610,7 @@ func (run *statusChangeRun) steps(ctx context.Context, steps []statusChangeStep)
 			}
 		}
 		ran = append(ran, answeredStatusChangeEntry(written.issue, written.previousLastSeq))
-		// The closed issues that this step's reopen moved, as the write left them: the call
-		// changed them, so its answer names them beside the steps' own issues. One of a private
-		// project that the request's credential does not name is left out, as every other issue
-		// of such a project is (seenAnswered): the write moved it, since the rule judges every
-		// issue, and the answer does not name it. A caller whose credential names no project sees
-		// each of them, as the dry run lists them.
-		for _, moved := range seenAnswered(run.writer.callerProject, written.reopenedAbove, func(moved reopenedIssue) (string, bool) {
-			return moved.project, moved.private
-		}) {
-			ran = append(ran, answeredStatusChangeEntry(moved.issue, moved.previousLastSeq))
-		}
+		ran = written.reopenedAbove.appendEntries(ran, run.writer.callerProject, nil)
 		if written.moved != nil {
 			run.moved = append(run.moved, *written.moved)
 		}
@@ -895,8 +862,8 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	}
 	switch step.option {
 	case optionIncludeChildren:
-		call.step.leaves = func(before model.Issue) bool {
-			return statusGroup(before.Status) == groupDone || statusGroup(before.Status) == statusGroup(status)
+		call.step.leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+			return statusGroup(before.Status) == groupDone || statusGroup(before.Status) == statusGroup(status), nil
 		}
 		call.comment.words = func(before model.Issue) string {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, because)
