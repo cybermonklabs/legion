@@ -98,7 +98,10 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	sendDefaultLoggerToFile()
+	if err := sendDefaultLoggerToFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
@@ -107,7 +110,9 @@ func TestMain(m *testing.M) {
 // sendDefaultLoggerToFile points the log package's output, which slog.Default() writes through, at
 // a file of the run's own, kept after the run and named on standard error before any test runs:
 // dispatch-api-default-logger-*.log in the directory where Bazel keeps a test's undeclared outputs
-// ($TEST_UNDECLARED_OUTPUTS_DIR), or in the system's temporary directory under a plain go test.
+// ($TEST_UNDECLARED_OUTPUTS_DIR), or in the system's temporary directory under a plain go test,
+// which os.CreateTemp's empty directory names, the placement testtmp asks of a directory TestMain
+// owns. It answers the error that kept it from making the file, and the default stays as it was.
 // Code the servers run that logs to the default itself, and a server built with no logger, would
 // otherwise write on the binary's standard error from any goroutine, and rules_go's test wrapper
 // copies standard output and standard error into one log in chunks of its own, so such a line
@@ -115,17 +120,14 @@ func TestMain(m *testing.M) {
 // that sets its own default (logtest.SetDefault) replaces the file for its own span, and logtest
 // puts it back. The file stays open until the process exits, so a goroutine that logs while
 // TestMain tears down still writes to it.
-func sendDefaultLoggerToFile() {
-	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
-	if dir == "" {
-		dir = os.TempDir()
-	}
-	file, err := os.CreateTemp(dir, "dispatch-api-default-logger-*.log")
+func sendDefaultLoggerToFile() error {
+	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
 	if err != nil {
-		panic("make the default logger's file: " + err.Error())
+		return fmt.Errorf("make the default logger's file: %w", err)
 	}
 	log.SetOutput(file)
 	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
+	return nil
 }
 
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
