@@ -103,7 +103,13 @@ import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
-import { NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
+import {
+  NearTurns,
+  ReadersLine,
+  ReasoningBody,
+  ReasoningColumn,
+  ReasoningTurn,
+} from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
@@ -1377,7 +1383,9 @@ export function AgentThread({
                 >
                   <NearTurns.Provider value={nearTurns}>
                     <ReadersLine.Provider value={follow.holdLine}>
-                      <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                      <ReasoningColumn element={turnList}>
+                        <ThreadPrimitive.Messages>{renderMessage}</ThreadPrimitive.Messages>
+                      </ReasoningColumn>
                     </ReadersLine.Provider>
                   </NearTurns.Provider>
                 </SendAgainContext.Provider>

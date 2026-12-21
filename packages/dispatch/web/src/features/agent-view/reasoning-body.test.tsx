@@ -11,12 +11,20 @@ import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { NearCards } from "../../lib/near-cards";
 import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
-import { heldLines, NearTurns, ReadersLine, ReasoningBody, ReasoningTurn } from "./reasoning-body";
+import {
+  heldLines,
+  NearTurns,
+  ReadersLine,
+  ReasoningBody,
+  ReasoningColumn,
+  ReasoningTurn,
+} from "./reasoning-body";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -33,9 +41,16 @@ function long(lead: string): string {
   return `${lead}\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
 }
 
+/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's. */
+const HELD = long("Held. Its first line runs to seventy characters, so a phone wraps it.");
+
+/** The column a 390 px phone's live view draws its turns in, and a desktop pane's. */
+const PHONE_COLUMN = 362;
+const DESKTOP_COLUMN = 560;
+
 /** `held`, far above the newest screenful, and then 24 turns, the newest of which reasons too. */
 const MESSAGES: ThreadMessageLike[] = [
-  { content: [{ text: long("Held."), type: "reasoning" }], id: "held", role: "assistant" },
+  { content: [{ text: HELD, type: "reasoning" }], id: "held", role: "assistant" },
   ...Array.from({ length: 23 }, (_, index) => ({
     content: [{ text: `Turn ${index}.`, type: "text" as const }],
     id: `u${index}`,
@@ -82,10 +97,12 @@ function Turn(): ReactNode {
 
 function Thread({
   cards,
+  column = null,
   holdLine,
   open = true,
 }: {
   cards: NearCards;
+  column?: HTMLElement | null;
   holdLine: () => () => void;
   open?: boolean;
 }): ReactNode {
@@ -100,9 +117,11 @@ function Thread({
       <Open.Provider value={open}>
         <NearTurns.Provider value={cards}>
           <ReadersLine.Provider value={holdLine}>
-            <ThreadPrimitive.Messages
-              components={{ AssistantMessage: Turn, UserMessage: () => null }}
-            />
+            <ReasoningColumn element={column}>
+              <ThreadPrimitive.Messages
+                components={{ AssistantMessage: Turn, UserMessage: () => null }}
+              />
+            </ReasoningColumn>
           </ReadersLine.Provider>
         </NearTurns.Provider>
         <FirstDraw />
@@ -211,21 +230,27 @@ test("a held part shows its words in the commit that mounts it, as a near one do
   try {
     await act(() => worker.waitForRequests(1));
     // No frame shows a held part's toggle over an empty block.
-    expect(firstDraw).toEqual([{ held: long("Held."), near: long("Newest.") }]);
+    expect(firstDraw).toEqual([{ held: HELD, near: long("Newest.") }]);
   } finally {
     view.unmount();
   }
 });
 
-test("a held block's estimate counts one line for an empty text and each line, a blank one too, none for a final line break, and each wrap of a long line", () => {
-  expect(heldLines("")).toBe(1);
-  expect(heldLines("one\ntwo\nthree")).toBe(3);
-  expect(heldLines("one\n\nthree")).toBe(3);
-  expect(heldLines("one\ntwo\nthree\n")).toBe(3);
-  expect(heldLines("one\n\n")).toBe(2);
-  expect(heldLines("x".repeat(95))).toBe(1);
-  expect(heldLines("x".repeat(96))).toBe(2);
-  expect(heldLines("x".repeat(191))).toBe(3);
+test("a held block's estimate counts one line for an empty text and each line, a blank one too, and none for a final line break", () => {
+  expect(heldLines("", DESKTOP_COLUMN)).toBe(1);
+  expect(heldLines("one\ntwo\nthree", DESKTOP_COLUMN)).toBe(3);
+  expect(heldLines("one\n\nthree", DESKTOP_COLUMN)).toBe(3);
+  expect(heldLines("one\ntwo\nthree\n", DESKTOP_COLUMN)).toBe(3);
+  expect(heldLines("one\n\n", DESKTOP_COLUMN)).toBe(2);
+});
+
+test("a held block's estimate wraps each line at as many characters as its column's width holds", () => {
+  const line = "x".repeat(70);
+  expect(heldLines(line, DESKTOP_COLUMN)).toBe(1);
+  expect(heldLines(line, PHONE_COLUMN)).toBe(2);
+  expect(heldLines(`${line}\n${line}`, PHONE_COLUMN)).toBe(4);
+  expect(heldLines("x".repeat(200), PHONE_COLUMN)).toBe(4);
+  expect(heldLines("x".repeat(200), DESKTOP_COLUMN)).toBe(3);
 });
 
 /** Each element of `root` whose layout waits until it nears the screen, with the size it takes
@@ -247,7 +272,7 @@ test("only a held block's layout waits until it nears the screen, sized by its e
   try {
     await act(() => worker.waitForRequests(1));
     expect(skippedLayouts(view.container)).toEqual([
-      { size: `auto ${heldLines(long("Held."))}lh`, text: long("Held.") },
+      { size: `auto ${heldLines(HELD, null)}lh`, text: HELD },
     ]);
 
     act(() => comeNear("held"));
@@ -255,5 +280,30 @@ test("only a held block's layout waits until it nears the screen, sized by its e
     expect(skippedLayouts(view.container)).toEqual([]);
   } finally {
     view.unmount();
+  }
+});
+
+test("a held block's estimate wraps at the width of the column the thread measures, from the first draw and after the column widens", async () => {
+  const sizes = installResizeObserver();
+  const worker = installFakeParseWorker();
+  const { cards } = nearCards();
+  const column = document.createElement("div");
+  let width = PHONE_COLUMN;
+  Object.defineProperty(column, "clientWidth", { get: () => width });
+  const view = render(<Thread cards={cards} column={column} holdLine={() => () => {}} />);
+  const size = () => skippedLayouts(view.container).map((layout) => layout.size);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    // The first line wraps in a phone's column.
+    const desktop = heldLines(HELD, DESKTOP_COLUMN);
+    expect(size()).toEqual([`auto ${desktop + 1}lh`]);
+
+    width = DESKTOP_COLUMN;
+    sizes.resize(column);
+    expect(size()).toEqual([`auto ${desktop}lh`]);
+  } finally {
+    view.unmount();
+    sizes.restore();
   }
 });

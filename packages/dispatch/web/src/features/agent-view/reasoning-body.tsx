@@ -45,17 +45,60 @@ export const ReasoningTurn = createContext<ReasoningTurnFacts>({
   turn: "",
 });
 
-/** A guess at the characters a line of 12 px text holds in a desktop pane's column: a held
- *  block counts on it only until the browser has drawn the block once and keeps its height. */
-const HELD_LINE_CHARS = 95;
+/** The width in px of the column the thread draws its turns in, which a reasoning part's words
+ *  fill (`ReasoningColumn`); null where nothing has measured one. */
+const ColumnWidth = createContext<number | null>(null);
 
-/** How many lines a held block takes while the browser skips its layout (`content-visibility:
- *  auto`); a final line break draws no line of its own. A block far from the screen then costs
- *  no layout of its words, and the transcript's height stays near what drawing them would give. */
-export function heldLines(text: string): number {
+/**
+ * Gives the reasoning parts under it the width of `element`, the column the thread draws its
+ * turns in: read at the first draw, so no held block is laid out at a guess, and again whenever
+ * its box changes. An element the browser does not draw, of no width, keeps the last width read.
+ */
+export function ReasoningColumn({
+  children,
+  element,
+}: {
+  children: ReactNode;
+  element: HTMLElement | null;
+}): ReactNode {
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (element === null) return;
+    const measure = () => {
+      if (element.clientWidth > 0) setWidth(element.clientWidth);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return <ColumnWidth.Provider value={width}>{children}</ColumnWidth.Provider>;
+}
+
+/** Inter's average character width over English text, in em: Capsize's `xWidthAvg` of the app's
+ *  own subset, 978 of its 2048 units, which this prints when run outside the repository (Bun
+ *  installs the package an import names only where no `node_modules` holds it):
+ *  `bun -e "import { fromFile } from '@capsizecss/unpack@4.0.1/fs'; console.log((await
+ *  fromFile('<path of web/src/fonts/inter/InterVariable-subset.woff2>')).xWidthAvg)"`. */
+const INTER_CHARACTER_EM = 978 / 2048;
+
+/** The size reasoning's words are drawn at (`text-xs`). */
+const REASONING_TEXT_PX = 12;
+
+/** The characters a line holds in a column not measured yet: a guess at a desktop pane's, for a
+ *  commit before the thread's column is drawn. */
+const UNMEASURED_LINE_CHARS = 95;
+
+/** How many lines a held block takes in a column `width` px wide while the browser skips its
+ *  layout (`content-visibility: auto`); a final line break draws no line of its own. A block far
+ *  from the screen then costs no layout of its words, and the transcript's height stays near what
+ *  drawing them would give. */
+export function heldLines(text: string, width: number | null): number {
+  const lineChars =
+    width === null ? UNMEASURED_LINE_CHARS : width / (INTER_CHARACTER_EM * REASONING_TEXT_PX);
   const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
   let count = 0;
-  for (const line of lines) count += Math.max(1, Math.ceil(line.length / HELD_LINE_CHARS));
+  for (const line of lines) count += Math.max(1, Math.ceil(line.length / lineChars));
   return count;
 }
 
@@ -80,6 +123,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
   const turns = useContext(NearTurns);
   const holdLine = useContext(ReadersLine);
+  const width = useContext(ColumnWidth);
   const holding = useRef<(() => void) | undefined>(undefined);
   const [lineHeld, setLineHeld] = useState(false);
   const near = useCardNear(turns, turn, newest, () => {
@@ -105,7 +149,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
         data-markdown-pending="true"
         {...{ elementtiming: elementTiming }}
         style={{
-          containIntrinsicBlockSize: `auto ${heldLines(markdown)}lh`,
+          containIntrinsicBlockSize: `auto ${heldLines(markdown, width)}lh`,
           contentVisibility: "auto",
         }}
       >
