@@ -266,14 +266,14 @@ elab "ow_step" : tactic => do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| apply ow_emit')
         | some c' =>
-          let lemma := Name.str `_root_.ProgressLine.Workflow.Ow c'.componentsRev.head!.toString
+          let lemma := Name.str `ProgressLine.Workflow.Ow c'.componentsRev.head!.toString
           unless env.contains lemma do throwError "ow_step: no lemma {lemma}"
           let id := mkIdent lemma
           `(tactic| apply $id)
         | none => throwError "ow_step: no step for {x}"
       else if c == ``Workflow.Stepping.mk then `(tactic| apply ow_update)
       else do
-        let lemma := Name.str `_root_.ProgressLine.Workflow.Ow c.componentsRev.head!.toString
+        let lemma := Name.str `ProgressLine.Workflow.Ow c.componentsRev.head!.toString
         unless env.contains lemma do throwError "ow_step: no lemma {lemma}"
         let id := mkIdent lemma
         `(tactic| apply $id)

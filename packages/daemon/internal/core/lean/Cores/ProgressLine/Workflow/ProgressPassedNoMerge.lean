@@ -629,7 +629,7 @@ elab "kp_step" : tactic => withMainContext do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| refine KeepsPN.emit ?_)
         | some c' =>
-          let nm := Name.str `_root_.ProgressLine.Workflow.KeepsPN c'.componentsRev.head!.toString
+          let nm := Name.str `ProgressLine.Workflow.KeepsPN c'.componentsRev.head!.toString
           unless env.contains nm do throwError "kp_step: no lemma {nm}"
           let lemma := mkIdent nm
           `(tactic| (show KeepsPNP _ _; apply $lemma))
@@ -642,7 +642,7 @@ elab "kp_step" : tactic => withMainContext do
           | refine KeepsPN.put (KeepsPN.refl _ (by assumption)) rfl ?_
           | refine kp_of_list (KeepsPN.ref_nodup (by assumption)) ?_)
       else do
-        let nm := Name.str `_root_.ProgressLine.Workflow.KeepsPN c.componentsRev.head!.toString
+        let nm := Name.str `ProgressLine.Workflow.KeepsPN c.componentsRev.head!.toString
         unless env.contains nm do throwError "kp_step: no lemma {nm}"
         let lemma := mkIdent nm
         `(tactic| apply $lemma)

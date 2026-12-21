@@ -945,7 +945,7 @@ elab "kj_step" cond:(&" cond")? : tactic => withMainContext do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| refine KeepsJH.emit ?_)
         | some c' =>
-          let nm := Name.str `_root_.ProgressLine.Workflow.KeepsJH c'.componentsRev.head!.toString
+          let nm := Name.str `ProgressLine.Workflow.KeepsJH c'.componentsRev.head!.toString
           unless env.contains nm do throwError "kj_step: no lemma {nm}"
           let lemma := mkIdent nm
           `(tactic| (show KeepsJHP _ _; apply $lemma))
@@ -959,7 +959,7 @@ elab "kj_step" cond:(&" cond")? : tactic => withMainContext do
           | refine KeepsJH.put (KeepsJH.refl _ (by assumption) (by assumption)) rfl rfl ?_
           | refine kj_of_list (KeepsJH.ref_nodup (by assumption)) ?_ ?_)
       else do
-        let nm := Name.str `_root_.ProgressLine.Workflow.KeepsJH c.componentsRev.head!.toString
+        let nm := Name.str `ProgressLine.Workflow.KeepsJH c.componentsRev.head!.toString
         unless env.contains nm do throwError "kj_step: no lemma {nm}"
         let lemma := mkIdent nm
         `(tactic| apply $lemma)

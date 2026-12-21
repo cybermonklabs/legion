@@ -810,7 +810,7 @@ elab "kq_step" : tactic => withMainContext do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| refine KeepsPQ.emit ?_)
         | some c' =>
-          let nm := Name.str `_root_.ProgressLine.Workflow.KeepsPQ c'.componentsRev.head!.toString
+          let nm := Name.str `ProgressLine.Workflow.KeepsPQ c'.componentsRev.head!.toString
           unless env.contains nm do throwError "kq_step: no lemma {nm}"
           let lemma := mkIdent nm
           `(tactic| (show KeepsPQP _ _ _; apply $lemma))
@@ -850,7 +850,7 @@ elab "kq_step" : tactic => withMainContext do
             | refine KeepsPQ.upd ?_ rfl rfl rfl
             | fail "kq_step: no record update")
       else do
-        let nm := Name.str `_root_.ProgressLine.Workflow.KeepsPQ c.componentsRev.head!.toString
+        let nm := Name.str `ProgressLine.Workflow.KeepsPQ c.componentsRev.head!.toString
         unless env.contains nm do throwError "kq_step: no lemma {nm}"
         let lemma := mkIdent nm
         `(tactic| apply $lemma)

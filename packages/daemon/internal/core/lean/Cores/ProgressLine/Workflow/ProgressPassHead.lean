@@ -434,7 +434,7 @@ elab "ph_step" : tactic => do
         match inner.getAppFn.constName? with
         | some ``Workflow.emit => `(tactic| apply ph_emit')
         | some c' =>
-          let lemma := Name.str `_root_.ProgressLine.Workflow.PassHead.Ph c'.componentsRev.head!.toString
+          let lemma := Name.str `ProgressLine.Workflow.PassHead.Ph c'.componentsRev.head!.toString
           unless env.contains lemma do throwError "ph_step: no lemma {lemma}"
           let id := mkIdent lemma
           `(tactic| apply $id)
@@ -459,7 +459,7 @@ elab "ph_step" : tactic => do
             | _ => st.isAppOfArity ``Workflow.Stepping.s 1
           if isSProj then `(tactic| apply ph_of_s) else `(tactic| apply ph_init')
       else do
-        let lemma := Name.str `_root_.ProgressLine.Workflow.PassHead.Ph c.componentsRev.head!.toString
+        let lemma := Name.str `ProgressLine.Workflow.PassHead.Ph c.componentsRev.head!.toString
         unless env.contains lemma do throwError "ph_step: no lemma {lemma}"
         let id := mkIdent lemma
         `(tactic| apply $id)
