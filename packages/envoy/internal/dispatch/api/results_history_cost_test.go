@@ -165,10 +165,11 @@ func sizePages(t *testing.T, p *historyPull, sizes []int, files int) {
 // historyGitHub serves the histories of a row's pull requests of parityRepo before the stand-in's
 // script (discoveryGitHub.holds): the pull requests GitHub names for each commit, each one's read,
 // its commit list (its newest 250, 100 a page) and the comparison of its base and head (250 a page),
-// following GitHub's next links. It counts its requests by route and pull request, and the requests
-// of those four routes in flight at once, the reads a computation asks on its call slots, with the
-// most it saw. It holds page 1 of the comparison of each pull request the row names
-// (holdComparisons) until the row lets them go, or the request ends.
+// each page naming the next as GitHub's do. It counts its requests by route and pull request, and
+// the requests of those four routes in flight at once, the reads a computation asks on its call
+// slots, with the most it saw. It holds page 1 of the comparison of each pull request the row names
+// (holdComparisons) until the row lets them go, or the request ends, and answers each call of a
+// pull request's history latency late (slow).
 type historyGitHub struct {
 	mu       sync.Mutex
 	pulls    map[int]*historyPull
@@ -179,6 +180,7 @@ type historyGitHub struct {
 	held     map[int]bool
 	release  chan struct{}
 	arrived  chan int
+	latency  time.Duration
 }
 
 func newHistoryGitHub() *historyGitHub {
@@ -208,6 +210,14 @@ func (g *historyGitHub) name(sha string, numbers ...int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.named[sha] = numbers
+}
+
+// slow answers each call of a pull request's history, its read, its commit list's pages and its
+// comparison's pages, latency late from now on.
+func (g *historyGitHub) slow(latency time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.latency = latency
 }
 
 // holdComparisons holds page 1 of the comparison of each of numbers as it arrives.
@@ -331,6 +341,7 @@ func (g *historyGitHub) serve(w http.ResponseWriter, r *http.Request, _ string) 
 	g.peak = max(g.peak, g.inFlight)
 	hold := pull != nil && r.Pattern == parityCompare && page == 1 && g.held[pull.number]
 	release := g.release
+	latency := g.latency
 	var answer []byte
 	next := false
 	var err error
@@ -366,6 +377,11 @@ func (g *historyGitHub) serve(w http.ResponseWriter, r *http.Request, _ string) 
 		select {
 		case <-release:
 		case <-r.Context().Done():
+			return true
+		}
+	}
+	if pull != nil && latency > 0 {
+		if _, ended := testwait.Within(r.Context().Done(), latency); ended {
 			return true
 		}
 	}
@@ -679,36 +695,57 @@ func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 	})
 }
 
-// The bytes of each of the 17 pages GitHub's comparison of cybermonklabs/legion#10241's history
-// answered at per_page=250 (4,205 commits,
-// compare/c2d5629723e750109bab17842fb8af5263079aa8...e96f11bd028c757cb442ed59c384434b57e59ad2,
-// read 2026-12-20).
-var sizedPageBytes = []int{
-	1_182_517, 1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839,
-	1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960, 359_029,
-}
+// sizedPageBytes is the bytes of each of the 28 pages of GitHub's comparison of
+// cybermonklabs/legion#10241's history at per_page=250 (6,829 commits, compare/059bc752...9a92c717).
+// Page 1 is GitHub's, 1,347,317 bytes. The pages after it are not measured: they repeat the bytes of
+// the 17 pages GitHub answered for the same pull request's comparison c2d56297...e96f11bd of 4,205
+// commits, its pages 2 to 16 and then 2 to 12, and end with its last page.
+var sizedPageBytes = []int{1_347_317,
+	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960,
+	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343,
+	359_029}
 
 // sizedHead is the head of the sized history (TestASizedHistoryAnswersInsideTheBound).
 const sizedHead = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
 
-// TestASizedHistoryAnswersInsideTheBound: a result commit held by a pull request of 4,205 commits
+// sizedHistoryDeadline is the results history deadline of the sized history's server, and
+// sizedPageLatency how late its stand-in answers each call of that history: production's 40 s
+// (resultsHistoryTimeout) against the 1.37 s of GitHub's slowest page of #10241's comparison, scaled
+// to a deadline a row can wait out that still leaves the side-by-side read room under the race
+// detector.
+const (
+	sizedHistoryDeadline = 20 * time.Second
+	sizedPageLatency     = sizedHistoryDeadline * 137 / 4000
+)
+
+// TestASizedHistoryAnswersInsideTheBound: a result commit held by a pull request of 6,829 commits
 // whose head is in its own repository and whose links, title, body, branch and commits name no held
-// issue, so no stronger source and no early stop decides it, its comparison served in the 17 pages
-// of the bytes GitHub served #10241's, page 1 naming 19 files. The read answers inside its bound
-// with no stop at the results history deadline, reads 17 pages of the comparison, inside
-// maxHistoryCommits' 40, and its request line counts 3 + 1 + 17 history calls: the commit list's
-// pages, the read of the pull request and the comparison's pages.
+// issue, so no stronger source and no early stop decides it, its comparison served in the 28 pages
+// of the bytes of #10241's (sizedPageBytes), page 1 naming 19 files. Each of the history's 32 calls
+// is answered sizedPageLatency late against a results history deadline of sizedHistoryDeadline, so
+// a walk of them one after another passes the deadline, where the read's 6 rounds (the commit
+// list's 3 pages, the pull request, the comparison's page 1 and then its 27 other pages side by
+// side) end far inside it. The read answers with no stop at the deadline, reads the 28 pages of the
+// comparison, inside maxHistoryCommits' 40, with the 27 after page 1 under way at once within the
+// computation's cap, and its request line counts 3 + 1 + 28 history calls: the commit list's pages,
+// the read of the pull request and the comparison's pages.
 func TestASizedHistoryAnswersInsideTheBound(t *testing.T) {
 	t.Parallel()
-	rig := newHistoryRig(t, fixtureAppPEM(t), "SIZ", nil)
+	rig := newHistoryRig(t, fixtureAppPEM(t), "SIZ", func(options *testServerOptions) {
+		options.resultsHistoryDeadline = sizedHistoryDeadline
+	})
 	storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-	pull := longHistory(81, sizedHead, 4_205, quietStep)
+	pull := longHistory(81, sizedHead, 6_829, quietStep)
 	sizePages(t, pull, sizedPageBytes, 19)
 	rig.histories.add(pull)
 	rig.histories.name(unheadedCommit, 81)
+	rig.histories.slow(sizedPageLatency)
 	before := len(accessLines(t, rig.logged))
 	read, _ := rig.read(t, discoveryWriter, "the read of the sized history")
+	if stops := historyStopLines(rig.logged); len(stops) != 0 {
+		t.Errorf("the sized history stopped at the results history deadline:\n%s", strings.Join(stops, "\n"))
+	}
 	rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitOtherCommit)
 	made := rig.histories.snapshot()
 	for route, want := range map[string]int{parityPullCommits: 3, parityPull: 1, parityCompare: len(sizedPageBytes)} {
@@ -719,17 +756,15 @@ func TestASizedHistoryAnswersInsideTheBound(t *testing.T) {
 	if pages := made[historyRoute(parityCompare, 81)]; pages > historyPages {
 		t.Errorf("the walk read %d pages of the comparison, past maxHistoryCommits' %d", pages, historyPages)
 	}
+	rig.histories.wantPeak(t, len(sizedPageBytes)-1, resultsReadCallCap)
 	var line string
 	for _, logged := range accessLines(t, rig.logged)[before:] {
 		if route, _ := horizontest.Field(logged, "route"); strings.HasSuffix(route, "/results") {
 			line = logged
 		}
 	}
-	if got := fieldsNamed(line, "github_history_calls"); len(got) != 1 || got[0] != "github_history_calls=21" {
-		t.Errorf("the read's request line counts the history calls %v, want github_history_calls=21: %s", got, line)
-	}
-	if stops := historyStopLines(rig.logged); len(stops) != 0 {
-		t.Errorf("the sized history stopped at the results history deadline:\n%s", strings.Join(stops, "\n"))
+	if got := fieldsNamed(line, "github_history_calls"); len(got) != 1 || got[0] != "github_history_calls=32" {
+		t.Errorf("the read's request line counts the history calls %v, want github_history_calls=32: %s", got, line)
 	}
 }
 

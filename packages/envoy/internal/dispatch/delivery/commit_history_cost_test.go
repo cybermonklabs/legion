@@ -158,6 +158,28 @@ func TestAHistoryPastThePerReadBoundIsNotKept(t *testing.T) {
 	}
 }
 
+// TestTheMemoKeepsTheLongestHistoriesAtTheirMeasuredSize: at the size a measured history's
+// messages took, 1.9 MB as a decoded []string for 4,205 commits, the memo's production bounds keep
+// every history a read takes whole: its bound on one history (commitHistoryReadBytes) keeps one of
+// maxHistoryCommits, and its floor (commitHistoryMemoFloor) holds 21 histories of #10241's 6,829
+// commits at once, and 14 of maxHistoryCommits.
+func TestTheMemoKeepsTheLongestHistoriesAtTheirMeasuredSize(t *testing.T) {
+	t.Parallel()
+	message := strings.Repeat("m", 1_900_000/4_205-commitMessageHeaderBytes)
+	for _, row := range []struct{ commits, held int }{{6_829, 21}, {maxHistoryCommits, 14}} {
+		messages := slices.Repeat([]string{message}, row.commits)
+		memo := newCommitHistories(commitHistoryMemoFloor, commitHistoryReadBytes)
+		for i := range row.held {
+			memo.keep("acme/widgets", "base", fmt.Sprint(i), messages)
+		}
+		for i := range row.held {
+			if _, held := memo.at("acme/widgets", "base", fmt.Sprint(i)); !held {
+				t.Fatalf("the memo at its floor dropped history %d of the %d of %d commits it was given, want every one held", i+1, row.held, row.commits)
+			}
+		}
+	}
+}
+
 // TestOnlyAWritersWholeHistoryFillsTheMemo: only a whole history a writer's read validated through
 // a comparison fills the memo. A read-only caller's read fills nothing, so a writer's read of the
 // same history afterwards still costs every call; and a history that does not add up, past
@@ -488,51 +510,65 @@ func TestAHistoryStoppedAtItsDeadlineStaysIncompleteForTheRequest(t *testing.T) 
 }
 
 // TestEachTryOfAPageTakesACallSlot: a page read on a context that carries call slots
-// (WithCallSlots) takes one for each try, for that try alone: with a cap of one, a second read
-// waits while the first's try is under way and asks once it ends, and a wait whose context ends
-// answers that context's error.
+// (WithCallSlots) takes one for each try, for that try alone: the try is asked holding one call of
+// the read's cap and one of the pool, with a cap of one a second read waits while the first's try
+// is under way and asks once it ends, and a wait whose context ends answers that context's error.
+// It runs in a synctest bubble, so the second read's wait is seen to block (synctest.Wait).
 func TestEachTryOfAPageTakesACallSlot(t *testing.T) {
 	t.Parallel()
-	ctx := withCallSlots(t.Context(), 1)
-	trying := make(chan struct{})
-	release := make(chan struct{})
-	first := make(chan error, 1)
-	go func() {
-		_, _, _, err := askGitHubPage(ctx, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
-			close(trying)
-			<-release
-			return nil, http.StatusOK, nil, nil
-		})
-		first <- err
-	}()
-	testwait.Receive(t, "the first try to start", trying)
-	waiting, giveUp := context.WithCancel(ctx)
-	if _, _, _, err := func() ([]byte, int, http.Header, error) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := withCallSlots(t.Context(), 1)
+		slots := ctx.Value(callSlotsKey{}).(callSlots)
+		release := make(chan struct{})
+		// A row that fails while the first try is held lets it go, so the bubble ends with no
+		// goroutine blocked.
+		letGo := sync.OnceFunc(func() { close(release) })
+		defer letGo()
+		first := make(chan error, 1)
+		go func() {
+			_, _, _, err := askGitHubPage(ctx, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
+				if len(slots.limit) != 1 || len(slots.pool) != 1 {
+					t.Errorf("the try was asked while the read's cap held %d calls and the pool %d, want the one call it took of each", len(slots.limit), len(slots.pool))
+				}
+				<-release
+				return nil, http.StatusOK, nil, nil
+			})
+			first <- err
+		}()
+		synctest.Wait()
+		waiting, giveUp := context.WithCancel(ctx)
 		giveUp()
-		return askGitHubPage(waiting, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
+		if _, _, _, err := askGitHubPage(waiting, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
 			t.Error("a try asked while the one slot was taken")
 			return nil, http.StatusOK, nil, nil
-		})
-	}(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("a wait for the slot whose context ended answered %v, want context.Canceled", err)
-	}
-	second := make(chan struct{})
-	go func() {
-		_, _, _, _ = askGitHubPage(ctx, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
-			close(second)
-			return nil, http.StatusOK, nil, nil
-		})
-	}()
-	select {
-	case <-second:
-		t.Fatal("a second try asked while the first held the one slot")
-	default:
-	}
-	close(release)
-	if err := testwait.Receive(t, "the first read to end", first); err != nil {
-		t.Fatalf("the first read: %v", err)
-	}
-	testwait.Receive(t, "the second try to ask once the first ended", second)
+		}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("a wait for the slot whose context ended answered %v, want context.Canceled", err)
+		}
+		var secondAsked atomic.Bool
+		second := make(chan struct{})
+		go func() {
+			defer close(second)
+			_, _, _, _ = askGitHubPage(ctx, noPageWaits{}, func(context.Context) ([]byte, int, http.Header, error) {
+				secondAsked.Store(true)
+				return nil, http.StatusOK, nil, nil
+			})
+		}()
+		synctest.Wait()
+		if secondAsked.Load() {
+			t.Fatal("a second try asked while the first held the one slot")
+		}
+		letGo()
+		if err := <-first; err != nil {
+			t.Fatalf("the first read: %v", err)
+		}
+		<-second
+		if !secondAsked.Load() {
+			t.Fatal("the second read ended without asking once the first's try ended")
+		}
+		if len(slots.limit) != 0 || len(slots.pool) != 0 {
+			t.Fatalf("once both reads ended the cap holds %d calls and the pool %d, want both given back", len(slots.limit), len(slots.pool))
+		}
+	})
 }
 
 // TestACancelledWaitGivesBackWhatItTook: a call takes its read's cap first and the process's pool
@@ -716,8 +752,11 @@ func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
 		t.Parallel()
 		fake := newFakeGitHub(t)
 		thirdAsked, releaseThird := make(chan struct{}), make(chan struct{})
+		// A row that fails while the third history is held lets it go, so the fake's close does not
+		// wait on its held request.
+		letThirdGo := sync.OnceFunc(func() { close(releaseThird) })
+		defer letThirdGo()
 		limited := make(chan struct{})
-		var thirdEnded atomic.Bool
 		commitPullsHistories(t, fake, deliveryRepo, func(w http.ResponseWriter, r *http.Request, h *servedHistory) bool {
 			switch h.number {
 			case 822:
@@ -736,37 +775,60 @@ func TestReadCommitPullsReadsHistoriesSideBySideInGitHubsOrder(t *testing.T) {
 			case 823:
 				if requestedPage(r) == 1 {
 					close(thirdAsked)
-					<-releaseThird
+					select {
+					case <-releaseThird:
+					case <-r.Context().Done():
+						return true
+					}
 				}
-				thirdEnded.Store(true)
 			}
 			return false
 		}, histories()...)
 		type answer struct {
 			pulls CommitPulls
 			err   error
+			// thirdEnded is whether the third history's read had ended as the read answered.
+			thirdEnded bool
 		}
+		reads := &CommitMessageReads{}
 		answered := make(chan answer, 1)
 		go func() {
-			pulls, err := NewAttributor().ReadCommitPulls(withCallSlots(ctx, 8), pool, fake.newHoldingClient(), &CommitMessageReads{}, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
-			answered <- answer{pulls, err}
+			pulls, err := NewAttributor().ReadCommitPulls(withCallSlots(ctx, 8), pool, fake.newHoldingClient(), reads, HeadAnswers{}, deliveryRepo, sha("c"), time.Now())
+			answered <- answer{pulls, err, historyReadEnded(reads, deliveryRepo, 823)}
 		}()
 		testwait.Receive(t, "the second history's rate limit", limited)
 		testwait.Receive(t, "the third history to ask its comparison", thirdAsked)
-		select {
-		case <-answered:
-			t.Fatal("the read answered while a history it started was under way")
-		default:
-		}
-		close(releaseThird)
+		testwait.Quiet(t, "the read's answer while the third history is held", answered, 500*time.Millisecond,
+			"no state the test reads shows the read choosing between answering at the second history's failure and "+
+				"waiting for the third, real HTTP and Postgres keep it out of a synctest bubble, and the one later action "+
+				"whose effect would show it, letting the third history go, is what a read that waits waits for")
+		letThirdGo()
 		got := testwait.Receive(t, "the read to answer", answered)
 		if _, ok := githubapp.AsRateLimit(got.err); !ok || len(got.pulls.Heads) != 1 || got.pulls.Heads[0].Number != 821 {
 			t.Fatalf("the read answered %d rows and %v, want #821's alone and the rate limit", len(got.pulls.Heads), got.err)
 		}
-		if !thirdEnded.Load() {
+		if !got.thirdEnded {
 			t.Fatal("the read answered before the third history it started had ended")
 		}
 	})
+}
+
+// historyReadEnded is whether reads holds a read of pull request number of repo's history that has
+// ended.
+func historyReadEnded(reads *CommitMessageReads, repo string, number int) bool {
+	reads.mu.Lock()
+	defer reads.mu.Unlock()
+	for key, held := range reads.reads {
+		if key.repo != strings.ToLower(repo) || key.number != number {
+			continue
+		}
+		select {
+		case <-held.done:
+			return true
+		default:
+		}
+	}
+	return false
 }
 
 // TestAReadWithNoRequestMemoReadsItsHistoriesInTurn: a commit-pulls read with no request memo,

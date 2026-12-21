@@ -1543,21 +1543,24 @@ func seedUnreadHead(t *testing.T, ctx context.Context, pool *store.Pool, number 
 	}
 }
 
-// sizedPageBytes is the bytes of each of the 17 pages GitHub's comparison of
-// cybermonklabs/legion#10241's history answered at per_page=250 (4,205 commits,
-// compare/c2d5629723e750109bab17842fb8af5263079aa8...e96f11bd028c757cb442ed59c384434b57e59ad2,
-// read 2026-12-20): 18,380,957 bytes in all, 11 pages over 1 MiB.
-var sizedPageBytes = []int{1_182_517, 1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839,
-	1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960, 359_029}
+// sizedPageBytes is the bytes of each of the 28 pages of GitHub's comparison of
+// cybermonklabs/legion#10241's history at per_page=250 (6,829 commits, compare/059bc752...9a92c717).
+// Page 1 is GitHub's, 1,347,317 bytes. The pages after it are not measured: they repeat the bytes of
+// the 17 pages GitHub answered for the same pull request's comparison c2d56297...e96f11bd of 4,205
+// commits, its pages 2 to 16 and then 2 to 12, and end with its last page.
+var sizedPageBytes = []int{1_347_317,
+	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960,
+	1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823, 1_234_857, 1_195_343,
+	359_029}
 
-// sizedHistory is the sized case served as pull request number of acme/widgets, merged: 4,205
+// sizedHistory is the sized case served as pull request number of acme/widgets, merged: 6,829
 // commits, whose links, cited issue, branch, body and commits name no issue, the first of them
 // naming a session, with the comparison's pages each as long as GitHub's measured
 // (sizedPageBytes) and 250 to a page, unless pageSize says fewer.
 func sizedHistory(number, pageSize int) *servedHistory {
 	return &servedHistory{repo: "acme/widgets", number: number, merged: true, base: strings.Repeat("0", 40),
 		title: "feat: a long history", branch: "topic", pageSize: pageSize, pageBytes: sizedPageBytes,
-		history: historyOfLength(number, 4205, func(i int) string {
+		history: historyOfLength(number, 6829, func(i int) string {
 			if i == 0 {
 				return "the first step\n\nOmp-Session: ses-oldest"
 			}
@@ -1571,7 +1574,7 @@ func sizedHistory(number, pageSize int) *servedHistory {
 // and completes the delivery row's inputs in the backfill within attributionBackfillCalls. Both
 // read the whole history, so the delivery row stores the session only the oldest commit names,
 // which GitHub's cut list leaves out. Cold, with no memo of whole histories, the backfill's read
-// costs 21 calls: the pull request, the commit list's 3 pages and the comparison's 17. Warm, the
+// costs 32 calls: the pull request, the commit list's 3 pages and the comparison's 28. Warm, the
 // head pass's read fills the process's memo (CommitHistories), and the backfill's read costs the
 // one call of its read of the pull request, whose base and head the memo answers the history at.
 func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
@@ -1581,7 +1584,7 @@ func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 		attributor func() *Attributor
 		backfill   map[string]int
 	}{
-		{"cold", NewAttributor, map[string]int{"pull": 1, "list": 3, "compare": 17}},
+		{"cold", NewAttributor, map[string]int{"pull": 1, "list": 3, "compare": 28}},
 		{"warm", func() *Attributor { return NewAttributor().WithCommitHistories(NewCommitHistories()) }, map[string]int{"pull": 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1646,7 +1649,7 @@ func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 				}
 				return counted
 			}
-			if got, want := count(served[:backfill]), (map[string]int{"pull": 1, "list": 3, "compare": 17}); !maps.Equal(got, want) {
+			if got, want := count(served[:backfill]), (map[string]int{"pull": 1, "list": 3, "compare": 28}); !maps.Equal(got, want) {
 				t.Errorf("the head pass made %v calls of the history, want %v", got, want)
 			}
 			if got := count(served[backfill:]); !maps.Equal(got, row.backfill) || len(served[backfill:]) > attributionBackfillCalls {
@@ -1657,7 +1660,7 @@ func TestOneReconcilePassCompletesASizedHistory(t *testing.T) {
 }
 
 // TestABackfillRowTheBudgetCannotCoverStopsUnread: a delivery row whose history's comparison
-// GitHub serves 30 commits a page, 141 pages for 4,205 commits, needs more pages after page 1 than
+// GitHub serves 30 commits a page, 228 pages for 6,829 commits, needs more pages after page 1 than
 // the pass's budget has left past the first step of its reservation. The second step is refused at
 // once, so the read stops after page 1, the pull request and the list's 3 pages, and the row stays
 // unread and is not backed off: the next pass lists it again.
@@ -1698,7 +1701,7 @@ func TestABackfillRowWhoseWholeHistoryIsRefusedForGoodBacksOff(t *testing.T) {
 		number int
 		total  int
 	}{
-		{name: "a comparison that counts otherwise", number: 4207, total: 4204},
+		{name: "a comparison that counts otherwise", number: 4207, total: 6828},
 		{name: "a comparison past maxHistoryCommits", number: 4208, total: maxHistoryCommits + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {

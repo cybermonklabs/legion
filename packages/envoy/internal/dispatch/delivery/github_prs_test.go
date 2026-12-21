@@ -656,7 +656,9 @@ func TestSearchMergedPullRequestsPaginatesAcrossPages(t *testing.T) {
 // TestFetchCommitMessagesAsksForATokenPerPage: a pull request's history read asks for a token
 // before each page it reads, of its commit list (up to maxCommitPages of them), of the pull
 // request and of its comparison, so a page answered after the previous page's token expired is
-// asked for with a new one.
+// asked for with a new one. The comparison's pages after page 1 are under way together, so only
+// its page 1 outlives the tokens minted before it: each later page is asked under a token minted
+// once page 1 has answered.
 func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -673,11 +675,13 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 			refuse, expired, outlive := expiringTokens(t, fake)
 			h := &servedHistory{repo: "acme/widgets", number: 7, base: fmt.Sprintf("%040d", 0),
 				history: historyOfLength(7, row.commits, func(int) string { return "feat: a step" }),
-				fail: func(w http.ResponseWriter, r *http.Request, _ string, _ int) bool {
+				fail: func(w http.ResponseWriter, r *http.Request, what string, page int) bool {
 					if refuse(w, r) {
 						return true
 					}
-					outlive()
+					if what != "compare" || page == 1 {
+						outlive()
+					}
 					return false
 				}}
 			calls := serveHistory(t, fake, h)
@@ -795,7 +799,7 @@ func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 			read: incomplete(true), refused: true, pull: 1, list: 3, compare: 1, calls: 5},
 		{name: "an open pull request whose head is behind its base", history: &servedHistory{history: long, compared: []githubapp.Commit{}, status: "behind"},
 			read: incomplete(false), pull: 1, list: 3, compare: 1, calls: 5},
-		{name: "a comparison whose last commit is not the head", history: &servedHistory{history: long, compared: append(slices.Clone(long[:299]), stray)},
+		{name: "a comparison whose last commit is not the head", history: &servedHistory{history: long, compared: slices.Concat(long[:298], []githubapp.Commit{long[299], long[298]})},
 			read: incomplete(false), pull: 1, list: 3, compare: 2, calls: 6},
 		{name: "a listed commit the comparison lacks", history: &servedHistory{history: long, compared: slices.Concat(long[:200], []githubapp.Commit{stray}, long[201:])},
 			read: incomplete(false), pull: 1, list: 3, compare: 2, calls: 6},

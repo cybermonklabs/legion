@@ -689,7 +689,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 // row costs one call for the pull request and its whole history (fetchAttributionFacts): one call
 // per page of its commit list, 100 commits a page, and, past the 250 commits GitHub lists, a page
 // of its comparison per 250 commits. That is two calls for a pull request under 100 commits, four
-// for one of 201 to 250, six for one of 251 to 500, and 21 for one of 4,205 (1 + 3 + 17); a
+// for one of 201 to 250, six for one of 251 to 500, and 32 for #10241's 6,829 (1 + 3 + 28); a
 // history the process's memo holds at the pull request's base and head (CommitHistories), as the
 // head-row pass of the same pass may have filled it, costs the pull request's one call alone. A
 // row reserves its first step, maxAttributionCalls, before it reads, and the rest of its
@@ -699,7 +699,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 // installation's 5,000, and the rest of each pass (the merged-PR search, partial rows, the
 // workflow runs and their jobs) keeps the remainder. How many passes a backlog takes depends on
 // its pull requests' commit counts: about 58 rows a pass while nearly all are under 100 commits
-// (~4,000 rows in about 70 passes, six hours), down to five histories of 4,205 commits a pass.
+// (~4,000 rows in about 70 passes, six hours), down to three histories of 6,829 commits a pass.
 const attributionBackfillCalls = 120
 
 // maxAttributionCalls is the first step of one row's reservation: the most its read can cost

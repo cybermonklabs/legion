@@ -116,14 +116,16 @@ type historyOptions struct {
 const historyReadMessage = "dispatch delivery: a pull request's history was read"
 
 // commitHistoryMemoFloor is the least the process's memo of whole histories holds, and its bound
-// where the process's memory is not known: about 64 MiB, at least 30 histories of some 4,200
-// commits whose messages are 1.9 MB as a decoded []string, which is as many such histories as one
-// large issue's results read needs and as many again for the intakes and the reconcile. A process
-// holds a share of its memory between this and memorybudget.Ceiling (NewCommitHistories).
+// where the process's memory is not known: about 64 MiB. A measured history of 4,205 commits took
+// 1.9 MB as a decoded []string, 451 bytes a commit, so the floor holds 21 histories of #10241's
+// 6,829 commits, more than one large issue's results read needs, and 14 of maxHistoryCommits'
+// 10,000. A process holds a share of its memory between this and memorybudget.Ceiling
+// (NewCommitHistories).
 const commitHistoryMemoFloor = 64 << 20
 
 // commitHistoryReadBytes bounds one history the memo keeps: a history whose messages pass it is
-// read from GitHub at each read.
+// read from GitHub at each read. At 451 bytes a commit, as measured, a history of
+// maxHistoryCommits takes 4.5 MB, so the memo keeps every history a read takes whole.
 const commitHistoryReadBytes = 16 << 20
 
 // commitHistoryEntryBytes is what one kept history costs beside its messages (its key, the map's
@@ -325,6 +327,24 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 	return messages, err
 }
 
+// comparePagesWidth is how many of a comparison's pages after page 1 a history read asks at once on
+// a context that carries no call slots: the reconcile's and the intakes'. Eight read
+// maxHistoryCommits' 40 pages as page 1 and five rounds: at 1.37 s a page, the slowest GitHub has
+// answered, the longest history a read takes costs some 14 s with its commit list and its pull
+// request, inside the intake's history deadline (intakeTuning.historyTimeout), where one page after
+// another costs about a minute.
+const comparePagesWidth = 8
+
+// comparePagesWide is how many of a comparison's pages after page 1 a history read on ctx asks at
+// once: the cap of the call slots ctx carries (WithCallSlots), past which a page would only wait for
+// one of its read's own calls, and comparePagesWidth where it carries none.
+func comparePagesWide(ctx context.Context) int {
+	if slots, carries := ctx.Value(callSlotsKey{}).(callSlots); carries {
+		return cap(slots.limit)
+	}
+	return comparePagesWidth
+}
+
 // fetchCommitMessagesWithToken is the one history read every caller makes: pull request number's
 // commit messages, oldest first, whole, or no messages and an error. Each page asks token for its
 // installation token, by readGitHubPage's rule, and waits between its tries on waits. It also
@@ -337,12 +357,13 @@ func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp
 // them, so a list under pullRequestCommitListCap from a walk that maxCommitPages did not cap is
 // whole. Otherwise the read takes the pull request's count, base and head (options.pull, or a read
 // of the pull request through options.reads), and a list as long as that count, ending at that
-// head, is whole. Past that, the history is the comparison of base...head, accepted only where page
-// 1's total is the count (checked before any other page, so it costs one page), every page holds
-// that total, the commits read are that total, the last is the head and every listed commit is
-// among them. Any miss is a *commitListIncompleteError, and a comparison past maxHistoryCommits is
-// errHistoryTooLong. A read of the pull request whose head is not the caller's (options.head) is a
-// miss too: the history read is of another head than the one the caller writes.
+// head, is whole. Past that, the history is the comparison of base...head, its pages after page 1
+// asked side by side (comparePagesWide), accepted only where page 1's total is the count (checked
+// before any other page, so it costs one page), every page holds that total, the commits read are
+// that total, the last is the head and every listed commit is among them. Any miss is a
+// *commitListIncompleteError, and a comparison past maxHistoryCommits is errHistoryTooLong. A read
+// of the pull request whose head is not the caller's (options.head) is a miss too: the history read
+// is of another head than the one the caller writes.
 //
 // The process's memo of whole histories (options.memo) answers the read with no call where it holds
 // the history between the pull request's base and head: before any page where the caller holds
@@ -366,7 +387,8 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	}
 	// firstLeft is the comparison's pages after page 1, once page 1 names its total, and compared
 	// the pages of it GitHub answered, which a read its deadline stops counts its pages left by.
-	firstLeft, compared := -1, 0
+	firstLeft := -1
+	var compared atomic.Int64
 	if deadline, _ := ctx.Value(historyDeadlineKey{}).(*historyDeadline); deadline != nil {
 		caller, meter := ctx, &historyMeter{}
 		var release context.CancelFunc
@@ -378,7 +400,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 			}
 			left := -1
 			if firstLeft >= 0 {
-				left = firstLeft - (compared - 1)
+				left = firstLeft - int(compared.Load()-1)
 			}
 			stopped := HistoryStop{Repo: repoFull, Number: number, Head: options.head, Calls: calls, PagesLeft: left, GitHubWait: time.Duration(meter.waited.Load())}
 			messages, err = nil, &historyStoppedError{stop: stopped, cause: context.Cause(deadline.stop)}
@@ -431,11 +453,11 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	countedRetry := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 		body, status, header, err := retry(ctx, ask)
 		if err == nil && status == http.StatusOK {
-			compared++
+			compared.Add(1)
 		}
 		return body, status, header, err
 	}
-	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, commitPageLimit,
+	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
 		token, countedRetry, func(total, pagesLeft int) error {
 			if total != want {
 				return incomplete(total, "the comparison counts another number of commits")

@@ -49,16 +49,16 @@ const (
 
 // TestLongReadsThatReachTheirSecondStepTogetherAnswerAtOnce: three reads of long histories hold
 // the first step of their reservations (maxAttributionCalls each) and reach the second together,
-// each asking for the 42 pages left of a comparison of 4,205 commits GitHub serves 100 a page.
-// The second step never waits, even while the others hold reservations: the two the allowance
-// covers take theirs, and the third is refused at once, where a wait in reserve would wait on the
-// reservations the three hold, its own among them. It runs in a synctest bubble, as
+// each asking for the 68 pages left of a comparison of 6,829 commits GitHub serves 100 a page.
+// The second step never waits, even while the others hold reservations: the one the allowance
+// covers takes its pages, and the other two are refused at once, where a wait in reserve would wait
+// on the reservations the three hold, its own among them. It runs in a synctest bubble, as
 // TestACallBudgetWaitsForAReservationThenGivesUpOnceSpent does: synctest.Wait returns once every
 // try has answered or blocks.
 func TestLongReadsThatReachTheirSecondStepTogetherAnswerAtOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		const reads, pagesLeft = 3, 42
+		const reads, pagesLeft = 3, 68
 		budget := newCallBudget(attributionBackfillCalls)
 		// A try that waited would stay blocked in the bubble once the test goroutine ended, which
 		// synctest.Test ends in a panic rather than in the row's failure: with nothing reserved, a
@@ -92,30 +92,30 @@ func TestLongReadsThatReachTheirSecondStepTogetherAnswerAtOnce(t *testing.T) {
 				t.Fatalf("%d second steps answered and %d of %d still wait; want each to answer at once", granted+refused, reads-granted-refused, reads)
 			}
 		}
-		if granted != 2 || refused != 1 {
-			t.Fatalf("granted %d and refused %d second steps of %d pages; want 2 and 1, since %d calls cover two after the first steps' %d",
+		if granted != 1 || refused != 2 {
+			t.Fatalf("granted %d and refused %d second steps of %d pages; want 1 and 2, since %d calls cover one after the first steps' %d",
 				granted, refused, pagesLeft, attributionBackfillCalls, reads*maxAttributionCalls)
 		}
 	})
 }
 
-// TestTheSecondStepReservesThePagesGitHubServes: the backfill's read of a pull request of 4,205
+// TestTheSecondStepReservesThePagesGitHubServes: the backfill's read of a pull request of 6,829
 // commits whose comparison GitHub serves 100 a page where 250 were asked (fetchAttributionFacts)
-// reserves in its second step the 42 pages its walk reads after page 1, sized from what page 1
+// reserves in its second step the 68 pages its walk reads after page 1, sized from what page 1
 // holds, and makes no more calls than its two steps reserved: the pull request, the commit list's
-// 3 pages and the comparison's 43.
+// 3 pages and the comparison's 69.
 func TestTheSecondStepReservesThePagesGitHubServes(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
-	calls := serveHistory(t, fake, &servedHistory{repo: "acme/widgets", number: 4205, merged: true, base: fmt.Sprintf("%040d", 0), pageSize: 100,
-		history: historyOfLength(4205, 4205, func(i int) string { return fmt.Sprintf("step %d", i) })})
+	calls := serveHistory(t, fake, &servedHistory{repo: "acme/widgets", number: 6829, merged: true, base: fmt.Sprintf("%040d", 0), pageSize: 100,
+		history: historyOfLength(6829, 6829, func(i int) string { return fmt.Sprintf("step %d", i) })})
 	budget := newCallBudget(attributionBackfillCalls)
 	reserved := maxAttributionCalls
 	if !budget.reserve(reserved) {
 		t.Fatal("the first step was refused from a whole allowance")
 	}
 	var asked []int
-	facts, _, made, err := fetchAttributionFacts(t.Context(), noPageWaits{}, fake.newTestClient(), "acme", "widgets", "acme/widgets", 4205,
+	facts, _, made, err := fetchAttributionFacts(t.Context(), noPageWaits{}, fake.newTestClient(), "acme", "widgets", "acme/widgets", 6829,
 		historyOptions{reserve: func(pagesLeft int) error {
 			asked = append(asked, pagesLeft)
 			if !budget.tryReserve(pagesLeft) {
@@ -125,14 +125,14 @@ func TestTheSecondStepReservesThePagesGitHubServes(t *testing.T) {
 			return nil
 		}})
 	budget.settle(reserved, made)
-	if err != nil || len(facts.CommitMessages) != 4205 {
-		t.Fatalf("the read answered %d messages: %v; want the 4,205 of the whole history", len(facts.CommitMessages), err)
+	if err != nil || len(facts.CommitMessages) != 6829 {
+		t.Fatalf("the read answered %d messages: %v; want the 6,829 of the whole history", len(facts.CommitMessages), err)
 	}
-	if !slices.Equal(asked, []int{42}) {
-		t.Fatalf("the second step was asked for %v pages, want [42]: 43 pages of 100 hold 4,205 commits", asked)
+	if !slices.Equal(asked, []int{68}) {
+		t.Fatalf("the second step was asked for %v pages, want [68]: 69 pages of 100 hold 6,829 commits", asked)
 	}
-	if made != 1+3+43 || made != calls.total() || made > reserved || budget.spent != made {
-		t.Fatalf("the read made %d calls (the fake served %d) of %d reserved, and the budget spent %d; want 47, inside the reservation",
+	if made != 1+3+69 || made != calls.total() || made > reserved || budget.spent != made {
+		t.Fatalf("the read made %d calls (the fake served %d) of %d reserved, and the budget spent %d; want 73, inside the reservation",
 			made, calls.total(), reserved, budget.spent)
 	}
 }

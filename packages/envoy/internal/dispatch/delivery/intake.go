@@ -1234,14 +1234,14 @@ const maxCommitPages = 5
 const pullRequestCommitListCap = 250
 
 // comparePageSize is the commits a history read asks of each page of a comparison
-// (githubapp.CompareCommitList). GitHub documents 100 at most, but answers 250 a page (a
-// 4,205-commit history in 17 pages of 0.73-1.05 s each); the read sizes its pages from what page 1
-// holds, so a GitHub that serves 100 costs more pages and never a cut history.
+// (githubapp.CompareCommitList). GitHub documents 100 at most, but answers 250 a page (#10241's
+// 6,829-commit history in 28 pages of 0.87 to 1.37 s each); the read sizes its pages from what
+// page 1 holds, so a GitHub that serves 100 costs more pages and never a cut history.
 const comparePageSize = 250
 
 // maxHistoryCommits bounds a history read: a comparison that counts more fails after its page 1
 // (errHistoryTooLong), which the same read meets again. The longest history measured on
-// cybermonklabs/legion was #9565's, 4,712 commits.
+// cybermonklabs/legion is #10241's, 6,829 commits.
 const maxHistoryCommits = 10_000
 
 // commitPageLimit bounds the body of one page of a pull request's commit list or of its
@@ -1250,7 +1250,7 @@ const maxHistoryCommits = 10_000
 // payload: the raw commit, whose message GitHub does not cut. A list page of 97 signed commits has
 // measured 1,694,058 bytes, its largest commit 202,339 bytes (a message cut to 65,536 characters
 // and a payload of 127,720), and the comparison's pages of #10241, 250 commits each, measured up to
-// 1,285,277 bytes, page 1 with its files among them. Sixteen MiB holds 100 commits of 167,772
+// 1,347,317 bytes, its page 1 with its files. Sixteen MiB holds 100 commits of 167,772
 // bytes each, about ten times that list page's mean commit. A page is read whole and only its
 // commits' shas and messages are decoded.
 const commitPageLimit = 16 << 20
