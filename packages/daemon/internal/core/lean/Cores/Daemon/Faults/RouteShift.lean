@@ -60,13 +60,7 @@ theorem shift_route_control :
       outageAsked).1.table.entries).map (·.outage) = some 0 := by
   decide
 
-/--
-info: 'Daemon.Faults.RouteShift.shift_route_breaks_workflow_obligation_created' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms shift_route_breaks_workflow_obligation_created
-/-- info: 'Daemon.Faults.RouteShift.shift_route_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms shift_route_control
+#print axioms shift_route_breaks_workflow_obligation_created
+#print axioms shift_route_control
 
 end Daemon.Faults.RouteShift

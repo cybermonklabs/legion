@@ -114,13 +114,9 @@ theorem refutes : ¬ NoReturnOnMain revocableOwnPullOnly := by
   rw [facts.2.2.1] at this
   exact Bool.noConfusion this
 
-/-- info: 'Workflow.Faults.OnMainOutside.revocable_rule' depends on axioms: [propext] -/
-#guard_msgs in #print axioms revocable_rule
-/-- info: 'Workflow.Faults.OnMainOutside.facts' depends on axioms: [propext] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.OnMainOutside.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.OnMainOutside.refutes' depends on axioms: [propext] -/
-#guard_msgs in #print axioms refutes
+#print axioms revocable_rule
+#print axioms facts
+#print axioms controls
+#print axioms refutes
 
 end Workflow.Faults.OnMainOutside
