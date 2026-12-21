@@ -839,7 +839,7 @@ func (j *joinedRun) oldOneTask() {
 	left.resumedInItsSession(claim.RoleArchitect)
 	left.resumedInItsSession(claim.RoleReviewer)
 	if held := j.recordNow(j.old); held.plan != nil && held.plan.TaskAttestations || len(held.evidence) > 0 {
-		j.t.Fatalf("once %s was done, its plan selects the rules of task attestations (%t) or the store holds certificates of it (%s): want the rules its run was admitted under, which MarkRetroStarted keeps for its retro",
+		j.t.Fatalf("once %s was done, its plan selects the rules of task attestations (%t) or the store holds certificates of it (%s): want the rules its run was admitted under, unchanged by its retro",
 			j.old, held.plan != nil && held.plan.TaskAttestations, describeCerts(held.evidence))
 	}
 	j.note("%s went on from its review to done on %s with its steps %v, its pull request #%d, its claims %s and %s in the sessions %s and %s the release before recorded, under the rules before task attestations, with no certificate recorded",

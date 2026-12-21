@@ -494,7 +494,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	from, first := s.standsAt(), steps[0]
 	if from == phase.Merging {
-		if err := e.endRetroAtReturn(ctx, tx, issue); err != nil {
+		if err := e.endRetroAtReturn(ctx, tx, s); err != nil {
 			return err
 		}
 	}

@@ -600,13 +600,19 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 		seeded.Project, seeded.Generation, seeded.LastDispatchSeq = "LEGION", max(seeded.Generation, 1), 1
 		putRunIssue(t, st, seeded)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into run_retros
-		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
-		($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros (issue, generation, tree, started_at) values
+		($1, 1, $2, now() - interval '2 hours'),
+		($3, 1, $3, now() - interval '4 hours'),
+		($4, 1, $4, now() - interval '2 hours')`, retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
+		t.Fatalf("seed the runs: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_retros
+		(issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		($1, 1, 'default', $2, now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
 			'legion-legion-legion-307-implementer', null, '', ''),
-		($3, 1, $3, now() - interval '4 hours', now() - interval '3 hours', now() - interval '3 hours', now() + interval '21 hours',
+		($3, 1, 'default', $3, now() - interval '3 hours', now() - interval '3 hours', now() + interval '21 hours',
 			'legion-legion-legion-308-implementer', now() - interval '2 hours', 'passed', 'report'),
-		($4, 1, $4, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+		($4, 1, 'default', $4, now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
 			'legion-legion-legion-309-implementer', now() - interval '1 minute', 'passed', 'report')`,
 		retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
 		t.Fatalf("seed the retros after a close: %v", err)
@@ -1799,9 +1805,13 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 		values ('LEGION-304', 'LEGION', 'LEGION-304', 'acme/widgets', 304, 'abc', now(), now() + interval '336 hours')`); err != nil {
 		t.Fatalf("seed the open production check: %v", err)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into run_retros
-		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
-		('LEGION-305', 1, 'LEGION-305', now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros (issue, generation, tree, started_at)
+		values ('LEGION-305', 1, 'LEGION-305', now() - interval '2 hours')`); err != nil {
+		t.Fatalf("seed the run with the open retro: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into task_retros
+		(issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		('LEGION-305', 1, 'default', 'LEGION-305', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
 			'legion-legion-legion-305-implementer', null, '', '')`); err != nil {
 		t.Fatalf("seed the open retro: %v", err)
 	}

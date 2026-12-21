@@ -16,7 +16,7 @@ import (
 
 // AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
-	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
+	return (plan.WaitStep{Step: plan.Step{Role: step.Role, Key: step.AgentKey}, Type: step.Type}).Attests()
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation

@@ -261,6 +261,15 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	waitSteps := make(map[string][]plan.WaitStep, len(given.tasks))
+	for _, step := range given.steps {
+		waitSteps[step.Task] = append(waitSteps[step.Task], plan.WaitStep{
+			Step: plan.Step{Role: step.Role, Key: step.AgentKey, Together: step.Together}, Type: step.Type,
+		})
+	}
+	if refused := plan.SelectedWaitRefusals(fact.Plan.Tasks, func(task plan.Task) []plan.WaitStep { return waitSteps[task.ID] }); len(refused) != 0 {
+		return givenVersion{}, intake.PlanRefused(refused), nil
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err

@@ -3184,6 +3184,7 @@ type RetroReport struct {
 	Issue      string
 	Claim      claim.Token
 	Generation uint64
+	Task       string
 	PlanRating record.PlanRating
 }
 
@@ -3195,6 +3196,7 @@ func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 type RetroBoundEnded struct {
 	Issue      string
 	Generation uint64
+	Task       string
 }
 
 func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
