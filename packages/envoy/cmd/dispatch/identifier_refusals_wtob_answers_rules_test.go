@@ -3000,3 +3000,110 @@ func TestIdentifierWToBWB1BindsARefusedFollowerOfAnAnswer(t *testing.T) {
 		})
 	}
 }
+
+// TestIdentifierWToBWB1AnswersFrameEachSideByItsOwnBytes holds an answer whose body difference
+// WB-1 explains to the framing WB-23's framing rule gives each side's own written bytes
+// (verifyWrittenFramings): W's short answer with its Content-Length beside B's answer of 2,049
+// bytes or more, chunked with none, as census 21's r4/outputs/destination/other-refusal-too-large
+// recorded, passes, as does B's answer of 2,048 bytes with its Content-Length. Each control fails by
+// the side it names: B chunked at 2,048 bytes, B with a Content-Length past 2,048, W chunked though
+// its body fits, and B's plain answer of 1,024 bytes or more where its exchange accepted gzip. A
+// framing difference no entry explains keeps the exact comparison.
+func TestIdentifierWToBWB1AnswersFrameEachSideByItsOwnBytes(t *testing.T) {
+	t.Parallel()
+	const event = 7
+	route := wtobTestUnkeyed(http.MethodPost, "/api/v1/asks/{id}/answer", "/api/v1/asks/a-1/answer")
+	bBody := func(session string) string {
+		id, _ := json.Marshal(session)
+		return fmt.Sprintf(`{"id":"a-1","write_recipients":{"known":true,"items":[{"kind":"session","id":%s,"state":"routed"}],"event_ids":[%d]}}`, id, event) + "\n"
+	}
+	ruled := func(t *testing.T, session string) (identifierObservedAnswer, identifierObservedAnswer, identifierWToBRules) {
+		t.Helper()
+		w := wtobTestAnswer(0, 200, `{"id":"a-1"}`+"\n", nil)
+		w.RequestEffects = wtobTestDelta(0, nil, nil)
+		row := wtobTestEvent(event, "ask.answered", map[string]any{"id": "a-1"}, wtobTestSubjectKey, wtobTestSubjectProject)
+		after := row.Columns["after"].(map[string]any)
+		after["notify"], after["actor"] = true, map[string]any{"kind": "user", "id": "ada@example.test"}
+		b := wtobTestAnswer(1, 200, bBody(session), nil)
+		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {row}, "ask_followers": {}}, map[string][]map[string]any{
+			"listener": {wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject)},
+		})
+		c := wtobTestAfter(t, wtobTestCase(route, w, b, identifierWToBFixture{InboxPerson: map[int64][]string{event: {}}}),
+			map[string][]map[string]any{"ask_followers": {{"ask_id": "a-1", "session_id": session, "since": "2026-12-17T07:59:00+00:00"}}})
+		wtobTestClassify(t, &c, wtobShapeObject)
+		var rules identifierWToBRules
+		if err := wtobWB1Answer(&c, &rules); err != nil {
+			t.Fatalf("builder: %v", err)
+		}
+		return c.W, c.B, rules
+	}
+	chunked := func(a identifierObservedAnswer) identifierObservedAnswer {
+		a.Header = a.Header.Clone()
+		a.Header.Del("Content-Length")
+		a.TransferEncoding = []string{"chunked"}
+		return a
+	}
+	failsBecause := func(t *testing.T, res identifierComparisonResult, reasons ...string) {
+		t.Helper()
+		for _, reason := range reasons {
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, reason) }) {
+				t.Fatalf("want a failure naming %q: %v", reason, res.Differences)
+			}
+		}
+	}
+	// A session holding a CR is refused, so WB-1 binds it to its follower row; n more bytes of it
+	// put B's answer at 2,048 bytes, past which net/http chunks it.
+	padded := func(n int) string { return "s\r" + strings.Repeat("s", n) }
+	n := identifierBufferBeforeChunkingLength - len(bBody(padded(0)))
+	if len(bBody(padded(n))) != identifierBufferBeforeChunkingLength {
+		t.Fatalf("the boundary answer is %d bytes, want 2,048", len(bBody(padded(n))))
+	}
+	t.Run("b-chunked-past-2048-bytes", func(t *testing.T) {
+		w, b, rules := ruled(t, strings.Repeat("s", 5000))
+		res := wtobTestCompare(w, chunked(b), rules, compareWToB)
+		if !res.Equal {
+			t.Fatalf("W's short answer and B's chunked one past 2,048 bytes, each framed as its own bytes give it, must pass: %v", res.Differences)
+		}
+		for _, side := range []string{"left", "right"} {
+			if !slices.ContainsFunc(res.Bindings, func(r identifierBindingRecord) bool {
+				return r.Path == "header:Content-Length" && r.Kind == "derived-written-framing" && strings.HasPrefix(r.Source, side+" WB-1 ")
+			}) {
+				t.Fatalf("the %s side's framing must be audited as derived from its written bytes: %+v", side, res.Bindings)
+			}
+		}
+	})
+	t.Run("b-chunked-at-2049-bytes", func(t *testing.T) {
+		w, b, rules := ruled(t, padded(n+1))
+		if res := wtobTestCompare(w, chunked(b), rules, compareWToB); !res.Equal {
+			t.Fatalf("B's chunked answer of 2,049 bytes must pass: %v", res.Differences)
+		}
+	})
+	t.Run("b-with-its-length-at-2048-bytes", func(t *testing.T) {
+		w, b, rules := ruled(t, padded(n))
+		if res := wtobTestCompare(w, b, rules, compareWToB); !res.Equal {
+			t.Fatalf("B's answer of 2,048 bytes with its Content-Length must pass: %v", res.Differences)
+		}
+	})
+	t.Run("b-chunked-at-2048-bytes", func(t *testing.T) {
+		w, b, rules := ruled(t, padded(n))
+		failsBecause(t, wtobTestCompare(w, chunked(b), rules, compareWToB), `right framing Content-Encoding="" Content-Length="" Transfer-Encoding="chunked" is not the ""/"2048"/""`)
+	})
+	t.Run("b-with-a-length-past-2048-bytes", func(t *testing.T) {
+		w, b, rules := ruled(t, padded(n+1))
+		failsBecause(t, wtobTestCompare(w, b, rules, compareWToB), `right framing Content-Encoding="" Content-Length="2049" Transfer-Encoding="" is not the ""/""/"chunked"`)
+	})
+	t.Run("w-chunked-though-its-body-fits", func(t *testing.T) {
+		w, b, rules := ruled(t, strings.Repeat("s", 5000))
+		failsBecause(t, wtobTestCompare(chunked(w), chunked(b), rules, compareWToB), `left framing Content-Encoding="" Content-Length="" Transfer-Encoding="chunked" is not the ""/"13"/""`)
+	})
+	t.Run("b-plain-where-its-exchange-accepted-gzip", func(t *testing.T) {
+		w, b, rules := ruled(t, strings.Repeat("s", 5000))
+		b = chunked(b)
+		b.Exchange = &identifierWitnessedExchange{AcceptEncoding: "gzip", GoVersion: identifierFramingServerGo}
+		failsBecause(t, wtobTestCompare(w, b, rules, compareWToB), `right framing Content-Encoding="" Content-Length="" Transfer-Encoding="chunked" is not the "gzip"/""/"chunked"`)
+	})
+	t.Run("a-framing-difference-no-entry-explains", func(t *testing.T) {
+		w, b, _ := ruled(t, strings.Repeat("s", 5000))
+		failsBecause(t, wtobTestCompare(w, chunked(b), identifierWToBRules{}, compareWToB), "Transfer-Encoding mismatch: left=[] right=[chunked]", "header:Content-Length presence mismatch")
+	})
+}
