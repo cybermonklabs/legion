@@ -23,3 +23,11 @@ func StoredStreamPosition(ctx context.Context, tx pgx.Tx, consumer string) (time
 	err := tx.QueryRow(ctx, `select stream_time from consumer_positions where consumer = $1`, consumer).Scan(&at)
 	return at, err
 }
+
+// StoredStreamSeq reads the stream sequence of the last applied message of a consumer, and
+// pgx.ErrNoRows for a consumer that has applied none.
+func StoredStreamSeq(ctx context.Context, tx pgx.Tx, consumer string) (int64, error) {
+	var seq int64
+	err := tx.QueryRow(ctx, `select stream_seq from consumer_positions where consumer = $1`, consumer).Scan(&seq)
+	return seq, err
+}

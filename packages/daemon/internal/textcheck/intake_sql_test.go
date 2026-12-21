@@ -18,12 +18,6 @@ var intakeTables = []string{"consumer_positions", "processed_events"}
 
 var storeLayer = []string{"internal/record", "internal/store"}
 
-var intakeSQLExempt = map[string]string{
-	"internal/daemon/launch_profile.go replayLaunches": "the boot's read of the launch rows with no applied fact is a " +
-		"statement over claims, which the claims inventory (store/testdata/claims-statements.txt) and its plan and " +
-		"trace tests key by this caller; it reads processed_events only to leave out a launch already applied",
-}
-
 // Only the store layer sends a statement on a table intake owns. The check reads every Go file of
 // the daemon module but its tests and lists each string literal outside the store layer that holds
 // a statement on one of intakeTables, a literal joined with + read whole. Each table must have such
@@ -36,7 +30,6 @@ func TestOnlyTheStoreLayerHoldsIntakeSQL(t *testing.T) {
 		names[table] = regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(table) + `\b`)
 	}
 	inStore := map[string]bool{}
-	used := map[string]bool{}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -74,10 +67,6 @@ func TestOnlyTheStoreLayerHoldsIntakeSQL(t *testing.T) {
 						inStore[table] = true
 						continue
 					}
-					if key := relative + " " + function; intakeSQLExempt[key] != "" {
-						used[key] = true
-						continue
-					}
 					t.Errorf("%s:%d %s sends a statement on %s outside the store layer", filepath.ToSlash(path), fileSet.Position(at).Line, function, table)
 				}
 			})
@@ -86,11 +75,6 @@ func TestOnlyTheStoreLayerHoldsIntakeSQL(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("read the daemon's Go files: %v", err)
-	}
-	for key := range intakeSQLExempt {
-		if !used[key] {
-			t.Errorf("%s: exempt, but it sends no statement on an intake table any more; take it out of the exemptions", key)
-		}
 	}
 	for _, table := range intakeTables {
 		if !inStore[table] {
