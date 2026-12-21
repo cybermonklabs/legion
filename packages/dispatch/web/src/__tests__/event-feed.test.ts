@@ -2341,6 +2341,62 @@ test("an answer that lands inside the batch window after an event it was compose
   }
 });
 
+/** How often the feed walks the query cache for `count` live events of one kind on CORE-1, sent in
+ *  one batch window, its batch's refresh counted; and whether that refresh reached CORE-1's read. */
+async function cacheWalksOfABatch(count: number): Promise<{ refreshed: boolean; walks: number }> {
+  const client = new QueryClient();
+  let receive: EventsHandlers["onEvent"] | undefined;
+  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
+    (handlers) => {
+      receive = handlers.onEvent;
+      return () => {};
+    }
+  );
+  for (const key of [
+    ["issue", "CORE-1"],
+    ["issue", "CORE-9"],
+    ["issues", "project", "CORE"],
+    ["comments", "CORE-1"],
+    ["projects"],
+  ]) {
+    client.setQueryData(key, "answer");
+  }
+  const hook = renderHook(() => useEventFeed(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  const walks = spyOn(client.getQueryCache(), "getAll");
+  try {
+    const onEvent = receive;
+    if (onEvent === undefined) throw new Error("the feed did not subscribe");
+    const incoming = eventsByType["issue.pull_request_closed"];
+    await onFakeClock(async () => {
+      for (let index = 0; index < count; index += 1) {
+        act(() => onEvent(String(incoming.id + index), incoming));
+      }
+      await jump(BATCH_WINDOW_MS);
+    });
+    return {
+      refreshed: client.getQueryState(["issue", "CORE-1"])?.isInvalidated === true,
+      walks: walks.mock.calls.length,
+    };
+  } finally {
+    walks.mockRestore();
+    hook.unmount();
+    subscription.mockRestore();
+    client.clear();
+  }
+}
+
+// A replay hands the feed many events at once. The batch's refresh walks the cache for them all,
+// so no event's arrival may walk it again.
+test("a batch of twenty live events walks the query cache as often as a batch of one", async () => {
+  const one = await cacheWalksOfABatch(1);
+  const twenty = await cacheWalksOfABatch(20);
+  expect(one.refreshed).toBe(true);
+  expect(twenty).toEqual(one);
+});
+
 // Each ownerless type this build knows is read, so none offers the reload a type of a later
 // build gets.
 test.each(["access_group.changed", "github_repository.invalidated"] as const)(
