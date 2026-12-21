@@ -138,56 +138,88 @@ func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) 
 	return workflow.StuckReason(s, task, TimeOf(e.core.flow.Now())), nil
 }
 
-// RoundWaitsOnMergeState says whether the review round of task of issue stands and waits on
-// GitHub's merge state for pr, the task's own pull request or one it links, on the state the record
-// holds now (workflow.RoundWaitsOnMergeState). It applies no event and writes nothing.
-func (e Events) RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
-	return e.roundOn(ctx, tx, issue, task, pr, "waits on the merge state of", workflow.RoundWaitsOnMergeState)
+// RoundsWaitOnMergeState says, for each task in rounds, whether the review round of that task of
+// issue stands and waits on GitHub's merge state for the pull request rounds names for it, the
+// task's own or one it links (workflow.RoundWaitsOnMergeState), on one load of the issue's state as
+// the record holds it now (issueState) and each task's own pull requests (taskState). It applies no
+// event and writes nothing.
+func (e Events) RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error) {
+	loaded, err := e.issueState(ctx, tx, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read whether the review rounds of %s wait on GitHub's merge state: %w", issue, err)
+	}
+	waits := make(map[string]bool, len(rounds))
+	for task, pr := range rounds {
+		s, err := e.taskState(ctx, tx, loaded, task)
+		if err != nil {
+			return nil, fmt.Errorf("read whether the round of task %s of %s waits on the merge state of %s#%d: %w", task, issue, pr.Repo, pr.Number, err)
+		}
+		waits[task] = workflow.RoundWaitsOnMergeState(s, task, workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)})
+	}
+	return waits, nil
 }
 
 // RoundReadOwed says whether the review round of task of issue stands on an approval of pr, the
 // task's own pull request or one it links, that GitHub's next answer about its head can end, on the
 // state the record holds now (workflow.RoundReadOwed). It applies no event and writes nothing.
 func (e Events) RoundReadOwed(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
-	return e.roundOn(ctx, tx, issue, task, pr, "owes a read of the merge state of", workflow.RoundReadOwed)
-}
-
-// roundOn is judge's answer for the review round of task of issue and pr on the state the record
-// holds now (roundState); asks names the question in an error.
-func (e Events) roundOn(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest, asks string,
-	judge func(workflow.State, string, workflow.PullRequestKey) bool) (bool, error) {
 	s, err := e.roundState(ctx, tx, issue, task)
 	if err != nil {
-		return false, fmt.Errorf("read whether the round of task %s of %s %s %s#%d: %w", task, issue, asks, pr.Repo, pr.Number, err)
+		return false, fmt.Errorf("read whether the round of task %s of %s owes a read of the merge state of %s#%d: %w", task, issue, pr.Repo, pr.Number, err)
 	}
-	return judge(s, task, workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)}), nil
+	return workflow.RoundReadOwed(s, task, workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)}), nil
 }
 
-// roundState is the state the core reads the review round of task of issue on, as the record holds
-// it now: the state as an apply would load it, with the runner's kept effects
-// (corerun.Runner.StateIn), and the task's own pull request and its links among it, as a
-// pull-request event of task loads them (subjectOf).
-func (e Events) roundState(ctx context.Context, tx pgx.Tx, issue, task string) (workflow.State, error) {
+// loadedIssue is an issue's state as an apply would load it, with no event (issueState), and the
+// record's issue and stored plan the loads of each task's subject read (taskState).
+type loadedIssue struct {
+	state  workflow.State
+	stood  record.Issue
+	stored *record.StoredPlan
+}
+
+// issueState is the state the core reads issue's review rounds on, as the record holds it now: the
+// state as an apply would load it, with the runner's kept effects (corerun.Runner.StateIn), which
+// reads every task of the plan, with the issue and its plan.
+func (e Events) issueState(ctx context.Context, tx pgx.Tx, issue string) (loadedIssue, error) {
 	project, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.Event{}))
 	if err != nil {
-		return workflow.State{}, err
+		return loadedIssue{}, err
 	}
 	if len(project.Issues) != 1 {
-		return workflow.State{}, fmt.Errorf("the state holds %d issues, want 1", len(project.Issues))
+		return loadedIssue{}, fmt.Errorf("the state holds %d issues, want 1", len(project.Issues))
 	}
-	s := project.Issues[0]
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
-		return workflow.State{}, err
+		return loadedIssue{}, err
 	}
 	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
 	if err != nil {
-		return workflow.State{}, err
+		return loadedIssue{}, err
 	}
-	if err := e.core.subjectOf(ctx, tx, stood, stored, task, nil, &s); err != nil {
+	return loadedIssue{state: project.Issues[0], stood: stood, stored: stored}, nil
+}
+
+// taskState is loaded's state with the subject of task, its own pull request and its links among
+// it, as a pull-request event of task loads them (subjectOf). The load with no event reads no
+// subject, so each task's copy starts with none.
+func (e Events) taskState(ctx context.Context, tx pgx.Tx, loaded loadedIssue, task string) (workflow.State, error) {
+	s := loaded.state
+	s.PullRequest, s.Linked, s.Implementer = workflow.PullRequest{}, nil, ""
+	if err := e.core.subjectOf(ctx, tx, loaded.stood, loaded.stored, task, nil, &s); err != nil {
 		return workflow.State{}, err
 	}
 	return s, nil
+}
+
+// roundState is the state the core reads the review round of task of issue on (issueState,
+// taskState).
+func (e Events) roundState(ctx context.Context, tx pgx.Tx, issue, task string) (workflow.State, error) {
+	loaded, err := e.issueState(ctx, tx, issue)
+	if err != nil {
+		return workflow.State{}, err
+	}
+	return e.taskState(ctx, tx, loaded, task)
 }
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's

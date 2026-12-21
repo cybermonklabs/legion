@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -98,8 +101,9 @@ func waitsOnGitHub(t *testing.T, pool *pgxpool.Pool) bool {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	var waits bool
 	onTask(t, pool, engine, "LEGION-208", "default", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		var err error
-		waits, err = engine.RoundWaitsOnMergeState(ctx, tx, "LEGION-208", s.taskID.String(), pr)
+		task := s.taskID.String()
+		judged, err := engine.RoundsWaitOnMergeState(ctx, tx, "LEGION-208", map[string]record.PullRequest{task: pr})
+		waits = judged[task]
 		return err
 	})
 	return waits
@@ -599,4 +603,66 @@ func TestASettlementThatLetsTheRoundEndAsksTheReadThatEndsIt(t *testing.T) {
 			github.answered)
 	}
 	standsUntold(t, pool, phase.Accepting, "GitHub's answer after the settlement ends the round on the approval of a blocked, mergeable head whose own run concluded")
+}
+
+// The review step's rerun at the merge holds a round of the workflow core's (S3), and a CI
+// settlement asks the read that round owes, as it does in reviewing. LEGION-208, approved at its
+// merge, takes new work there: its reviewer's step runs again at the new head, which the
+// reviewer reports on and a writer approves. GitHub answers that head blocked and MERGEABLE,
+// nothing of it running and no review asked for, before any run of the head itself is settled; CI's
+// settlement brings one, so GitHub's next answer can end the round, and the settlement asks for it
+// (the core's RoundReadOwed). The task stands at its merge, where the engine's own account of an
+// open round (TaskScope.reviewRoundOpen) reads no rerun, so the engine asks the core whatever that
+// account says. The control is the same merge with no rerun: no round stands, and the same
+// settlement asks nothing.
+func TestASettlementAtAReviewRerunAtTheMergeAsksTheReadItsRoundOwes(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, rerun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rerun=%t", rerun), func(t *testing.T) {
+			t.Parallel()
+			r := approvedAtItsMerge(t, key)
+			head := headOne
+			if rerun {
+				head = headTwo
+				r.at(time.Hour)
+				mustSpend(t, "new work at the merge", r.apply("synchronize", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
+					Before: headOne, HeadSHA: headTwo, Base: "main", UpdatedAt: r.engine.Now(),
+					Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true}}))
+				task := taskOf(t, r.pool, r.engine, key)
+				if len(task.Reruns) == 0 || reviewerRunAt(t, r, key, task.Reruns[0]) != "open" {
+					t.Fatalf("after new work at the merge the task's reruns are %v, want the reviewer's open first: the premise of the case", task.Reruns)
+				}
+				r.at(2 * time.Hour)
+				mustTake(t, "the reviewer reports on the new head", complete(t, r.pool, r.engine, "rerun-review",
+					intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: wakeTokenOf(t, key, claim.RoleReviewer),
+						Summary: "reviewed again", Commit: headTwo, HandoffRecord: "review-2", HandoffVersion: 1}))
+				mustTake(t, "a writer approves the new head", r.apply("rerun-approval", intake.PullRequestReview{Repo: "sjawhar/legion",
+					Number: 42, ID: 300, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: "maintainer", AuthorCanWrite: true,
+					SubmittedAt: r.engine.Now()}))
+			}
+			r.at(3 * time.Hour)
+			mustSpend(t, "GitHub's answer", r.apply("read", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
+				HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked, ReviewsRequested: new(0),
+				HeadChecks: record.HeadChecksConcluded, ReadAt: r.engine.Now()}))
+			issueStandsIn(t, r.pool, key, phase.Merging)
+			if pr := recordedPR(t, r.pool, key); pr.HeadSHA != head || len(classify.HeadRuns(pr)) != 0 {
+				t.Fatalf("before the settlement #42 stands at %s with head runs %v, want %s with none: the premise of the case", pr.HeadSHA, classify.HeadRuns(pr), head)
+			}
+			var asked []string
+			r.engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) }
+			r.at(4 * time.Hour)
+			mustSpend(t, "CI's settlement of the head", r.apply("ci", intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head,
+				Generation: 100, Snapshot: "settled-" + head, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 70, Head: head, Conclusion: record.RunSucceeded}},
+				Failing: []string{}, Cancelled: []string{}}))
+			want := []string(nil)
+			if rerun {
+				want = []string{"sjawhar/legion#42"}
+			}
+			if !slices.Equal(asked, want) {
+				t.Fatalf("rerun=%t: CI's settlement asked the reads %v, want %v: the round of a review step's rerun at the merge owes the read GitHub's next answer ends it with, and a merge with no rerun holds no round",
+					rerun, asked, want)
+			}
+		})
+	}
 }

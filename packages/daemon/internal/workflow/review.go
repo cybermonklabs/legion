@@ -1218,26 +1218,31 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if cause == causeMove {
 		return true, issue, nil
 	}
-	// A CI settlement can conclude the last check without changing the stored merge state.
-	// Read the merge state again so the core can see the concluded checks with a fresh answer.
-	if !s.reviewRoundOpen() {
-		return cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, issue, err
-	}
-	if cause != causeCompletion && e.technicalReviewReadOwed(s, reviewer, pr) {
-		return true, issue, nil
-	}
-	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
+	// The engine's own account of an open round (reviewRoundOpen) gates only the reads it still
+	// owns: a technical review at a confirmed conflict, and a settlement that decides a conflict
+	// again. A CI settlement can conclude the last check without changing the stored merge state;
+	// read the merge state again so the core can see the concluded checks with a fresh answer.
+	if s.reviewRoundOpen() {
+		reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return false, issue, err
+		}
+		if cause != causeCompletion && e.technicalReviewReadOwed(s, reviewer, pr) {
+			return true, issue, nil
+		}
+		if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
+			return true, issue, nil
+		}
+	} else if cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr) {
 		return true, issue, nil
 	}
 	// The read can end the round on an approval of the task's own pull request or of a linked one
 	// of the round, an approval a forward merge carried among them, whatever merge state the record
 	// holds: a settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer is the fact that ends it. The
-	// workflow core alone judges that (RoundReadOwed), over the same approval it moves the round on.
+	// workflow core alone judges that (RoundReadOwed), over the same approval it moves the round on,
+	// and where the round stands: the review step's rerun at the merge holds one, which
+	// reviewRoundOpen does not read.
 	owed, err := e.coreEvents.RoundReadOwed(ctx, tx, issue.Key, s.taskID.String(), *pr)
 	return owed, issue, err
 }
@@ -1254,13 +1259,14 @@ func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.Pu
 	return owed, err
 }
 
-// RoundWaitsOnMergeState says whether the workflow core's review round of task of issue stands and
-// waits on GitHub's merge state for pr, the task's own pull request or one it links, as the record
-// holds it in tx (CoreEvents.RoundWaitsOnMergeState): the judge the state's mergeWait reads. Every
-// round it holds for is one the engine asks a read for (RoundReadOwed, mergeStateOwed). task is the
-// plan's id of the task, "" for an issue with no plan rows.
-func (e *Engine) RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
-	return e.coreEvents.RoundWaitsOnMergeState(ctx, tx, issue, task, pr)
+// RoundsWaitOnMergeState says, for each task in rounds, whether the workflow core's review round
+// of that task of issue stands and waits on GitHub's merge state for the pull request rounds names
+// for it, the task's own or one it links, on one load of the issue's state as the record holds it in
+// tx (CoreEvents.RoundsWaitOnMergeState): the judge the state's mergeWait reads. Every round it
+// holds for is one the engine asks a read for (RoundReadOwed, mergeStateOwed). A task is the plan's
+// id, "" for an issue with no plan rows.
+func (e *Engine) RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error) {
+	return e.coreEvents.RoundsWaitOnMergeState(ctx, tx, issue, rounds)
 }
 
 // A rollup read can remain in flight while the last CI settlement commits, then record running
