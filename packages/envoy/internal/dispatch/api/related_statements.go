@@ -2,12 +2,10 @@ package api
 
 import (
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -200,62 +198,21 @@ func relatedMeaningText(posts, excluding bool) string {
 
 // relatedMeaningWalks is the first statement of a meaning search over scope (relatedWalks):
 // search's meaning arms, their walks, the checks of a short walk and the exact sorts after one,
-// over q alone, and none of the keyword CTEs, behind the walks' gates (relatedMeaningWalk). It
-// answers the arms' rows and whether every gate was open. pgvector runs a walk's first call, and
+// over q alone, and none of the keyword CTEs, each walk behind its gates
+// (searchMeaningWalkCalls). It answers the arms' rows. pgvector runs a walk's first call, and
 // each call that resumes it, as one call that checks for no interrupt. Run after the keyword
 // CTEs, the meaning deadline can fall inside that call, and the transaction then ends that long
 // past it; run first, the walks end that call long before the deadline, and a cancel at the
 // deadline lands in a read that checks for it.
 func relatedMeaningWalks(scope meaningProjectScope) relatedWalks {
 	arms := searchMeaningUnindexedKinds
-	gates := make([]string, 0, len(relatedWalkFirstCalls))
-	for _, name := range slices.Sorted(maps.Keys(relatedWalkFirstCalls)) {
-		gates = append(gates, `select open from `+name+`_walk_gate`)
-	}
 	return relatedNumbered(relatedQOpener(relatedMeaningSeen) +
-		searchMeaningArms(relatedMeaningSeen, scope, searchSince, arms, relatedMeaningWalk) + `meaning_walked as (
+		searchMeaningArms(relatedMeaningSeen, scope, searchSince, arms, searchMeaningWalkOfTheCheck) + `meaning_walked as (
   ` + strings.TrimPrefix(searchMeaningKindArms("", arms), "\n  union all ") + `
 )
-select coalesce(jsonb_agg(meaning_walked), '[]'::jsonb),
-       (select bool_and(open) from (` + strings.Join(gates, " union all ") + `) gates)
+select coalesce(jsonb_agg(meaning_walked), '[]'::jsonb)
   from meaning_walked`)
 }
-
-// relatedWalkFirstCalls bounds the cold first call of each walk the check gates, by its candidates'
-// name (searchMeaningCandidates): the longest cold first call of the walk's HNSW scan on the
-// recipe's fixture, times 2.4, the largest ratio of production's sizes to the fixture's. The issue
-// walk on embeddings_cosine_issue (16,424 pages, 15,083 tuples) took 1,232 to 1,797 ms to its first
-// row, so 4.31 s; the message walk on embeddings_cosine_message_block (34,552 pages, 32,771
-// tuples) 1,009 to 1,199 ms, so 2.88 s; on a node of 1.341 ms a read, nine inputs. The ask walk
-// read no HNSW index on any input and takes no gate.
-var relatedWalkFirstCalls = map[string]time.Duration{
-	"meaning_issue":   4310 * time.Millisecond,
-	"meaning_message": 2880 * time.Millisecond,
-}
-
-// relatedTransactionEnd is how long after its start the check's meaning transaction is held to end,
-// the 5 s within which the server ends each of its transactions, and relatedWalkGateMargin what a
-// gate keeps of it besides a walk's first call: the cancel that call delays and the rollback
-// after it, which ended the transaction 4 to 8 ms after the call returned on the fixture.
-const (
-	relatedTransactionEnd = 5 * time.Second
-	relatedWalkGateMargin = 100 * time.Millisecond
-)
-
-// relatedMeaningWalk is how the check's meaning arms walk: searchMeaningWalkOfTheCheck's windows,
-// each walk of relatedWalkFirstCalls behind a gate that opens only while its first call, at its
-// bound, can end before relatedTransactionEnd less relatedWalkGateMargin, on Postgres's clock
-// from the transaction's start. A shut gate makes no call of the index (searchMeaningCandidates),
-// and relatedMeaningRead answers errRelatedWalkGateShut for the walks it shut.
-var relatedMeaningWalk = func() searchMeaningWalk {
-	walk := searchMeaningWalkOfTheCheck
-	walk.gates = map[string]string{}
-	for name, firstCall := range relatedWalkFirstCalls {
-		walk.gates[name] = `clock_timestamp() < transaction_timestamp() + interval '` +
-			strconv.FormatInt((relatedTransactionEnd-relatedWalkGateMargin-firstCall).Milliseconds(), 10) + ` milliseconds'`
-	}
-	return walk
-}()
 
 var relatedPlaceholder = regexp.MustCompile(`\$[0-9]+`)
 

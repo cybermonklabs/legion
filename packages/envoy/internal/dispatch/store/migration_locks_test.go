@@ -241,6 +241,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"related_checks": {"AccessExclusiveLock"},
 		},
 		"20261221131500_related_rows_by_key": {},
+		"20261221200000_meaning_walk_within": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

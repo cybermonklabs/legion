@@ -1466,10 +1466,11 @@ var searchClientConnectionCheck = `set local client_connection_check_interval = 
 
 // searchStatementEnded reports whether err is Postgres ending a search statement itself - a
 // meaning statement, or the keyword one - rather than answering it: SQLSTATE 57014,
-// query_canceled, which is what searchStatementBound raises when a query outlasts it, and
-// what an operator's pg_cancel_backend raises too. A caller's own context ending is not this
-// error - pgx answers that with the context's error - so a caller that tells a timeout from a
-// failure has to read the error as well as its context (relatedMeaningStage, searchFailed).
+// query_canceled, which is what searchStatementBound raises when a query outlasts it, what a
+// meaning walk raises at its gate (searchMeaningWalkCalls), and what an operator's
+// pg_cancel_backend raises too. A caller's own context ending is not this error - pgx answers that
+// with the context's error - so a caller that tells a timeout from a failure has to read the error
+// as well as its context (relatedMeaningStage, searchFailed).
 func searchStatementEnded(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "57014"
@@ -2073,22 +2074,86 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 }
 
 // searchMeaningWalk is how the per-kind arms of a meaning statement walk: how many windows an ask
-// or a message arm takes, whether a short walk's exact sort is held to searchMeaningExactScope
-// (searchMeaningCandidates), and the gate, by candidate name, that a walk's start must pass. A
-// statement of the present walks under searchMeaningWalkScan's bound and holds its exact sorts to
-// that scope too, so no read of it grows with the corpus; the related-item check walks
-// searchWindowCandidates windows under searchMeaningScan alone, behind its own gates
-// (relatedMeaningWalk).
+// or a message arm takes, and whether a short walk's exact sort is held to searchMeaningExactScope
+// (searchMeaningCandidates). A statement of the present walks under searchMeaningWalkScan's bound
+// and holds its exact sorts to that scope too, so no read of it grows with the corpus; the
+// related-item check walks searchWindowCandidates windows under searchMeaningScan alone.
 type searchMeaningWalk struct {
 	windows int
 	bounded bool
-	gates   map[string]string
 }
 
 var (
 	searchMeaningWalkOfThePresent = searchMeaningWalk{windows: searchMeaningWalkWindows, bounded: true}
 	searchMeaningWalkOfTheCheck   = searchMeaningWalk{windows: searchWindowCandidates}
 )
+
+// searchWalkCall bounds one kind of call a walk makes of its HNSW index: blocks, the most index
+// blocks such a call read, and growth, how many times as many blocks the same calls read on an
+// index built the same way from a sample 2.4 times as large, the ruled scale of production's
+// indexes to the recipe fixture's.
+type searchWalkCall struct {
+	blocks int
+	growth float64
+}
+
+// bound is how long the call takes at most at production's size: its blocks, grown, each a random
+// read at searchWalkBlockRead.
+func (c searchWalkCall) bound() time.Duration {
+	return time.Duration(float64(c.blocks) * c.growth * float64(searchWalkBlockRead))
+}
+
+// searchWalkCalls bounds a walk's first call of its index and each call that resumes the walk
+// (hnsw.iterative_scan).
+type searchWalkCalls struct {
+	first, resumed searchWalkCall
+}
+
+// searchMeaningWalkCalls bounds each call a walk makes of its HNSW index, by the walk's candidates'
+// name (searchMeaningCandidates). pgvector makes each call as one call that checks for no cancel,
+// so a statement timeout or a cancel landing inside one waits for it to end; a walk starts no call
+// once the time left to its transaction's end, searchTransactionEnd, is less than the call's bound
+// (searchWalkWithin).
+//
+// The blocks are the most index blocks one call read, cold, on the recipe's fixture (issue walks
+// on embeddings_cosine_issue, ask walks on embeddings_cosine_ask_part, message walks on
+// embeddings_cosine_message_block), with each of its nine inputs' query vectors read to the end
+// of the index, under the related-item check's settings (hnsw.ef_search 400, relaxed_order) and a
+// search of the present's (100, and hnsw.max_scan_tuples 1,000), whose calls read no more on any
+// index. The growth is the largest such call's blocks on an index of a 2.4-times sample of the
+// window kinds' vectors over the largest on an index of a sample of the kind's own size, built
+// with the same operator class and defaults and read with the same nine vectors under the check's
+// settings, and at least 1: first calls read no more on the larger issue and ask indexes, and the
+// search of the present's grown calls stay below these.
+var searchMeaningWalkCalls = func() map[string]searchWalkCalls {
+	issue := searchWalkCalls{first: searchWalkCall{blocks: 1171, growth: 1}, resumed: searchWalkCall{blocks: 2144, growth: 1.461}}
+	ask := searchWalkCalls{first: searchWalkCall{blocks: 1691, growth: 1}, resumed: searchWalkCall{blocks: 1663, growth: 1.481}}
+	return map[string]searchWalkCalls{
+		"meaning_issue":          issue,
+		"meaning_issue_filtered": issue,
+		"meaning_ask":            ask,
+		"other_project":          ask,
+		"meaning_message":        {first: searchWalkCall{blocks: 1259, growth: 2.193}, resumed: searchWalkCall{blocks: 2183, growth: 1.400}},
+	}
+}()
+
+// searchWalkBlockRead is what one block of a call costs at most: production's random read.
+const searchWalkBlockRead = 687 * time.Microsecond
+
+// searchTransactionEnd is how long after its start a meaning transaction ends, the 5 s within which
+// the server ends each of its transactions, and searchWalkGateMargin what a gate keeps of it besides
+// the call: the cancel that call delays and the rollback after it, which ended the transaction 4 to
+// 8 ms after a call returned on the fixture.
+const (
+	searchTransactionEnd = 5 * time.Second
+	searchWalkGateMargin = 100 * time.Millisecond
+)
+
+// searchWalkWithin is how long after its transaction's start a call may still start: what leaves
+// the call's bound before searchTransactionEnd, less searchWalkGateMargin.
+func searchWalkWithin(call searchWalkCall) time.Duration {
+	return searchTransactionEnd - searchWalkGateMargin - call.bound()
+}
 
 // searchMeaningExactScope is the most qualifying rows a statement of the present sorts exactly
 // where its walk comes back short (searchMeaningCandidates). HNSW ends a walk early over
@@ -2113,27 +2178,27 @@ const searchMeaningExactScope = 1000
 // vector from disk cold. count is the selection that bounded count reads, empty for selection
 // itself: a window arm's leaves out a test the walk and the exact sort both still apply
 // (searchMeaningArms' windowCount).
+//
+// The walk tests meaning_walk_within twice (migration 20261221200000), each ending the statement
+// once the call it comes before might not end within the transaction (searchMeaningWalkCalls).
+// Once before the index's first call: a one-row CTE the walk joins laterally and tests inside the
+// scan's own select, so the scan's gating Result reads it before the scan starts. And on every row
+// the scan hands up, the last of which comes before the call that resumes the walk: the row's kind
+// places that test at the scan of embeddings, so a row a later filter or join refuses is still
+// tested. The exact sort and the counts call no HNSW index and take no gate.
 func searchMeaningCandidates(name, selection, count, distance, depth string, walk searchMeaningWalk) string {
 	walked, full := name+"_walk", name+"_walk_full"
-	scan := selection + `
-   order by ` + distance + `
-   limit ` + depth
-	opener, shut := "", ""
-	// A gate is a one-row CTE the walk joins laterally and tests inside the scan's own select: a
-	// shut gate leaves the scan's gating Result false, so the index is never called, and the
-	// check of a short walk reads the walk as complete rather than sort the scope exactly.
-	if gate := walk.gates[name]; gate != "" {
-		opener = walked + `_gate as materialized (
-  select ` + gate + ` as open
+	calls := searchMeaningWalkCalls[name]
+	opener := walked + `_gate as materialized (
+  select public.meaning_walk_within('` + name + `', ` + strconv.FormatInt(searchWalkWithin(calls.first).Milliseconds(), 10) + `) as open
 ),
 `
-		scan = `
+	scan := `
   select walked.* from ` + walked + `_gate gate cross join lateral (` + selection + `
      and gate.open
+     and public.meaning_walk_within(e.kind, ` + strconv.FormatInt(searchWalkWithin(calls.resumed).Milliseconds(), 10) + `) is not null
    order by ` + distance + `
    limit ` + depth + `) walked`
-		shut = ` or not (select open from ` + walked + `_gate)`
-	}
 	check := `n = (
     select count(*) from (` + selection + `
      limit walked.n + 1
@@ -2157,7 +2222,7 @@ func searchMeaningCandidates(name, selection, count, distance, depth string, wal
 	return opener + walked + ` as materialized (` + scan + `
 ),
 ` + full + ` as materialized (
-  select case when n = ` + depth + shut + ` then true else ` + check + ` end as complete
+  select case when n = ` + depth + ` then true else ` + check + ` end as complete
     from (select count(*) as n from ` + walked + `) walked
 ),
 ` + name + `_candidates as (
