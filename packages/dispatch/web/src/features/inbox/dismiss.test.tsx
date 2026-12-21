@@ -11,7 +11,7 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -112,6 +112,7 @@ test("a waiting thread offers Dismiss in the opened item, not in its compact row
 
   await user.click(row);
   const item = await screen.findByTestId("inbox-reading-view");
+  await user.click(within(item).getByRole("button", { exact: true, name: "More" }));
   expect(within(item).getByRole("button", { name: /^Dismiss/ })).toBeInTheDocument();
 });
 
@@ -260,7 +261,7 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
     clicks.details.length = 0;
     await user.pointer({ keys: "[MouseLeft]", target: first });
     const second = await waitFor(() => dismissOf("reply:c9"));
-    await user.pointer({ keys: "[MouseLeft]", target: second });
+    fireEvent.click(second, { detail: 2 });
     await afterFrameAndTasks();
     expect(clicks.details).toEqual([1, 2]);
     expect(rowIds()).toEqual(["reply:c9"]);
@@ -414,7 +415,7 @@ test("a short row's cut texts carry their whole text as a title: an ask's questi
   const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-long"]') as HTMLElement;
   expect(askRow.querySelector(`[title="${CSS.escape(question)}"]`)?.textContent).toBe(question);
   const owner = document
-    .querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-row-context]')
+    .querySelector<HTMLElement>('[data-inbox-row="agent:message-1"] [data-inbox-author]')
     ?.querySelector<HTMLElement>(`[title="${CSS.escape(agent.session.name)}"]`);
   expect(owner?.textContent).toBe(agent.session.name);
 });
@@ -1030,25 +1031,46 @@ test.each([
       const row = (id: string) =>
         document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`) as HTMLElement;
 
-      const deleted = row("reply:c1");
+      const user = userEvent.setup();
+      const subject = async (id: string) => {
+        const listed = row(id);
+        if (width !== undefined) return { box: listed, close: async () => {} };
+        await user.click(listed);
+        const view = await screen.findByTestId("inbox-reading-view");
+        const box = await waitFor(() => {
+          const root = view.querySelector<HTMLElement>("[data-inbox-thread-subject]");
+          if (root === null) throw new Error(`${id} has no opened subject`);
+          return root;
+        });
+        return {
+          box,
+          close: async () => {
+            await user.click(within(view).getByRole("button", { name: "Back to the Inbox list" }));
+          },
+        };
+      };
+
+      expect(row("reply:c1").querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
+      expect(await openDismiss(user, "reply:c1")).toHaveAttribute("aria-label", "Dismiss: Deleted by alice");
+      if (width === undefined) {
+        await user.click(screen.getByRole("button", { name: "Back to the Inbox list" }));
+      }
+      const deleted = await subject("reply:c1");
       await waitFor(() =>
-        expect(deleted.querySelector("[data-post-deleted]")?.textContent).toContain(
-          "Deleted by alice"
-        )
+        expect(deleted.box.querySelector("[data-post-deleted]")?.textContent).toContain("Deleted by alice")
       );
-      expect(deleted.querySelector('[title="Deleted by alice"]')).not.toBeNull();
-      expect(deleted.querySelector('[aria-label="Select Deleted by alice"]')).not.toBeNull();
-      expect(deleted.querySelector('[aria-label="Dismiss: Deleted by alice"]')).not.toBeNull();
-      expect(deleted.textContent).not.toContain("edited");
+      expect(deleted.box.textContent).not.toContain("edited");
+      await deleted.close();
 
-      const edited = row("reply:c2");
-      expect(edited.textContent).toContain("Edited root · edited");
-      expect(edited.querySelector('[aria-label="Select Edited root"]')).not.toBeNull();
+      expect(row("reply:c2").querySelector('[aria-label="Select Edited root"]')).not.toBeNull();
+      const edited = await subject("reply:c2");
+      expect(edited.box.textContent).toContain("Edited root · edited");
+      await edited.close();
 
-      const standing = row("reply:c9");
-      expect(standing.textContent).toContain("Standing root");
-      expect(standing.textContent).not.toContain("edited");
-      expect(standing.querySelector("[data-post-deleted]")).toBeNull();
+      const standing = await subject("reply:c9");
+      expect(standing.box.textContent).toContain("Standing root");
+      expect(standing.box.textContent).not.toContain("edited");
+      expect(standing.box.querySelector("[data-post-deleted]")).toBeNull();
     } finally {
       // Unmounted first: the window going back below the split width would draw the page's
       // other layout while the column's reads still settle.

@@ -1128,7 +1128,7 @@ html[data-issue-page-drawn] {
 .inbox-compact-row {
   align-items: center;
   display: flex;
-  gap: 12px;
+  gap: 8px;
   height: 56px;
   padding-inline: 12px;
 }
@@ -1161,19 +1161,51 @@ html[data-issue-page-drawn] {
   align-items: center;
   display: flex;
   flex: none;
-  gap: 12px;
+  gap: 4px;
   position: relative;
 }
 
-[data-inbox-compact-row] [data-inbox-row-check] {
+[data-inbox-row-check] {
   align-items: center;
   display: flex;
   flex: none;
   justify-content: center;
-  width: 36px;
+  width: 44px;
+}
+
+.inbox-compact-row [data-inbox-row-check] > label {
+  align-items: center;
+  block-size: 44px;
+  inline-size: 44px;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+}
+
+[data-inbox-phone-row] [data-inbox-row-check] > label {
+  transform: translateY(12px);
+}
+
+.inbox-compact-row a[data-inbox-key],
+.inbox-compact-row [data-inbox-row-title] > a {
+  block-size: 28px;
+  line-height: 28px;
+}
+
+/* Align the handled row's controls with its text, not with the leading checkbox. */
+.inbox-compact-act {
+  padding-inline-start: 84px;
+}
+
+[data-inbox-compact-row]:has([data-inbox-avatar]) + .inbox-compact-act {
+  padding-inline-start: 104px;
 }
 
 @media (hover: hover) and (pointer: fine) {
+  [data-inbox-compact-row] + .inbox-compact-act {
+    padding-inline-start: 56px;
+  }
+
   [data-inbox-compact-row] [data-inbox-row-face] {
     display: flex;
     justify-content: center;
@@ -1184,6 +1216,7 @@ html[data-issue-page-drawn] {
     opacity: 0;
     pointer-events: none;
     position: absolute;
+    inset-inline-start: -4px;
   }
 
   [data-inbox-row]:is(:hover, :focus-within) [data-inbox-compact-row] [data-inbox-row-face],
@@ -1200,6 +1233,12 @@ html[data-issue-page-drawn] {
 
 /* These links open the row on touch, so the 56px row is their touch target. */
 @media (any-pointer: coarse) {
+  .inbox-compact-row a[data-inbox-key],
+  .inbox-compact-row [data-inbox-row-title] > a {
+    block-size: 36px;
+    line-height: 36px;
+  }
+
   [data-inbox-compact-row] [data-inbox-row-line] a[href],
   [data-inbox-phone-row] [data-inbox-row-head] a[data-inbox-key][href] {
     display: revert-layer;

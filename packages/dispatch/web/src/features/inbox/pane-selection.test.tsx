@@ -462,9 +462,12 @@ for (const [order, title] of [
         refetched = queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
         await next.requested;
       });
-      const host = surface === "list row" ? shortRow("reply:c1") : screen.getByTestId("inbox-pane");
-      const control = within(host).getByRole("button", { name: /^Dismiss: / });
-      await user.pointer({ keys: "[MouseLeft>]", target: control });
+      const head = surface === "column head";
+      const control = head
+        ? within(screen.getByTestId("inbox-pane")).getByRole("button", { name: /^Dismiss: / })
+        : shortRow("reply:c1");
+      if (head) await user.pointer({ keys: "[MouseLeft>]", target: control });
+      else control.focus();
       expect(control).toHaveFocus();
       expect(dismiss).not.toHaveBeenCalled();
       if (order === "before click") {
@@ -479,7 +482,8 @@ for (const [order, title] of [
       }
       // A completed click cancels the old read and starts a distinct read after its write.
       const afterWrite = threads.nextRead();
-      await user.pointer({ keys: "[/MouseLeft]", target: control });
+      if (head) await user.pointer({ keys: "[/MouseLeft]", target: control });
+      else await user.keyboard("e");
       await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
       expect(cancel).toHaveBeenCalledWith({ queryKey: inboxThreadsQuery().queryKey });
       await act(async () => {

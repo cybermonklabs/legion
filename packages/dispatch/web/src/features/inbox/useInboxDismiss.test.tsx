@@ -62,14 +62,15 @@ function seededPage(client: QueryClient): QueryClient {
   return seedInbox(client, [replyRow("c1"), replyRow("c9")], [], restores);
 }
 
-/** Presses the Dismiss of the row `id` names, once the list draws it. */
+/** Dismisses the focused compact row without opening it. */
 async function dismissRow(id: string): Promise<void> {
-  const control = await waitFor(() => {
-    const found = document.querySelector<HTMLElement>(`[data-inbox-dismiss="${id}"]`);
-    if (found === null) throw new Error(`the list draws no Dismiss of ${id}`);
+  const row = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>(`[data-inbox-row="${id}"]`);
+    if (found === null) throw new Error(`the list does not draw ${id}`);
     return found;
   });
-  await userEvent.setup().click(control);
+  row.focus();
+  await userEvent.setup().keyboard("e");
 }
 
 /** The line the list says a kept dismissal in (plain text at load, with no alert or status role). */

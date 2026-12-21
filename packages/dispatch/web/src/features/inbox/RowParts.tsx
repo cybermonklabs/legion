@@ -39,10 +39,18 @@ export function RowAvatar({ actor, row }: { actor: Actor | null; row: InboxListR
 }
 
 export function RowWriter({ actor, row }: { actor: Actor | null; row: InboxListRow }): ReactNode {
-  const sessionName = row.kind === "thread" && row.thread.kind === "agent" ? row.thread.session?.name : undefined;
-  return <span className="flex min-w-0 grow text-sm font-semibold" data-inbox-author="" data-inbox-row-context="">
-    {actor === null ? <span className="truncate">{row.kind === "answered" ? "You" : "Unknown writer"}</span> : sessionName === undefined ? <AgentName actor={actor} className="min-w-0 truncate" kind="static" /> : <TruncatedText title={sessionName}>{sessionName}</TruncatedText>}
-  </span>;
+  const session = row.kind === "thread" && row.thread.kind === "agent" ? row.thread.session : undefined;
+  return (
+    <span className="flex min-w-0 grow text-sm font-semibold" data-inbox-author="">
+      {session !== undefined ? (
+        <AgentName className="min-w-0 truncate" kind="static" sessionId={session.id} storedTitle={session.name} />
+      ) : actor === null ? (
+        <span className="truncate">{row.kind === "answered" ? "You" : "Unknown writer"}</span>
+      ) : (
+        <AgentName actor={actor} className="min-w-0 truncate" kind="static" />
+      )}
+    </span>
+  );
 }
 
 export function RowKey({ owner, to }: { owner: OpenAskOwner | null; to?: string | undefined }): ReactNode {
@@ -85,5 +93,5 @@ function ThreadReplyLine({ thread }: { thread: MyReplyRow }): ReactNode {
   const deleted = postDeletion(reply);
   if (deleted !== null) return <span className="italic">{deletedLineText(deleted, actor)}</span>;
   const kind = reply.kind === "answer" ? "ask" : thread.kind === "agent" || thread.kind === "message" ? "message" : "comment";
-  return <MarkdownPreview className="inline" fullTitle lines={1} markdown={reply.first_line} source={textSourceOf(kind, reply.id, thread.issue?.key, reply.question_document)} surface="inbox-phone-reply" taskComments={EMPTY_CUT} tree={reply.first_line_tree} />;
+  return <MarkdownPreview className="inline" fullTitle lines={1} markdown={reply.first_line} source={textSourceOf(kind, reply.id, thread.issue?.key, reply.question_document)} surface="inbox-reply-row" taskComments={EMPTY_CUT} tree={reply.first_line_tree} />;
 }

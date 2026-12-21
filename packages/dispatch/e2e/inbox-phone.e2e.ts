@@ -192,6 +192,7 @@ async function seedPhoneInbox(): Promise<{
   thread: string;
 }> {
   await createProject({ key: "CORE", name: "Core" });
+  await setLiveSessions([THREAD_SESSION]);
   const lease = await createIssue({ project: "CORE", title: "Lease handover" });
   const shortQuestion = "Ship the lease handover before the freeze, or hold it for the audit?";
   const short = await createAsk(lease.key, { question: shortQuestion }, session);
@@ -254,8 +255,10 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
     const askRow = inboxRow(page, seed.shortId);
     await expect(askRow).toContainText("e2e-session-title");
     await expect(askRow.locator("[data-inbox-row-text]")).toContainText(seed.shortQuestion);
-    await expect(inboxRow(page, seed.thread).locator("[data-inbox-row-text]")).toContainText(
-      `${THREAD_SESSION.session_id.slice(0, 8)}`
+    const thread = inboxRow(page, seed.thread);
+    await expect(thread.locator("[data-inbox-author]")).toContainText("Release bot");
+    await expect(thread.locator("[data-inbox-row-text]")).toContainText(
+      "Two hours from tonight, after the freeze lifts."
     );
     await assertPageFits(page);
 

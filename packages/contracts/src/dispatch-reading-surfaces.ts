@@ -64,6 +64,7 @@ export type DispatchReadingSurface =
   | "ask-thread-reply"
   | "define-agent-answer"
   | "inbox-ask-row"
+  | "inbox-reply-row"
   | "inbox-control-name"
   | "approval-ask-question"
   | "inbox-thread-turn"
@@ -417,7 +418,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "broadcasts-list-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    files: ["packages/dispatch/web/src/features/inbox/RowParts.tsx"],
     reach: "/?show=done, an answered ask's row, its question",
     record: true,
     rendered: true,
@@ -827,11 +828,18 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "define-agent-answer",
   },
   {
-    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    files: ["packages/dispatch/web/src/features/inbox/RowParts.tsx"],
     reach: "/, an ask row's one-line question",
     record: true,
     rendered: true,
     surface: "inbox-ask-row",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/inbox/RowParts.tsx"],
+    reach: "/, the latest reply's first line in an Inbox row",
+    record: true,
+    rendered: true,
+    surface: "inbox-reply-row",
   },
   {
     files: [
