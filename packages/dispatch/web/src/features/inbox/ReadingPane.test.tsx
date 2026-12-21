@@ -927,12 +927,22 @@ function expectApprovalControls(
   );
 }
 
-function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
-  const chip = within(container).getByRole("button", { name: `Approved v${version}` });
+function expectReviewChip(controls: HTMLElement, name: string): HTMLElement {
+  const chip = within(controls).getByRole("button", { exact: true, name });
   expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+  const item = approvalItem();
+  expect(item).toContainElement(chip);
+  const question = within(item).getByTestId("pane-approval-question");
+  expect(question).not.toContainElement(chip);
+  expect(question.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(
+    0
+  );
+  const pane = screen.getByTestId("inbox-pane");
+  expect(pane.querySelectorAll('button[aria-haspopup="dialog"]')).toHaveLength(1);
+  return chip;
 }
 
-/** The request's own content, below the action controls and outside the shared card head. */
+/** The request's own content, outside the shared card head. */
 function approvalItem(): HTMLElement {
   const item = screen
     .getByTestId("inbox-pane")
@@ -946,12 +956,23 @@ function expectNoApprovalState(container: HTMLElement): void {
   expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
+function expectNoRequestWaitingState(item: HTMLElement): void {
+  expect(item.querySelector("[data-request-awaits]")).toBeNull();
+}
+
+function expectNoRequestApprovedLabel(item: HTMLElement, controls: HTMLElement): void {
+  // A document may say Approved inside its controls even when the request is not approved.
+  const labels = within(item).queryAllByText(/Approved/);
+  expect(labels.filter((label) => !controls.contains(label))).toHaveLength(0);
+}
+
 function expectWaitingState(item: HTMLElement, label: string, readOut = label): HTMLElement {
   const pill = within(item).getByText(label);
   expect(pill).toHaveAttribute("data-request-awaits");
   expect(pill).toHaveAttribute("title", readOut);
   expect(pill.textContent).toBe(readOut);
-  expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+  expect(item.querySelectorAll("[data-request-awaits]")).toHaveLength(1);
+  expect(pill.closest("[data-inbox-approval-controls]")).toBeNull();
   return pill;
 }
 
@@ -964,7 +985,7 @@ function expectUnknownSecondDocument(controls: HTMLElement): void {
   ).toEqual(["spec.md v4 · Approved", "verification.md v2"]);
 }
 
-test("on a phone the review chip appears in the controls only after its document is read", async () => {
+test("on a phone the review chip appears below the question only after its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
   getArtifact.mockReturnValue(read.promise);
   const { controls, head, view } = renderPhonePane({
@@ -977,17 +998,16 @@ test("on a phone the review chip appears in the controls only after its document
   try {
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     const item = approvalItem();
-    expectNoApprovalState(item);
-    expectNoApprovalState(head);
+    expectNoApprovalState(screen.getByTestId("inbox-pane"));
     expectApprovalControls(controls, { approve: false, earlier: false });
     expect(within(controls).queryByRole("list", { name: "Documents of this request" })).toBeNull();
     expectNoApprovalState(controls);
     expect(head.querySelector("[data-ask-head-issue]")).toBeNull();
     await act(async () => read.resolve(phoneSpec("approved")));
-    await within(controls).findByRole("button", { name: "Approved v4" });
-    expectApprovedSpecChip(controls);
+    await within(controls).findByRole("button", { exact: true, name: "Approved v4" });
     await within(item).findByLabelText("Document version 4");
-    expectNoApprovalState(item);
+    expectReviewChip(controls, "Approved v4");
+    expectNoRequestWaitingState(item);
     expectNoApprovalState(head);
   } finally {
     view.unmount();
@@ -1005,10 +1025,9 @@ test("on a phone the review chip for one waiting document opens its reviews", as
   });
   try {
     expectApprovalControls(controls, { approve: true, earlier: false });
-    const chip = within(controls).getByRole("button", { name: "Awaiting approval" });
-    expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+    const chip = expectReviewChip(controls, "Awaiting approval");
     expect(chip).not.toHaveAttribute("title");
-    expectNoApprovalState(approvalItem());
+    expectNoRequestWaitingState(approvalItem());
     expectNoApprovalState(head);
     await userEvent.setup().click(chip);
     expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
@@ -1017,15 +1036,15 @@ test("on a phone the review chip for one waiting document opens its reviews", as
   }
 });
 
-test("on a phone the controls show one review chip for an approved one-document request", async () => {
+test("on a phone the item shows one review chip for an approved one-document request", async () => {
   const { controls, head, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
   try {
     await within(approvalItem()).findByLabelText("Document version 4");
-    expectApprovedSpecChip(controls);
-    expectNoApprovalState(approvalItem());
+    expectReviewChip(controls, "Approved v4");
+    expectNoRequestWaitingState(approvalItem());
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: false, earlier: true });
   } finally {
@@ -1033,7 +1052,7 @@ test("on a phone the controls show one review chip for an approved one-document 
   }
 });
 
-test("on a phone the item shows no approval state while the second document is still being read", async () => {
+test("on a phone the request shows no waiting state while its second document is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
   const verification = verificationDocument({
     approval: { carries_version: null, latest_version: 2, state: "awaiting" },
@@ -1049,7 +1068,8 @@ test("on a phone the item shows no approval state while the second document is s
     const item = approvalItem();
     await within(item).findByLabelText("Document version 4");
     expectUnknownSecondDocument(controls);
-    expectNoApprovalState(item);
+    expectNoRequestWaitingState(item);
+    expectReviewChip(controls, "Approved v4");
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: false, earlier: false });
 
@@ -1058,7 +1078,7 @@ test("on a phone the item shows no approval state while the second document is s
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: true, earlier: false });
-    expectApprovedSpecChip(controls);
+    expectReviewChip(controls, "Approved v4");
   } finally {
     view.unmount();
     read.resolve(verification);
@@ -1077,6 +1097,7 @@ test("on a phone the item names the waiting lead document while the second is st
     const item = approvalItem();
     await within(item).findByText("Spec v4");
     expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
+    expectReviewChip(controls, "Awaiting approval");
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: true, earlier: false });
   } finally {
@@ -1085,7 +1106,7 @@ test("on a phone the item names the waiting lead document while the second is st
   }
 });
 
-test("on a phone the item shows Verification v2, not Approved, when the spec is approved at v1", async () => {
+test("on a phone the request awaits Verification v2 while the spec chip says Approved v1", async () => {
   const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(undefined, 1),
     seed: (client) => seedTwoDocuments(client, 1),
@@ -1100,10 +1121,10 @@ test("on a phone the item shows Verification v2, not Approved, when the spec is 
     expect(pill.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(
       0
     );
-    expect(item).not.toHaveTextContent("Approved");
+    expectNoRequestApprovedLabel(item, controls);
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: true, earlier: false });
-    expectApprovedSpecChip(controls, 1);
+    expectReviewChip(controls, "Approved v1");
   } finally {
     view.unmount();
   }
@@ -1121,6 +1142,7 @@ test("on a phone the item counts the documents that wait", async () => {
     const item = approvalItem();
     await within(item).findByText("2 await you");
     expectWaitingState(item, "2 await you");
+    expectReviewChip(controls, "Awaiting approval");
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: true, earlier: false });
   } finally {
@@ -1128,7 +1150,7 @@ test("on a phone the item counts the documents that wait", async () => {
   }
 });
 
-test("on a phone the controls show the lead review chip when all documents are approved", async () => {
+test("on a phone the item shows the lead review chip when all documents are approved", async () => {
   const { controls, head, view } = renderPhonePane({
     ask: twoDocumentApproval(EARLIER_APPROVAL),
     seed: (client) => {
@@ -1144,8 +1166,8 @@ test("on a phone the controls show the lead review chip when all documents are a
   try {
     const item = approvalItem();
     await within(item).findByLabelText("Document version 4");
-    expectApprovedSpecChip(controls);
-    expectNoApprovalState(item);
+    expectReviewChip(controls, "Approved v4");
+    expectNoRequestWaitingState(item);
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: false, earlier: true });
   } finally {
@@ -1153,7 +1175,7 @@ test("on a phone the controls show the lead review chip when all documents are a
   }
 });
 
-test("on a phone the item shows no approval state when the second read fails, but the card offers Approve", async () => {
+test("on a phone a failed second document read draws no request waiting state but still offers Approve", async () => {
   const quiet = quietConsoleError();
   getArtifact.mockRejectedValue(new Error("Verification could not be read"));
   const { client, controls, head, view } = renderPhonePane({
@@ -1167,8 +1189,9 @@ test("on a phone the item shows no approval state when the second read fails, bu
     expectUnknownSecondDocument(controls);
     const item = approvalItem();
     await within(item).findByLabelText("Document version 4");
-    expectNoApprovalState(item);
-    expect(item).not.toHaveTextContent("Approved");
+    expectNoRequestWaitingState(item);
+    expectReviewChip(controls, "Approved v4");
+    expectNoRequestApprovedLabel(item, controls);
     expectNoApprovalState(head);
     await within(controls).findByRole("button", { name: "Approve" });
     expectApprovalControls(controls, { approve: true, earlier: false });
@@ -1197,6 +1220,7 @@ test("on a phone the item keeps its waiting state while an edited approval is re
     const item = approvalItem();
     await within(item).findByText("Verification v2");
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectReviewChip(controls, "Approved v4");
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: true, earlier: false });
     await userEvent.setup().click(within(controls).getByRole("button", { name: "Approve" }));
@@ -1213,6 +1237,7 @@ test("on a phone the item keeps its waiting state while an edited approval is re
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
     expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectReviewChip(controls, "Approved v4");
     expectNoApprovalState(head);
     expectApprovalControls(controls, { approve: true, earlier: false });
   } finally {
