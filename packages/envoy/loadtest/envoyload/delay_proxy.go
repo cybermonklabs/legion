@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"net"
 	"runtime"
@@ -60,11 +61,13 @@ type DelayProxy struct {
 // ProxyRequest is one publish a client sent through a DelayProxy while it recorded: its subject,
 // when the proxy read it, and when it read the first message the server sent to its reply subject,
 // nil where none came or the publish named no reply, with the status code of that message's
-// header, as a direct get of a missing key answers 404, "" where it has none. Server is the NATS
-// server whose proxy read it, which a replica's supervisor names (NodeSupervisor.takeRequests).
+// header, as a direct get of a missing key answers 404, "" where it has none. Seq is the sequence a
+// message delete ($JS.API.STREAM.MSG.DELETE.<stream>) names, 0 for any other publish. Server is the
+// NATS server whose proxy read it, which a replica's supervisor names (NodeSupervisor.takeRequests).
 type ProxyRequest struct {
 	Server      string     `json:"server,omitempty"`
 	Subject     string     `json:"subject"`
+	Seq         uint64     `json:"seq,omitempty"`
 	ReadAt      time.Time  `json:"read_at"`
 	ReplyAt     *time.Time `json:"reply_at"`
 	ReplyStatus string     `json:"reply_status,omitempty"`
@@ -281,8 +284,8 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 			read := time.Now()
 			data := bytes.Clone(buffer[:n])
 			if parser != nil {
-				parser.read(data, read, func(subject, reply []byte, status string, at time.Time) {
-					p.observe(fromServer, subject, reply, status, at)
+				parser.read(data, read, func(subject, reply []byte, status string, seq uint64, at time.Time) {
+					p.observe(fromServer, subject, reply, status, seq, at)
 				})
 			}
 			chunks <- delayChunk{data: data, due: read.Add(p.delay)}
@@ -301,9 +304,9 @@ func (p *DelayProxy) relay(src, dst net.Conn, fromServer bool) {
 }
 
 // observe keeps a client's publish read at, or marks the answer to a kept one: subject and reply
-// are a client's PUB or HPUB, or a server's MSG or HMSG, whose reply is nil and whose header's
-// status is status.
-func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status string, at time.Time) {
+// are a client's PUB or HPUB, with the sequence a message delete names, or a server's MSG or HMSG,
+// whose reply is nil and whose header's status is status.
+func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status string, seq uint64, at time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.recording {
@@ -316,7 +319,7 @@ func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status stri
 		}
 		return
 	}
-	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), ReadAt: at})
+	p.requests = append(p.requests, ProxyRequest{Subject: string(subject), Seq: seq, ReadAt: at})
 	if len(reply) > 0 {
 		p.pending[string(reply)] = len(p.requests) - 1
 	}
@@ -326,12 +329,25 @@ func (p *DelayProxy) observe(fromServer bool, subject, reply []byte, status stri
 // version and a three-digit code.
 const natsStatusLine = 16
 
+// natsDeletePrefix is the subject of JetStream's message delete of a stream, whose body names the
+// sequence it deletes, and natsDeleteBody caps the bytes of that body the proxy keeps to read it:
+// fan-out's is {"seq":N,"no_erase":true}.
+const (
+	natsDeletePrefix = "$JS.API.STREAM.MSG.DELETE."
+	natsDeleteBody   = 256
+)
+
+// natsMessage takes one message line natsLines read: its subject, a client's reply subject, a
+// server's HMSG header status, the sequence a client's message delete names, and when it was read.
+type natsMessage func(subject, reply []byte, status string, seq uint64, at time.Time)
+
 // natsLines reads one direction of a NATS connection as its peer's parser does, in reads split
 // anywhere: a control line ends at its LF, and a client's PUB or HPUB, or a server's MSG or HMSG, is
 // followed by as many bytes as its last field says and a CRLF, which hold no control line. Each
 // message line it reads whole it hands to its callback, with its subject, for a client's its reply
 // subject, and the time of the read that held the line; a server's HMSG it hands over once it has
-// read its header's first line too, with that line's status code. A stream it cannot read as the
+// read its header's first line too, with that line's status code, and a client's message delete
+// once it has read its body, with the sequence the body names. A stream it cannot read as the
 // protocol it reads no further.
 type natsLines struct {
 	server  bool
@@ -340,18 +356,24 @@ type natsLines struct {
 	payload int
 	broken  bool
 	// header is how many bytes of a pending HMSG's header are still to read, status the start of
-	// its first line, and pending and pendingAt its subject and the time of its control line's read.
-	header    int
-	status    []byte
-	pending   []byte
-	pendingAt time.Time
+	// its first line, and pending and pendingAt its subject and the time of its control line's read;
+	// for a pending message delete, pendingReply is its reply, bodySkip the header bytes still
+	// before its body, and body the body read so far, bodyLeft more of it still to keep.
+	header       int
+	status       []byte
+	pending      []byte
+	pendingAt    time.Time
+	pendingReply []byte
+	bodySkip     int
+	bodyLeft     int
+	body         []byte
 }
 
-func (s *natsLines) read(data []byte, at time.Time, message func(subject, reply []byte, status string, at time.Time)) {
+func (s *natsLines) read(data []byte, at time.Time, message natsMessage) {
 	for len(data) > 0 && !s.broken {
 		if s.payload > 0 {
 			taken := min(s.payload, len(data))
-			if s.pending != nil {
+			if s.pending != nil && s.server {
 				head := data[:min(taken, s.header)]
 				s.header -= len(head)
 				end := bytes.IndexByte(head, '\n')
@@ -363,8 +385,23 @@ func (s *natsLines) read(data []byte, at time.Time, message func(subject, reply 
 					s.emitPending(message)
 				}
 			}
+			if s.pending != nil && !s.server {
+				chunk := data[:taken]
+				skipped := min(s.bodySkip, len(chunk))
+				s.bodySkip, chunk = s.bodySkip-skipped, chunk[skipped:]
+				kept := min(s.bodyLeft, len(chunk))
+				s.body, s.bodyLeft = append(s.body, chunk[:kept]...), s.bodyLeft-kept
+			}
 			s.payload -= taken
 			data = data[taken:]
+			if s.payload == 0 && s.pending != nil && !s.server {
+				var body struct {
+					Seq uint64 `json:"seq"`
+				}
+				_ = json.Unmarshal(s.body, &body)
+				message(s.pending, s.pendingReply, "", body.Seq, s.pendingAt)
+				s.pending, s.pendingReply, s.body = nil, nil, s.body[:0]
+			}
 			continue
 		}
 		piece := data
@@ -391,19 +428,19 @@ func (s *natsLines) read(data []byte, at time.Time, message func(subject, reply 
 }
 
 // emitPending hands the pending HMSG to message with its header's status code.
-func (s *natsLines) emitPending(message func(subject, reply []byte, status string, at time.Time)) {
+func (s *natsLines) emitPending(message natsMessage) {
 	var status string
 	if fields := bytes.Fields(s.status); len(fields) >= 2 {
 		status = string(fields[1])
 	}
-	message(s.pending, nil, status, s.pendingAt)
+	message(s.pending, nil, status, 0, s.pendingAt)
 	s.pending, s.status, s.header = nil, s.status[:0], 0
 }
 
 // message reads the whole control line s.line, read at at: a message line sets the payload to skip
 // and goes to the callback, a server's HMSG once its header's first line is read; any other line is
 // its own operation.
-func (s *natsLines) message(at time.Time, message func(subject, reply []byte, status string, at time.Time)) {
+func (s *natsLines) message(at time.Time, message natsMessage) {
 	fields := bytes.Fields(s.line)
 	if len(fields) == 0 {
 		return
@@ -447,5 +484,15 @@ func (s *natsLines) message(at time.Time, message func(subject, reply []byte, st
 		s.pending, s.pendingAt, s.header = bytes.Clone(subject), at, values[0]
 		return
 	}
-	message(subject, reply, "", at)
+	if !s.server && bytes.HasPrefix(subject, []byte(natsDeletePrefix)) {
+		// The subject's and reply's bytes are s.line's, which the next control line reuses.
+		s.pending, s.pendingReply, s.pendingAt = bytes.Clone(subject), bytes.Clone(reply), at
+		s.bodySkip = 0
+		if len(sizes) == 2 {
+			s.bodySkip = values[0]
+		}
+		s.bodyLeft, s.body = min(max(values[len(sizes)-1]-s.bodySkip, 0), natsDeleteBody), s.body[:0]
+		return
+	}
+	message(subject, reply, "", 0, at)
 }

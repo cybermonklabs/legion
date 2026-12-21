@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -66,14 +67,16 @@ func ClusterPrefix(folder, run string) string {
 // cluster.native_jobs): the round trip each replica's delay proxy adds between fan-out and each
 // NATS server; production's reading of each route link's round trip, which the route delay proxy
 // of the rig's link adds; each route's round trip as its server's /routez read it once the cluster
-// served; the run's pod; production's spread and served NATS version as the launcher read them;
-// whether the run was gate-only; each reach of a NATS server's addresses (reachNATSServers); and
-// the launcher's record of the Job's admission, null where the cluster folder holds none. The
-// record holds each part read before a failure, whatever failed.
+// served, and each link those routes cross as the gate reads it (routeGate); the run's pod;
+// production's spread and served NATS version as the launcher read them; whether the run was
+// gate-only; each reach of a NATS server's addresses (reachNATSServers); and the launcher's record
+// of the Job's admission, null where the cluster folder holds none. The record holds each part read
+// before a failure, whatever failed.
 type NativeJobsRecord struct {
 	FanoutNATSRoundTripMS float64             `json:"fanout_nats_round_trip_ms"`
 	ProductionRouteRTT    *ProductionRouteRTT `json:"production_route_rtt"`
 	Routes                []NATSRouteRTT      `json:"routes"`
+	Links                 []NATSLinkRTT       `json:"links"`
 	Pod                   NativePod           `json:"pod"`
 	Production            *ProductionSpread   `json:"production"`
 	GateOnly              bool                `json:"gate_only"`
@@ -170,7 +173,7 @@ func checkServerVersion(cmd *exec.Cmd, bin, want string) (string, error) {
 // w.recordMu is held.
 func (w *loadWorkload) nativeJobsRecord(admission *AdmissionRecord) NativeJobsRecord {
 	return NativeJobsRecord{FanoutNATSRoundTripMS: float64(nativeFanoutNATSRoundTrip) / float64(time.Millisecond),
-		ProductionRouteRTT: w.native.run.RouteRTT, Routes: nonNilSlice(w.natsRoutes), Pod: w.nativePod, Production: w.production,
+		ProductionRouteRTT: w.native.run.RouteRTT, Routes: nonNilSlice(w.natsRoutes), Links: nonNilSlice(w.natsLinks), Pod: w.nativePod, Production: w.production,
 		GateOnly: w.native.run.GateOnly, Reach: nonNilSlice(w.natsReach), Admission: admission}
 }
 
@@ -296,14 +299,58 @@ func (w *loadWorkload) routeProxyConfig(server WorkloadServer) replicaProxyConfi
 	return config
 }
 
-// nativeRouteRTTOver is how far above production's reading of its link a route's round trip, as
-// its server measured it, may be at the gate.
+// nativeRouteRTTOver is how far above production's reading of a link the median of the round trips
+// its routes read may be at the gate.
 const nativeRouteRTTOver = 150 * time.Microsecond
+
+// NATSLinkRTT is one route link as the gate reads it: production's reading of the link, a median
+// over a day of its flows' round trips; how many of the routes that cross it the servers read; the
+// median and the most of those readings, each one PING and PONG through two servers; and how far
+// the median is above production's reading.
+type NATSLinkRTT struct {
+	From     string  `json:"from"`
+	To       string  `json:"to"`
+	SetMS    float64 `json:"set_ms"`
+	Routes   int     `json:"routes"`
+	MedianMS float64 `json:"median_ms"`
+	MaxMS    float64 `json:"max_ms"`
+	OverMS   float64 `json:"over_ms"`
+}
+
+// routeGate is each link that routes cross, in order, as the gate reads it from routes, each of
+// which names its link and that link's reading; and the gate's refusal, naming each route that read
+// less than its link's reading, which only a route that crossed no delay proxy can, and each link
+// whose routes' median is more than nativeRouteRTTOver above its reading.
+func routeGate(routes []NATSRouteRTT) ([]NATSLinkRTT, error) {
+	var errs []error
+	readings := map[[2]string][]float64{}
+	set := map[[2]string]float64{}
+	for _, r := range routes {
+		if r.RTTMS < r.SetMS {
+			errs = append(errs, fmt.Errorf("load cluster: %s's route to %s read %s, below production's %.3f ms on the link from %s to %s, so it crossed no delay proxy",
+				r.Server, r.Remote, r.RTT, r.SetMS, r.From, r.To))
+		}
+		key := [2]string{r.From, r.To}
+		readings[key], set[key] = append(readings[key], r.RTTMS), r.SetMS
+	}
+	links := make([]NATSLinkRTT, 0, len(readings))
+	for _, key := range slices.SortedFunc(maps.Keys(readings), func(a, b [2]string) int { return strings.Compare(a[0]+" "+a[1], b[0]+" "+b[1]) }) {
+		ms := slices.Sorted(slices.Values(readings[key]))
+		median := (ms[(len(ms)-1)/2] + ms[len(ms)/2]) / 2
+		link := NATSLinkRTT{From: key[0], To: key[1], SetMS: set[key], Routes: len(ms), MedianMS: median, MaxMS: ms[len(ms)-1], OverMS: median - set[key]}
+		if link.OverMS > float64(nativeRouteRTTOver)/float64(time.Millisecond) {
+			errs = append(errs, fmt.Errorf("load cluster: the %d routes on the link from %s to %s read a median of %.3f ms, %.3f ms above production's %.3f ms, past the %s the median may be",
+				link.Routes, link.From, link.To, link.MedianMS, link.OverMS, link.SetMS, nativeRouteRTTOver))
+		}
+		links = append(links, link)
+	}
+	return links, errors.Join(errs...)
+}
 
 // readRoutes reads each server's /routez and keeps each route's round trip for the record
 // (NativeJobsRecord.Routes), with the link it crosses, production's reading of that link and how
-// far above it the round trip is. It fails naming each route more than nativeRouteRTTOver above
-// its link's reading, after keeping them all.
+// far above it the round trip is, and each link as the gate reads it (NativeJobsRecord.Links); it
+// fails where the gate refuses (routeGate), after keeping them all.
 func (w *loadWorkload) readRoutes(ctx context.Context) error {
 	var routes []NATSRouteRTT
 	for _, server := range w.opts.Servers {
@@ -348,18 +395,11 @@ func (w *loadWorkload) readRoutes(ctx context.Context) error {
 			routes = append(routes, route)
 		}
 	}
+	links, err := routeGate(routes)
 	w.recordMu.Lock()
-	w.natsRoutes = routes
+	w.natsRoutes, w.natsLinks = routes, links
 	w.recordMu.Unlock()
-	over := float64(nativeRouteRTTOver) / float64(time.Millisecond)
-	var errs []error
-	for _, r := range routes {
-		if r.OverMS > over {
-			errs = append(errs, fmt.Errorf("load cluster: %s's route to %s read %s, %.3f ms above production's %.3f ms on the link from %s to %s, past the %s a route may be",
-				r.Server, r.Remote, r.RTT, r.OverMS, r.SetMS, r.From, r.To, nativeRouteRTTOver))
-		}
-	}
-	return errors.Join(errs...)
+	return err
 }
 
 // reachNATSServers reaches each NATS server's client and cluster ports, each of its route delay

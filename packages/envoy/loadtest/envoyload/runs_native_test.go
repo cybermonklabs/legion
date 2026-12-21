@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 // Generate with:
@@ -124,7 +125,9 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // run the driver executes: its arm, partition count and seed, its stopped replicas (one, but none
 // in a file that kills or pauses a replica), the benchmark commit's fanoutproto, and the phases,
 // scales, events and fault the file names, the read-once arm's kill of the router's owner among
-// them.
+// them. Each load file holds, after its ten-times phase, the full-store phase: one-times load with
+// no ramp for 11 minutes, its fill_mailboxes event at its start holding the store full for a minute
+// with a drain bound of 10, and no fault; no other file holds one.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
@@ -138,8 +141,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		stopped    int
 		phases     []phase
 	}{
-		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, 1, []phase{{scale: "1"}, {scale: "10"}}},
-		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}}},
+		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
+		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
 		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, 1, []phase{{scale: "fanout"}}},
 		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, 1, []phase{{scale: "1", event: "reconnect_all"}}},
 		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, 0, []phase{{scale: "1", event: "kill_delivering_replica"}}},
@@ -191,6 +194,11 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 				}
 				if len(got.Events) > 1 || event != want.event || owner != want.owner || fault != want.fault {
 					t.Errorf("phase %s has events %+v and fault %+v, want event %q (owner %q) and fault %q", got.Name, got.Events, got.Fault, want.event, want.owner, want.fault)
+				}
+				if event == "fill_mailboxes" && (got.Name != "full-store" || got.Ramp != 0 || got.Duration != 11*time.Minute || got.Events[0].At != 0 ||
+					got.Events[0].Params["hold"] != "1m" || got.Events[0].Params["drain_bound"] != "10m" || i != 2) {
+					t.Errorf("the full-store phase is %s at %d, ramp %s, duration %s, its event %+v; want full-store after ten-times, no ramp, 11m, fill_mailboxes at 0 with hold 1m and drain_bound 10m",
+						got.Name, i, got.Ramp, got.Duration, got.Events[0])
 				}
 			}
 		})

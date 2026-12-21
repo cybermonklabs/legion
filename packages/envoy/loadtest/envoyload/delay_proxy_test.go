@@ -193,10 +193,11 @@ func medianDuration(ds []time.Duration) time.Duration {
 // Once it records, the delay proxy keeps each publish fan-out sends through it, PUB or HPUB, with
 // its subject and the time it read it, and the time it read the server's message to the publish's
 // reply subject where one came, with that message's header status where it has one, as a direct
-// get of a missing key answers 404; however the protocol's lines, headers and payloads split across
-// reads; a publish with no reply keeps no reply time, and nothing before Record is kept. Take hands
-// the requests over and the proxy goes on recording; it holds back a request still awaiting its
-// answer, and every later one, until the answer comes or the wait passes, unless asked for all.
+// get of a missing key answers 404; and of a message delete, PUB or HPUB, the sequence its body
+// names; however the protocol's lines, headers and payloads split across reads; a publish with no
+// reply keeps no reply time, and nothing before Record is kept. Take hands the requests over and
+// the proxy goes on recording; it holds back a request still awaiting its answer, and every later
+// one, until the answer comes or the wait passes, unless asked for all.
 func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 	t.Parallel()
 	answered := make(chan struct{})
@@ -270,6 +271,8 @@ func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 		t.Fatalf("the second answer is %q, %v", line, err)
 	}
 	_, _ = replies.ReadString('\n')
+	deleteBody := `{"seq":42,"no_erase":true}`
+	write(fmt.Sprintf("PUB $JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES %d\r\n%s", len(deleteBody), deleteBody[:9]), deleteBody[9:]+"\r\n")
 	write("PUB $JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0 _INBOX.fan.3 0\r\n\r\n")
 	if line, err := replies.ReadString('\n'); err != nil || line != "HMSG _INBOX.fan.3 9 34 34\r\n" {
 		t.Fatalf("the third answer is %q, %v", line, err)
@@ -300,17 +303,19 @@ func TestTheDelayProxyRecordsEachRequestAndItsReply(t *testing.T) {
 			t.Errorf("%s was read at %s, before the recording began at %s", r.Subject, r.ReadAt, start)
 		}
 	}
-	if got, want := subjectsOf(requests), []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "notifications.mailbox.s1", "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES",
+	deletes := "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
+	if got, want := subjectsOf(requests), []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "notifications.mailbox.s1", deletes, deletes,
 		"$JS.API.DIRECT.GET.KV_envoy_fanout_liveness.$KV.envoy_fanout_liveness.0", "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.unanswered", "done"}; !slices.Equal(got, want) {
 		t.Fatalf("the proxy recorded %v across its two Takes, want %v", got, want)
 	}
 	for i, want := range []struct {
 		reply  bool
 		status string
-	}{{true, ""}, {false, ""}, {true, ""}, {true, "404"}} {
+		seq    uint64
+	}{{true, "", 0}, {false, "", 0}, {true, "", 7}, {false, "", 42}, {true, "404", 0}} {
 		r := requests[i]
-		if (r.ReplyAt != nil) != want.reply || (r.ReplyAt != nil && r.ReplyAt.Before(r.ReadAt)) || r.ReplyStatus != want.status {
-			t.Errorf("%s: reply at %v after read at %s with status %q, want a reply %t with status %q", r.Subject, r.ReplyAt, r.ReadAt, r.ReplyStatus, want.reply, want.status)
+		if (r.ReplyAt != nil) != want.reply || (r.ReplyAt != nil && r.ReplyAt.Before(r.ReadAt)) || r.ReplyStatus != want.status || r.Seq != want.seq {
+			t.Errorf("%s: reply at %v after read at %s with status %q, sequence %d; want a reply %t with status %q, sequence %d", r.Subject, r.ReplyAt, r.ReadAt, r.ReplyStatus, r.Seq, want.reply, want.status, want.seq)
 		}
 	}
 	if !requests[0].ReadAt.Before(requests[2].ReadAt) {

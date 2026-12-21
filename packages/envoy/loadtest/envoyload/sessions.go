@@ -303,6 +303,9 @@ type StorageToReceiptSummary struct {
 	DeliveredTwice int `json:"delivered_twice"`
 	// Lost is the deliveries with no frame, whose recipient was not intentionally absent.
 	Lost int `json:"lost"`
+	// Owed is the deliveries with no frame that DeliveryAccounting.Owed takes as owed rather than
+	// lost, nil where the count has no such rule.
+	Owed *int `json:"owed,omitempty"`
 	// Absent is the deliveries to intentionally absent recipients.
 	Absent int `json:"absent"`
 	// Gaps is the gap notices, counted as the client reads them (GapTracker).
@@ -315,9 +318,13 @@ type StorageToReceiptSummary struct {
 // answers, whose gap the client reads beside each frame's Envoy-Gap. OnLost, nil for none, takes
 // each delivery the count finds lost, as it counts it: a step's own count sets it to keep the lost
 // identities in its phase record, and the settle's polls, which count only to wait, leave it nil.
+// Owed, nil for none, takes each delivery with no frame and answers whether it is owed, which the
+// count then counts as owed and not lost: the full-store phase's where its drain did not finish
+// (FullStoreDrain.owes).
 type DeliveryAccounting struct {
 	Registrations []RegistrationTranscript
 	OnLost        func(LostDelivery)
+	Owed          func(LostDelivery) bool
 }
 
 // LostDelivery is one delivery CountStorageToReceipt counted lost: the recipient's session, and the
@@ -371,6 +378,7 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 	}
 	s := StorageToReceiptSummary{Stored: len(stored)}
 	var latencies []float64
+	owed := 0
 	for _, m := range stored {
 		for _, recipient := range ledger.EligibleRecipients(m).Recipients {
 			session, ok := receivingSession(recipient)
@@ -384,9 +392,14 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 			}
 			r, received := receipts[delivery{session, m.StreamSeq}]
 			if !received {
+				lost := LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt}
+				if a.Owed != nil && a.Owed(lost) {
+					owed++
+					continue
+				}
 				s.Lost++
 				if a.OnLost != nil {
-					a.OnLost(LostDelivery{SessionID: session, StreamSeq: m.StreamSeq, Subject: m.Subject, StoredAt: m.StoredAt})
+					a.OnLost(lost)
 				}
 				continue
 			}
@@ -398,6 +411,9 @@ func (a DeliveryAccounting) CountStorageToReceipt(stored []StoredMessage, ledger
 		}
 	}
 	s.StorageToReceipt = latencySummary(latencies)
+	if a.Owed != nil {
+		s.Owed = &owed
+	}
 	s.Gaps = countGapNotices(a.Registrations, frames)
 	return s
 }

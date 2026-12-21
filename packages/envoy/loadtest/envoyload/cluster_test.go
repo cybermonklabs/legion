@@ -48,8 +48,9 @@ func clusterTestWorkload(t *testing.T, workDir string, rtt *ProductionRouteRTT) 
 // as nats-server measures it, and the record keeps each server's routes as its /routez read them,
 // each with the link it crosses, from the server that dialed it, that link's reading and how far
 // above it the route measured, beside production's reading of each link and the delay to fan-out.
-// The gate fails naming each route more than 0.15 ms above its link's reading, and no other. A run
-// on the listener dials its peers' cluster ports directly.
+// The record keeps each link those routes cross with the median and the most of their readings,
+// and the gate fails naming each link whose median is more than 0.15 ms above its reading, and no
+// other. A run on the listener dials its peers' cluster ports directly.
 func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -147,7 +148,7 @@ func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 	w.recordMu.Lock()
 	record := w.nativeJobsRecord(nil)
 	w.recordMu.Unlock()
-	read, over := map[string]bool{}, false
+	read, readings := map[string]bool{}, map[[2]string][]float64{}
 	var excess []float64
 	for _, route := range record.Routes {
 		link, _ := reading.link(route.From, route.To)
@@ -156,16 +157,26 @@ func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 			math.Abs(route.OverMS-(route.RTTMS-route.SetMS)) > 1e-9 || route.ReadAt.IsZero() {
 			t.Errorf("the record's route %+v does not carry its link's reading and its round trip's excess over it", route)
 		}
-		named := routesErr != nil && strings.Contains(routesErr.Error(), fmt.Sprintf("%s's route to %s read %s,", route.Server, route.Remote, route.RTT))
-		if past := route.OverMS > 0.15; past != named {
-			t.Errorf("the gate names %s's route to %s %t (%v), more than 0.15 ms above its link %t: %+v", route.Server, route.Remote, named, routesErr, past, route)
-		}
-		over = over || route.OverMS > 0.15
+		readings[[2]string{route.From, route.To}] = append(readings[[2]string{route.From, route.To}], route.RTTMS)
 		excess = append(excess, route.OverMS)
 		read[route.Server+" "+route.Remote] = true
 	}
-	if over != (routesErr != nil) {
-		t.Errorf("the gate answers %v, want a failure exactly where a route is more than 0.15 ms above its link", routesErr)
+	over := false
+	for _, link := range record.Links {
+		ms := slices.Sorted(slices.Values(readings[[2]string{link.From, link.To}]))
+		set, _ := reading.link(link.From, link.To)
+		if len(ms) == 0 || link.Routes != len(ms) || link.SetMS != set.RoundTripMS || link.MaxMS != ms[len(ms)-1] ||
+			link.MedianMS != (ms[(len(ms)-1)/2]+ms[len(ms)/2])/2 || math.Abs(link.OverMS-(link.MedianMS-link.SetMS)) > 1e-9 {
+			t.Errorf("the record's link %+v is not the median and most of its routes' readings %v above its reading", link, ms)
+		}
+		named := routesErr != nil && strings.Contains(routesErr.Error(), fmt.Sprintf("on the link from %s to %s read a median", link.From, link.To))
+		if past := link.OverMS > 0.15; past != named {
+			t.Errorf("the gate names the link from %s to %s %t (%v), its median more than 0.15 ms above its reading %t", link.From, link.To, named, routesErr, past)
+		}
+		over = over || link.OverMS > 0.15
+	}
+	if len(record.Links) != len(readings) || over != (routesErr != nil) {
+		t.Errorf("the record holds links %+v of routes on %d links, and the gate answers %v; want each link, and a failure exactly where a link's median is more than 0.15 ms above it", record.Links, len(readings), routesErr)
 	}
 	// A link's reading and its reverse's differ by 8 ms or more, so routes given the reverse of the
 	// link they cross read 8 ms or more above it; a loaded pod delays some routes' pings by as much,
@@ -188,6 +199,56 @@ func TestTheNativeClusterRoutesCrossEachLinksRouteDelay(t *testing.T) {
 	if routes, advertise := listener.clusterRoutes(w.opts.Servers[0]); advertise != "" || !slices.Equal(routes, []string{
 		"nats://" + w.opts.Servers[1].hostPort(w.opts.Servers[1].ClusterPort), "nats://" + w.opts.Servers[2].hostPort(w.opts.Servers[2].ClusterPort)}) {
 		t.Errorf("a listener run's routes are %v advertising %q, want its peers' cluster ports and nothing advertised", routes, advertise)
+	}
+}
+
+// The gate holds each link's routes to production's reading of it as like to like: production's
+// is a day's median of the link's flows, and a route's one PING and PONG through two servers, so
+// the median of a link's route readings may be at most 0.15 ms above the reading, and no reading
+// below it. The readings of the c4d node's gate-only smoke at 1fa395a9 pass, the most over a link
+// 0.091 ms although one route read 0.173 ms over; the old proxy's, on Go's timer, fail every link;
+// and a route below its link's reading, which crossed no proxy, fails by itself.
+func TestTheRouteGateHoldsEachLinksMedianToProductionsReading(t *testing.T) {
+	t.Parallel()
+	routes := func(from, to string, set float64, ms ...float64) []NATSRouteRTT {
+		var out []NATSRouteRTT
+		for _, m := range ms {
+			out = append(out, NATSRouteRTT{Server: to, Remote: from, RTT: fmt.Sprintf("%.3fms", m), RTTMS: m, From: from, To: to, SetMS: set, OverMS: m - set})
+		}
+		return out
+	}
+	smoke := slices.Concat(
+		routes("nats-1", "nats-0", 0.5086087528148034, 0.585, 0.58, 0.612, 0.562, 0.682, 0.597, 0.627, 0.603),
+		routes("nats-2", "nats-0", 0.5042668295057803, 0.558, 0.61, 0.568, 0.583, 0.577, 0.579, 0.579, 0.584),
+		routes("nats-2", "nats-1", 0.5044346364687609, 0.591, 0.623, 0.577, 0.614, 0.569, 0.592, 0.641, 0.572))
+	old := slices.Concat(
+		routes("nats-1", "nats-0", 0.509, 2.233, 2.188, 2.241, 2.248, 2.182, 2.277, 2.220, 2.232),
+		routes("nats-2", "nats-0", 0.504, 2.199, 2.191, 2.176, 2.187, 2.180, 2.193, 2.214, 2.174),
+		routes("nats-2", "nats-1", 0.504, 2.242, 2.184, 2.231, 2.201, 2.196, 2.181, 2.194, 2.210))
+	below := slices.Concat(routes("nats-1", "nats-0", 0.509, 0.55, 0.56, 0.40), routes("nats-2", "nats-0", 0.504, 0.55))
+	for _, row := range []struct {
+		name    string
+		routes  []NATSRouteRTT
+		refused []string
+	}{
+		{"the node's smoke", smoke, nil},
+		{"the old proxy on Go's timer", old, []string{"on the link from nats-1 to nats-0 read a median", "on the link from nats-2 to nats-0 read a median", "on the link from nats-2 to nats-1 read a median"}},
+		{"a route that crossed no proxy", below, []string{"nats-0's route to nats-1 read 0.400ms, below production's 0.509 ms"}},
+	} {
+		links, err := routeGate(row.routes)
+		if (err != nil) != (len(row.refused) > 0) {
+			t.Errorf("%s: the gate answers %v over links %+v, want a refusal naming %v", row.name, err, links, row.refused)
+			continue
+		}
+		for _, want := range row.refused {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: the gate's refusal %q names no %q", row.name, err, want)
+			}
+		}
+	}
+	links, _ := routeGate(smoke)
+	if len(links) != 3 || links[0].From != "nats-1" || links[0].Routes != 8 || math.Abs(links[0].MedianMS-0.600) > 1e-9 || links[0].MaxMS != 0.682 || math.Abs(links[0].OverMS-(0.600-0.5086087528148034)) > 1e-9 {
+		t.Errorf("the smoke's links are %+v, want nats-1 to nats-0 first, its 8 routes at a median of 0.600 ms and a most of 0.682 ms", links)
 	}
 }
 

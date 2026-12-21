@@ -252,6 +252,7 @@ type loadWorkload struct {
 	nativePod  NativePod
 	production *ProductionSpread
 	natsRoutes []NATSRouteRTT
+	natsLinks  []NATSLinkRTT
 	natsReach  []NATSReach
 	cluster    map[string]any
 	// abandoned is the sessions the run abandoned at its cut, in a run whose driver is observed,
