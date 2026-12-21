@@ -422,7 +422,8 @@
         { "name": "fork-reads-head", "patch": "tests/models/agentsession-fork/faults/fork-reads-head.patch", "violates": "ForkReadsFixedPrefix" },
         { "name": "rewrite-after-crash", "patch": "tests/models/agentsession-fork/faults/rewrite-after-crash.patch", "violates": "OneRewindPerRequest" },
         { "name": "rewind-clears-unlisted", "patch": "tests/models/agentsession-fork/faults/rewind-clears-unlisted.patch", "violates": "InputsSurviveRewind" },
-        { "name": "rewind-drops-reappend", "patch": "tests/models/agentsession-fork/faults/rewind-drops-reappend.patch", "violates": "InputsSurviveRewind" }
+        { "name": "rewind-drops-reappend", "patch": "tests/models/agentsession-fork/faults/rewind-drops-reappend.patch", "violates": "InputsSurviveRewind" },
+        { "name": "summary-drops-workspace", "patch": "tests/models/agentsession-fork/faults/summary-drops-workspace.patch", "violates": "LogAgrees" }
       ],
       "depths": {
         "ci": {

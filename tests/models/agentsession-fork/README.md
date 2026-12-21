@@ -45,6 +45,7 @@ The witnesses reach a fork during a turn, a rewind requested during a turn, a re
 | `rewrite-after-crash` | `OneRewindPerRequest`: a new driver writes a second checkpoint for the same request. |
 | `rewind-clears-unlisted` | `InputsSurviveRewind`: one cleared input is no longer outstanding and was never listed. |
 | `rewind-drops-reappend` | `InputsSurviveRewind`: a listed submit loses its atomic replacement. |
+| `summary-drops-workspace` | `LogAgrees`: the workspace-request index misses an administrative request the log holds. |
 
 ## Rules the implementation must keep
 
