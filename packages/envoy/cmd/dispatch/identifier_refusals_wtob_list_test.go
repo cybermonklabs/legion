@@ -295,6 +295,10 @@ type identifierWToBFixture struct {
 	// force and the state its listener answers (r4NativeListenerAttempt and its siblings). WB-1's
 	// planned-attempts pattern holds each attempted item to it.
 	AttemptPlans map[string][]identifierWToBPlannedAttempt
+	// Predicted is, by answer name ("" for a case of one answer: a refusal-build form, a reply step),
+	// the write_recipients value the case's inputs predict (identifierWToBPrediction,
+	// wtobPredictedWant).
+	Predicted map[string]identifierWToBPrediction
 }
 
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,
