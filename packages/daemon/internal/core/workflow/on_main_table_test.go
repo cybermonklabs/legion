@@ -264,3 +264,243 @@ func TestLastPassDoesNotAskANewForwardReadOnItsSecondRun(t *testing.T) {
 		t.Fatalf("the second last pass changed state or effects: before %+v, after %+v", effects, st.effects)
 	}
 }
+
+func forwardReadVerifyingTask() Task {
+	return Task{
+		ID: "v", Line: []LineStep{msImplStep("v-impl"), msMergeStep}, At: 2, State: TaskVerifying,
+		PassedHead: "v1", JoinedHead: "v1", PullState: PullRequestMerged, PullHead: "v1",
+	}
+}
+
+func TestEmptyLineAsksForwardWhileVerifyingHoldsRejoin(t *testing.T) {
+	t.Parallel()
+	p := Task{ID: "p", State: TaskPassed, PassedHead: "h1", JoinedHead: "h1",
+		PullState: PullRequestOpen, PullHead: "h2"}
+	rejoin := Task{ID: "t", Line: []LineStep{msTestStep}, At: 1, State: TaskPassed,
+		PassedHead: "h1", JoinedHead: "h1", PullState: PullRequestOpen, PullHead: "h2"}
+	v := forwardReadVerifyingTask()
+	start := State{Attests: true, LastEffect: 11, Tasks: []Task{p, rejoin, v}}
+	if !rejoinsUnread(start, p) || !rejoinsUnread(start, rejoin) {
+		t.Fatal("fixture: both passed tasks must be unreadable rejoin candidates")
+	}
+
+	got, effects := Step(start, NewSettle(5))
+	wantEffects := []Effect{{ID: 12, Kind: EffectReadForward, Forward: ReadForward{Task: "p", From: "h1", To: "h2"}}}
+	if !reflect.DeepEqual(effects, wantEffects) || got.LastEffect != 12 {
+		t.Fatalf("first settle effects = %+v, last effect = %d; want %+v, last effect 12", effects, got.LastEffect, wantEffects)
+	}
+	wantRejoin := rejoin
+	wantRejoin.Wait = WaitVerifying
+	if !reflect.DeepEqual(got.Tasks, []Task{p, wantRejoin, v}) {
+		t.Fatalf("first settle tasks = %+v; want p unchanged, t waiting for verifying, and v unchanged", got.Tasks)
+	}
+
+	again, effects := Step(got, NewSettle(6))
+	wantEffects = []Effect{{ID: 13, Kind: EffectReadForward, Forward: ReadForward{Task: "p", From: "h1", To: "h2"}}}
+	if !reflect.DeepEqual(effects, wantEffects) || again.LastEffect != 13 {
+		t.Fatalf("second settle effects = %+v, last effect = %d; want %+v, last effect 13", effects, again.LastEffect, wantEffects)
+	}
+	if !reflect.DeepEqual(again.Tasks, []Task{p, wantRejoin, v}) {
+		t.Fatalf("second settle tasks = %+v; want p unchanged, t waiting for verifying, and v unchanged", again.Tasks)
+	}
+}
+
+func TestUnreadableImplementerWaitsForVerifyingThenReturnsUnread(t *testing.T) {
+	t.Parallel()
+	x := Task{ID: "x", Line: []LineStep{msImplStep("x-impl")}, At: 1, State: TaskPassed,
+		PassedHead: "h1", JoinedHead: "h1", PullState: PullRequestOpen, PullHead: "h2"}
+	v := forwardReadVerifyingTask()
+	start := State{Generation: 3, Attests: true, LastEffect: 20, Tasks: []Task{x, v}}
+
+	held, effects := Step(start, NewSettle(5))
+	wantHeld := x
+	wantHeld.Wait = WaitVerifying
+	if !reflect.DeepEqual(held.Tasks, []Task{wantHeld, v}) || len(effects) != 0 || held.LastEffect != 20 {
+		t.Fatalf("while v verifies: tasks = %+v, effects = %+v, last effect = %d; want x held and no effects",
+			held.Tasks, effects, held.LastEffect)
+	}
+
+	held.Tasks = slices.Clone(held.Tasks)
+	held.Tasks[1].State = TaskDone
+	released, effects := Step(held, NewSettle(6))
+	if x := released.Tasks[0]; x.State != TaskRunning || x.At != 1 || x.Pass != 1 || x.Wait != "" {
+		t.Errorf("after verifying ends x = %+v; want running at implementation, pass 1, not waiting", x)
+	}
+	if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectOweTask, EffectOpen}) {
+		t.Fatalf("after verifying ends effects = %+v; want only owe_task and open", effects)
+	}
+	wantFailure := FailedInput{Task: "x", Place: 1, Input: "x", Head: "h1", Unread: true}
+	if owe := effects[0].Owe; owe.Task != "x" || owe.Place != 1 || !owe.MovedBack || !reflect.DeepEqual(owe.Failed, wantFailure) {
+		t.Errorf("returned start = %+v; want x moved back with failed input %+v", owe, wantFailure)
+	}
+	if effects[0].ID != 21 || effects[1].ID != 22 || released.LastEffect != 22 {
+		t.Errorf("after verifying ends effects = %+v, last effect = %d; want IDs 21 and 22, last effect 22", effects, released.LastEffect)
+	}
+}
+
+func TestReadableImplementerAsksForwardWhileAnotherTaskVerifies(t *testing.T) {
+	t.Parallel()
+	x := Task{ID: "x", Line: []LineStep{msImplStep("x-impl")}, At: 1, State: TaskPassed,
+		PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "head:x", Head: "h1"}},
+		ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "h2"}
+	v := forwardReadVerifyingTask()
+	start := State{Generation: 3, Attests: true, LastEffect: 40, Tasks: []Task{x, v},
+		Runs: []Run{{Task: "x", Place: 1, Role: Implementer, Claim: "x-impl", Entry: 1, Given: true}}}
+
+	asked, effects := Step(start, NewSettle(5))
+	wantEffects := []Effect{{ID: 41, Kind: EffectReadForward, Forward: ReadForward{Task: "x", From: "h1", To: "h2"}}}
+	if !reflect.DeepEqual(asked.Tasks, []Task{x, v}) || !reflect.DeepEqual(effects, wantEffects) || asked.LastEffect != 41 {
+		t.Fatalf("while v verifies: tasks = %+v, effects = %+v, last effect = %d; want x unchanged and %+v",
+			asked.Tasks, effects, asked.LastEffect, wantEffects)
+	}
+
+	answered := asked
+	answered.Tasks = slices.Clone(asked.Tasks)
+	answered.Tasks[0].Forward = Forward{From: "h1", To: "h2"}
+	held, effects := Step(answered, NewSettle(6))
+	wantHeld := answered.Tasks[0]
+	wantHeld.Wait = WaitVerifying
+	if !reflect.DeepEqual(held.Tasks, []Task{wantHeld, v}) || len(effects) != 0 || held.LastEffect != 41 {
+		t.Fatalf("after a negative forward answer while v verifies: tasks = %+v, effects = %+v; want x held and no effects",
+			held.Tasks, effects)
+	}
+
+	held.Tasks = slices.Clone(held.Tasks)
+	held.Tasks[1].State = TaskDone
+	released, effects := Step(held, NewSettle(7))
+	if x := released.Tasks[0]; x.State != TaskRunning || x.At != 1 || x.Pass != 1 || x.Wait != "" {
+		t.Errorf("after verifying ends x = %+v; want running at implementation, pass 1, not waiting", x)
+	}
+	if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectOweTask, EffectOpen}) {
+		t.Fatalf("after verifying ends effects = %+v; want only owe_task and open", effects)
+	}
+	wantFailure := FailedInput{Task: "x", Place: 1, Input: "x", Head: "h1", Moved: "h2"}
+	if owe := effects[0].Owe; owe.Task != "x" || owe.Place != 1 || !owe.MovedBack || !reflect.DeepEqual(owe.Failed, wantFailure) {
+		t.Errorf("returned start = %+v; want x moved back with failed input %+v", owe, wantFailure)
+	}
+	if effects[0].ID != 42 || effects[1].ID != 43 || released.LastEffect != 43 {
+		t.Errorf("after verifying ends effects = %+v, last effect = %d; want IDs 42 and 43, last effect 43", effects, released.LastEffect)
+	}
+}
+
+func TestCurrentRunWithMissingOwnHeadReadAsksBothReadsWhileVerifying(t *testing.T) {
+	t.Parallel()
+	x := Task{ID: "x", Line: []LineStep{msImplStep("x-impl")}, At: 1, State: TaskPassed,
+		PassedHead: "h1", JoinedHead: "h1", PullState: PullRequestOpen, PullHead: "h2"}
+	v := forwardReadVerifyingTask()
+	start := State{Generation: 3, Attests: true, LastEffect: 50, Tasks: []Task{x, v},
+		Runs: []Run{{Task: "x", Place: 1, Role: Implementer, Claim: "x-impl", Entry: 1, Given: true}}}
+
+	got, effects := Step(start, NewSettle(5))
+	wantEffects := []Effect{
+		{ID: 51, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "x", Position: 1, Entry: 1}},
+		{ID: 52, Kind: EffectReadForward, Forward: ReadForward{Task: "x", From: "h1", To: "h2"}},
+	}
+	if !reflect.DeepEqual(got.Tasks, []Task{x, v}) || !reflect.DeepEqual(effects, wantEffects) || got.LastEffect != 52 {
+		t.Fatalf("while v verifies: tasks = %+v, effects = %+v, last effect = %d; want x unchanged and %+v",
+			got.Tasks, effects, got.LastEffect, wantEffects)
+	}
+}
+
+func TestVerifyingEmitsEachUnheldForwardReadInTaskOrder(t *testing.T) {
+	t.Parallel()
+	p := Task{ID: "p", State: TaskPassed, PassedHead: "h1", JoinedHead: "h1",
+		PullState: PullRequestOpen, PullHead: "h2"}
+	held := Task{ID: "t", Line: []LineStep{msTestStep}, At: 1, State: TaskPassed,
+		PassedHead: "t1", JoinedHead: "t1", PullState: PullRequestOpen, PullHead: "t2"}
+	x := Task{ID: "x", Line: []LineStep{msImplStep("x-impl")}, At: 1, State: TaskPassed,
+		PassedHead: "x1", JoinedHead: "x1", JoinedInputs: []Input{{Key: "head:x", Head: "x1"}},
+		ReadComparedKnown: true, PullState: PullRequestOpen, PullHead: "x2"}
+	v := forwardReadVerifyingTask()
+	start := State{Generation: 3, Attests: true, LastEffect: 60, Tasks: []Task{p, held, x, v},
+		Runs: []Run{{Task: "x", Place: 1, Role: Implementer, Claim: "x-impl", Entry: 1, Given: true}}}
+
+	got, effects := Step(start, NewSettle(5))
+	held.Wait = WaitVerifying
+	wantEffects := []Effect{
+		{ID: 61, Kind: EffectReadForward, Forward: ReadForward{Task: "p", From: "h1", To: "h2"}},
+		{ID: 62, Kind: EffectReadForward, Forward: ReadForward{Task: "x", From: "x1", To: "x2"}},
+	}
+	if !reflect.DeepEqual(got.Tasks, []Task{p, held, x, v}) || !reflect.DeepEqual(effects, wantEffects) || got.LastEffect != 62 {
+		t.Fatalf("while v verifies: tasks = %+v, effects = %+v, last effect = %d; want only t held and effects %+v",
+			got.Tasks, effects, got.LastEffect, wantEffects)
+	}
+}
+
+func TestLackingReadWaitsForVerifyingDespiteOldFrameAssumptions(t *testing.T) {
+	t.Parallel()
+	a := Task{ID: "a", Line: []LineStep{msImplStep("a-impl")}, At: 1, State: TaskDone,
+		PassedHead: "head-a", JoinedHead: "head-a", JoinedInputs: []Input{{Key: "head:a", Head: "head-a"}},
+		ReadComparedKnown: true}
+	c := Task{ID: "c", Line: []LineStep{msImplStep("c-impl")}, At: 1, State: TaskPassed,
+		Needs: []string{"a"}, PassedHead: "head-c", JoinedHead: "head-c",
+		JoinedInputs: []Input{{Key: "head:c", Head: "head-c"}},
+		ReadCompared: []Input{{Key: "a", Head: "head-a"}}, ReadComparedKnown: true,
+		PullState: PullRequestOpen, PullHead: "head-c"}
+	v := forwardReadVerifyingTask()
+	v.JoinedInputs = []Input{{Key: "head:v", Head: "v1"}}
+	v.ReadComparedKnown = true
+	start := State{Generation: 3, Attests: true, LastEffect: 70, Tasks: []Task{a, c, v},
+		Runs: []Run{{Task: "c", Place: 1, Role: Implementer, Claim: "c-impl", Entry: 1, Given: true}}}
+
+	// The old frame assumptions exclude unread returns, rejoins, stale passes and forward reads
+	// for every task. Each own-head read stands, so none is unreadable.
+	for _, task := range start.Tasks {
+		if !readStands(start, task) || unreadable(start, task) {
+			t.Fatalf("fixture: %s must have a standing own-head read and not be unreadable", task.ID)
+		}
+		if rejoinsUnread(start, task) {
+			t.Fatalf("fixture: %s must not be an unread rejoin", task.ID)
+		}
+		if passMoved(start, task) {
+			t.Fatalf("fixture: %s must not have a stale pass", task.ID)
+		}
+		if _, due := forwardWaits(start, task); due {
+			t.Fatalf("fixture: %s must not wait for a forward read", task.ID)
+		}
+	}
+	if !aTaskVerifies(start.Tasks) || !readLacksInput(start, c) ||
+		!reflect.DeepEqual(lackingInputs(start, c), []Input{{Key: "a", Head: "head-a"}}) {
+		t.Fatal("fixture: v must verify while c's standing read lacks a at head-a")
+	}
+
+	held, effects := Step(start, NewSettle(5))
+	wantHeld := c
+	wantHeld.Wait = WaitVerifying
+	if !reflect.DeepEqual(held.Tasks, []Task{a, wantHeld, v}) || len(effects) != 0 || held.LastEffect != 70 {
+		t.Fatalf("while v verifies: tasks = %+v, effects = %+v, last effect = %d; want c held and no effects",
+			held.Tasks, effects, held.LastEffect)
+	}
+
+	released := held
+	released.Tasks = slices.Clone(held.Tasks)
+	released.Tasks[2].State = TaskDone
+	control := start
+	control.Tasks = slices.Clone(start.Tasks)
+	control.Tasks[2].State = TaskDone
+	for _, tc := range []struct {
+		name  string
+		state State
+	}{
+		{name: "after_release", state: released},
+		{name: "never_verifying", state: control},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, effects := Step(tc.state, NewSettle(6))
+			if c := got.Tasks[1]; c.State != TaskRunning || c.At != 1 || c.Pass != 1 || c.Wait != "" {
+				t.Errorf("c = %+v; want running at implementation, pass 1, not waiting", c)
+			}
+			if kinds := effectKindsOf(effects); !slices.Equal(kinds, []EffectKind{EffectOweTask, EffectOpen}) {
+				t.Fatalf("effects = %+v; want only owe_task and open", effects)
+			}
+			wantFailure := FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c",
+				Lacking: []Input{{Key: "a", Head: "head-a"}}}
+			if owe := effects[0].Owe; owe.Task != "c" || owe.Place != 1 || !owe.MovedBack || !reflect.DeepEqual(owe.Failed, wantFailure) {
+				t.Errorf("returned start = %+v; want c moved back with failed input %+v", owe, wantFailure)
+			}
+			if effects[0].ID != 71 || effects[1].ID != 72 || got.LastEffect != 72 {
+				t.Errorf("effects = %+v, last effect = %d; want IDs 71 and 72, last effect 72", effects, got.LastEffect)
+			}
+		})
+	}
+}

@@ -1752,7 +1752,8 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 			}
 			c.JoinedInputs = append(c.JoinedInputs, workflow.Input{Key: id, Head: head})
 		}
-		c.Wait = g.pick("", "", "", "", "", workflow.WaitJoin, workflow.WaitAgent, workflow.WaitAttestation)
+		c.Wait = g.pick("", "", "", "", "", workflow.WaitJoin, workflow.WaitAgent, workflow.WaitAttestation,
+			workflow.WaitVerifying)
 		// A late review: the reviewer's request for changes at c1 already failed the first input and
 		// returned its work, and the reviewer has not completed yet.
 		late := phase == workflow.Reviewing && r.IntN(2) == 0
@@ -5227,6 +5228,79 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 			}
 		})
 	}
+}
+
+// This tests the copy's input-step parity, not Rows.Contract: the fixture has
+// duplicate IDs and marks a merging place as implementing. Both are excluded
+// by that proof contract, but neither is a precondition of the copied step.
+func TestSettleDuplicateIDVerifyingAgreesWithLean(t *testing.T) {
+	requireLean(t)
+
+	start := workflow.State{
+		Issue: "LEG-7", Owner: "LEG-7/architect", Attests: true,
+		Tasks: []workflow.Task{
+			{
+				ID: "duplicate", At: 1, State: workflow.TaskDone,
+				Line: []workflow.LineStep{{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merge", Implements: true}},
+				PullState: workflow.PullRequestMerged, PullRepo: "o/r", PullNumber: 7,
+			},
+			{
+				ID: "duplicate", At: 1, State: workflow.TaskPassed, PassedHead: "dup-head",
+				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "dup-impl", Implements: true}},
+			},
+			{
+				ID: "later", At: 1, State: workflow.TaskPassed, PassedHead: "later-head",
+				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "later-impl", Implements: true}},
+			},
+		},
+	}
+	events := []workflow.Event{workflow.NewSettle(100)}
+
+	// With distinct IDs, neither unreadable passed task targets the merged task.
+	// Both return, which checks that the fixture reaches the return branch.
+	t.Run("distinct_ids_control", func(t *testing.T) {
+		control := start
+		control.Tasks = append([]workflow.Task(nil), start.Tasks...)
+		control.Tasks[0].ID = "on-main"
+		got, effects := workflow.Step(control, events[0])
+		for _, i := range []int{1, 2} {
+			if task := got.Tasks[i]; task.State != workflow.TaskRunning || task.Wait != "" || task.Pass != 1 {
+				t.Fatalf("control task %d = %+v; want returned and running on pass 1", i, task)
+			}
+		}
+		if len(effects) != 4 || effects[0].Kind != workflow.EffectOweTask || effects[0].Owe.Task != "duplicate" ||
+			effects[1].Kind != workflow.EffectOpen || effects[2].Kind != workflow.EffectOweTask ||
+			effects[2].Owe.Task != "later" || effects[3].Kind != workflow.EffectOpen {
+			t.Fatalf("control effects = %+v; want both returned starts and their obligations", effects)
+		}
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, control, events, nil); err != nil {
+			t.Fatal(err)
+		} else if d != nil {
+			t.Fatalf("distinct-ID control: %v", d)
+		}
+	})
+
+	t.Run("duplicate_id", func(t *testing.T) {
+		got, effects := workflow.Step(start, events[0])
+		if task := got.Tasks[0]; task.State != workflow.TaskVerifying || task.At != 1 || task.Pass != 1 {
+			t.Fatalf("first duplicate = %+v; want its merged pull request taken and verifying on pass 1", task)
+		}
+		if task := got.Tasks[1]; task.State != workflow.TaskPassed || task.Wait != "" || task.Pass != 0 {
+			t.Fatalf("second duplicate = %+v; want it still passed", task)
+		}
+		if task := got.Tasks[2]; task.State != workflow.TaskPassed || task.Wait != workflow.WaitVerifying || task.Pass != 0 {
+			t.Fatalf("later task = %+v; want it held at its pass for verifying", task)
+		}
+		if len(effects) != 1 || effects[0].Kind != workflow.EffectTakeMerge || effects[0].Step.Task != "duplicate" ||
+			effects[0].Merge != (workflow.PullRequestKey{Repo: "o/r", Number: 7}) {
+			t.Fatalf("effects = %+v; want only the first duplicate's take-merge", effects)
+		}
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil); err != nil {
+			t.Fatal(err)
+		} else if d != nil {
+			t.Fatalf("duplicate-ID settle differs: %v; Go later task = %+v, effects = %+v", d, got.Tasks[2], effects)
+		}
+	})
 }
 
 func TestStepAgreesWithLean(t *testing.T) {
