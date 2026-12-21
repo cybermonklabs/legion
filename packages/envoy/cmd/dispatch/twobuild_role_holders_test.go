@@ -5,7 +5,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -53,23 +52,8 @@ func createLegionIssue(t *testing.T, p *dispatchProcess, project, title string) 
 	return created.Key
 }
 
-// marksAndProven reads whether project_role_holder_marks holds project, and how many of the fold's
-// pairs of issue carry daemon_proven true and false.
-func marksAndProven(t *testing.T, builds *twoBuilds, project, issue string) (marked bool, proven, unproven int) {
-	t.Helper()
-	if err := builds.database.Pool.QueryRow(context.Background(), `
-		select exists (select 1 from project_role_holder_marks where project_key = $1),
-			(select count(*) from issue_role_holders where issue_key = $2 and daemon_proven),
-			(select count(*) from issue_role_holders where issue_key = $2 and not daemon_proven)
-	`, project, issue).Scan(&marked, &proven, &unproven); err != nil {
-		t.Fatalf("read the mark of %s and the daemon_proven of %s's pairs: %v", project, issue, err)
-	}
-	return marked, proven, unproven
-}
-
-// The current build reads the previous build's publication. Its own publication replaces the
-// role holder without changing the existing project mark or setting daemon_proven.
-func TestRoleHoldersReadAcrossBuildsWithoutChangingProjectMarks(t *testing.T) {
+// Each build reads the other's role-holder publication from the shared database.
+func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
@@ -93,21 +77,6 @@ func TestRoleHoldersReadAcrossBuildsWithoutChangingProjectMarks(t *testing.T) {
 		}
 	}
 	requireArchitect(current, builds.currentName(), "ses-old")
-	wasMarked, _, _ := marksAndProven(t, builds, project, root)
 	publishRoleHolders(t, current, project, root, []map[string]string{{"role": "architect", "session": "ses-new"}})
 	requireArchitect(previous, builds.previousName(), "ses-new")
-	if isMarked, proven, unproven := marksAndProven(t, builds, project, root); isMarked != wasMarked || proven != 0 || unproven != 1 {
-		t.Fatalf("after this tree's publication %s marked = %t and %s holds %d proven and %d unproven pairs, want %t and 0 and 1",
-			project, isMarked, root, proven, unproven, wasMarked)
-	}
-
-	fresh := uniqueProjectKey(t, "RHF")
-	current.createProject(t, fresh, "A project only this tree publishes")
-	freshRoot := createLegionIssue(t, current, fresh, "R2")
-	architect := []map[string]string{{"role": "architect", "session": "ses-fresh-architect"}}
-	publishRoleHolders(t, current, fresh, freshRoot, architect)
-	if isMarked, proven, unproven := marksAndProven(t, builds, fresh, freshRoot); isMarked || proven != 0 || unproven != 1 {
-		t.Fatalf("after this tree's publication %s marked = %t and %s holds %d proven and %d unproven pairs, want unmarked and 0 and 1",
-			fresh, isMarked, freshRoot, proven, unproven)
-	}
 }

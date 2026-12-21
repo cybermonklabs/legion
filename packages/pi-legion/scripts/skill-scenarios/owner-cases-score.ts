@@ -783,7 +783,7 @@ export function ownerCasesCells(
  * against the arm; the runs that met a read the case's
  * records did not answer, with those paths; that met a write
  * the replay answered as not captured, its object held by neither the run nor a captured read,
- * with those routes (method and path); that met each of the five `approvalPaths`, with each
+ * with those routes (method and path); that met each approval path (`approvalPaths`), with each
  * request's method and path, as `met` and `routeOf` name them; that met a read of a document the
  * stage withheld from them,
  * with those paths; that made a gh call no route answered, with those calls; that met a write the

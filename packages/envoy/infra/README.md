@@ -2188,14 +2188,6 @@ whose `envoy-dispatch` predates the setting ignores it, as it ignores every vari
 settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Setting or
 unsetting it replaces the app's pods as any change to its pod template does.
 
-Dispatch takes a Legion issue's status write, the removal of its `legion` label and its move out
-from under every labelled issue from every credential that may write the project, and the
-component renders no `DISPATCH_LEGION_STATUS_SCOPE`. An `envoy-dispatch` that no longer reads
-that variable refuses to start where it is set, either value included (`removedSettings` in
-`packages/envoy/cmd/dispatch/settings.go`), so a stack whose pod template still renders it moves
-the component and the `envoyImage` together: the component's update drops the variable, and
-replaces the app's pods as any change to its pod template does.
-
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
 With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.

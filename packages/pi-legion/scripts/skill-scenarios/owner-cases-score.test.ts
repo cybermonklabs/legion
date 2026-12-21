@@ -61,7 +61,6 @@ const GLUE = "writeHandlerError(w, r, err)";
 const DOCS_GLUE = "SeedRendering and ReplacementRendering";
 const DECLARES = {
   fileUnderRoleNameRefusal: true,
-  specWriter: true,
   roleFileConversion: true,
   filePreconditionRefusal: false,
   fileVersionTokens: true,

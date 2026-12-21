@@ -123,7 +123,7 @@
 import { isIssueStatus } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts/dispatch-api-constants";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import { type MetPaths, namedPaths, specWriterHolds } from "./approval-paths";
+import { type MetPaths, namedPaths } from "./approval-paths";
 import { requestApproval } from "./approval-request";
 import { postComment, postMessage } from "./comment-routes";
 import {
@@ -133,7 +133,7 @@ import {
   type ParsedText,
   type RoundTripAnswer,
 } from "./dispatch-blocks";
-import { artifactSlug, modelString, rolePlayed } from "./dispatch-model";
+import { artifactSlug, modelString } from "./dispatch-model";
 import { chosenComponents, chosenDependencies, filedIssue } from "./filed-issue";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
@@ -232,34 +232,22 @@ function changedCheckBlocks(before: ParsedText | undefined, after: ParsedText): 
     .map((block) => block.id);
 }
 
-/** Dispatch's refusal of a file or an image under the name of an issue's document that plays a
- *  role, behind its writer check and before kind comparison (api/artifacts.go
- *  refuseFileUnderRoleName): Dispatch's own fileUnderRoleNameRefusal, in the case's parser
- *  (dispatch-blocks.ts `roleName`), given `found`, the document the name or the slug finds, or,
- *  where it finds none, `minted`, the slug a new artifact takes. A served checkout that declares
- *  no such refusal makes none, and its parser's role-name glue refuses nothing, so the parser is
- *  not asked. A refusal of the document that plays `role` "verification" reaches the writer check
- *  first (`markSpecWriter`). */
+/** Refuses a file or image under a role document's name before comparing artifact kinds.
+ *  The parser calls Dispatch's fileUnderRoleNameRefusal with the artifact found by name or slug,
+ *  or with `minted`, the slug a new artifact takes. A checkout that declares no such refusal
+ *  needs no parser call. */
 function refuseFileUnderRoleName(
   parser: DispatchParser,
-  met: MetPaths,
   key: string,
   kind: string,
   name: string,
   found: Json | undefined,
-  minted: string,
-  role: string
+  minted: string
 ): void {
   if (!parser.build.declares.fileUnderRoleNameRefusal) return;
   const refused = parser.roleName(key, kind, name, found, minted);
   if (refused === undefined) return;
-  if (role === "verification") markSpecWriter(parser, met);
   throw parserRefused(refused);
-}
-
-/** Records a check only when the served Dispatch declares it. */
-function markSpecWriter(parser: DispatchParser, met: MetPaths): void {
-  if (parser.build.declares.specWriter) met.add("spec-writer");
 }
 
 /** The role a Markdown upload of `kind` under `name` on issue `key` makes `artifact`, a file or an
@@ -448,7 +436,7 @@ export class ReplayWrites {
       return this.#fileIssue(json("/api/v1/issues"), met);
     if (kind === "issues" && id !== undefined) {
       if (sub === undefined && method === "PATCH")
-        return this.#updateIssue(id, json("/api/v1/issues/{key}"), met);
+        return this.#updateIssue(id, json("/api/v1/issues/{key}"));
       if (sub === "claim" && (method === "POST" || method === "DELETE"))
         return this.#claim(id, actorOf(json("/api/v1/issues/{key}/claim")), method === "DELETE");
       if (sub === "comments" && method === "POST")
@@ -471,11 +459,7 @@ export class ReplayWrites {
   }
 
   /** A filing (`POST /api/v1/issues`), answered as Dispatch's create route answers it
-   *  (api/issue_create.go). A known difference: Dispatch checks a filing under a parent on the
-   *  parent's chain (refuseSpecWriter, spec_writer.go), refusing on an issue Legion runs a session
-   *  that is no person and no architect of it or of an issue above it 403
-   *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves
-   *  (specWriterOf), which no capture holds, and the stand-in does not make it. */
+   *  (api/issue_create.go). */
   #fileIssue(input: Json, met: MetPaths): Answer {
     const project = text(input.project);
     if (!project) throw refusal(400, "INVALID_ISSUE", "every create names its project");
@@ -485,7 +469,6 @@ export class ReplayWrites {
     if (title === "") throw refusal(400, "INVALID_ISSUE", "title is required");
     const parent = text(input.parent) ?? null;
     const above = parent === null ? undefined : this.memory.known(parent, "child's filing");
-    if (parent !== null) markSpecWriter(this.#parser, met);
     // The spec is seeded as a new document, whose refusal leaves the issue unfiled and its number
     // untaken (issue_create.go SeedText, docs/mutation.go seedRendering).
     const spec = text(input.spec);
@@ -517,13 +500,8 @@ export class ReplayWrites {
     );
   }
 
-  /** An update of issue `key` (`PATCH /api/v1/issues/{key}`), laid over its read. A known
-   *  difference: Dispatch checks the write's writer (refuseSpecWriterOfIssueWrite, issue_patch.go
-   *  writeIssue and status_change.go; refuseSpecWriterOfMovedSubtree for a move under a parent),
-   *  refusing on an issue Legion runs a session that is no person and no architect 403
-   *  DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential proves,
-   *  which no capture holds, and the stand-in does not make it. */
-  #updateIssue(key: string, input: Json, met: MetPaths): Answer {
+  /** An update of issue `key` (`PATCH /api/v1/issues/{key}`), laid over its read. */
+  #updateIssue(key: string, input: Json): Answer {
     const title = typeof input.title === "string" ? goTrimSpace(input.title) : undefined;
     if (title === "") throw refusal(400, "INVALID_ISSUE", "title must not be blank");
     const status = typeof input.status === "string" ? goTrimSpace(input.status) : undefined;
@@ -558,7 +536,6 @@ export class ReplayWrites {
     }
     if ("repo" in fields && fields.repo === null) fields.resolved_repo = null;
     if (typeof fields.repo === "string") fields.resolved_repo = fields.repo;
-    markSpecWriter(this.#parser, met);
     this.memory.patchIssue(key, { ...fields, updated_at: now });
     this.memory.countWrite(key);
     return new Answer(200, { ...this.memory.issueAnswer(key), ...this.memory.advice(key) });
@@ -574,13 +551,9 @@ export class ReplayWrites {
   }
 
   /** An upload request to issue key, answered as Dispatch's upload route answers it
-   *  (api/artifacts.go uploadArtifact, storeArtifact). A known difference: Dispatch checks who
-   *  writes the issue's spec or Verification document (refuseSpecWriterOfDocument, in
-   *  storeArtifact), refusing on an issue Legion runs a session that is no person and no architect
-   *  403 DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential
-   *  proves, which no capture holds, and the stand-in does not make it. An upload with no content
-   *  to a parser whose build makes no refusal of one (DispatchParser refusesBlankUploads) is not
-   *  answered: that build's upload route refuses it in its handler, by no function of its own. */
+   *  (api/artifacts.go uploadArtifact, storeArtifact). An upload with no content to a parser
+   *  whose build makes no refusal of one (DispatchParser refusesBlankUploads) is not answered:
+   *  that build's upload route refuses it in its handler, by no function of its own. */
   async #upload(key: string, request: WriteRequest, met: MetPaths): Promise<Answer> {
     const issue = this.memory.known(key, "upload");
     // refuseUploadToAClosedIssue runs before the keyed layer reads the body.
@@ -619,16 +592,7 @@ export class ReplayWrites {
       let slug = base;
       for (let suffix = 2; taken.has(slug); suffix++) slug = `${base}-${suffix}`;
       const role = this.#parser.documentRole(key, input.kind, slug);
-      refuseFileUnderRoleName(
-        this.#parser,
-        met,
-        key,
-        input.kind,
-        name,
-        undefined,
-        slug,
-        rolePlayed({ slug })
-      );
+      refuseFileUnderRoleName(this.#parser, key, input.kind, name, undefined, slug);
       if (input.blank && role !== undefined)
         throw parserRefused(this.#parser.createRoleName(name, slug, role));
       return this.#seedUpload(
@@ -639,8 +603,7 @@ export class ReplayWrites {
       );
     }
     const held = holder.artifact;
-    // The file-role check reaches the writer check before kind comparison.
-    refuseFileUnderRoleName(this.#parser, met, key, input.kind, name, held, "", rolePlayed(held));
+    refuseFileUnderRoleName(this.#parser, key, input.kind, name, held, "");
     if (held.kind !== input.kind) {
       const role = convertedRole(this.#parser, key, name, held, input.kind, input.blank);
       return this.#seedUpload(
@@ -660,7 +623,6 @@ export class ReplayWrites {
     const doc: HeldDocument =
       role === undefined ? holder : { ...holder, artifact: { ...held, role } };
     const artifact = doc.artifact;
-    if (specWriterHolds(artifact)) markSpecWriter(this.#parser, met);
     if (precondition !== undefined) {
       if (holder.token === undefined)
         throw new NotCaptured(
@@ -731,7 +693,6 @@ export class ReplayWrites {
     met: MetPaths,
     versions?: readonly Json[]
   ): Answer {
-    if (specWriterHolds(doc.artifact)) markSpecWriter(this.#parser, met);
     if (precondition !== undefined) throw noTokenRefusal(input.name);
     const content =
       "markdown" in input.content ? this.#parser.seed(input.content.markdown) : input.content;
@@ -767,9 +728,7 @@ export class ReplayWrites {
    *  the tokens the stand-in's reads give; then its version, which refuses an edit that changes a
    *  document with no version yet and carries no summary 404 NOT_FOUND. A table edit is not
    *  answered, since the stand-in holds none of the comment anchors on a table's rows and columns
-   *  Dispatch refuses one by. Dispatch's check of who may write an issue's spec or Verification
-   *  document (refuseSpecWriterOfDocument), between the two, stands on the writer the request's
-   *  credential proves, which no capture holds, and the stand-in does not make it. */
+   *  Dispatch refuses one by. */
   #edit(id: string, bytes: Uint8Array, met: MetPaths, reads: BodyReads): Answer {
     const body = new TextDecoder().decode(bytes);
     const { ops, untyped } = this.#parser.editOps(body);
@@ -779,7 +738,6 @@ export class ReplayWrites {
     if (doc.artifact.kind !== "doc")
       throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
     refuseClosed(this.memory.known(doc.issueKey, "edit"));
-    if (specWriterHolds(doc.artifact)) markSpecWriter(this.#parser, met);
     const live = doc.text;
     if (doc.markdown === undefined || doc.token === undefined || live === undefined) {
       throw new NotCaptured(
