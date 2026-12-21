@@ -520,7 +520,8 @@ export function evaluate(input: ObjectValue): Report {
     report.reason = "a selected case has not reached its deadline";
   } else if (!askTrigger || !decisionTrigger) {
     report.verdict = "pending";
-    report.reason = "no evaluable ask and bound decision passed during an overlapping slow step; no pass";
+    report.reason =
+      "no evaluable ask and bound decision passed during an overlapping slow step; no pass";
   } else {
     report.verdict = "pass";
     report.reason =

@@ -87,8 +87,8 @@ type schedulingPlan struct {
 
 type schedulingTokens struct{ *workflowTokenRecorder }
 
-func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	return (outboxTokens{}).ReadToken(ctx, app, owner, repositories)
+func (schedulingTokens) ReadToken(ctx context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	return (outboxTokens{}).ReadToken(ctx, app, owner)
 }
 
 // schedulingBroker puts the daemon on dispatch_token_broker over the run's kind broker: it edits
