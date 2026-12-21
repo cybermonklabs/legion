@@ -518,6 +518,54 @@ dispatch_refusal_is() {
 lines_all_as() {
   jq -e --arg s "$2" 'type == "array" and length > 0 and all(.[]; .session == $s)' <<<"${1:-null}" >/dev/null 2>&1
 }
+
+# Compare wire tool-use IDs/arguments from this answer with the daemon's per-call log.
+# The first request can contain older turns; the last request contains the results of this turn.
+a22_dispatch_calls_match() {
+  jq -e -n --argjson calls "$1" --argjson lines "$2" --arg session "$3" '
+    def dispatch_uses:
+      [ .request_body | .. | objects
+        | if .type == "tool_use" and .name == "dispatch" then {id, args: .input.args}
+          elif .type == "function_call" and .name == "dispatch" then
+            {id: .call_id, args: (.arguments | fromjson | .args)}
+          else empty end ];
+    ($calls[0] | dispatch_uses | map(.id)) as $previous
+    | ($calls[-1] | dispatch_uses | map(select(.id as $id | $previous | index($id) | not))) as $uses
+    | ($uses | length) > 0 and ($uses | map(.id) | length == (unique | length))
+      and all($uses[]; (.id | type == "string" and length > 0) and (.args | type == "array"))
+      and all($lines[]; .session == $session and (.seq | type == "number" and . > 0))
+      and ($lines | map(.seq) | length == (unique | length))
+      and ($uses | map(.args) | sort) ==
+        ($lines | map(. as $line | .args | map(rtrimstr("\n\n<!-- legion-answer:\($line.question).\($line.seq) -->"))) | sort)' >/dev/null
+}
+
+a22_missing_dispatch_request() {
+  jq -e 'type == "array" and length > 0 and all(.[];
+    (.request_body.tools | type == "array" and length > 0
+      and any(.[]; (.name // .function.name) == "reply")
+      and all(.[]; (.name // .function.name) != "dispatch")))' <<<"$1" >/dev/null
+}
+
+a22_absent_command_checks() {
+  local reason='no dispatch command on PATH or at /opt/legion/pi-envoy/bin/dispatch'
+  tools_line_absent "$1" dispatch "$reason" &&
+    check_tools_absent "$2" dispatch "$reason" &&
+    a22_missing_dispatch_request "$3"
+}
+
+a23_fourth_search_refused() {
+  jq -e -n --argjson lines "$1" --argjson calls "$2" '
+    ($lines | sort_by(.seq)) as $logs
+    | ($logs | length) == 4
+      and ($logs | map(.seq) | length == (unique | length))
+      and all($logs[:3][]; .searches == 1 and (.error // "") == "")
+      and $logs[3].searches == 0
+      and ($logs[3].error | startswith("refused: this answer has made its 3 web searches"))
+      and ($logs | map(.query) | length == (unique | length))
+      and ([$calls[] | select(.query as $q | any($logs[]; .query == $q))]
+        | length == 3 and all(.[]; .status == 200 and .searches == 1)
+          and (map(.query) | sort) == ($logs[:3] | map(.query) | sort))' >/dev/null
+}
 # question_search_lines QUESTION prints this boot's `answers: web_search` lines of QUESTION
 # (question_log_lines): the web_search tool's one line a call, with its query, the searches it
 # made, what it cost (its tokens at the search model's price plus the per-search fee for each

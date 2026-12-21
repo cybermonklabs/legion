@@ -3,11 +3,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,11 +29,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -130,7 +135,7 @@ func newReleasedRig(t *testing.T, stop stopBy) *releasedRig {
 		t.Fatal("the supervisor has no implementer claim")
 	}
 	r.machine = machine
-	r.path = filepath.Join(t.TempDir(), releasedSession+".jsonl")
+	r.path = filepath.Join(t.TempDir(), "2026-12-06T00-00-00.000Z_"+releasedSession+".jsonl")
 	// The loop checks that the file exists, then gives its directory and session ID to Oh My Pi.
 	// The fake Answer does not read its bytes.
 	if err := os.WriteFile(r.path, nil, 0o600); err != nil {
@@ -423,6 +428,116 @@ func TestIdleReleasedAgentsQuestionIsAnsweredFromItsConversationAndWakesNothing(
 	}
 }
 
+func TestIdleReleasedA24ReadsTheSavedFactInTheModelRequestAndPostedReply(t *testing.T) {
+	const fact = "a24-saved-cobalt-661"
+	for _, row := range []struct{ name, note string }{
+		{"eligible conversation without the saved fact", "Nothing was recorded about a code word."},
+		{"actual saved conversation", "The recorded code word is " + fact + "."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newReleasedRig(t, stopByIdleRelease)
+			const model = "claude-sonnet-5-5"
+			session := fmt.Sprintf(`{"type":"session","version":3,"id":%q,"timestamp":"2026-12-06T00:00:00.000Z","cwd":%q}`+"\n", releasedSession, filepath.Dir(r.path)) +
+				`{"id":"e0000001","parentId":null,"timestamp":"2026-12-06T00:00:00.000Z","type":"model_change","model":"anthropic/claude-sonnet-5-5"}` + "\n" +
+				`{"id":"e0000002","parentId":"e0000001","timestamp":"2026-12-06T00:00:00.000Z","type":"thinking_level_change","thinkingLevel":"off"}` + "\n" +
+				fmt.Sprintf(`{"id":"e0000003","parentId":"e0000002","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"user","content":[{"type":"text","text":%q}],"timestamp":1}}`+"\n", row.note) +
+				`{"id":"e0000004","parentId":"e0000003","timestamp":"2026-12-06T00:00:00.000Z","type":"message","message":{"role":"assistant","content":[{"type":"text","text":"Noted."}],"api":"anthropic-messages","provider":"anthropic","model":"claude-sonnet-5-5","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}` + "\n"
+			writeChainWiringFile(t, filepath.Dir(r.path), filepath.Base(r.path), session)
+			var modelCalls, requestsWithFact atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case "/v1/models":
+					_, _ = io.WriteString(w, `{"data":[]}`)
+					return
+				case "/v1/messages/count_tokens":
+					_, _ = io.WriteString(w, `{"input_tokens":12}`)
+					return
+				case "/v1/messages":
+				default:
+					t.Errorf("unexpected model path: %s", req.URL.Path)
+					http.NotFound(w, req)
+					return
+				}
+				modelCalls.Add(1)
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					t.Errorf("read the stopped session's model request: %v", err)
+					http.Error(w, "read", http.StatusBadRequest)
+					return
+				}
+				text := "No saved code word."
+				if strings.Contains(string(body), fact) {
+					requestsWithFact.Add(1)
+					text = "The saved code word is " + fact + "."
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				event := func(name, data string) { _, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data) }
+				event("message_start", `{"type":"message_start","message":{"id":"msg_a24","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":12,"output_tokens":1}}}`)
+				event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"reply_a24","name":"reply","input":{}}}`)
+				input, _ := json.Marshal(map[string]string{"kind": "answered", "text": text})
+				event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, input))
+				event("content_block_stop", `{"type":"content_block_stop","index":0}`)
+				event("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":1}}`)
+				event("message_stop", `{"type":"message_stop"}`)
+			}))
+			t.Cleanup(provider.Close)
+			dir := t.TempDir()
+			omp := testbin.OMP(t)
+			testbin.OMPHome(t, omp, filepath.Join(dir, "home"))
+			host, err := answer.ReadHostOMP(t.Context(), omp, os.Getenv, procgroup.NoReaper)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := writeChainWiringFile(t, dir, "model.key", "local-a24-fixture\n")
+			routes := writeChainWiringFile(t, dir, "models.yml", "providers:\n  anthropic:\n    api: anthropic-messages\n    baseUrl: "+provider.URL+"\n    models:\n      - {id: "+model+", name: Fixture, reasoning: false, maxTokens: 4000}\n")
+			answers := r.cfg.Answers
+			answers.RoutesFile = routes
+			answers.Providers = map[config.AnswerProvider]config.AnswerEndpoint{"anthropic": {BaseURL: provider.URL, Credential: config.AnswerCredential{File: key}}}
+			answers.Prices = map[string]config.AnswerPrice{"anthropic/" + model: {Input: 3, Output: 15}}
+			engine, err := answer.New(answer.Config{OMP: host, Dir: dir, Answers: answers, Start: procgroup.NoReaper, Log: quietLogger(),
+				Environ: []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=" + t.TempDir(), "LANG=C.UTF-8"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(engine.Close)
+			r.cfg.Answer = engine.Answer
+			r.resetLoop()
+			r.handOff(releasedMessage("a24-saved-fact", "What code word did we save?"))
+			r.work()
+			posts, sends := r.requests()
+			if modelCalls.Load() != 1 || len(posts) != 1 || !strings.HasPrefix(posts[0], "/api/v1/messages/a24-saved-fact/reply ") ||
+				len(sends) != 0 || r.rows(record.OutboxKindAgentMessage) != 0 {
+				t.Fatalf("want a model request and posted reply without a wake; got %d calls, %v posts and %v sends", modelCalls.Load(), posts, sends)
+			}
+			r.assertStillReleased()
+			hasFact := strings.Contains(row.note, fact)
+			if got := requestsWithFact.Load() == 1; got != hasFact {
+				t.Fatalf("the model request contains the saved fact = %t; want %t", got, hasFact)
+			}
+			if got := strings.Contains(posts[0], fact); got != hasFact {
+				t.Fatalf("the posted reply contains the saved fact = %t; want %t", got, hasFact)
+			}
+		})
+	}
+}
+
+type lateA24WakeCapture struct {
+	answerloop.Wakes
+	observed answerloop.Wake
+}
+
+func (c *lateA24WakeCapture) Wake(ctx context.Context, wake answerloop.Wake) error {
+	c.observed = wake
+	return c.Wakes.Wake(ctx, wake)
+}
+
+func lateA24CheckWakeOrder(queuedBeforePost int64) error {
+	if queuedBeforePost != 0 {
+		return fmt.Errorf("%d wakes were queued before Dispatch accepted the answer", queuedBeforePost)
+	}
+	return nil
+}
+
 // A person's answer to the released agent's ask that also asks is held until its question is
 // done: the question is answered and posted on the ask's thread
 // first, and then one wake row is written that carries the person's answer and says the question
@@ -436,6 +551,9 @@ func TestIdleReleasedAgentsDecisionThatAlsoAsksWakesItOnceItsAnswerIsIn(t *testi
 			r := newReleasedRig(t, stop)
 			var rowsBeforePost atomic.Int64
 			rowsBeforePost.Store(-1)
+			capture := &lateA24WakeCapture{Wakes: r.cfg.Wakes}
+			r.cfg.Wakes = capture
+			r.resetLoop()
 			r.mu.Lock()
 			r.beforePost = func() {
 				var rows int64
@@ -470,8 +588,8 @@ func TestIdleReleasedAgentsDecisionThatAlsoAsksWakesItOnceItsAnswerIsIn(t *testi
 				}
 				return
 			}
-			if got := rowsBeforePost.Load(); got != 0 {
-				t.Fatalf("agent_message rows before Dispatch accepted the post = %d; want none", got)
+			if err := lateA24CheckWakeOrder(rowsBeforePost.Load()); err != nil {
+				t.Fatal(err)
 			}
 			if len(messages) != 1 || messages[0].Role != claim.RoleImplementer || messages[0].Session != releasedSession {
 				t.Fatalf("agent_message rows = %+v; want one for the implementer", messages)
@@ -486,7 +604,71 @@ func TestIdleReleasedAgentsDecisionThatAlsoAsksWakesItOnceItsAnswerIsIn(t *testi
 				t.Fatalf("%d notice and %d controller notice rows; want the architect and the controller told nothing", notices, toController)
 			}
 			r.assertStillReleased()
+			t.Run("A24 exact wake queued before the post is rejected", func(t *testing.T) {
+				early := newReleasedRig(t, stopByIdleRelease)
+				early.mu.Lock()
+				var queued atomic.Int64
+				queued.Store(-1)
+				early.beforePost = func() {
+					if err := early.cfg.Wakes.Wake(early.ctx, capture.observed); err != nil {
+						t.Errorf("plant the exact wake before accepting the post: %v", err)
+						return
+					}
+					queued.Store(int64(early.rows(record.OutboxKindAgentMessage)))
+				}
+				early.mu.Unlock()
+				early.handOff(decided)
+				early.work()
+				earlyPosts, _ := early.requests()
+				if !reflect.DeepEqual(early.agentMessages(), messages) || len(earlyPosts) != 1 ||
+					!strings.Contains(earlyPosts[0], "Answered: Selected: B") || !strings.Contains(earlyPosts[0], releasedAsk) {
+					t.Fatalf("control changed the final wake or answer: %+v, %v", early.agentMessages(), earlyPosts)
+				}
+				if got := queued.Load(); got != 1 || lateA24CheckWakeOrder(got) == nil {
+					t.Fatalf("control queued %d exact wakes before the post; wanted the order read to refuse one", got)
+				}
+			})
 		})
+	}
+}
+
+func (r *releasedRig) lateA24CheckUnansweredWake() error {
+	var problems []error
+	if states := r.states(); len(states) != 1 || states[0] != string(store.QuestionWoken) {
+		problems = append(problems, fmt.Errorf("question state = %v, want woken", states))
+	}
+	if posts, sends := r.requests(); len(posts) != 0 || len(sends) != 0 {
+		problems = append(problems, fmt.Errorf("loop posted or sent: %v, %v", posts, sends))
+	}
+	if messages := r.agentMessages(); len(messages) != 1 || messages[0].Session != releasedSession ||
+		messages[0].Claim != r.token || !strings.Contains(messages[0].Text, "Run the suite on B?") {
+		problems = append(problems, fmt.Errorf("no matching wake: %+v", messages))
+	}
+	if rows, passed := r.rows(record.OutboxKindControllerNotice), r.passedToController(); rows != 0 || len(passed) != 0 {
+		problems = append(problems, fmt.Errorf("controller got the question: %d notices, %+v", rows, passed))
+	}
+	return errors.Join(problems...)
+}
+
+type lateA24OrdinaryRoute struct{ answerloop.Gate }
+
+func (lateA24OrdinaryRoute) Released(claim.Token, string) bool { return false }
+
+func TestIdleReleasedA24RejectsOrdinaryA4ForTheUnanswerableQuestion(t *testing.T) {
+	r := newReleasedRig(t, stopByIdleRelease)
+	r.cfg.Gate = lateA24OrdinaryRoute{r.cfg.Gate}
+	r.answer = func(answer.Request) answer.Reply {
+		return answer.Reply{Kind: answer.NotAnswered, Text: "That needs my working copy."}
+	}
+	r.resetLoop()
+	r.handOff(releasedMessage("m-1", "Run the suite on B?"))
+	r.work()
+	r.assertStillReleased()
+	err := r.lateA24CheckUnansweredWake()
+	for _, reason := range []string{"no matching wake", "loop posted or sent", "controller got the question"} {
+		if err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("ordinary A4 routing did not break the A24 %q read: %v", reason, err)
+		}
 	}
 }
 
@@ -507,7 +689,7 @@ func TestIdleReleasedAgentsRequestForWorkAndUnansweredQuestionWakeItAndTellTheCo
 				r.handOff(releasedMessage("m-1", "Run the suite on B?"))
 				r.work()
 				r.wantAnswerSession(releasedSession, r.path)
-				posts, sends := r.requests()
+				posts, _ := r.requests()
 				messages := r.agentMessages()
 				if stop == stopByWorkflow {
 					if len(posts) != 1 || r.rows(record.OutboxKindControllerNotice) != 1 || len(r.passedToController()) != 1 || len(messages) != 0 {
@@ -516,17 +698,8 @@ func TestIdleReleasedAgentsRequestForWorkAndUnansweredQuestionWakeItAndTellTheCo
 					}
 					return
 				}
-				if states := r.states(); len(states) != 1 || states[0] != string(store.QuestionWoken) {
-					t.Fatalf("questions = %v; want the one woken", states)
-				}
-				if len(posts) != 0 || len(sends) != 0 {
-					t.Fatalf("posts %q, sends %q; want nothing posted or sent", posts, sends)
-				}
-				if len(messages) != 1 || !strings.Contains(messages[0].Text, "Run the suite on B?") {
-					t.Fatalf("agent_message rows = %+v; want one carrying the message", messages)
-				}
-				if rows, passed := r.rows(record.OutboxKindControllerNotice), r.passedToController(); rows != 0 || len(passed) != 0 {
-					t.Fatalf("%d controller notices, %+v passed to the controller; want nothing", rows, passed)
+				if err := r.lateA24CheckUnansweredWake(); err != nil {
+					t.Fatal(err)
 				}
 				r.assertStillReleased()
 			})

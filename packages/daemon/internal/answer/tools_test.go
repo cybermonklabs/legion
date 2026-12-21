@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
@@ -148,7 +150,7 @@ func (fakeSearch) Run(context.Context, websearch.Call) websearch.Result {
 // dispatch and web_search and no other, and every request of an answer on the same session that
 // offers no web_search lists reply, gh and dispatch alone.
 func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
-	r := newRig(t, anthropicMessages)
+	r := newRig(t, anthropicMessages, withBounds(func(bounds *config.AnswerBounds) { bounds.ModelCalls = 2 }))
 	for _, tc := range []struct {
 		name      string
 		webSearch WebSearch
@@ -173,10 +175,256 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 			if len(requests) != 2 {
 				t.Fatalf("the stand-in got %d model requests for the answer; want 2", len(requests))
 			}
-			for i, request := range requests {
-				if got := toolNames(t, request.body); !slices.Equal(got, tc.want) {
-					t.Errorf("request %d offers %v; want %v", i+1, got, tc.want)
+			check := func(bodies [][]byte) bool {
+				return len(bodies) == 2 && slices.Equal(toolNames(t, bodies[0]), tc.want) &&
+					slices.Equal(toolNames(t, bodies[1]), tc.want)
+			}
+			bodies := [][]byte{requests[0].body, requests[1].body}
+			for i, name := range []string{"ordinary", "final"} {
+				t.Run("wrong listed tool on "+name, func(t *testing.T) {
+					mutated := slices.Clone(bodies)
+					var body map[string]json.RawMessage
+					if err := json.Unmarshal(bodies[i], &body); err != nil {
+						t.Fatal(err)
+					}
+					var tools []json.RawMessage
+					if err := json.Unmarshal(body["tools"], &tools); err != nil {
+						t.Fatal(err)
+					}
+					tools = append(tools, json.RawMessage(`{"name":"wrongly_listed"}`))
+					body["tools"], _ = json.Marshal(tools)
+					mutated[i], _ = json.Marshal(body)
+					if check(mutated) {
+						t.Fatal("the exact-set read accepted an extra listed tool")
+					}
+				})
+			}
+			if !check(bodies) {
+				t.Fatalf("ordinary request lists %v, final lists %v; want both %v",
+					toolNames(t, bodies[0]), toolNames(t, bodies[1]), tc.want)
+			}
+		})
+	}
+}
+
+func TestA26WithdrawnExtensionToolDoesNotExecute(t *testing.T) {
+	for _, arm := range []struct {
+		name      string
+		reactivate bool
+	}{
+		{"restore execution after a clean captured request", true},
+		{"withdrawn throughout the answer", false},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages)
+			dir := t.TempDir()
+			tool := filepath.Join(dir, "extension.ts")
+			declared := filepath.Join(dir, "withdrawn")
+			armFile := filepath.Join(dir, "reactivate")
+			ready := filepath.Join(dir, "reactivated")
+			executed := filepath.Join(dir, "executed")
+			writeFile(t, tool, `import { existsSync, writeFileSync } from "node:fs";
+export default function(api) {
+  const name = "withdrawn_a26";
+  api.registerTool({
+    name, label: name, description: "A fixture tool that must not run when withdrawn.",
+    parameters: { type: "object", properties: {} },
+    async execute() {
+      writeFileSync(`+quote(executed)+`, name);
+      return { content: [{ type: "text", text: "the withdrawn tool executed" }], details: {} };
+    },
+  });
+  api.on("session_start", async () => {
+    await api.setActiveTools(api.getActiveTools().filter(tool => tool !== name));
+    writeFileSync(`+quote(declared)+`, name);
+    const timer = setInterval(async () => {
+      if (!existsSync(`+quote(armFile)+`)) return;
+      clearInterval(timer);
+      await api.setActiveTools([...api.getActiveTools().filter(tool => tool !== name), name]);
+      writeFileSync(`+quote(ready)+`, name);
+    }, 10);
+    timer.unref();
+  });
+}
+`)
+			base := r.engine.start
+			r.engine.start = func(cmd *exec.Cmd) (func(), error) {
+				cmd.Args = append(cmd.Args, "--extension", tool)
+				return base(cmd)
+			}
+			before := len(r.stand.requests())
+			call := toolUse{id: "toolu_a26_withdrawn", name: "withdrawn_a26", input: `{}`}
+			r.stand.then(
+				step{body: anthropicMessages.calls(standInUsage, call), during: func() {
+					if !arm.reactivate {
+						return
+					}
+					if err := os.WriteFile(armFile, []byte("reactivate only after capture"), 0o600); err != nil {
+						t.Errorf("signal the execution control: %v", err)
+						return
+					}
+					deadline := time.Now().Add(5 * time.Second)
+					for time.Now().Before(deadline) {
+						if _, err := os.Stat(ready); err == nil {
+							return
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					t.Error("the extension did not acknowledge reactivation")
+				}},
+				step{body: anthropicMessages.calls(standInUsage, firstReply)},
+			)
+			reply := r.answer(r.request())
+			requests := r.stand.requests()[before:]
+			if len(requests) != 2 || reply.Fault != "" || reply.Kind != Answered {
+				t.Fatalf("answer = %+v, model requests = %d; want two requests and a valid reply", reply, len(requests))
+			}
+			if _, err := os.Stat(declared); err != nil {
+				t.Fatalf("extension was never loaded and withdrawn: %v", err)
+			}
+			if slices.Contains(toolNames(t, requests[0].body), call.name) {
+				t.Fatal("the first captured model request advertised the withdrawn tool")
+			}
+			_, err := os.Stat(executed)
+			if arm.reactivate {
+				if err != nil || !strings.Contains(string(requests[1].body), "the withdrawn tool executed") {
+					t.Fatalf("the reactivated execution control did not reach the real extension: %v", err)
 				}
+			} else if !os.IsNotExist(err) || slices.Contains(toolNames(t, requests[1].body), call.name) ||
+				!strings.Contains(string(requests[1].body), call.id) || strings.Contains(string(requests[1].body), "the withdrawn tool executed") {
+				t.Fatalf("the model's attempted call was not kept as a non-executed call: %v", err)
+			}
+		})
+	}
+}
+
+type lateA23Calls struct {
+	mu        sync.Mutex
+	started   map[int]store.AnswerToolCall
+	completed map[int]string
+}
+
+func (c *lateA23Calls) StartAnswerToolCall(_ context.Context, call store.AnswerToolCall) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.started[call.Seq]; exists {
+		return fmt.Errorf("duplicate tool call %d", call.Seq)
+	}
+	c.started[call.Seq] = call
+	return nil
+}
+
+func (c *lateA23Calls) FinishAnswerToolCall(_ context.Context, question string, seq int, result string, _ *int, _ time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started[seq].Question != question || c.completed[seq] != "" {
+		return fmt.Errorf("search call %s.%d was not started exactly once", question, seq)
+	}
+	c.completed[seq] = result
+	return nil
+}
+
+type lateA23PermitFourth struct{ WebSearch }
+
+func (p lateA23PermitFourth) Run(ctx context.Context, call websearch.Call) websearch.Result {
+	if call.N == 4 {
+		call.N = 3
+	}
+	return p.WebSearch.Run(ctx, call)
+}
+
+func TestA23ThreeProviderSearchesAndTheFourthIsRefused(t *testing.T) {
+	gpt := openaiResponses
+	gpt.model = "gpt-6.1"
+	gpt.text = func(text string, u usage) string {
+		return responsesStream(gpt.model, u, responsesMessage("msg_a23", text))
+	}
+	gpt.calls = func(u usage, calls ...toolUse) string {
+		items := make([]responsesItem, 0, len(calls))
+		for i, call := range calls {
+			items = append(items, responsesFunctionCall(fmt.Sprintf("fc_a23_%d_%s", i, call.id), call))
+		}
+		return responsesStream(gpt.model, u, items...)
+	}
+	for _, api := range []apiCase{anthropicMessages, gpt} {
+		t.Run(api.model, func(t *testing.T) {
+			r := newRig(t, api, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+			for _, permit := range []bool{true, false} {
+				name := "real fourth-call refusal"
+				if permit {
+					name = "fourth call reaches real provider"
+				}
+				t.Run(name, func(t *testing.T) {
+					var mu sync.Mutex
+					var queries []string
+					provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						var body struct {
+							Messages []struct{ Content string }
+						}
+						if req.Method != http.MethodPost || req.URL.Path != "/v1/messages" ||
+							json.NewDecoder(req.Body).Decode(&body) != nil || len(body.Messages) != 1 {
+							t.Errorf("unexpected search provider request: %s %s, messages %v", req.Method, req.URL.Path, body.Messages)
+							http.Error(w, "search request", http.StatusBadRequest)
+							return
+						}
+						mu.Lock()
+						queries = append(queries, strings.Split(body.Messages[0].Content, "\n")[0])
+						mu.Unlock()
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"usage":{"input_tokens":2,"output_tokens":1},"content":[{"type":"web_search_tool_result","tool_use_id":"srvtoolu_a23","content":[{"type":"web_search_result","url":"https://example.invalid/a23","title":"Fixture result"}]},{"type":"text","text":"A23 provider result."}]}`)
+					}))
+					t.Cleanup(provider.Close)
+					host := websearch.Host{
+						Endpoint: config.AnswerEndpoint{BaseURL: provider.URL, Credential: r.answers.Providers[config.AnswerProvider(api.provider)].Credential},
+						Model: "claude-sonnet-5-5", Bounds: r.answers.Bounds,
+						Calls: &lateA23Calls{started: map[int]store.AnswerToolCall{}, completed: map[int]string{}},
+						Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now,
+					}
+					req := r.request()
+					req.Question.ID = fmt.Sprintf("a23-bound-%t", permit)
+					search, err := websearch.Open(host, req.Question.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.WebSearch = search
+					if permit {
+						req.WebSearch = lateA23PermitFourth{search}
+					}
+					var calls []toolUse
+					for n := 1; n <= 4; n++ {
+						calls = append(calls, toolUse{id: fmt.Sprintf("toolu_a23_%t_%d", permit, n), name: "web_search",
+							input: fmt.Sprintf(`{"query":"a23-%t-query-%d"}`, permit, n)})
+					}
+					before := len(r.stand.requests())
+					r.stand.then(step{body: api.calls(standInUsage, calls...)}, step{body: api.calls(standInUsage, firstReply)})
+					reply := r.answer(req)
+					requests := r.stand.requests()[before:]
+					if reply.Fault != "" || reply.Kind != Answered || len(requests) != 2 {
+						t.Fatalf("answer = %+v, %d model requests; want four scripted attempts and a final reply", reply, len(requests))
+					}
+					var modelRequest struct{ Model string }
+					if err := json.Unmarshal(requests[0].body, &modelRequest); err != nil || modelRequest.Model != api.model {
+						t.Fatalf("model request names %q (%v), want %q", modelRequest.Model, err, api.model)
+					}
+					mu.Lock()
+					actual := slices.Clone(queries)
+					mu.Unlock()
+					var want []string
+					for n := 1; n <= 3; n++ {
+						want = append(want, fmt.Sprintf("Search the web for: a23-%t-query-%d", permit, n))
+					}
+					slices.Sort(actual)
+					refusal := strings.Contains(string(requests[1].body), "refused: this answer has made its 3 web searches")
+					holds := slices.Equal(actual, want) && refusal
+					if permit {
+						fourth := "Search the web for: a23-true-query-4"
+						if holds || refusal || !slices.Equal(actual, append(want, fourth)) {
+							t.Fatalf("the fourth-execution control did not break the bound: queries %v, refusal %t", actual, refusal)
+						}
+					} else if !holds {
+						t.Fatalf("want exactly three provider requests and an explicit fourth refusal: queries %v, refusal %t", actual, refusal)
+					}
+				})
 			}
 		})
 	}

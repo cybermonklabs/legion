@@ -1027,7 +1027,7 @@ for ((sample = 0; ; sample++)); do
   if [[ $control == 3 && ( $runner_started != true || $runner_restarts != "$replacement_restarts" ) ]]; then
     fail 'replacement runner stopped while the Service was under observation'
   fi
-  if [[ $runner_ready == true && $service_available == true ]] && service_recovered_on_time "$elapsed" "$service_wait"; then
+  if service_sample_recovered "$elapsed" "$service_wait" "$runner_ready" "$endpoint_ready" "$service_http"; then
     service_recovered=true
     break
   fi

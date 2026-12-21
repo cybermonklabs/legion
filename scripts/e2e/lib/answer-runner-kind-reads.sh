@@ -70,3 +70,7 @@ service_recovered_on_time() {
   local elapsed_us=$1 limit_seconds=$2
   (( elapsed_us >= 0 && elapsed_us <= limit_seconds * 1000000 ))
 }
+
+service_sample_recovered() {
+  [[ $3 == true && $4 == true && $5 == 200 ]] && service_recovered_on_time "$1" "$2"
+}

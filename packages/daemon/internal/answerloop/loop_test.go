@@ -402,6 +402,95 @@ func TestNoMoreConversationsAreAnsweredAtOnceThanTheBound(t *testing.T) {
 	})
 }
 
+func TestA27AnotherProjectCanAnswerWhileAllFourSlotsAreHeld(t *testing.T) {
+	for _, shared := range []bool{true, false} {
+		name := "independent projects"
+		if shared {
+			name = "planted global project limit"
+		}
+		t.Run(name, func(t *testing.T) {
+			first, second := newRig(t), newRig(t)
+			second.cfg.Project = "other"
+			second.restart()
+			ctx, cancel := context.WithCancel(t.Context())
+			firstStarted := make(chan string, 4)
+			first.answer = func(req answer.Request) (answer.Reply, error) {
+				firstStarted <- req.Agent.Session
+				<-ctx.Done()
+				return answer.Reply{}, ctx.Err()
+			}
+			for _, session := range []string{"ses_full_a", "ses_full_b", "ses_full_c", "ses_full_d"} {
+				first.conversation(session, testerToken, 0)
+				first.receive(messageHandoff(session, session, 1, "Hold this answer?"))
+			}
+			firstDone := make(chan struct{})
+			go func() { defer close(firstDone); first.loop.Run(ctx) }()
+			defer func() { cancel(); <-firstDone }()
+			occupied := make(map[string]bool)
+			for range 4 {
+				session := testwait.ReceiveWithin(t, 5*time.Second, "the first project's answer", "a default slot was not used", firstStarted)
+				occupied[session] = true
+			}
+			if len(occupied) != 4 {
+				t.Fatalf("held first-project sessions = %v, want four", occupied)
+			}
+			if shared {
+				// Share the actual scheduler's occupancy, not the fake engine's result.
+				// Project one's map has no writers until its four calls are released below.
+				first.loop.mu.Lock()
+				second.loop.running = first.loop.running
+				first.loop.mu.Unlock()
+			}
+			const session = "ses_other"
+			handoff := envoyHandoff(subject+session, session, "a27-other-event", "a27-other-key", "Can the other project answer?")
+			handoff.Project = second.cfg.Project
+			second.conversation(session, testerToken, 0)
+			second.receive(handoff)
+			id := QuestionID(second.cfg.Project, handoff.Envelope.DedupeKey, string(testerToken))
+			if row, found, err := second.st.Question(second.ctx, id); err != nil || !found || row.State != store.QuestionReceived {
+				t.Fatalf("second project did not keep %s before scheduling: %+v, %t, %v", id, row, found, err)
+			}
+			started := make(chan answerSlotInvocation, 1)
+			waiting := make(chan string, 1)
+			second.answer = func(req answer.Request) (answer.Reply, error) {
+				started <- answerSlotInvocation{question: req.Question.ID, session: req.Agent.Session}
+				return answered(req, "A."), nil
+			}
+			second.loop.leftForSlot = func(s string) {
+				select {
+				case waiting <- s:
+				default:
+				}
+			}
+			// Sample the real scheduling pass. Do not Run a loop with an occupied
+			// map it does not own: its shutdown would wait for the planted workers.
+			second.loop.schedule(ctx)
+			if shared {
+				select {
+				case s := <-waiting:
+					if s != session {
+						t.Fatalf("shared limit queued %q, want %q", s, session)
+					}
+				default:
+					t.Fatal("planted global limit did not leave the other project waiting")
+				}
+				if second.answerCount() != 0 {
+					t.Fatal("the other project's answer started despite the planted global limit")
+				}
+				return
+			}
+			got := testwait.ReceiveWithin(t, 5*time.Second, "the other project's answer", "the first project used all global slots", started)
+			if got != (answerSlotInvocation{question: id, session: session}) {
+				t.Fatalf("other project's start = %+v, want %s for %s", got, id, session)
+			}
+			testwait.Eventually(t, "other project posts while four first-project answers remain held", func() bool {
+				row, found, err := second.st.Question(second.ctx, id)
+				return err == nil && found && row.State == store.QuestionPosted
+			})
+		})
+	}
+}
+
 // answersAtTheBound is that test at one bound.
 func answersAtTheBound(t *testing.T, bound int) {
 	r := newRig(t)
