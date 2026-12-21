@@ -103,11 +103,11 @@ theorem supersedingEntry_gt_iff (owed : List Owed) (task : String) (place : Int6
     have : (supersedingEntry owed task place role e).toInt ≠ e.toInt := fun h => hne (Int64.toInt_inj.mp h)
     omega
 
-/-- `runsStep` is doc.go's "runs that step": the task does not wait for its agent, and no start of it at its place and
+/-- `runsStep` is doc.go's "runs that step": the task does not wait for its agent, and no start of it at `place` and
 the step's role is owed above the entry of its run of the highest entry there (0 where it has none). -/
-theorem runsStep_iff (s : State) (t : Task) (step : LineStep) :
-    runsStep s t step = true ↔ t.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.task = t.id → o.place = t.«at» →
-      o.role = step.role → o.entry ≤ (entryRun s.runs t.id t.«at» step.role).1.entry := by
+theorem runsStep_iff (s : State) (t : Task) (place : Int64) (step : LineStep) :
+    runsStep s t place step = true ↔ t.wait ≠ WaitAgent ∧ ∀ o ∈ s.owed, o.task = t.id → o.place = place →
+      o.role = step.role → o.entry ≤ (entryRun s.runs t.id place step.role).1.entry := by
   unfold runsStep
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, supersedingEntry_eq_iff]
 
