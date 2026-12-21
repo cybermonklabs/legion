@@ -82,27 +82,27 @@ func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *s
 	}
 }
 
-// firstReadDelay is a statement recorder that moves its clock delay ahead as the first bm25 read it
-// sees is sent, so the search that makes the read has spent a known part of its bound, by the clock
-// it measures the bound with (searchParameters.clock, the server's), before its second read. The
-// clock keeps the real clock's waits, so nothing in the search waits on it, and no wall-clock time
-// passes for the delay.
-type firstReadDelay struct {
+// firstReadAhead is a statement recorder whose clock reads by ahead of the real clock once the
+// first bm25 read it sees is sent, so the search that makes the read has spent a known part of its
+// bound, by the clock it measures the bound with (searchParameters.clock, the server's), before its
+// second read. The clock keeps the real clock's waits, so nothing in the search waits on it, and no
+// wall-clock time passes for the move.
+type firstReadAhead struct {
 	*storetest.StatementRecorder
-	delay   time.Duration
-	delayed atomic.Bool
-	ahead   atomic.Int64
+	by    time.Duration
+	moved atomic.Bool
+	ahead atomic.Int64
 }
 
-// clock is the server's clock for the delay: the real clock, read delay ahead once the first read
-// has been sent.
-func (d *firstReadDelay) clock() clock.Clock {
+// clock is the server's clock for the move: the real clock, read by ahead once the first read has
+// been sent.
+func (d *firstReadAhead) clock() clock.Clock {
 	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) })
 }
 
-func (d *firstReadDelay) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, searchBM25ReadMark) && d.delayed.CompareAndSwap(false, true) {
-		d.ahead.Add(int64(d.delay))
+func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, searchBM25ReadMark) && d.moved.CompareAndSwap(false, true) {
+		d.ahead.Add(int64(d.by))
 	}
 	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
@@ -326,24 +326,24 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 // The second read takes half of what the first read left of the search's one bound, not half of the
 // bound: a first read that is slow leaves the second read less, and the count and the page keep the
 // other half of what is left. The server's clock here moves a quarter of the bound ahead as the
-// first read is sent (firstReadDelay), so the second read's timeout is at most half of the three
+// first read is sent (firstReadAhead), so the second read's timeout is at most half of the three
 // quarters left, and at least that less a few seconds of other work.
 func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementRecorder{}
-	delay := &firstReadDelay{StatementRecorder: recorder}
-	w := newFallbackWorldTraced(t, testServerOptions{tracer: delay, clock: delay.clock()}, recorder)
+	ahead := &firstReadAhead{StatementRecorder: recorder}
+	w := newFallbackWorldTraced(t, testServerOptions{tracer: ahead, clock: ahead.clock()}, recorder)
 	bound := w.served.statementBound()
-	delay.delay = bound / 4
+	ahead.by = bound / 4
 	search := w.search(t, keywords(fallbackParagraph(fallbackAbsentPhrase)))
 	if search.reads != 2 || !search.answer.Query.Broadened {
 		t.Fatalf("the search made %d bm25 reads and answered broadened %t, want 2 and true", search.reads, search.answer.Query.Broadened)
 	}
-	most := (bound - delay.delay).Milliseconds() / 2
+	most := (bound - ahead.by).Milliseconds() / 2
 	least := most - (3*time.Second).Milliseconds()/2
 	if timeout := secondReadTimeout(t, search); timeout < least || timeout > most {
-		t.Fatalf("the second read's timeout is %d ms, want half of what the first read, which waited %s, left of the %s bound: between %d and %d ms",
-			timeout, delay.delay, bound, least, most)
+		t.Fatalf("the second read's timeout is %d ms, want half of what the first read left of the %s bound, with the server's clock %s ahead at the first read: between %d and %d ms",
+			timeout, bound, ahead.by, least, most)
 	}
 }
 

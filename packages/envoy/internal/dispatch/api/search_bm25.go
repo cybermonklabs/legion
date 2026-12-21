@@ -1366,8 +1366,9 @@ func searchBM25AnyWord(text string) string {
 // read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, the
 // query's reading (readSearchEngine), whose ranked words and conditions the statement binds too,
 // and the path the read took. deadline is when the search's bound ends, the read's start and the
-// bound (readBM25), and matched is the capped count's answer (countBM25), which the statement binds
-// after the arrays; it is nil where no count statement ran. broadened is whether the candidates are
+// bound (readBM25), a moment of parameters.boundClock(), and matched is the capped count's answer
+// (countBM25), which the statement binds after the arrays; it is nil where no count statement
+// ran. broadened is whether the candidates are
 // the broadened read's (readBM25), whose engine is then the query's reading broadened
 // (searchEngine.broadened), so the count and the page statement read the query as the candidates
 // were read, and whose path is then the second read's.

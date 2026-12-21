@@ -107,8 +107,8 @@ type searchParameters struct {
 	clock clock.Clock
 }
 
-// boundClock is the clock the search's statements are bounded by: parameters.clock, or the real
-// clock where none is set, as for a test that calls readBM25 directly.
+// boundClock is the clock readBM25 and countBM25 measure the search's one bound by: parameters.clock,
+// or the real clock where none is set, as for a test that calls readBM25 directly.
 func (p searchParameters) boundClock() clock.Clock {
 	if p.clock == nil {
 		return clock.Real()
