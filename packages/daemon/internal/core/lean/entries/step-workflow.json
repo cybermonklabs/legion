@@ -8490,6 +8490,31 @@
       "test": "TestLean_ReviewHandler_reportPasses_core"
     },
     {
+      "name": "Workflow.ReviewHandler.handler_request_fail_on_main",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_request_fail_on_main"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_request_fail_off_main",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_request_fail_off_main"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_request_fail_implementer",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_request_fail_implementer"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_history_on_main",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_history_on_main"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_history_off_main",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_history_off_main"
+    },
+    {
       "name": "Workflow.Witnesses.WorkOnMainVerdict.case_pass_beside_own_request",
       "module": "Cores.Workflow.Witnesses.WorkOnMainVerdict",
       "test": "TestLean_Witnesses_WorkOnMainVerdict_case_pass_beside_own_request"

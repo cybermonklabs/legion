@@ -1608,29 +1608,118 @@ theorem handler_mixed_fail_off_main :
   decide +kernel
 
 /-- `readReported` after a push to `m`'s own pull request outside Legion, to `m2`: the pull request left the head `m`'s
-review read, its joined head `m1`. -/
+review read, its joined head `m1`. Its reviewer's row holds its completion's time, as the record's does. -/
 def staleReport : State :=
   { readReported with pullRequest := { cleanPull with head := "m2" },
-                      tasks := [inputAOnBase, { reviewerOffBase with pullHead := "m2" }] }
+                      tasks := [inputAOnBase, { reviewerOffBase with pullHead := "m2" }],
+                      rows := [{ reportedRow with verdict := VerdictPass, completed := 100 }] }
 
-/-- **The case of a stale report** (bc6afda6; the core's settle rejoins such an attester, `ReviewLeft`): `a` on main and
-`m` not, `m`'s pull request off its joined head, its reviewer's pass decides nothing: `m` waits for a new join at its
-place, its join attempt raised, and its read of `a` stays a read. Before bc6afda6 the pass moved `m` on and kept the
-read as a pass. The control is `handler_stale_report_off_main`, and `handler_report_decides_on_main`'s `readReported`,
-`m`'s pull request at its joined head. -/
+/-- **The case of a stale report** (bc6afda6, and 23bba9d5's restart; the core's settle rejoins such an attester,
+`ReviewLeft`, `rejoinAttester`): `a` on main and `m` not, `m`'s pull request off its joined head, its reviewer's pass
+decides nothing. The engine puts `m`'s step in its attestation wait at its place, its read of `a` still a read, and the
+fact's settle joins `m` again at its first attesting step, its join attempt raised. Before bc6afda6 the pass moved `m` on
+and kept the read as a pass; between bc6afda6 and 23bba9d5 the engine itself queued the join of the step `m` stood at.
+The control is `handler_stale_report_off_main`. -/
 theorem handler_stale_report_on_main :
     ((reviewHandler staleReport 200 comment).1.tasks.getD 1 default).«at» = 1 ∧
-    ((reviewHandler staleReport 200 comment).1.tasks.getD 1 default).wait = WaitJoin ∧
-    ((reviewHandler staleReport 200 comment).1.tasks.getD 1 default).joinAttempt = 2 ∧
-    (evidenceOf (reviewHandler staleReport 200 comment).1.evidence "a" "m" 1).1.verdict = VerdictRead := by
+    ((reviewHandler staleReport 200 comment).1.tasks.getD 1 default).wait = WaitAttestation ∧
+    ((reviewHandler staleReport 200 comment).1.tasks.getD 1 default).joinAttempt = 1 ∧
+    (evidenceOf (reviewHandler staleReport 200 comment).1.evidence "a" "m" 1).1.verdict = VerdictRead ∧
+    ((reviewFact staleReport 200 comment).tasks.getD 1 default).wait = WaitJoin ∧
+    ((reviewFact staleReport 200 comment).tasks.getD 1 default).joinAttempt = 2 := by
   decide +kernel
 
-/-- **The control.** A fail of `a` alone, work on main, stands for any head: it goes on, and no new join is asked. -/
+/-- **The control.** `m`'s pull request at its joined head: the pass moves `m` on, keeps its read of `a` as a pass, and
+no new join is asked. A report that fails work on main alone is never stale, whatever head the pull request stands at
+(`engineReportStale`'s `mergedFailure`). -/
 theorem handler_stale_report_off_main :
-    ((reviewHandler { staleReport with rows := [{ reportedRow with verdict := VerdictFail }], evidence := [failOfA] }
-      200 comment).1.tasks.getD 1 default).wait ≠ WaitJoin ∧
-    ((reviewHandler { staleReport with rows := [{ reportedRow with verdict := VerdictFail }], evidence := [failOfA] }
-      200 comment).1.tasks.getD 1 default).joinAttempt = 1 := by
+    ((reviewFact { staleReport with pullRequest := cleanPull, tasks := [inputAOnBase, reviewerOffBase] } 200
+      comment).tasks.getD 1 default).joinAttempt = 1 ∧
+    (evidenceOf (reviewHandler { staleReport with pullRequest := cleanPull, tasks := [inputAOnBase, reviewerOffBase] }
+      200 comment).1.evidence "a" "m" 1).1.verdict = VerdictPass ∧
+    engineReportStale staleReport (staleReport.tasks.getD 1 default) true = false ∧
+    engineReportStale staleReport (staleReport.tasks.getD 1 default) false = true := by
+  decide +kernel
+
+/-- `m` reviews `a` and merges nothing; `a` is on main and `m`'s own work is not. `m`'s reviewer completed with no
+verdict, its row holding a person's request for changes of `m1`, beside fail evidence of `a` at its run's entry and join
+attempt: evidence the core may have written for GitHub's request alone (the core's `attestationsKept`, `reportFails`'
+decision term), which the record cannot tell from the report's own names. -/
+def failBesideRequest : State :=
+  { inputOnBase with
+    tasks := [inputAOnBase, { reviewerOffBase with line := [reviewStep] }],
+    rows := [{ reportedRow with completed := 100, decision := { (default : ReviewDecision) with
+      state := DecisionChangesRequested, head := "m1", body := "a is wrong", person := true } }],
+    evidence := [failOfA] }
+
+/-- **The case of fail evidence beside a request for changes** (ed817aac; the core's settle reads that state as a
+rejection that joins the task again, `rowRejects`, `rejoinAttester`): the engine reads no fail from it, and puts `m`'s
+step in its attestation wait; the fact's settle then joins `m` again, its join attempt raised, for a fresh review on
+main. Before ed817aac the evidence was read as the report's names: the fail of work on main went on, and `m` passed. The
+controls are `handler_named_fail_off_main` (the same evidence beside no request goes on) and
+`handler_request_fail_off_main`. -/
+theorem handler_request_fail_on_main :
+    ((reviewHandler failBesideRequest 200 comment).1.tasks.getD 1 default).state = TaskRunning ∧
+    ((reviewHandler failBesideRequest 200 comment).1.tasks.getD 1 default).wait = WaitAttestation ∧
+    ((reviewFact failBesideRequest 200 comment).tasks.getD 1 default).wait = WaitJoin ∧
+    ((reviewFact failBesideRequest 200 comment).tasks.getD 1 default).joinAttempt = 2 := by
+  decide +kernel
+
+/-- **The control.** The same request beside no fail evidence: the report with no verdict names nothing, so it passes,
+and `m`, which merges nothing, passes its line. -/
+theorem handler_request_fail_off_main :
+    ((reviewHandler { failBesideRequest with evidence := [] } 200 comment).1.tasks.getD 1 default).state ≠
+      TaskRunning := by
+  decide +kernel
+
+/-- `t` implements and merges nothing: its review after its implementation attests its own work (`attestedInputs`:
+`[t]`). Its own work is on main (the base of its branch holds its passed head `t1`). Its reviewer, at entry 1, completed
+with no verdict, its row holding a person's request for changes of `t1`, beside fail evidence of `t` by `t`. -/
+def selfFailBesideRequest : State :=
+  { reviewing with
+    pullRequest := { reviewing.pullRequest with task := "t", head := "t1" },
+    tasks := [{ (default : Task) with
+      id := "t", line := [implStep, reviewStep], «at» := 2, state := TaskRunning, passedHead := "t1",
+      passedHeadOnMain := true, joinedHead := "t1", joinedInputs := [{ key := "head:t", head := "t1" }],
+      joinAttempt := 1, pullState := PullRequestOpen, pullHead := "t1" }],
+    runs := [{ (default : Run) with
+      task := "t", place := 2, role := Reviewer, claim := "LEG-9/reviewer", entry := 1, given := true }],
+    openRuns := [{ (default : OpenRun) with
+      task := "t", place := 2, role := Reviewer, claim := "LEG-9/reviewer", entry := 1, generation := 2 }],
+    rows := [{ reportedRow with task := "t", place := 2, commit := "t1", completed := 100,
+      decision := { (default : ReviewDecision) with
+        state := DecisionChangesRequested, head := "t1", body := "t is wrong", person := true } }],
+    evidence := [{ failOfA with task := "t", attester := "t", position := 2, sourceHead := "t1", readHead := "t1" }] }
+
+/-- **The guard of an implementer** (c8743e5c, the `!task.Implements()` guard on ed817aac's branch): a task that
+implements and merges nothing is never left waiting for its attestation, a wait the core gives only a task that merges
+or implements nothing (`Carried`). Its fail of its own work on main goes on. -/
+theorem handler_request_fail_implementer :
+    ((reviewHandler selfFailBesideRequest 200 { comment with task := "t", head := "t1" }).1.tasks.getD 0
+      default).wait ≠ WaitAttestation := by
+  decide +kernel
+
+/-- `m`'s own work on main, on a plan that does not attest, its reviewer completed at `m2` with verdict pass. -/
+def historyReported : State :=
+  { approvalOnBase with attests := false, rows := [{ reportedRow with commit := "m2", verdict := VerdictPass }] }
+
+/-- **The case of the review history of work on main** (8d7b925c; Go's
+`TestAReviewOfWorkOnMainTakesItsHistoryFromTheReport`): where GitHub does not decide `m`'s step, the reviewer's own
+approval of `m1` before its completion moves no reviewed commit; the accepted report records the commit it names,
+`m2`, before it moves `m` on. Before 8d7b925c the approval moved the reviewed commit to `m1`, and the report recorded
+none. The control is `handler_history_off_main`. -/
+theorem handler_history_on_main :
+    (rowAt (reviewHandler { approvalOnBase with attests := false } 200 approves).1.rows "m" 1 Reviewer).reviewedHead =
+      "" ∧
+    (rowAt (reviewHandler historyReported 200 comment).1.rows "m" 1 Reviewer).reviewedHead = "m2" ∧
+    ((reviewHandler historyReported 200 comment).1.tasks.getD 1 default).«at» = 2 := by
+  decide +kernel
+
+/-- **The control.** `m`'s work not on main: GitHub decides its step, and the reviewer's own approval of `m1` moves the
+reviewed commit to `m1`. -/
+theorem handler_history_off_main :
+    (rowAt (reviewHandler { approvalOffBase with attests := false } 200 approves).1.rows "m" 1 Reviewer).reviewedHead =
+      "m1" := by
   decide +kernel
 
 /-- **The engine reads a report GitHub does not decide as the core's `reportFails` does.** Where GitHub does not decide
