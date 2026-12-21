@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,7 @@ import (
 type wakeTestLog struct {
 	sessionlog.Log
 	empty, acquires atomic.Int32
-	delay           time.Duration
+	wakes           <-chan sessionlog.Notice
 	beforeRelease   func(context.Context)
 }
 
@@ -67,27 +68,10 @@ func (l *wakeTestLog) Range(ctx context.Context, sid uuid.UUID, from, to int64) 
 }
 
 func (l *wakeTestLog) Wake(ctx context.Context) (<-chan sessionlog.Notice, error) {
-	in, err := l.Log.Wake(ctx)
-	if err != nil || l.delay == 0 {
-		return in, err
+	if l.wakes != nil {
+		return l.wakes, nil
 	}
-	out := make(chan sessionlog.Notice)
-	go func() {
-		defer close(out)
-		for n := range in {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(l.delay):
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case out <- n:
-			}
-		}
-	}()
-	return out, nil
+	return l.Log.Wake(ctx)
 }
 
 // immediateResults models tools that finish before the driver's Run receives its reply.
@@ -209,15 +193,22 @@ func TestACancelDuringAModelFallbackStopsTheCall(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.", "fake/fail", "fake/hold")
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	committed, stopped := make(chan error, 1), make(chan struct{})
+	type cancelCommit struct {
+		seq int64
+		err error
+	}
+	committed := make(chan cancelCommit, 1)
+	fallback, stopped := make(chan struct{}), make(chan struct{})
+	wakes := make(chan sessionlog.Notice, 2)
 	cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
 	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
 		switch req.model {
 		case "fail":
-			_, _, err := r.log.AppendInput(ctx, sid, testOwner, cancel, sessionlog.AppendOpts{})
-			committed <- err
+			seq, _, err := r.log.AppendInput(ctx, sid, testOwner, cancel, sessionlog.AppendOpts{})
+			committed <- cancelCommit{seq, err}
 			return failed("first route failed"), nil
 		case "hold":
+			close(fallback)
 			select {
 			case <-ctx.Done():
 				close(stopped)
@@ -229,11 +220,16 @@ func TestACancelDuringAModelFallbackStopsTheCall(t *testing.T) {
 			return agentloop.CallResult{}, fmt.Errorf("unexpected model %s", req.model)
 		}
 	}
-	r.start("driver", func(c *Config) { c.Log = &wakeTestLog{Log: r.log, delay: 300 * time.Millisecond} })
-	r.send(sid, "start", "think")
-	if err := testwait.Receive(t, "the cancel to commit", committed); err != nil {
-		t.Fatal(err)
+	// The first reply has surpassed the cancel's sequence by the time its notice
+	// arrives, but the loop has not fed either record.
+	r.start("driver", func(c *Config) { c.Log = &wakeTestLog{Log: r.log, wakes: wakes} })
+	wakes <- sessionlog.Notice{Session: sid, Seq: r.send(sid, "start", "think")}
+	commit := testwait.Receive(t, "the cancel to commit", committed)
+	if commit.err != nil {
+		t.Fatal(commit.err)
 	}
+	testwait.Receive(t, "the fallback request to start", fallback)
+	wakes <- sessionlog.Notice{Session: sid, Seq: commit.seq}
 	select {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
@@ -241,6 +237,100 @@ func TestACancelDuringAModelFallbackStopsTheCall(t *testing.T) {
 	}
 	if got := decode[event.TurnEnded](t, r.await(sid, "the turn to end", turnEnded(1))).Code; got != event.CodeCancelled {
 		t.Fatalf("turn ended %s; want cancelled", got)
+	}
+}
+
+func TestHungExecutorDoesNotBlockTheLoop(t *testing.T) {
+	const timeout = time.Second
+	for _, tc := range []struct {
+		name      string
+		reconcile int32
+	}{
+		{"renewal", 2},
+		{"afterFailedRun", 2},
+		{"resume", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			r.agent("coder", "You code.")
+			r.model.script = func(ctx context.Context, _ request) (agentloop.CallResult, error) {
+				if tc.name == "resume" {
+					<-ctx.Done()
+					return agentloop.CallResult{}, ctx.Err()
+				}
+				return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
+			}
+			real, err := executor.Handler(r.exec, "token")
+			if err != nil {
+				t.Fatal(err)
+			}
+			hung := make(chan executor.Reconcile, 1)
+			disconnected := make(chan struct{})
+			var reconciles atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/run" && tc.name == "afterFailedRun" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if req.URL.Path == "/reconcile" && reconciles.Add(1) == tc.reconcile {
+					body, err := io.ReadAll(req.Body)
+					var rec executor.Reconcile
+					if err == nil {
+						err = json.Unmarshal(body, &rec)
+					}
+					if err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					hung <- rec
+					<-req.Context().Done()
+					close(disconnected)
+					return
+				}
+				real.ServeHTTP(w, req)
+			}))
+			t.Cleanup(server.Close)
+			reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: server.URL, Token: "token"}
+			var sid uuid.UUID
+			if tc.name == "renewal" {
+				_, sid, _, _ = startCallAcrossRenewals(t, r, reg, func(c *Config) {
+					dir := NewExecutorDirectory(r.log, timeout)
+					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
+				})
+				registerForRenewalTest(t, r, reg)
+			} else {
+				registerForRenewalTest(t, r, reg)
+				dir := NewExecutorDirectory(r.log, timeout)
+				r.start("driver", func(c *Config) {
+					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
+				})
+				sid = r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+				r.send(sid, "start", "go")
+			}
+			rec := testwait.ReceiveWithin(t, 10*time.Second, "the executor to receive the "+tc.name+" reconciliation", "the request did not reach the fixture", hung)
+			if rec.Session != sid || (len(rec.Calls) == 0) != (tc.name == "resume") {
+				t.Fatalf("wrong reconciliation hit the fixture: %+v", rec)
+			}
+			deadline := time.Now().Add(timeout + time.Second)
+			cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
+			if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, cancel, sessionlog.AppendOpts{}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.ReceiveWithin(t, time.Until(deadline), "the HTTP client to leave the unanswered request", "a hung executor blocked the session loop", disconnected)
+			if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+				for _, ev := range r.events(sid) {
+					if turnEnded(1)(ev) {
+						if got := decode[event.TurnEnded](t, ev).Code; got != event.CodeCancelled {
+							t.Fatalf("turn ended %s; want cancelled", got)
+						}
+						return true
+					}
+				}
+				return false
+			}) || time.Now().After(deadline) {
+				t.Fatal("a hung executor blocked the session loop: the turn did not cancel within the client timeout plus one second")
+			}
+		})
 	}
 }
 
