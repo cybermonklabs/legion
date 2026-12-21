@@ -644,9 +644,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"handoffs.phase": {meets: "handoffs_phase_check", literal: "'implement'"},
 	// The seed has no value for xid8 or oid (seedTypeValue), and these four columns carry no
-	// default, so each needs its own. Every other xid8 column of the schema defaults to
-	// pg_current_xact_id(), which the seed leaves to the table, and these two are its only oid
-	// columns. A constant, not pg_current_xact_id() or a catalog read: the two apply orders are
+	// default, so each needs its own. Every other xid8 column of the schema but meaning_vectors's
+	// two (below) defaults to pg_current_xact_id(), which the seed leaves to the table, and these
+	// two and meaning_vectors_residency's four are its only oid columns. A constant, not
+	// pg_current_xact_id() or a catalog read: the two apply orders are
 	// compared on the rows they hold, and a value that moved between them would differ for that
 	// reason alone. The oids name nothing in pg_class, and the upkeep reads its own from the
 	// catalog; the seed's rows are never read as a catalog reference. index_upkeep_wants takes one
@@ -672,11 +673,19 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
-	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
-	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	// meaning_vectors's six xid8 and oid columns carry no default either, so each takes a constant
+	// for the reasons index_upkeep's note above gives; the oids name nothing in pg_class.
+	"meaning_vectors_hidden_copies.hidden_xid":     {meets: "the type xid8", literal: "'1'::xid8"},
+	"meaning_vectors_residency.partition_oid":      {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.partition_filenode": {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_oid":          {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_filenode":     {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_shrink_seen.xid":              {meets: "the type xid8", literal: "'1'::xid8"},
+	"merge_bot_merges.action":                      {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_outcomes.kind":                      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_queue_actions.action":               {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
+	"merge_bot_run_causes.verdict":                 {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":                   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",

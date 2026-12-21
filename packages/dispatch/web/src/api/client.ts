@@ -1827,12 +1827,16 @@ export class DispatchApiClient {
    *  reads the number in that project instead. `keywords_only` runs the keyword leg alone and
    *  makes no embedding call, whatever embedder the deployment configured, which is what the
    *  bar sends behind a keystroke; a request leaving it out searches by meaning too wherever an
-   *  embedder is configured, except that until comments and documents have vector indexes of
-   *  their own a search of the present finds them by keyword only, ranking the matched ones in
-   *  keyword order, while their windows fit in its window budget, with the meaning of their own
-   *  windows, whatever `offset` and `limit` are, and one whose `kind` names only those kinds
-   *  answers by keywords alone while every meaning slot is held; a search at a past time is
-   *  unchanged. The route refuses a value it cannot read under
+   *  embedder is configured: a search of the present finds comments and documents by meaning in
+   *  each searched project, reading a small project's windows exactly and a large project's
+   *  through its meaning vector graph once that graph is read into the database's shared buffers;
+   *  in a large project whose graph is not ready yet it finds them by keyword only, marked
+   *  `meaning_partial`, ranking the matched ones in keyword order, while their windows fit in its
+   *  window budget, with the meaning of their own windows, whatever `offset` and `limit` are; one
+   *  whose `kind` names only those kinds waits for a meaning slot where the server runs the
+   *  meaning vector arms, and otherwise answers by keywords alone while every meaning slot is
+   *  held; a search at a past time is unchanged. The
+   *  route refuses a value it cannot read under
    *  its own code (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`,
    *  `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The
    *  bar searches while a person types,

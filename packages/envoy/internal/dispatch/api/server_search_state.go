@@ -45,6 +45,36 @@ type serverSearchState struct {
 	// route's own meaning statement answered, which the routed answer no longer shows once it is
 	// stamped, decorated and has fields left out.
 	searchScanned func(displaymodel.SearchResponse)
+	// forceMeaningVectorWalk and meaningVectorExactBound are tests' seams, zero on every server the
+	// deployment builds. forceMeaningVectorWalk makes every vector arm walk each graph the database
+	// records as read into shared buffers, whatever the partition's size and whatever this
+	// process's pass has published (meaningVectorExact, meaningVectorWalkable), and prices the
+	// sorts a small partition would be read by off (beginMeaningRead's forcedWalkSettings), so a
+	// small fixture's walk runs through its graph under production's walk settings
+	// (hnsw.ef_search, hnsw.iterative_scan, hnsw.max_scan_tuples, searchMeaningScan).
+	// meaningVectorExactBound, where it is not 0, replaces store.MeaningVectorExactWindows as the
+	// most copies an arm reads exactly; negative reads none exactly, so a small fixture's project
+	// is a large one.
+	forceMeaningVectorWalk  bool
+	meaningVectorExactBound int64
+	// meaningArmsInline, meaningArmsExport, beforeMeaningArmsOpen and keepMeaningArms are tests'
+	// seams in a search whose vector arms run beside its keyword read
+	// (search_meaning_vectors_parallel.go), zero on every server the deployment builds.
+	// meaningArmsInline runs the arms in the one meaning statement, as a search with no second
+	// connection does: a test's reference. meaningArmsExport, where not "", replaces the snapshot's
+	// export (meaningArmsExportSQL), so a test makes it fail. beforeMeaningArmsOpen is handed the
+	// statement that opens the arms' transaction once the arms hold their connection, and answers
+	// the one to send, so a test commits a write between the export and the import, or holds the
+	// arms running. keepMeaningArms leaves running the arms of a search that ended before they
+	// answered (meaningArms.stop), the control of the test that reads them cancelled.
+	// meaningArmsAcquire, where not 0, replaces meaningArmsAcquireWait: a test that must see the
+	// arms beside the keyword read waits long enough for their connection that the machine's load
+	// cannot send them inline, and the test of a missing connection keeps the deployment's wait.
+	meaningArmsInline     bool
+	meaningArmsExport     string
+	beforeMeaningArmsOpen func(open string) string
+	keepMeaningArms       bool
+	meaningArmsAcquire    time.Duration
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots

@@ -118,6 +118,7 @@ import {
   REFERENCE_TARGETS_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_OR,
@@ -622,6 +623,14 @@ const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TI
 // built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
 // marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
+
+// SearchDegradedMeaningPartial marks the answer of a search of the present whose document and
+// comment meaning arms skipped a project whose meaning graph no search may walk yet (the api
+// package's meaningVectorReach): that project's documents and comments were ranked by their
+// keywords and their own windows' meaning. runMeaningSearch marks the answer, and
+// SearchDegradedIndexesBuilding does not replace the mark. Generated from
+// SEARCH_DEGRADED_MEANING_PARTIAL.
+const SearchDegradedMeaningPartial = ${JSON.stringify(SEARCH_DEGRADED_MEANING_PARTIAL)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a

@@ -13,7 +13,7 @@ import (
 func TestMaintenanceIdentitiesShareThePrefixAndFit(t *testing.T) {
 	t.Parallel()
 	if MaintenanceApplicationPrefix != "dispatch-maintenance:" {
-		t.Fatalf("MaintenanceApplicationPrefix = %q, want %q, the identity #9339's repair gate and the give-way read", MaintenanceApplicationPrefix, "dispatch-maintenance:")
+		t.Fatalf("MaintenanceApplicationPrefix = %q, want %q, the identity the repair gate and the give-way read match", MaintenanceApplicationPrefix, "dispatch-maintenance:")
 	}
 	seen := map[string]bool{}
 	for _, name := range []string{
@@ -22,6 +22,7 @@ func TestMaintenanceIdentitiesShareThePrefixAndFit(t *testing.T) {
 		MaintenanceCleanupApplication,
 		MaintenanceIndexBuildApplication,
 		MaintenanceLeftoverDropApplication,
+		MeaningVectorPassApplicationName,
 	} {
 		kind, found := strings.CutPrefix(name, MaintenanceApplicationPrefix)
 		if !found || kind == "" {

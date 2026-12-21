@@ -1,5 +1,6 @@
 import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
@@ -1167,9 +1168,10 @@ function PaletteDialog({
             </div>
           ) : null}
           {/* What the answer itself says, under the hits rather than over them: a search that
-              ran on words alone, or one that read around a search index still being built after
-              a deploy, arrives with the answer, and a notice between the controls and the first
-              hit would move every hit each time an answer changed. */}
+              ran on words alone, one that read around a search index still being built after a
+              deploy, or one whose meaning search skipped a project's documents and comments
+              arrives with the answer, and a notice between the controls and the first hit would
+              move every hit each time an answer changed. */}
           {degraded ? (
             <p
               className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
@@ -1178,6 +1180,8 @@ function PaletteDialog({
             >
               {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
                 "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+              ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
+                "A project's meaning index is not ready yet, so its documents and comments were found by their words only, and one that uses other words may be missing."
               ) : (
                 <>
                   Searching words only: meaning search{" "}
