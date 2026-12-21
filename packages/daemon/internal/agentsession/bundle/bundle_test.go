@@ -52,6 +52,31 @@ func TestLoadBundleFull(t *testing.T) {
 	}
 }
 
+func TestBundleHookPathsAndID(t *testing.T) {
+	var id string
+	for i := range 2 {
+		dir, dataRoot := t.TempDir(), t.TempDir()
+		write(t, dir, ".claude-plugin/plugin.json", `{"name":"fixture"}`)
+		hooksJSON := `{"hooks":{"PreToolUse":[{"Hooks":[{"type":"command","Command":"${CLAUDE_PLUGIN_ROOT}/guard","ARGS":["${CLAUDE_PLUGIN_DATA}"]}]}]}}`
+		if i == 0 {
+			hooksJSON = strings.NewReplacer(`"Hooks"`, `"hooks"`, `"Command"`, `"command"`, `"ARGS"`, `"args"`).Replace(hooksJSON)
+		}
+		write(t, dir, "hooks/hooks.json", hooksJSON)
+		b, err := LoadBundle(dir, dataRoot)
+		if err != nil || len(b.Hooks) != 1 {
+			t.Fatalf("bundle did not load one hook: %+v, %v", b, err)
+		}
+		h := b.Hooks[0]
+		if h.Command != filepath.Join(b.Root, "guard") || !slices.Equal(h.Args, []string{filepath.Join(dataRoot, "fixture")}) {
+			t.Errorf("hook command or arguments were not expanded: %+v", h)
+		}
+		if h.ID == "" || (id != "" && h.ID != id) {
+			t.Errorf("hook id %q changed with its installation directory (first id %q)", h.ID, id)
+		}
+		id = h.ID
+	}
+}
+
 func TestLoadBundleSkipsCommands(t *testing.T) {
 	b, err := LoadBundle(copyFixture(t, "commands"), t.TempDir())
 	if err != nil || !slices.Equal(b.Skipped, []string{"commands/"}) || len(b.Hooks) != 1 {
@@ -175,14 +200,23 @@ Guard a tool.
 		}
 	})
 	t.Run("outside a bundle", func(t *testing.T) {
-		def := definition(t, `hooks: {PreToolUse: [{hooks: [{type: command, command: "${CLAUDE_PLUGIN_ROOT}/guard", args: ["${CLAUDE_PLUGIN_DATA}"]}]}]}`)
-		_, defErr := Resolve(def, false, Config{}, nil, "")
-		_, _, _, configErr := LoadConfig(Config{Hooks: def.Hooks}, t.TempDir())
-		for _, err := range []error{defErr, configErr} {
-			if err == nil || !strings.Contains(err.Error(), "command: unsupported placeholder ${CLAUDE_PLUGIN_ROOT}") ||
-				!strings.Contains(err.Error(), "args[0]: unsupported placeholder ${CLAUDE_PLUGIN_DATA}") {
-				t.Errorf("got %v; want both plugin placeholders refused outside a bundle", err)
-			}
+		for _, fields := range []struct{ group, command, args string }{
+			{"hooks", "command", "args"},
+			{"hooks", "Command", "args"},
+			{"Hooks", "command", "args"},
+			{"hooks", "command", "ARGS"},
+		} {
+			t.Run(fields.group+"/"+fields.command+"/"+fields.args, func(t *testing.T) {
+				def := definition(t, fmt.Sprintf(`hooks: {PreToolUse: [{%s: [{type: command, %s: "${CLAUDE_PLUGIN_ROOT}/guard", %s: ["${CLAUDE_PLUGIN_DATA}"]}]}]}`, fields.group, fields.command, fields.args))
+				_, defErr := Resolve(def, false, Config{}, nil, "")
+				_, _, _, configErr := LoadConfig(Config{Hooks: def.Hooks}, t.TempDir())
+				for _, err := range []error{defErr, configErr} {
+					if err == nil || !strings.Contains(err.Error(), "command: unsupported placeholder ${CLAUDE_PLUGIN_ROOT}") ||
+						!strings.Contains(err.Error(), "args[0]: unsupported placeholder ${CLAUDE_PLUGIN_DATA}") {
+						t.Errorf("got %v; want both plugin placeholders refused outside a bundle", err)
+					}
+				}
+			})
 		}
 	})
 }

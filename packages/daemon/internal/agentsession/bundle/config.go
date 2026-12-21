@@ -111,39 +111,6 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 	if raw == nil {
 		return nil
 	}
-	object := decodeObject(raw, where, problem)
-	if object == nil {
-		return nil
-	}
-	var rep *strings.Replacer
-	if src.Kind == hooks.SourceBundle {
-		rep = replacePluginPaths(src)
-	}
-	for _, event := range slices.Sorted(maps.Keys(object)) {
-		groups, _ := object[event].([]any)
-		for gi, group := range groups {
-			matcher, _ := group.(map[string]any)
-			handlers, _ := matcher["hooks"].([]any)
-			for hi, handler := range handlers {
-				h, _ := handler.(map[string]any)
-				if rep != nil {
-					expandCommand(h, rep.Replace)
-					continue
-				}
-				at := fmt.Sprintf("%s[%d].hooks[%d]", event, gi, hi)
-				command, _ := h["command"].(string)
-				refuseHookPluginPath(command, at+".command", where, problem)
-				args, _ := h["args"].([]any)
-				for i, arg := range args {
-					s, _ := arg.(string)
-					refuseHookPluginPath(s, fmt.Sprintf("%s.args[%d]", at, i), where, problem)
-				}
-			}
-		}
-	}
-	if rep != nil {
-		raw = jsonObject(object, where, problem)
-	}
 	specs, err := hooks.ParseHooks(src, raw)
 	var refused *hooks.RefusedError
 	switch {
@@ -153,6 +120,25 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 		}
 	case err != nil:
 		problem.add(where, err.Error())
+	}
+	if src.Kind == hooks.SourceBundle {
+		// Parse before substitution so the ID does not depend on the installation path.
+		rep := replacePluginPaths(src)
+		for i := range specs {
+			s := &specs[i]
+			s.Command = rep.Replace(s.Command)
+			for j := range s.Args {
+				s.Args[j] = rep.Replace(s.Args[j])
+			}
+		}
+	} else {
+		for _, s := range specs {
+			at := fmt.Sprintf("%s hook %s", s.Event, s.ID)
+			refuseHookPluginPath(s.Command, at+" command", where, problem)
+			for i, arg := range s.Args {
+				refuseHookPluginPath(arg, fmt.Sprintf("%s args[%d]", at, i), where, problem)
+			}
+		}
 	}
 	return specs
 }
