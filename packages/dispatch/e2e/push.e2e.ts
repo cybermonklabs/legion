@@ -1,4 +1,5 @@
 /** @stack real The browser opts in through Dispatch, and the server sends the resulting push. */
+import { createECDH } from "node:crypto";
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
@@ -118,61 +119,69 @@ function tags(worker: Worker): Promise<string[]> {
   return notifications(worker).then((rows) => rows.map((row) => row.tag).sort());
 }
 
-async function tap(worker: Worker, tag: string): Promise<string[]> {
-  return worker.evaluate(async (tag) => {
-    type TestClient = {
-      focus(): Promise<TestClient>;
-      navigate(address: string): Promise<TestClient>;
-    };
-    type TestClients = {
-      matchAll(options: object): Promise<TestClient[]>;
-      openWindow(address: string): Promise<TestClient | null>;
-    };
-    type ClickEvent = Event & { waitUntil(work: Promise<unknown>): void };
-    const scope = self as unknown as {
-      clients: TestClients;
-      registration: ServiceWorkerRegistration;
-      dispatchEvent(event: Event): boolean;
-      NotificationEvent: new (name: string, options: { notification: Notification }) => ClickEvent;
-    };
-    const [notification] = await scope.registration.getNotifications({ tag });
-    if (notification === undefined) throw new Error(`No notification with tag ${tag}`);
-    const calls: string[] = [];
-    const [client] = await scope.clients.matchAll({ type: "window", includeUncontrolled: true });
-    const clientsPrototype = Object.getPrototypeOf(scope.clients) as TestClients;
-    const open = clientsPrototype.openWindow;
-    clientsPrototype.openWindow = async (address) => {
-      calls.push(`open ${address}`);
-      return null;
-    };
-    const clientPrototype = client ? (Object.getPrototypeOf(client) as TestClient) : undefined;
-    const focus = clientPrototype?.focus;
-    const navigate = clientPrototype?.navigate;
-    if (clientPrototype && client) {
-      clientPrototype.focus = async () => {
-        calls.push("focus");
-        return client;
+async function tap(worker: Worker, tag: string, realNavigate = false): Promise<string[]> {
+  return worker.evaluate(
+    async ({ tag, realNavigate }) => {
+      type TestClient = {
+        focus(): Promise<TestClient>;
+        navigate(address: string): Promise<TestClient>;
       };
-      clientPrototype.navigate = async (address) => {
-        calls.push(`navigate ${address}`);
-        return client;
+      type TestClients = {
+        matchAll(options: object): Promise<TestClient[]>;
+        openWindow(address: string): Promise<TestClient | null>;
       };
-    }
-    try {
-      const event = new scope.NotificationEvent("notificationclick", { notification });
-      const work: Promise<unknown>[] = [];
-      event.waitUntil = (promise) => work.push(promise);
-      scope.dispatchEvent(event);
-      await Promise.all(work);
-      return calls;
-    } finally {
-      clientsPrototype.openWindow = open;
-      if (clientPrototype && focus && navigate) {
-        clientPrototype.focus = focus;
-        clientPrototype.navigate = navigate;
+      type ClickEvent = Event & { waitUntil(work: Promise<unknown>): void };
+      const scope = self as unknown as {
+        clients: TestClients;
+        registration: ServiceWorkerRegistration;
+        dispatchEvent(event: Event): boolean;
+        NotificationEvent: new (
+          name: string,
+          options: { notification: Notification }
+        ) => ClickEvent;
+      };
+      const [notification] = await scope.registration.getNotifications({ tag });
+      if (notification === undefined) throw new Error(`No notification with tag ${tag}`);
+      const calls: string[] = [];
+      const [client] = await scope.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const clientsPrototype = Object.getPrototypeOf(scope.clients) as TestClients;
+      const open = clientsPrototype.openWindow;
+      clientsPrototype.openWindow = async (address) => {
+        calls.push(`open ${address}`);
+        return null;
+      };
+      const clientPrototype = client ? (Object.getPrototypeOf(client) as TestClient) : undefined;
+      const focus = clientPrototype?.focus;
+      const navigate = clientPrototype?.navigate;
+      if (clientPrototype && client) {
+        clientPrototype.focus = async () => {
+          calls.push("focus");
+          return client;
+        };
+        if (!realNavigate) {
+          clientPrototype.navigate = async (address) => {
+            calls.push(`navigate ${address}`);
+            return client;
+          };
+        }
       }
-    }
-  }, tag);
+      try {
+        const event = new scope.NotificationEvent("notificationclick", { notification });
+        const work: Promise<unknown>[] = [];
+        event.waitUntil = (promise) => work.push(promise);
+        scope.dispatchEvent(event);
+        await Promise.all(work);
+        return calls;
+      } finally {
+        clientsPrototype.openWindow = open;
+        if (clientPrototype && focus && navigate) {
+          clientPrototype.focus = focus;
+          clientPrototype.navigate = navigate;
+        }
+      }
+    },
+    { tag, realNavigate }
+  );
 }
 
 async function signInAt(browser: Browser, origin: string): Promise<BrowserContext> {
@@ -192,45 +201,62 @@ async function newSubscription(push: string): Promise<FakePushSubscription> {
   return response.json();
 }
 
-async function stubSubscribe(context: BrowserContext, subscription: FakePushSubscription) {
-  await context.addInitScript(({ endpoint, keys }) => {
-    const slot = "dispatch-test-push-endpoint";
-    const local: PushSubscription = {
-      endpoint,
-      expirationTime: null,
-      options: { userVisibleOnly: true, applicationServerKey: null },
-      toJSON: () => ({ endpoint, expirationTime: null, keys }),
-      getKey: (name) =>
-        Uint8Array.from(atob(keys[name].replaceAll("-", "+").replaceAll("_", "/")), (c) =>
+async function stubSubscribe(
+  context: BrowserContext,
+  subscription: FakePushSubscription,
+  previous?: FakePushSubscription
+) {
+  await context.addInitScript(
+    ({ subscription, previous }) => {
+      const slot = "dispatch-test-push-endpoint";
+      const keySlot = "dispatch-test-push-key";
+      const decode = (encoded: string) =>
+        Uint8Array.from(atob(encoded.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
           c.charCodeAt(0)
-        ).buffer,
-      unsubscribe: async () => {
-        localStorage.removeItem(slot);
-        return true;
-      },
-    };
-    PushManager.prototype.getSubscription = async () =>
-      localStorage.getItem(slot) === endpoint ? local : null;
-    PushManager.prototype.subscribe = async (options) => {
-      const key = options?.applicationServerKey;
-      if (
-        options?.userVisibleOnly !== true ||
-        !(key instanceof Uint8Array || key instanceof ArrayBuffer)
-      ) {
-        throw new Error("Dispatch did not subscribe with the application server key");
-      }
-      const bytes = key instanceof Uint8Array ? key : new Uint8Array(key);
-      localStorage.setItem(
-        "dispatch-test-push-key",
-        btoa(String.fromCharCode(...bytes))
-          .replaceAll("+", "-")
-          .replaceAll("/", "_")
-          .replace(/=+$/u, "")
-      );
-      localStorage.setItem(slot, endpoint);
-      return local;
-    };
-  }, subscription);
+        ).buffer;
+      const current = (): PushSubscription | null => {
+        const endpoint = localStorage.getItem(slot);
+        const stored = endpoint === subscription.endpoint ? subscription : previous;
+        if (!stored || stored.endpoint !== endpoint) return null;
+        const key = localStorage.getItem(keySlot);
+        return {
+          endpoint,
+          expirationTime: null,
+          options: { userVisibleOnly: true, applicationServerKey: key ? decode(key) : null },
+          toJSON: () => stored,
+          getKey: (name) => decode(stored.keys[name]),
+          unsubscribe: async () => {
+            localStorage.removeItem(slot);
+            localStorage.removeItem(keySlot);
+            return true;
+          },
+        };
+      };
+      PushManager.prototype.getSubscription = async () => current();
+      PushManager.prototype.subscribe = async (options) => {
+        const key = options?.applicationServerKey;
+        if (
+          options?.userVisibleOnly !== true ||
+          !(key instanceof Uint8Array || key instanceof ArrayBuffer)
+        ) {
+          throw new Error("Dispatch did not subscribe with the application server key");
+        }
+        const bytes = key instanceof Uint8Array ? key : new Uint8Array(key);
+        localStorage.setItem(
+          keySlot,
+          btoa(String.fromCharCode(...bytes))
+            .replaceAll("+", "-")
+            .replaceAll("/", "_")
+            .replace(/=+$/u, "")
+        );
+        localStorage.setItem(slot, subscription.endpoint);
+        const created = current();
+        if (!created) throw new Error("The new fixture subscription was not stored");
+        return created;
+      };
+    },
+    { subscription, previous }
+  );
 }
 
 function received(push: string): Promise<FakePush[]> {
@@ -268,6 +294,92 @@ async function answer(context: BrowserContext, origin: string, id: string) {
 const subscriptionCount = (database: string) =>
   sqlAt(database, ["select count(*) from push_subscriptions"]);
 
+// SLOW(>=2s): Opens an ask through the real WindowClient.navigate in the tab that registered the worker.
+pushTest(
+  "a notification tap navigates the original uncontrolled tab to the ask",
+  async ({ browser, rig }) => {
+    const context = await signInAt(browser, rig.origin);
+    try {
+      await context.grantPermissions(["notifications"], { origin: rig.origin });
+      const agent = { as: "agent", baseUrl: rig.origin } as const;
+      await createProject({ key: "PUSH", name: "Push tests", default_assignee: alice }, agent);
+      const issue = await createIssue({ project: "PUSH", title }, agent);
+      const ask = await createAsk(issue.key, { question }, agent);
+      const page = await context.newPage();
+      await page.goto(`${rig.origin}${settings}`);
+      const worker = await registered(page);
+      const navigate = `${rig.origin}/issues/${issue.key}/asks/${ask.id}`;
+      const tag = `ask-${ask.id}`;
+      await deliver(page, {
+        web_push: 8030,
+        mutable: true,
+        notification: { title: `${issue.key}: ${title}`, body: question, tag, navigate },
+        app_badge: 1,
+        dispatch: { ask_id: ask.id, waiting: [ask.id], complete: true },
+      });
+      await expect.poll(() => tags(worker)).toEqual([tag]);
+      expect(await page.evaluate(() => navigator.serviceWorker.controller === null)).toBe(true);
+      // A synthetic click cannot focus a window, but navigation itself is Chromium's real operation.
+      expect(await tap(worker, tag, true)).toEqual(["focus"]);
+      await expect(page).toHaveURL(navigate);
+      expect(context.pages()).toEqual([page]);
+    } finally {
+      await context.close();
+    }
+  }
+);
+
+for (const stage of ["on page start", "on opt-in"]) {
+  // SLOW(>=2s): Replaces a stored endpoint through the real subscription routes.
+  pushTest(
+    `a subscription made with an old application key is replaced ${stage}`,
+    async ({ browser, rig }) => {
+      const context = await signInAt(browser, rig.origin);
+      try {
+        await context.grantPermissions(["notifications"], { origin: rig.origin });
+        const previous = await newSubscription(rig.push);
+        const replacement = await newSubscription(rig.push);
+        await stubSubscribe(context, replacement, previous);
+        const stored = await context.request.post(`${rig.origin}/api/v2/me/push-subscriptions`, {
+          data: { ...previous, device_label: "Old device" },
+          headers: { Origin: rig.origin },
+        });
+        expect(stored.status(), await stored.text()).toBe(200);
+        const remembered = {
+          origin: rig.origin,
+          endpoint: previous.endpoint,
+          key: createECDH("prime256v1").generateKeys().toString("base64url"),
+        };
+        const setOldKey = ({ origin, endpoint, key }: typeof remembered) => {
+          if (location.origin === origin) {
+            localStorage.setItem("dispatch-test-push-endpoint", endpoint);
+            localStorage.setItem("dispatch-test-push-key", key);
+          }
+        };
+        if (stage === "on page start") await context.addInitScript(setOldKey, remembered);
+        const page = await context.newPage();
+        await page.goto(`${rig.origin}${settings}`);
+        const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
+        if (stage === "on opt-in") {
+          await expect(toggle).toBeEnabled();
+          await expect(toggle).not.toBeChecked();
+          await page.evaluate(setOldKey, remembered);
+          await toggle.click();
+        }
+        await expect(toggle).toBeChecked();
+        expect(await sqlAt(rig.database, ["select endpoint from push_subscriptions"])).toBe(
+          replacement.endpoint
+        );
+        expect(await page.evaluate(() => localStorage.getItem("dispatch-test-push-key"))).toBe(
+          rig.applicationServerKey
+        );
+      } finally {
+        await context.close();
+      }
+    }
+  );
+}
+
 // SLOW(>=2s): Runs two real sender passes and waits for the Inbox to refresh after an answer.
 pushTest(
   "the opt-in shows real pushes, opens an ask, and closes only finished waits",
@@ -286,6 +398,10 @@ pushTest(
       expect(before.status()).toBe(200);
       expect(await before.json()).toEqual({ public_key: rig.applicationServerKey });
       let page = await context.newPage();
+      const inboxReads: string[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === "/api/v1/inbox") inboxReads.push(request.url());
+      });
       await page.goto(`${rig.origin}${settings}`);
       let worker = await registered(page);
       const toggle = () => page.getByRole("checkbox", { name: "Notify me on this device" });
@@ -313,6 +429,7 @@ pushTest(
           { timeout: 10_000 }
         )
         .toBe("1");
+      expect(inboxReads).toEqual([]);
       const open = (body: string) =>
         createAsk(
           issue.key,

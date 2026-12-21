@@ -1,41 +1,36 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect } from "react";
+import { useEffect } from "react";
 
-import { asksWaitingCountQuery, inboxQuery } from "../../api/queries";
-import type { InboxRow } from "../../api/types";
+import { api } from "../../api/client";
+import { asksWaitingCountQuery } from "../../api/queries";
 import { waitingOnYou } from "../inbox/BlockedOnYou";
 import { pushDeviceQuery } from "./browser-push";
 
 export function PushBrowser({ login }: { login: string }): null {
   const { data: device } = useQuery(pushDeviceQuery(login));
   const registration = device?.registration;
-  // An opted-out device can use the shell's count read without reading whole Inbox rows.
-  const count = useQuery({ ...asksWaitingCountQuery(), enabled: false }).data;
-  const waitingIDs = useCallback(
-    (rows: InboxRow[]) =>
-      waitingOnYou(rows, login)
-        .map((row) => row.id)
-        .sort(),
-    [login]
-  );
-  const { data: waiting } = useQuery({
-    ...inboxQuery(),
-    enabled: Boolean(device?.subscription || device?.hasNotifications),
-    select: waitingIDs,
-  });
+  const { data: count, dataUpdatedAt } = useQuery({ ...asksWaitingCountQuery(), enabled: false });
 
   useEffect(() => {
     if (count !== undefined) void navigator.setAppBadge?.(count).catch(() => undefined);
   }, [count]);
 
+  // An answer and a new ask can refresh this read without changing the count.
   useEffect(() => {
-    if (!registration || !waiting) return;
+    if (!registration || dataUpdatedAt === 0) return;
     let current = true;
     void registration
       .getNotifications()
-      .then((notifications) => {
-        if (!current || notifications.length === 0) return;
-        const tags = new Set(waiting.map((id) => `ask-${id}`));
+      .then(async (notifications) => {
+        if (
+          !current ||
+          !notifications.some((notification) => notification.tag.startsWith("ask-"))
+        ) {
+          return;
+        }
+        const inbox = await api.getInbox();
+        if (!current) return;
+        const tags = new Set(waitingOnYou(inbox, login).map((row) => `ask-${row.id}`));
         for (const notification of notifications) {
           if (notification.tag.startsWith("ask-") && !tags.has(notification.tag))
             notification.close();
@@ -45,6 +40,6 @@ export function PushBrowser({ login }: { login: string }): null {
     return () => {
       current = false;
     };
-  }, [registration, waiting]);
+  }, [registration, dataUpdatedAt, login]);
   return null;
 }

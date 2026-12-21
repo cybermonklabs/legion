@@ -78,7 +78,6 @@ export interface PushDevice {
   readonly registration?: ServiceWorkerRegistration;
   readonly subscription: PushSubscription | null;
   readonly on: boolean;
-  readonly hasNotifications?: boolean;
   readonly error?: unknown;
 }
 
@@ -105,12 +104,19 @@ async function storeSubscription(login: string, subscription: PushSubscription):
   );
 }
 
+export const pushConfigQuery = () =>
+  queryOptions({
+    queryKey: ["push-config"],
+    queryFn: () => api.getPushPublicKey(),
+    retry: false,
+  });
+
 export const pushDeviceQuery = (login: string) =>
   queryOptions({
     queryKey: ["push-device", login],
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
-    queryFn: async (): Promise<PushDevice> => {
+    queryFn: async ({ client }): Promise<PushDevice> => {
       if (!navigator.serviceWorker) return off;
       let registration: ServiceWorkerRegistration | undefined;
       let subscription: PushSubscription | null = null;
@@ -126,11 +132,10 @@ export const pushDeviceQuery = (login: string) =>
           return { ...off, registration };
         }
         subscription = await registration.pushManager.getSubscription();
-        if (!subscription) {
-          const hasNotifications = (await registration.getNotifications()).length !== 0;
-          return { ...off, registration, hasNotifications };
-        }
-        await storeSubscription(login, subscription);
+        if (!subscription) return { ...off, registration };
+        const { public_key: key } = await client.fetchQuery(pushConfigQuery());
+        if (key === null) return { ...off, registration };
+        subscription = await subscribeForKey(registration, subscription, key, login);
         return { registration, subscription, on: true };
       } catch (error) {
         return { registration, subscription, on: false, error };
@@ -146,12 +151,33 @@ export async function enablePush(
   // Ask before the click's transient activation expires on iOS.
   const permission = await Notification.requestPermission();
   if (permission !== "granted") throw new Error(permissionRefused);
+  const existing = await registration.pushManager.getSubscription();
+  const subscription = await subscribeForKey(registration, existing, publicKey, login);
+  return { registration, subscription, on: true };
+}
+
+async function subscribeForKey(
+  registration: ServiceWorkerRegistration,
+  existing: PushSubscription | null,
+  publicKey: string,
+  login: string
+): Promise<PushSubscription> {
   const key = Uint8Array.from(atob(publicKey.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
     c.charCodeAt(0)
   );
-  const existing = await registration.pushManager.getSubscription();
+  const currentKey = existing?.options.applicationServerKey;
+  const reuse =
+    currentKey &&
+    currentKey.byteLength === key.byteLength &&
+    new Uint8Array(currentKey).every((byte, index) => byte === key[index])
+      ? existing
+      : null;
+  if (existing && !reuse) {
+    await existing.unsubscribe();
+    await removePushEndpoint(existing.endpoint, login);
+  }
   const subscription =
-    existing ??
+    reuse ??
     (await registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: key,
@@ -159,10 +185,10 @@ export async function enablePush(
   try {
     await storeSubscription(login, subscription);
   } catch (error) {
-    if (!existing) await subscription.unsubscribe().catch(() => undefined);
+    if (!reuse) await subscription.unsubscribe().catch(() => undefined);
     throw error;
   }
-  return { registration, subscription, on: true };
+  return subscription;
 }
 
 export async function disablePush(

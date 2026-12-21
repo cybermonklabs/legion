@@ -27,6 +27,8 @@ self.addEventListener("notificationclick", (event) => {
 async function openAsk(navigate) {
   const address = new URL(navigate, self.location.origin);
   if (address.protocol !== "https:" && address.protocol !== "http:") return;
+  // The tab that registered the worker cannot be navigated until the worker controls it.
+  await self.clients.claim();
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const current = windows.find((client) => new URL(client.url).origin === self.location.origin);
   if (current) {

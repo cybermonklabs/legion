@@ -1968,8 +1968,8 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
-   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
-   *  below. */
+   *  drawer keep this read current. The shell asks once when it has displayed notifications to
+   *  reconcile; surfaces that need only a total use the count reads below. */
   getInbox() {
     return this.read("/api/v1/inbox", {});
   }

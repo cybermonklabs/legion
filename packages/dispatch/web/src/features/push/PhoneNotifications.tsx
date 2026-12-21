@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { ApiError, api, apiErrorMessage } from "../../api/client";
+import { ApiError, apiErrorMessage } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
@@ -9,6 +9,7 @@ import {
   disablePush,
   enablePush,
   permissionRefused,
+  pushConfigQuery,
   pushDeviceQuery,
   pushUnsupportedReason,
 } from "./browser-push";
@@ -16,12 +17,7 @@ import {
 export function PhoneNotifications(): ReactNode {
   const queries = useQueryClient();
   const login = useQuery(whoAmIQuery()).data?.login;
-  const config = useQuery({
-    queryKey: ["push-config"],
-    queryFn: () => api.getPushPublicKey(),
-    enabled: login !== undefined,
-    retry: false,
-  });
+  const config = useQuery({ ...pushConfigQuery(), enabled: login !== undefined });
   const deviceQuery = pushDeviceQuery(login ?? "");
   const device = useQuery({ ...deviceQuery, enabled: login !== undefined });
   const [changing, setChanging] = useState(false);
