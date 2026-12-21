@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const statesApplicabilityGroup = "applicability"
@@ -215,21 +216,21 @@ func (r *statesProof) appPair(issue *statesIssue) (*statesApplicablePull, *state
 	return r.appOpen(issue, "acme/legion", ".a", 1), r.appOpen(issue, "acme/infra", ".b", 2)
 }
 
+// appWait asks read every 200 ms, through testwait.Holds, until it holds. After statesWait it
+// fails assertion with read's last detail, and the onTimeout diagnostics print after that line.
 func (r *statesProof) appWait(assertion string, read func() (bool, string), onTimeout ...func()) {
-	deadline := time.Now().Add(statesWait)
-	for {
-		ok, detail := read()
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			for _, diagnostic := range onTimeout {
-				defer diagnostic()
-			}
-			r.fail(assertion, "within %s: %s", statesWait, detail)
-		}
-		time.Sleep(200 * time.Millisecond)
+	var detail string
+	if testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		var ok bool
+		ok, detail = read()
+		return ok
+	}) {
+		return
 	}
+	for _, diagnostic := range onTimeout {
+		defer diagnostic()
+	}
+	r.fail(assertion, "within %s: %s", statesWait, detail)
 }
 
 func (r *statesProof) appHeadStates(issue *statesIssue, p *statesApplicablePull) (record.HeadStates, error) {
