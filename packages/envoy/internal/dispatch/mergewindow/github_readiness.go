@@ -7,16 +7,17 @@ import "time"
 // native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
 // UNKNOWN is not affirmative conflict evidence. Nil rules or check sets were not read whole.
 type GitHubReadiness struct {
-	Head        string                 `json:"head"`
-	BaseRef     string                 `json:"base_ref"`
-	Base        string                 `json:"base"`
-	Review      string                 `json:"review"`
-	Conflict    string                 `json:"conflict"`
-	Rules       *GitHubReadinessRules  `json:"rules"`
-	HeadChecks  *GitHubReadinessChecks `json:"head_checks"`
-	MergeCommit string                 `json:"merge_commit,omitempty"`
-	MergeChecks *GitHubReadinessChecks `json:"merge_checks"`
-	ReadAt      time.Time              `json:"read_at"`
+	Head         string                 `json:"head"`
+	BaseRef      string                 `json:"base_ref"`
+	Base         string                 `json:"base"`
+	Review       string                 `json:"review"`
+	Conflict     string                 `json:"conflict"`
+	NonCandidate bool                   `json:"non_candidate,omitempty"`
+	Rules        *GitHubReadinessRules  `json:"rules"`
+	HeadChecks   *GitHubReadinessChecks `json:"head_checks"`
+	MergeCommit  string                 `json:"merge_commit,omitempty"`
+	MergeChecks  *GitHubReadinessChecks `json:"merge_checks"`
+	ReadAt       time.Time              `json:"read_at"`
 }
 
 // GitHubReadinessRules is the effective branch rule read, including the producer's own check.

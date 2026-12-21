@@ -316,17 +316,21 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	var settlement []byte
 	var checkVersion *int64
 	var policyAt *time.Time
+	var required []string
+	var apps map[string][]int64
 	checkHead := ""
 	if o != nil && o.HeadChecks != nil {
 		checkHead = o.Head
 	}
 	if err := tx.QueryRow(ctx, `
 		select f.github_readiness, f.github_readiness_fence, f.github_readiness_invalidated_at, c.settlement, c.version,
-			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo)
+			(select max(x.recorded_at) from merge_window_readiness_policy_fences x where x.repo = f.repo),
+			w.required_checks, w.required_check_apps
 		from pull_request_window_facts f left join pull_request_window_checks c
 			on c.repo = f.repo and c.number = f.number and c.head_sha = $3 and not c.unread
+		left join merge_window_repositories w on w.repo = f.repo and f.github_readiness_fence ? 'statuses'
 		where f.repo = $1 and f.number = $2 for update of f`,
-		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
+		repo.full, p.Number, checkHead).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt, &required, &apps); err != nil {
 		return false, err
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
@@ -342,7 +346,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			o.Rules, o.HeadChecks, o.MergeChecks = nil, nil, nil
 		}
 		if fence != nil {
-			fence.apply(o, p.dismissedReadinessReviews)
+			fence.apply(o, p.dismissedReadinessReviews, required, apps)
 		}
 		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
 			o.HeadChecks = nil

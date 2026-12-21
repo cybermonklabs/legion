@@ -290,7 +290,7 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 			want := []string{}
 			if row.copied {
 				want = append(want, "notifications.github.example-org.Hello-World.ci.status.success",
-					"notifications.github.example-org.Hello-World.repository")
+					"notifications.github.example-org.Hello-World.readiness")
 			}
 			slices.Sort(held)
 			if !slices.Equal(held, want) {
@@ -309,7 +309,7 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 		run["pull_requests"] = []any{}
 		run["check_suite"].(map[string]any)["head_branch"] = "refs/pull/2/merge"
 	})
-	const readiness = "notifications.github.scrubbed-login-2.Hello-World.repository"
+	const readiness = "notifications.github.scrubbed-login-2.Hello-World.readiness"
 	const copy = "notifications.github.scrubbed-login-2.Hello-World.ci.check_run.created"
 	for _, run := range []struct {
 		name     string
@@ -355,14 +355,15 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 }
 
 // copyFailingPublisher publishes every envelope through mockPublisher, and fails each publish of a
-// CI copy (contracts.IsGithubNamedOnlySubject: every subject under the CI kind) with err.
+// CI copy with copyErr. Readiness events still publish.
 type copyFailingPublisher struct {
 	mockPublisher
 	copyErr error
 }
 
 func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
-	if contracts.IsGithubNamedOnlySubject(item.Topic) {
+	tokens := strings.SplitN(item.Topic, ".", 6)
+	if len(tokens) == 6 && tokens[4] == contracts.GithubCIKind {
 		return p.copyErr
 	}
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)

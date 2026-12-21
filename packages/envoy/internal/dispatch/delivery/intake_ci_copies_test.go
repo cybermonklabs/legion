@@ -19,11 +19,9 @@ import (
 // The durable a real intake creates and binds takes, on a real hub, a message of every kind of
 // GitHub's lane it took before, each kind contracts.GithubTopicKinds names right after the
 // repository and with more tokens after it, a pull request's pr.<n> among them, and of the
-// subjects of the kinds a reader gets only by naming them only GitHub's Event Streams
-// merge_conflict, stream.<n>.merge_conflict, which the merge window reads (consumer generation 4):
-// none of the copies the listener publishes of a CI delivery under the ci kind,
-// ci.<event>.<action>, and no other Event Streams event. Those are stored first, so a filter that
-// took one would hand it over ahead of the kinds it takes.
+// named-only kinds it takes readiness and GitHub's Event Streams merge_conflict.
+// It takes no raw CI copies and no other Event Streams event. Those are stored first
+// so that taking one would disturb the order of the expected subjects.
 func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
