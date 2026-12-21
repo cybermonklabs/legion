@@ -357,9 +357,9 @@ func TestA23ThreeProviderSearchesAndTheFourthIsRefused(t *testing.T) {
 					t.Cleanup(provider.Close)
 					host := websearch.Host{
 						Endpoint: config.AnswerEndpoint{BaseURL: provider.URL, Credential: r.answers.Providers[config.AnswerProvider(api.provider)].Credential},
-						Model: "claude-sonnet-5-5", Bounds: r.answers.Bounds,
+						Model:    "claude-sonnet-5-5", Bounds: r.answers.Bounds,
 						Calls: &lateA23Calls{started: map[int]store.AnswerToolCall{}, completed: map[int]string{}},
-						Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now,
+						Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now,
 					}
 					req := r.request()
 					req.Question.ID = fmt.Sprintf("a23-bound-%t", permit)
