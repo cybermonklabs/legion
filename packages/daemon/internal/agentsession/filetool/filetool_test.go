@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/filetool"
@@ -36,6 +37,39 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestWritesRespectWorkspaceModes(t *testing.T) {
+	// The umask is process-wide; this test must not run in parallel.
+	previous := syscall.Umask(0o077)
+	defer syscall.Umask(previous)
+	path := filepath.Join(t.TempDir(), "file")
+	write := func(content string) {
+		t.Helper()
+		if out, code := run(t, filetool.Write, map[string]string{"path": path, "content": content}); code != 0 {
+			t.Fatalf("write: %d %s", code, out)
+		}
+	}
+	checkMode := func(want os.FileMode) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("the write did not respect workspace permissions: got %04o, want %04o", got, want)
+		}
+	}
+	write("new")
+	checkMode(0o600)
+	if err := os.Chmod(path, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write("replacement")
+	checkMode(0o750)
+	if got := readFile(t, path); got != "replacement" {
+		t.Errorf("file contents: got %q, want replacement", got)
+	}
 }
 
 // TestTheFileToolsChangeTheWorkspace writes, reads, edits and patches files of a workspace through

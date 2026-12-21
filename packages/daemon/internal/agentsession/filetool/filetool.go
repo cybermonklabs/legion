@@ -1,20 +1,20 @@
 // Package filetool runs the built-in file tools inside legion-toolwrap's held child,
 // so files are accessed as the tool user in the workspace.
-// Its only dependency outside the standard library is toolargs.
 package filetool
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
@@ -219,17 +219,13 @@ func read(a readArgs, out io.Writer) error {
 
 // writeFile replaces path's content, keeping an existing file's mode, and makes its directories.
 func writeFile(path string, content []byte) error {
-	mode := fs.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		if info.IsDir() {
-			return fmt.Errorf("%s is a directory", path)
-		}
-		mode = info.Mode().Perm()
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		return fmt.Errorf("%s is a directory", path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, content, mode)
+	return programfile.Write(path, os.O_TRUNC, 0o644, bytes.NewReader(content), programfile.RespectUmask)
 }
 
 func edit(a editArgs, out io.Writer) error {

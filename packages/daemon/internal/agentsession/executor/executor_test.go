@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -586,7 +587,7 @@ func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
 	if err := supervisorPresent(beside); err == nil || !strings.Contains(err.Error(), beside) {
 		t.Fatalf("with no %s in %s: %v, want a refusal naming it", ToolwrapName, bin, err)
 	}
-	if err := os.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := supervisorPresent(beside); err != nil {

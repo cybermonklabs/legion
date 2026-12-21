@@ -47,6 +47,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         ("executor-client-no-timeout", _HARNESS + "driver", "driver", "TestHungExecutorDoesNotBlockTheLoop", "a hung executor blocked the session loop"),
         ("allow-uid0-tool-user", _LEGION, "legion", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
         ("cancel-fallback-skip-on-arrival", _HARNESS + "driver", "driver", "TestACancelDuringAModelFallbackStopsTheCall", "the fallback model's context did not end within two seconds of the cancel"),
+        ("filetool-ignores-umask", _HARNESS + "filetool", "filetool", "TestWritesRespectWorkspaceModes", "the write did not respect workspace permissions"),
     ]
 ]
 

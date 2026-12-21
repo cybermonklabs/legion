@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -148,10 +149,7 @@ func TestCredentialFilesUnreadableFromExecutor(t *testing.T) {
 				t.Fatalf("fixture %s has invalid permission mode %04o", name, perm)
 			}
 			p := filepath.Join(dir, name)
-			if err := os.WriteFile(p, []byte("synthetic "+name+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(p, perm); err != nil {
+			if err := testexec.WriteFile(p, []byte("synthetic "+name+"\n"), perm); err != nil {
 				t.Fatal(err)
 			}
 		}
