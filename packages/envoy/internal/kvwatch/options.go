@@ -140,6 +140,22 @@ func WithScanIdleTimeout(idle time.Duration) Option {
 	return func(w *Watcher) { w.scanIdle = idle }
 }
 
+// WithRereadDelay sets how long the watcher waits before it reads its bucket again after a
+// timed-out scan, a re-read that failed to start, or a read whose stream could not be confirmed,
+// in place of rereadDelay (5 s): for a test whose watcher runs on the real clock and the real
+// AfterFunc. A re-read backoff (WithRereadBackoff) still waits by its own waits instead.
+func WithRereadDelay(delay time.Duration) Option {
+	return func(w *Watcher) { w.rereadWait = delay }
+}
+
+// ReadWaits reports the watcher's scan idle timeout (ScanIdleTimeout, 10 s, unless
+// WithScanIdleTimeout or WithRereadBackoff set another) and its wait before it reads the bucket
+// again after a timed-out scan (rereadDelay, 5 s, unless WithRereadDelay set another), so a caller's
+// test reads the waits its options gave the watcher. Both are fixed when New returns.
+func (w *Watcher) ReadWaits() (scanIdle, reread time.Duration) {
+	return w.scanIdle, w.rereadWait
+}
+
 // WithStreamProbeInterval sets how often the watcher reads its bucket's stream to find a recreate
 // (probe), in place of the 2-second default. 0 arms no periodic probe, for a test that counts or
 // fires the watcher's other waits (WithAfterFunc), or recreates the bucket and drives the reads

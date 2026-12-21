@@ -31,8 +31,8 @@ func azureEmbedEnvironment(overrides map[string]string) map[string]string {
 	return signInEnvironment(values)
 }
 
-// azureFederated is the Azure sign-in the embedder and the answerer share, which whichever of
-// them is azure reads.
+// azureFederated is the Azure sign-in the embedder and each azure model group share, which
+// whichever of them is azure reads.
 var azureFederated = map[string]string{
 	"DISPATCH_AZURE_TENANT_ID":            "tenant-id",
 	"DISPATCH_AZURE_CLIENT_ID":            "client-id",
@@ -150,16 +150,16 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 				[]string{variable + " set, but DISPATCH_EMBEDDER is bedrock"}},
 		)
 	}
-	// The shared sign-in is refused only where neither model service is on Azure: a Bedrock
-	// embedder beside an Azure answerer reads all three. The three are the reader's own rows,
-	// in table order, which an empty environment leaves wholly missing, so no list here can
-	// drift from the one the resolvers walk.
+	// The shared sign-in is refused only where nothing on Azure reads it: a Bedrock embedder beside
+	// an azure model group reads all three. The three are the reader's own rows, in table order,
+	// which an empty environment leaves wholly missing, so no list here can drift from the one the
+	// resolvers walk.
 	for _, variable := range readAzureSignIn(envGetter(nil)).missing {
 		cases = append(cases,
-			refusal{variable + " with neither place azure", signInEnvironment(map[string]string{variable: "x"}),
-				[]string{variable + " set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure and no model group's kind is azure: the shared Azure sign-in is read by the embedder or the answerer that is azure, and by each azure model group"}},
+			refusal{variable + " with nothing on azure", signInEnvironment(map[string]string{variable: "x"}),
+				[]string{variable + " set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group"}},
 			refusal{variable + " under bedrock", signInEnvironment(map[string]string{"DISPATCH_EMBEDDER": "bedrock", variable: "x"}),
-				[]string{variable + " set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure"}},
+				[]string{variable + " set, but DISPATCH_EMBEDDER is not azure"}},
 		)
 	}
 	cases = append(cases, refusal{"the whole Azure configuration under bedrock", azureEmbedEnvironment(map[string]string{"DISPATCH_EMBEDDER": "bedrock"}),

@@ -26,13 +26,15 @@ type OpenRun struct {
 }
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
-// (EventSettle), in order: the attestation settle, the end of the issue's own runs that are over,
-// the release of its own retro held for its children, the join of its own tasks whose join wait a
+// (EventSettle), in order: where no task verifies, the end of each wait for a verifying
+// (releaseVerifying), the attestation settle, the end of the issue's own runs that are over, the
+// release of its own retro held for its children, the join of its own tasks whose join wait a
 // re-admission carried, and the return of each task whose own head's read lacks an input
 // (returnLacking). The engine's settle of a fact (SettleFact) reads the other issues of the tree
 // too; what it decides of them stays the engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	st.releaseVerifying()
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
@@ -47,7 +49,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 // is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
 // input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable).
+// the current generation (unreadable). While a task verifies the pass holds such a task instead
+// (returnLacking).
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
@@ -57,7 +60,8 @@ func returnsLacking(s State, t Task) bool {
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
 // its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
 // stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable).
+// gate, implements nothing, and cannot be read (unreadable). While a task verifies rejoinAttester
+// holds such a task instead.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
@@ -84,11 +88,15 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // new head. Each task it rejoins (rejoinsUnread) goes back to its first attesting place through
 // rejoinAttester: a new join is asked, and its own step runs again. A task whose own pull request
 // merged to main stays: it stands as on main and holds no task, or stands as merged at the merge's
-// gate.
+// gate. While a task of the state the pass begins with verifies (aTaskVerifies), the pass returns and
+// rejoins nothing: returnInput, the one function that returns an input, holds each task the pass would
+// return, and rejoinAttester each it would rejoin; each stays where it stands, and a passed one, or one
+// that waits for its attestation, records the verifying it waits for (waitVerifying).
 //
 // Obligations (C5): it opens what each return's entry opens (the step obligation of the task it
 // owes, or the start obligation of a busy agent's held start) and withdraws what that entry
-// supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing.
+// supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing; a wait
+// for a verifying opens, closes and withdraws none.
 func (st *stepping) returnLacking() {
 	if !st.s.Attests || st.s.Lingers {
 		return

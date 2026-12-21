@@ -164,6 +164,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "gh",
+    arm64 = False,
+    repository = "gh",
+    target = "gh",
+)
+
+linux_tool(
     name = "pulumi",
     repository = "pulumi_cli",
     target = "cli",
@@ -277,8 +284,8 @@ linux_tool(
 # here. Each tool's control runs on both CPUs: tool_<tool>_test in the arm64 class and
 # tool_<tool>_x86_64_test, which carries the x86_64 tag, in the x86_64 class
 # (.github/scripts/ci-targets), so each CPU's repository is fetched and run. Bazel declares a linux
-# x86_64 build alone of Oh My Pi (the release's only Linux archive is linux-x64) and of uv, so each
-# has one control, tool_omp_test and tool_uv_test, which carries the tag.
+# x86_64 build alone of Oh My Pi (the release's only Linux archive is linux-x64), uv and gh, so each
+# has one control, tool_omp_test, tool_uv_test and tool_gh_test, which carries the tag.
 [
     tool_harness_test(
         name = "tool_%s%s_test" % (tool, suffix),
@@ -297,6 +304,7 @@ linux_tool(
         "codex": ["codex"],
         "crane": ["crane"],
         "docker_compose_2_12_2": ["docker_compose_2_12_2"],
+        "gh": ["gh"],
         "go": [],
         "gofmt": [],
         "helm": ["helm"],
@@ -320,6 +328,7 @@ linux_tool(
         "watchman": ["watchman"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [
+        "gh",
         "omp",
         "uv",
     ] else [

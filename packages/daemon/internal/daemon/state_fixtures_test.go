@@ -153,7 +153,7 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 			if tc.name == "populated" {
 				project, err := claim.ProjectToken(composed.cfg.Project)
 				s.must("the project token", err)
-				claims, err := s.st.EveryClaimOfProject(s.ctx, project)
+				claims, err := snapshotClaims(s.ctx, s.st, project)
 				s.must("the claims", err)
 				prepared := false
 				for _, c := range claims {
@@ -235,7 +235,7 @@ func (s *seeding) served(c composition) []byte {
 	s.must("the project token of "+cfg.Project, err)
 	// What the boot reads of the store before it serves (openSupervision): the project's claims,
 	// each restored to a machine of its own, and its sessions' capability reports.
-	claims, err := s.st.EveryClaimOfProject(s.ctx, projectToken)
+	claims, err := snapshotClaims(s.ctx, s.st, projectToken)
 	s.must("the claims", err)
 	reports, err := s.st.CapabilityReports(s.ctx)
 	s.must("the capability reports", err)

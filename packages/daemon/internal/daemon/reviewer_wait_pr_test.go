@@ -122,7 +122,7 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	ctx := context.Background()
 	row := queueReviewerStart(t, pool, reviewerFirstMessage(t, 1))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -443,7 +443,7 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	noReviewPullRequest(t, pool)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -469,7 +469,7 @@ func TestARetriedReviewerOfANextChangeFailsAsOnMain(t *testing.T) {
 	reviewerWaitRig(t, sup, pool)
 	nextChangeWithoutPullRequest(t, pool, phase.Implementing)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleReviewer, Generation: 4, ServingGeneration: 1, State: supervise.StateFailed, FailureCause: supervise.CauseLaunchRefused,
 		Failure:  "launch failures ran out: the commits " + string(token) + " reviews: no pull request is recorded for LEGION-208",
 		FailedAt: time.Now().UTC(), Session: "ses-reviewer", SessionFile: t.TempDir() + "/session.jsonl"}, "")

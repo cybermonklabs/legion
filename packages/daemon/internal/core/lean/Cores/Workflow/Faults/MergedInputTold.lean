@@ -62,8 +62,9 @@ theorem control :
 theorem refutes : ¬ TellsOffMain oldReturnAttested := by
   intro h
   obtain ⟨ha, himp, hin, hf, hc, ho⟩ := control
+  have hv : aTaskVerifies revokeCase.s.tasks = false := by decide +kernel
   have he : (oldReturnAttested revokeCase 3 default).2 = (returnAttested revokeCase 3 default).2 :=
-    (h revokeCase 3 default ha himp hin hf).trans (revoke_tells_off_main revokeCase 3 default ha himp hin hf).symm
+    (h revokeCase 3 default ha himp hin hf hv).trans (revoke_tells_off_main revokeCase 3 default ha himp hin hf hv).symm
   rw [he] at ho
   have : (returnAttested revokeCase 3 default).2.effects.any (fun f => f.kind == EffectTell) = true := by
     obtain ⟨f, hm, hk⟩ := List.any_eq_true.mp ho

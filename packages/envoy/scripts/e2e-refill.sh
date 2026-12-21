@@ -43,7 +43,9 @@ Run the listener and a throwaway NATS server and prove, per scenario:
   reread         a recreated bucket's re-read keeps every record until it completes (session
                  bucket, interest bucket, and a recreate with an identical record set)
   interrupt      a re-read that NATS interrupts removes nothing and is read again by the listener
-                 itself (stop: SIGSTOP past the 10 s idle timer; restart: kill and start NATS again)
+                 itself (stop: SIGSTOP until the stopped read times out, 2 s into it in the test
+                 build of the listener this mode starts, which reads again 500 ms later; restart:
+                 kill and start NATS again)
   refuse         both lists answer the refilling 503 or a complete 200 during boot; the refilling
                  503, with no gauge sample, once NATS has been down past the 2-minute stale bound,
                  then a complete 200 once it is back; 200 [] and a 0 sample for empty buckets
@@ -54,13 +56,15 @@ Run the listener and a throwaway NATS server and prove, per scenario:
                  longer)
 
 Options:
-  --binaries <dir>             run refillrig, fixturebuckets, loopbackhost, the listener and natsd
-                               of this directory, built from this checkout (the Bazel target's
-                               e2e_refill_binaries), and build none, so go is not needed; the
-                               directory must share no tree with --out
+  --binaries <dir>             run refillrig, fixturebuckets, loopbackhost, the listener,
+                               listener-quick-reread and natsd of this directory, built from this
+                               checkout (the Bazel target's e2e_refill_binaries), and build none,
+                               so go is not needed; the directory must share no tree with --out
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout or
                                taking them from --binaries. The listener must log "self-health
-                               monitor started"; natsd must honor -a and -p.
+                               monitor started"; natsd must honor -a and -p. A given listener runs
+                               the interrupt(stop) phase too, at its own build's waits (a 10 s scan
+                               idle timeout and a 5 s wait to read again in a production build).
   --out <dir>                  evidence directory (default $TEST_UNDECLARED_OUTPUTS_DIR/envoy-e2e-refill
                                under a Bazel test, else $TMPDIR/envoy-e2e-refill); its contents
                                are replaced
@@ -163,7 +167,7 @@ if [[ -n "$binaries" ]]; then
   resolve "$binaries" || exit 2
   binaries=$resolved
   given=(refillrig fixturebuckets loopbackhost)
-  [[ -n "$listener_bin" ]] || given+=(listener)
+  [[ -n "$listener_bin" ]] || given+=(listener listener-quick-reread)
   [[ -n "$natsd_bin" ]] || given+=(natsd)
   for name in "${given[@]}"; do
     if [[ ! -x "${binaries}/${name}" || -d "${binaries}/${name}" ]]; then
@@ -224,12 +228,16 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 nats_url=""
 
 # Record counts. A re-read has to last long enough for polls to land inside it, and an interrupted
-# one long enough for the interruption to land before its scan ends. A recreated bucket of the
-# reread scenario also holds delete markers spread among its records: the read streams past them
-# and no list answer carries them, so the read lasts many list answers.
+# one has to outlast what NATS sends before the listener acknowledges more (the push consumer's
+# 2 MB flow-control window: 6,715 of these session records was the most an interrupt by SIGSTOP
+# delivered before its stop, in eight runs on arm64), so the scan cannot end on what arrived before
+# the interruption; 21,000 records are three times that, and each list answer of them costs half
+# what one of 41,000 did. A recreated bucket of the reread scenario also holds delete markers spread
+# among its records: the read streams past them and no list answer carries them, so the read lasts
+# many list answers.
 readonly reread_count=3000
 readonly reread_markers=100000
-readonly interrupt_count=40000
+readonly interrupt_count=20000
 readonly interrupt_side_count=1000
 readonly boot_count=40000
 # recreate-live: same and chg sessions of this many each in the old bucket, which is created with
@@ -249,8 +257,12 @@ readonly outage_api_count=3
 # The listener's default stale bound: 2 minutes (or half a bucket's MaxAge when shorter).
 readonly stale_bound_seconds=120
 # Minimum time to the next self-health tick when beginning each phase, in seconds. A reread took
-# 2.3 s and an interrupt by SIGSTOP 11.5 s on a 4-CPU build Job, 10 s of it the scan's idle timer.
-# A run that exceeds this estimate and crosses the tick is INVALID, never a pass.
+# 2.3 s on a 4-CPU build Job. An interrupt by SIGSTOP of a 41,000-record bucket took 20.8 s on a
+# 2-CPU arm64 build Job beside two stress-ng workers, 10 s of it the production scan idle timeout
+# its stopped read waited out, and about 26 s on CI's arm64 leg. The listener that phase starts is
+# now a test build whose stopped read times out after 2 s and is read again 500 ms later
+# (listener-quick-reread), on 21,000 records. A run that exceeds this estimate and crosses the tick
+# is INVALID, never a pass.
 readonly reread_window=15
 readonly interrupt_window=20
 # How many answers each list's poll takes after the moment a judge holds the list to the bucket
@@ -333,6 +345,9 @@ else
     go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets
     if [[ -z "$listener_bin" ]]; then
       go build -o "${bin_dir}/listener" ./cmd/listener
+      # The Bazel target's listener_test_quick_reread (cmd/listener/BUILD.bazel) is this build.
+      go build -ldflags "-X main.sessionScanIdleBuild=2s -X main.sessionRereadDelayBuild=500ms" \
+        -o "${bin_dir}/listener-quick-reread" ./cmd/listener
     fi
     if [[ -z "$natsd_bin" ]]; then
       go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
@@ -340,9 +355,14 @@ else
   )
 fi
 listener_binary="${listener_bin:-${bin_dir}/listener}"
+# The listener the interrupt(stop) phase starts (run_interrupt): its session registry ends a read
+# that delivers nothing for 2 s as timed out and reads the bucket again 500 ms later, so the phase
+# does not wait out the production 10 s and 5 s for the read it stops.
+interrupt_stop_listener_binary="${listener_bin:-${bin_dir}/listener-quick-reread}"
 natsd_binary="${natsd_bin:-${bin_dir}/natsd}"
-readonly listener_binary natsd_binary
+readonly interrupt_stop_listener_binary natsd_binary
 say "listener: ${listener_binary}"
+say "listener of interrupt (stop): ${interrupt_stop_listener_binary}"
 say "natsd: ${natsd_binary}"
 
 # provision gives this run's NATS the buckets a listener copies and the fixture's marker stream
@@ -630,12 +650,16 @@ run_reread() {
   verdict reread "$(combine "${phases[@]}")"
 }
 
-# run_interrupt interrupts the read of a recreated 41,000-record session bucket the moment it
+# run_interrupt interrupts the read of a recreated 21,000-record session bucket the moment it
 # begins: the listener is stopped while the rig recreates and fills the bucket, and the read its
 # watcher begins once it runs again is the one interrupted, by SIGSTOP (mode stop) or SIGKILL and a
-# restart (mode restart) of NATS, sent the moment that read's install line appears.
+# restart (mode restart) of NATS, sent the moment that read's install line appears. Mode stop starts
+# interrupt_stop_listener_binary, whose stopped read times out after 2 s and is read again 500 ms
+# later; start_listener reads listener_binary, which this function's local names.
 run_interrupt() {
   local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP completed="" later tick_crossed=0 result
+  local listener_binary=$listener_binary
+  [[ "$mode" != stop ]] || listener_binary=$interrupt_stop_listener_binary
   fresh "interrupt-${mode}"
   start_listener
   wait_ready
@@ -670,8 +694,9 @@ run_interrupt() {
   case "$mode" in
     stop)
       # Stopped, NATS sends nothing more, and once the listener has applied what it already
-      # received, nats.go's 10 s idle timer ends the scan as timed out (or the watcher ends). NATS is
-      # continued only once the listener's log says which, or after a minute.
+      # received, the session registry's scan idle timeout (2 s in the test build this mode starts)
+      # ends the scan as timed out (or the watcher ends). NATS is continued only once the
+      # listener's log says which, or after a minute.
       say "interrupt (stop): NATS stopped; continuing it once the scan times out or the watcher ends"
       await_line -offset "$offset" -after-ns "$interrupted" -timeout 60s \
         -match 'session registry cache warm-up@timed out' -match 'session registry watcher stopped' >/dev/null || true

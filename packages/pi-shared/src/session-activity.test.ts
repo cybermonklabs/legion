@@ -61,6 +61,36 @@ test("the report names the background work running, and none once it has ended",
   expect(asyncJobKinds(null)).toEqual([]);
 });
 
+// A job that has ended still holds the session while its result has not reached the
+// conversation: Oh My Pi's job manager keeps the result queued, or in delivery, and retries a
+// delivery that failed after a backoff (`AsyncJobSnapshot.delivery`). The turn that result starts
+// runs in the working copy the session shares with the other roles of its issue, so until it has
+// been handed over the session reports the job's kind, as if it still ran.
+test("a job that has ended reports its kind until its result has reached the conversation", () => {
+  const owed: RunningAsyncJobs = {
+    running: [],
+    recent: [
+      { id: "bg_1", type: "bash" },
+      { id: "DeepWorker-2", type: "task" },
+    ],
+    delivery: { pendingJobIds: ["DeepWorker-2", "bg_1", "evicted_3"] },
+  };
+  // A pending job no longer among the recent ones is still owed; what registered it is unknown,
+  // and every job but a subagent is an async job.
+  expect(asyncJobKinds(owed)).toEqual([SUBAGENT_KIND, ASYNC_JOB_KIND, ASYNC_JOB_KIND]);
+  // A job both running and owed is one job.
+  expect(
+    asyncJobKinds({
+      running: [{ id: "bg_1", type: "bash" }],
+      delivery: { pendingJobIds: ["bg_1"] },
+    })
+  ).toEqual([ASYNC_JOB_KIND]);
+  // Once delivered, nothing is owed.
+  expect(
+    asyncJobKinds({ running: [], recent: owed.recent, delivery: { pendingJobIds: [] } })
+  ).toEqual([]);
+});
+
 // `at` is when the session read the report, not part of what it says: a host that sends only on a
 // change must not send one reading a second apart from the last.
 test("two readings of the same work are the same report, whenever they were read", () => {

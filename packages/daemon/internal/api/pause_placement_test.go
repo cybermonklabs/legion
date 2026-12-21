@@ -36,8 +36,8 @@ const (
 	pauseAtPodAddr = "10.1.24.7"
 )
 
-// pausePodClaims is the project's claims as the daemon's Supervisor.EveryClaimOfProject answers
-// them: the pod at statePodAddr, whose plugin records the contract before pauseContract (podClaims,
+// pausePodClaims is the claim fixture the pod supervisor returns: the pod at statePodAddr,
+// whose plugin records the contract before pauseContract (podClaims,
 // with its claim of a third pod at this daemon's contract), and the pod at pauseAtPodAddr, whose
 // plugin records pauseContract.
 func pausePodClaims() []supervise.Claim {

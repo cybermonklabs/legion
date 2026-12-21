@@ -38,6 +38,7 @@ CONTAINER_PARTS = {
         "TestOneRecord",
     ],
     "telemetry_containers_1_test": [
+        "TestGithubUseViewsAnchorWindowOnVisibleHours",
         "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
         "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
         "TestTheBusWriterReachesEveryTypedTableThroughBusIn",

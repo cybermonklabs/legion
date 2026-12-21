@@ -1,4 +1,5 @@
-// Package store holds the owner lock's levels, whose row locks OwnerRowLockSites allows.
+// Package store holds the owner lock's levels, which take the owner's advisory lock alone: a row
+// lock in one is under the rule.
 package store
 
 const ownerRowsIssues = "select key from issues where key = any($1)"
@@ -8,9 +9,9 @@ type ownerLockLevel struct {
 }
 
 var (
-	ownerLockExclusive = &ownerLockLevel{rowLock: ownerRowsIssues + " for no key update"}             // allowed: an owner-row lock site of OwnerRowLockSites
-	ownerLockShared    = &ownerLockLevel{rowLock: ownerRowsIssues + " for share"}                     // allowed: an owner-row lock site of OwnerRowLockSites
-	ownerLockTry       = &ownerLockLevel{rowLock: ownerRowsIssues + " for no key update skip locked"} // allowed: an owner-row lock site of OwnerRowLockSites
+	ownerLockExclusive = &ownerLockLevel{rowLock: ownerRowsIssues + " for no key update"}             // want `^ownerlocks: the statement in ownerLockExclusive takes a row lock on`
+	ownerLockShared    = &ownerLockLevel{rowLock: ownerRowsIssues + " for share"}                     // want `^ownerlocks: the statement in ownerLockShared takes a row lock on`
+	ownerLockTry       = &ownerLockLevel{rowLock: ownerRowsIssues + " for no key update skip locked"} // want `^ownerlocks: the statement in ownerLockTry takes a row lock on`
 	ownerLockStale     = &ownerLockLevel{rowLock: ownerRowsIssues + " for key share"}                 // want `^ownerlocks: the statement in ownerLockStale takes a row lock on`
 )
 

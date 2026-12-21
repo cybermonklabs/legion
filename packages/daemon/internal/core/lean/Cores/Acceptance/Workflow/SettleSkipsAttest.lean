@@ -44,11 +44,14 @@ theorem joinedTask_wait (t : Task) : (joinedTask t).wait = t.wait := by
 /-- `settle_passes`' statement, with `skipAttest` for `settle`, fails on `soloCase`. -/
 theorem skip_fails_settle_passes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+      ∃ R A B C D : Stepping,
+        VerifyingReleased { s, effects := [], «at» := t } R ∧
+        AttestationsSettled R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
           JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
+  rw [show R = releaseVerifying { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
     chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2

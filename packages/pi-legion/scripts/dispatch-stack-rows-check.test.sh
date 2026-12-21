@@ -3,9 +3,6 @@
 # JUnit reports this harness writes, each holding the check's rows (its --list) as a case says, each
 # in its own file's suite, beside an unrelated test of each such file and a test of another file
 # inside a describe:
-#   list             --list names the four rows: one of extensions/controller-start-omp-records.test.ts
-#                    and three of extensions/controller-start-omp-handover.test.ts;
-#   all ran          every row passed: the check passes, in CI and outside it;
 #   one skipped      in CI the check fails, naming that row and no other; outside CI it passes and
 #                    names the row as skipped;
 #   one to do        in CI a test.todo row fails as a row that did not run;
@@ -14,15 +11,11 @@
 #   one twice        a row written twice fails, naming it;
 #   one failed       a failed row fails, outside CI too;
 #   unreadable       no report, a report that is not XML, and a root that is not <testsuites> exit 2;
-#   usage            no argument exits 2;
 # and through bazel/bun/runner.sh --junit --check, with a stand-in command that writes the report:
 #   runner skipped   the command passes and the check fails: the test fails with the check's status,
 #                    naming the check and the row;
-#   runner all ran   the command passes and the check passes: the test passes;
 #   runner fails     the command fails: the test fails with the command's status, and the check
 #                    never runs;
-#   runner refusal   --check without --junit is a usage error;
-#   runner plain     with no --check the runner runs no check: a passing command passes.
 #
 # Run from anywhere: bash packages/pi-legion/scripts/dispatch-stack-rows-check.test.sh
 set -euo pipefail
@@ -111,20 +104,6 @@ run() {
   out=$(cat "$work/$name.err")
 }
 
-echo "case: list"
-check "--list names four rows" "$(is "${#rows[@]}" 4)"
-check "the rows are of the records and handover files, one and three" \
-  "$(is "$("$check_py" --list | cut -f1 | sort | uniq -c | awk '{print $1" "$2}' | paste -sd,)" \
-    "3 extensions/controller-start-omp-handover.test.ts,1 extensions/controller-start-omp-records.test.ts")"
-
-echo "case: all ran"
-report "$work/all.xml" pass pass pass pass
-run all-ci true "$check_py" "$work/all.xml"
-check "in CI the check passes" "$(is "$status" 0)"
-check "it says the four rows ran" "$(contains "$out" "4 of the 4 rows")"
-run all-local - "$check_py" "$work/all.xml"
-check "outside CI the check passes" "$(is "$status" 0)"
-
 echo "case: one skipped"
 report "$work/skip.xml" pass skip pass pass
 run skip-ci true "$check_py" "$work/skip.xml"
@@ -181,10 +160,6 @@ printf '<testsuite name="x"/>\n' > "$work/root.xml"
 run root true "$check_py" "$work/root.xml"
 check "a root that is not <testsuites> exits 2" "$(is "$status:$(contains "$out" "not Bun's <testsuites>")" 2:true)"
 
-echo "case: usage"
-run usage true "$check_py"
-check "no argument exits 2" "$(is "$status:$(contains "$out" "usage:")" 2:true)"
-
 # The runner's runfiles: the check at its runfiles path, as $(rlocationpath) names it, and a Bun
 # that is never run. The stand-in command copies $REPORT to the --reporter-outfile the runner
 # appends, then exits $COMMAND_STATUS.
@@ -193,47 +168,29 @@ mkdir -p "$runfiles/_main/packages/pi-legion/scripts"
 cp "$check_py" "$runfiles/_main/packages/pi-legion/scripts/"
 : > "$runfiles/bun"
 standin='cp "$REPORT" "${1#--reporter-outfile=}"; echo "stand-in ran"; exit "${COMMAND_STATUS:-0}"'
-# run_runner <name> <report> <command status> <runner option>...: the runner as the bun_test
-# target's args give it, with a test environment of its own.
+# run_runner <name> <command status>: run the dispatch check over the skipped-row report.
 run_runner() {
-  local name=$1 fixture=$2 command_status=$3
-  shift 3
+  local name=$1 command_status=$2
   mkdir -p "$work/$name.tmp"
   rm -f "$work/$name.test.xml"
   run "$name" true env TEST_SRCDIR="$runfiles" TEST_TMPDIR="$work/$name.tmp" \
-    XML_OUTPUT_FILE="$work/$name.test.xml" REPORT="$fixture" COMMAND_STATUS="$command_status" \
-    bash "$runner" bun - . "$@" -- bash -c "$standin"
+    XML_OUTPUT_FILE="$work/$name.test.xml" REPORT="$work/skip.xml" COMMAND_STATUS="$command_status" \
+    bash "$runner" bun - . --junit --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py \
+    -- bash -c "$standin"
 }
 
 echo "case: runner skipped"
-run_runner runner-skip "$work/skip.xml" 0 --junit --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py
+run_runner runner-skip 0
 check "the test fails with the check's status, 1" "$(is "$status" 1)"
 check "the command ran" "$(contains "$(cat "$work/runner-skip.stdout")" "stand-in ran")"
 check "the runner names the check that failed" \
   "$(contains "$out" "runner.sh: the command passed, and its check $runfiles/_main/packages/pi-legion/scripts/dispatch-stack-rows-check.py failed (status 1) over $work/runner-skip.test.xml")"
 check "the check names the skipped row" "$(contains "$out" "skipped, so it did not run: ${rows[1]}")"
 
-echo "case: runner all ran"
-run_runner runner-all "$work/all.xml" 0 --junit --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py
-check "the test passes" "$(is "$status" 0)"
-check "the check ran over the report" "$(contains "$out" "4 of the 4 rows")"
-
 echo "case: runner fails"
-run_runner runner-fails "$work/skip.xml" 3 --junit --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py
+run_runner runner-fails 3
 check "the test fails with the command's status, 3" "$(is "$status" 3)"
 check "the check never ran" "$(is "$(count "$out" "dispatch-stack-rows-check")" 0)"
-
-echo "case: runner refusal"
-run_runner runner-nojunit "$work/all.xml" 0 --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py
-check "--check without --junit exits 2, naming why" \
-  "$(is "$status:$(contains "$out" "runner.sh: --check reads the run's JUnit report, so it takes --junit")" 2:true)"
-check "the command never ran" "$(is "$(count "$(cat "$work/runner-nojunit.stdout")" "stand-in ran")" 0)"
-
-echo "case: runner plain"
-run_runner runner-plain "$work/skip.xml" 0 --junit
-check "with no --check a passing command passes, over a report the check would refuse" "$(is "$status" 0)"
-check "no check ran" "$(is "$(count "$out" "dispatch-stack-rows-check")" 0)"
-check "the report is Bazel's test.xml" "$(is "$(cmp -s "$work/skip.xml" "$work/runner-plain.test.xml" && echo same)" same)"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

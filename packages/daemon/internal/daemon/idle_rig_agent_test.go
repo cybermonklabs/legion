@@ -1211,7 +1211,7 @@ func (p *idleRigRoleProcess) serve(ctx context.Context, readDone chan struct{}) 
 				return err
 			}
 			if err := p.writer.WriteFrame(shimwire.WorkspaceWorkResult{
-				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.Unpushed,
+				ID: f.ID, OK: true, Head: "0000000000000000000000000000000000000000", Changed: plan.Unpushed, SideHeads: true,
 			}); err != nil {
 				return err
 			}

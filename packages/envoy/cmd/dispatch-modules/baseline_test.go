@@ -78,6 +78,9 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	})
 }
 
+// TestABaselineLineMatchesOnlyItsImport reads the checkout's module (realEnvoy) for the real
+// baseline's lines, beside a fixture tree's, so dispatch-modules_real_test runs it, the one target
+// that holds the module's files.
 func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	t.Parallel()
 	type checked struct {
