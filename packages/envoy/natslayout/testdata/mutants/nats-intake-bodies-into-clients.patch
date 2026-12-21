@@ -1,4 +1,4 @@
-# nats-intake-bodies-into-clients: CLIENTS also imports the receiver's body chunk and metadata publishes, so a CLIENTS client stores a body object the receiver never verified.
+# nats-intake-bodies-into-clients: CLIENTS also imports the receiver's body chunk and metadata publishes, so a CLIENTS identity's own publish of a body chunk, which the receiver never verified, is stored.
 # package: ./natslayout/
 # must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
 # package: ./infra/core/

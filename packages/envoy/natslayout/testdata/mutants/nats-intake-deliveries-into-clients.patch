@@ -1,4 +1,4 @@
-# nats-intake-deliveries-into-clients: each route's deliveries cross into CLIENTS in place of INTAKE, so a CLIENTS client stores a delivery the receiver never verified.
+# nats-intake-deliveries-into-clients: each route's deliveries cross into CLIENTS in place of INTAKE, so a CLIENTS identity's own publish of a delivery, which the receiver never verified, is stored.
 # package: ./natslayout/
 # must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
 # package: ./natslayout/verify/

@@ -1,0 +1,16 @@
+# nats-layout-kept-residual-crossed: CLIENTS also imports notifications.envoy.kept.zz.>, a residual subject under the kept lane that no family row covers, so a CLIENTS identity's own publish of notifications.envoy.kept.zz.x is stored.
+# package: ./infra/core/
+# must fail: TestAResidualKeptPublishFromCLIENTSIsNotStored
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -462,7 +462,7 @@
+ 	for _, subject := range bus.StreamCarriedSubjects() {
+ 		switch subject {
+ 		case bus.KeptTopicPrefix + ">":
+-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">")
++			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.KeptTopicPrefix+"zz.>")
+ 		case contracts.LegionNoticeTopicPrefix + ">":
+ 			families = append(families,
+ 				bus.LegionWakeTopic,

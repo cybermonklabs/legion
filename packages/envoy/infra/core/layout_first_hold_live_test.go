@@ -181,6 +181,31 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	})
 }
 
+// A residual publish from CLIENTS is not stored, at each step: with the notification stream in its
+// holder, a client of CLIENTS allowed every subject publishes notifications.envoy.kept.zz.x, which
+// the stream's kept-lane capture takes and no family row covers, and it comes back as the server's
+// no-responders status while the stream's count stays; its twin, the same client's publish of a
+// kept expiry notice, which CLIENTS' listeners write, is stored.
+func TestAResidualKeptPublishFromCLIENTSIsNotStored(t *testing.T) {
+	t.Parallel()
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			client := everythingIn(natslayout.ClientsAccount)
+			sides, added := storeSides(t, natsLayout(t, step), bus.Stream)
+			r := startStepRig(t, step, nil, "", append(added, client)...)
+			side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
+			notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+			c := static(t, r.s.url, client.name, client.seed)
+			require.Equal(t, natslayout.ClientsAccount, r.s.account(t, c.Conn))
+			requireNotStored(t, c.Conn, notifications, "notifications.envoy.kept.zz.x")
+			t.Run("twin", func(t *testing.T) {
+				requireStored(t, c.Conn, notifications, "notifications.envoy.kept.expired.p1.s1")
+			})
+		})
+	}
+}
+
 // natsLayout is step's production declaration.
 func natsLayout(t *testing.T, step natslayout.Step) natslayout.Layout {
 	t.Helper()
