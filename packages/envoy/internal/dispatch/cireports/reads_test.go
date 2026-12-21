@@ -62,7 +62,8 @@ func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
 	database := storetest.Open(t)
 	const label = "//x:y"
 	const ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
-	members := []citarget.GroupMember{{Number: 30, Head: baseCommit}, {Number: 12, Head: formerCommit}}
+	const largeNumber = 1 << 32
+	members := []citarget.GroupMember{{Number: 30, Head: baseCommit}, {Number: largeNumber, Head: formerCommit}}
 	storeRun := func(commit string, attempt, checkID int64, members []citarget.GroupMember) string {
 		t.Helper()
 		report := targetReport(widgets, commit, checkID, "staging", "", label)
@@ -78,7 +79,7 @@ func TestEvidenceAtKeepsTheStagingReportMembers(t *testing.T) {
 		return id
 	}
 	want := storeRun(headCommit, 1, 201, members)
-	storeRun(headCommit, 1, 202, []citarget.GroupMember{{Number: 30, Head: formerCommit}, {Number: 12, Head: baseCommit}})
+	storeRun(headCommit, 1, 202, []citarget.GroupMember{{Number: 30, Head: formerCommit}, {Number: largeNumber, Head: baseCommit}})
 	storeRun(headCommit, 2, 203, members)
 	storeRun(otherCommit, 1, 204, members)
 	run := GroupRun{Repository: widgets, Commit: headCommit, ID: 41, Attempt: 1}

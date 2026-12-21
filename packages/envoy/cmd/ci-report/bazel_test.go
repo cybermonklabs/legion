@@ -569,34 +569,40 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 		{"ci-targets", bazelReport{results: []string{invocation}, unit: recordedUnit}},
 		{"ci-selections", bazelReport{selection: selection}},
 	} {
-		t.Run(row.route, func(t *testing.T) {
-			stub := newDispatchStub(t, storedAnswer)
-			report := row.report
-			report.commit, report.project = commit, "ACME"
-			report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref)
-			got := runBazel(t, report)
-			requests := stub.requests()
-			if got.code != 0 || len(requests) != 1 {
-				t.Fatalf("exit %d after %d requests, want exit 0 after one request; stderr:\n%s", got.code, len(requests), got.stderr)
-			}
-			request := requests[0]
-			var sent struct {
-				Commit     string   `json:"commit"`
-				TestedTree string   `json:"tested_tree"`
-				Base       string   `json:"base"`
-				Reached    []string `json:"reached"`
-				Members    []member `json:"members"`
-			}
-			if err := json.Unmarshal(request.body, &sent); err != nil {
-				t.Fatal(err)
-			}
-			if request.path != "/api/v2/projects/ACME/"+row.route || sent.Commit != commit || !slices.Equal(sent.Members, want) {
-				t.Errorf("%s wrote commit %q, members %+v; want %q, %+v", request.path, sent.Commit, sent.Members, commit, want)
-			}
-			if report.selection != "" && (sent.TestedTree != commit || sent.Base != base || !slices.Equal(sent.Reached, []string{"//x:y"})) {
-				t.Errorf("relay changed the selected tree, base or reached targets: %+v", sent)
-			}
-		})
+		for _, emit := range []string{"", "true"} {
+			t.Run(row.route+"/members="+emit, func(t *testing.T) {
+				stub := newDispatchStub(t, storedAnswer)
+				report := row.report
+				report.commit, report.project = commit, "ACME"
+				report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref, "DISPATCH_GROUP_MEMBERS", emit)
+				got := runBazel(t, report)
+				requests := stub.requests()
+				if got.code != 0 || len(requests) != 1 {
+					t.Fatalf("exit %d after %d requests, want exit 0 after one request; stderr:\n%s", got.code, len(requests), got.stderr)
+				}
+				request := requests[0]
+				var sent struct {
+					Commit     string   `json:"commit"`
+					TestedTree string   `json:"tested_tree"`
+					Base       string   `json:"base"`
+					Reached    []string `json:"reached"`
+					Members    []member `json:"members"`
+				}
+				if err := json.Unmarshal(request.body, &sent); err != nil {
+					t.Fatal(err)
+				}
+				want := want
+				if emit == "" {
+					want = nil
+				}
+				if request.path != "/api/v2/projects/ACME/"+row.route || sent.Commit != commit || !slices.Equal(sent.Members, want) {
+					t.Errorf("%s wrote commit %q, members %+v; want %q, %+v", request.path, sent.Commit, sent.Members, commit, want)
+				}
+				if report.selection != "" && (sent.TestedTree != commit || sent.Base != base || !slices.Equal(sent.Reached, []string{"//x:y"})) {
+					t.Errorf("relay changed the selected tree, base or reached targets: %+v", sent)
+				}
+			})
+		}
 	}
 }
 
