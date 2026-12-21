@@ -310,7 +310,7 @@ func wtobWB51SessionRows(k identifierWToBKeptReply, w, b *identifierRequestEffec
 	return nil
 }
 
-// ---- WB-52: definitions carry B's model aid times ----
+// ---- WB-52: definitions and ask rewrites carry B's model aid times ----
 
 // wtobWB52Schema is WB-52's family: the columns 41c4cb205b (#10083) adds to definitions and
 // ask_rewrites, which W's schema lacks.
@@ -328,29 +328,124 @@ func wtobWB52Judge(mode identifierComparisonMode, w, b wtobMigrationSet) ([]stri
 // started at its start, finished after its model calls (api/definitions.go:196,319-325 at B).
 var wtobWB52Columns = []string{"started_at", "finished_at"}
 
+// wtobWB52RewriteColumns are the ask_rewrites columns of WB-52's migration, as a rewrite run writes
+// them: both empty at the run's start (api/ask_rewrite.go:194-199 at B and at da72fb0f),
+// first_text_at with finished_at where the run writes its rewrite (:670) and refined_at where it
+// refines it (:684); a failed run writes neither (:940).
+var wtobWB52RewriteColumns = []string{"first_text_at", "refined_at"}
+
 // wtobWB52Answer permits, on a reply case's step that answers a definition its seed created
-// (identifierWToBFixture.DefinitionSeed), B's definitions row's model aid times (wtobWB52Row).
+// (identifierWToBFixture.DefinitionSeed), B's definitions row's model aid times (wtobWB52Row), and,
+// on a case that starts an ask's rewrite (identifierWToBFixture.RewriteRun), B's ask_rewrites
+// row's (wtobWB52RewriteRow).
 func wtobWB52Answer(c *identifierWToBCase, out *identifierWToBRules) error {
-	seed := c.Fixture.DefinitionSeed
 	w, b, ok := wtobFxObserved(c)
-	if seed == nil || !ok || len(w.Tables["definitions"]) == 0 || !slices.ContainsFunc(b.Tables["definitions"], wtobWB52Stamped) {
+	if !ok {
 		return nil
 	}
-	out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:definitions[*]", wtobWB52Row(seed.Span)))
+	if seed := c.Fixture.DefinitionSeed; seed != nil && len(w.Tables["definitions"]) > 0 && slices.ContainsFunc(b.Tables["definitions"], wtobWB52Stamped(wtobWB52Columns)) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:definitions[*]", wtobWB52Row(seed.Span)))
+	}
+	if run := c.Fixture.RewriteRun; run != nil && len(w.Tables["ask_rewrites"]) > 0 && slices.ContainsFunc(b.Tables["ask_rewrites"], wtobWB52Stamped(wtobWB52RewriteColumns)) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-52", "table:ask_rewrites[*]", wtobWB52RewriteRow(run.Outcome, b.Window)))
+	}
 	return nil
 }
 
 func wtobWB52Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// wtobWB52Stamped is whether an image of row holds one of WB-52's columns.
-func wtobWB52Stamped(row r4TableRow) bool {
-	for _, name := range []string{"before", "after"} {
-		image := wtobFxImage(row, name)
-		if slices.ContainsFunc(wtobWB52Columns, func(column string) bool { _, has := image[column]; return has }) {
-			return true
+// wtobWB52Stamped is whether an image of a row holds one of columns.
+func wtobWB52Stamped(columns []string) func(row r4TableRow) bool {
+	return func(row r4TableRow) bool {
+		for _, name := range []string{"before", "after"} {
+			image := wtobFxImage(row, name)
+			if slices.ContainsFunc(columns, func(column string) bool { _, has := image[column]; return has }) {
+				return true
+			}
 		}
+		return false
 	}
-	return false
+}
+
+// wtobWB52RewriteRow permits B's first_text_at and refined_at in the after image of an ask_rewrites
+// row the request added, whose image W's lacks them, where the row's state is outcome, the one the
+// case's stand-in scripts (wtobWB52RewriteTimes). The two are taken out of B's image. A row that
+// held either before the window is none a rewrite the case starts adds, and is an error.
+func wtobWB52RewriteRow(outcome string, window identifierTimeWindow) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		if before, _ := r["before"].(map[string]any); slices.ContainsFunc(wtobWB52RewriteColumns, func(column string) bool { _, has := before[column]; return has }) {
+			return nil, nil, false, errors.New("B's ask_rewrites row existed before the window, which no rewrite the case starts adds")
+		}
+		lImage, _ := l["after"].(map[string]any)
+		rImage, _ := r["after"].(map[string]any)
+		if lImage == nil || rImage == nil {
+			return left, right, false, nil
+		}
+		for _, column := range wtobWB52RewriteColumns {
+			if _, wHas := lImage[column]; wHas {
+				return nil, nil, false, fmt.Errorf("W's ask_rewrites row holds %s, a column W's schema lacks", column)
+			}
+		}
+		if err := wtobWB52RewriteTimes(rImage, outcome, window); err != nil {
+			return nil, nil, false, err
+		}
+		o := maps.Clone(r)
+		o["after"] = wtobWithout(rImage, wtobWB52RewriteColumns...)
+		return left, o, false, nil
+	}
+}
+
+// wtobWB52RewriteTimes holds a run's ask_rewrites image to outcome, the state the case's stand-in
+// scripts: the row's state is outcome; on a failed run both columns are null; on a rewritten one
+// first_text_at is the row's finished_at, inside window, the request's on B (its start at the
+// microsecond Postgres keeps), and refined_at is null or no earlier than first_text_at and inside
+// window.
+func wtobWB52RewriteTimes(image map[string]any, outcome string, window identifierTimeWindow) error {
+	if image["state"] != any(outcome) {
+		return fmt.Errorf("B's ask_rewrites row is %s, where the case's stand-in scripts the run %s", wtobFxShownJSON(image["state"]), outcome)
+	}
+	first, refined := image["first_text_at"], image["refined_at"]
+	if outcome != "rewritten" {
+		if first != nil || refined != nil {
+			return fmt.Errorf("B's ask_rewrites row of a %s run holds first_text_at %s and refined_at %s, where that run writes neither",
+				outcome, wtobFxShownJSON(first), wtobFxShownJSON(refined))
+		}
+		return nil
+	}
+	from := window.Start.Truncate(time.Microsecond)
+	inside := func(column string, at time.Time) error {
+		if at.Before(from) || at.After(window.End) {
+			return fmt.Errorf("B's ask_rewrites %s %s is outside the request's window, %s to %s",
+				column, at.Format(time.RFC3339Nano), window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
+		}
+		return nil
+	}
+	at, ok := wtobFxTime(first)
+	if !ok {
+		return fmt.Errorf("B's rewritten ask_rewrites row holds first_text_at %s, not a time", wtobFxShownJSON(first))
+	}
+	if finished, ok := wtobFxTime(image["finished_at"]); !ok || !finished.Equal(at) {
+		return fmt.Errorf("B's ask_rewrites first_text_at %s is not the run's finished_at %s", at.Format(time.RFC3339Nano), wtobFxShownJSON(image["finished_at"]))
+	}
+	if err := inside("first_text_at", at); err != nil {
+		return err
+	}
+	if refined == nil {
+		return nil
+	}
+	ref, ok := wtobFxTime(refined)
+	if !ok {
+		return fmt.Errorf("B's ask_rewrites row holds refined_at %s, not a time", wtobFxShownJSON(refined))
+	}
+	if ref.Before(at) {
+		return fmt.Errorf("B's ask_rewrites refined_at %s is before its first_text_at %s", ref.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	return inside("refined_at", ref)
 }
 
 // wtobWB52Row permits B's started_at and finished_at in each image of a definitions row whose
