@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -129,19 +128,36 @@ func (r *sweepRun) stopShort(cursor cursorRecord, revision uint64) {
 	r.keepWidening(cursor, revision)
 }
 
-// keepWidening writes the widening a sweep that does not finish measured into the cursor read at
-// its start, which keeps the rest as it was: such a sweep writes no cursor of its own, and the
-// failures it decided now hold their seen, so no later sweep would count them late and widen. A
-// cursor another sweep wrote meanwhile stands.
+// keepWidening writes the widening a sweep that does not finish measured into the cursor, which
+// keeps the rest as it was: such a sweep writes no cursor of its own, and the failures it decided
+// now hold their seen, so no later sweep would count them late and widen (widenCursor).
 func (r *sweepRun) keepWidening(cursor cursorRecord, revision uint64) {
-	until := r.widenedUntil(cursor.WidenedUntil)
-	if revision == 0 || !until.After(cursor.WidenedUntil) {
-		return
+	if until := r.widenedUntil(cursor.WidenedUntil); revision != 0 && until.After(cursor.WidenedUntil) {
+		r.s.widenCursor(until)
 	}
-	cursor.WidenedUntil = until
-	if _, err := writeState(r.s.state, r.s.key(cursorKey), cursor, revision); err != nil && !bus.IsCASConflict(err) {
-		r.s.Logger.Warn("webhook redelivery widening not written; the next sweep lists only 30 seconds below its judged attempt",
-			append(r.s.hookAttrs(), "until", until.Format(time.RFC3339), "error", bucketErr(err))...)
+}
+
+// widenCursor makes the cursor the bucket holds say the look-back is widened until at least until,
+// changing nothing else: a cursor another sweep wrote meanwhile is read again and widened, since the
+// failure that measured the lateness now holds its seen and no later sweep would measure it again
+// (updateState). A cursor already widened as long stands, and a bucket with no cursor gets none.
+func (s *Sweeper) widenCursor(until time.Time) {
+	if _, err := updateState(s, cursorKey, "cursor", widenedTo(until)); err != nil {
+		s.Logger.Warn("webhook redelivery widening not written; the next sweep lists only 30 seconds below its judged attempt",
+			append(s.hookAttrs(), "until", until.Format(time.RFC3339), "error", bucketErr(err))...)
+	}
+}
+
+// widenedTo is updateState's revise for a cursor widened until until: the cursor the bucket holds
+// when it is widened as long already or there is none, which stands, and otherwise that cursor
+// widened until until.
+func widenedTo(until time.Time) func(cursorRecord) (cursorRecord, bool) {
+	return func(cursor cursorRecord) (cursorRecord, bool) {
+		if cursor.At.IsZero() || !until.After(cursor.WidenedUntil) {
+			return cursor, false
+		}
+		cursor.WidenedUntil = until
+		return cursor, true
 	}
 }
 

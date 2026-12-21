@@ -62,3 +62,22 @@ func (s *Sweeper) HoldUntilRacing(ctx context.Context, until time.Time, racer fu
 	})
 	return err
 }
+
+// WidenCursorRacing widens the cursor until until as a sweep that measured a late failure does
+// (updateState with widenedTo), running racer once, after the first read of the cursor and before
+// its write, as another sweep that writes its cursor between them does.
+func (s *Sweeper) WidenCursorRacing(ctx context.Context, until time.Time, racer func()) error {
+	if err := s.openState(ctx); err != nil {
+		return err
+	}
+	raced := false
+	revise := widenedTo(until)
+	_, err := updateState(s, cursorKey, "cursor", func(current cursorRecord) (cursorRecord, bool) {
+		if !raced {
+			raced = true
+			racer()
+		}
+		return revise(current)
+	})
+	return err
+}

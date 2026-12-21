@@ -245,6 +245,33 @@ func TestASweepCutShortStillWidensTheLookBack(t *testing.T) {
 	}
 }
 
+// The widening a sweep measured outlives a cursor another sweep writes between this one's read
+// and its write: the cursor is read again and widened, and the other sweep's cursor otherwise
+// stands. Without that, the measuring failure now holds its seen, no later sweep would measure it
+// again, and the look-back would stay narrow. Here the other sweep's cursor moves at on a minute
+// and names no widening.
+func TestAWideningOutlivesACursorWrittenMeanwhile(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.judgedFirst()
+	peerAt := h.clock.Now().Add(time.Minute).UTC().Truncate(time.Second)
+	until := h.clock.Now().Add(24 * time.Hour).UTC().Truncate(time.Second)
+	err := h.sweeper().WidenCursorRacing(t.Context(), until, func() {
+		h.rewriteCursor(func(members map[string]any) {
+			members["at"] = peerAt.Format(time.RFC3339)
+			delete(members, "widened_until")
+		})
+	})
+	if err != nil {
+		t.Fatalf("widen the cursor: %v", err)
+	}
+	cursor := h.readCursor()
+	if !cursor.WidenedUntil.Equal(until) || !cursor.At.Equal(peerAt) {
+		t.Fatalf("the cursor is at %s widened until %s, want the other sweep's %s widened until %s",
+			cursor.At.Format(time.RFC3339), cursor.WidenedUntil.Format(time.RFC3339), peerAt.Format(time.RFC3339), until.Format(time.RFC3339))
+	}
+}
+
 // While the look-back is widened, the newest attempts are listed back to the cursor less two
 // minutes (cursorOverlap), not 30 seconds below the judged attempt, so a failure GitHub logged a
 // minute below the judged attempt is listed, though the look-back would have ended the listing

@@ -301,6 +301,63 @@ func TestARefusedRequestAwaitsNoAnswer(t *testing.T) {
 	h.requireCostLine("the sweep after the refused request", mark, 1, 0, true)
 }
 
+// Under a cap that leaves a sweep one page for the OK attempts, the owed stretches still end: each
+// sweep reads in them before its newest OK attempts, which a small cap would otherwise spend on
+// every time. Here the answer lies under two minutes of OK traffic at 28 a second, a sweep capped at
+// 20 pages leaves most of it owed, and every sweep after is capped at 2 pages, one for the failures
+// and one for the OK attempts, with no more traffic; within 40 sweeps the record is closed and
+// GitHub is asked for the delivery once.
+func TestOwedOKAttemptsEndUnderACapOfOnePageForThem(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	failed, requested := h.requestAnsweredOK("guid-under-a-small-cap")
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", requested, h.clock.Now())
+	h.cappedSweep(20)
+	if _, err := h.state.Get("answers"); err != nil {
+		t.Fatalf("the sweep the cap stopped left no answers progress: %v", err)
+	}
+	for range 40 {
+		h.clock.Advance(redeliver.Interval)
+		h.cappedSweep(2)
+	}
+	h.requireDelivered("forty sweeps capped at two pages", failed.GUID)
+	h.requireAskedFor("forty sweeps capped at two pages", failed)
+}
+
+// A person who asks GitHub to redeliver a failed delivery before any sweep decided it leaves an OK
+// attempt the listing of failed attempts does not show, so the next sweep asks GitHub for that
+// delivery once more: the one extra request the failure listing costs, which the bus drops by the
+// delivery's GUID (the PR body says where). It is one request, not one a sweep: that request awaits
+// its answer, and the sweep after reads the OK attempts and closes the record. Here a person
+// redelivers one failure through GitHub's REST API, a second failure nobody redelivered is asked
+// for once, and three sweeps ask GitHub for the first twice in all, the person's request and the
+// sweep's, and for the second once.
+func TestADeliveryRedeliveredByHandIsAskedForOnceMore(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep()
+	byHand := h.fail("guid-by-hand", http.StatusBadGateway, 2*time.Second)
+	if err := h.client.Redeliver(t.Context(), byHand.ID); err != nil {
+		t.Fatalf("the person's redelivery request: %v", err)
+	}
+	unrecovered := h.fail("guid-unrecovered", http.StatusBadGateway, time.Second)
+	for range 3 {
+		h.sweep()
+		h.clock.Advance(redeliver.Interval)
+	}
+	counts := map[int64]int{}
+	for _, id := range h.requests() {
+		counts[id]++
+	}
+	if counts[byHand.ID] != 2 || counts[unrecovered.ID] != 1 || len(counts) != 2 {
+		t.Fatalf("GitHub was asked to redeliver %v, want %d twice (the person's request and one sweep's) and %d once",
+			h.requests(), byHand.ID, unrecovered.ID)
+	}
+	h.requireDelivered("three sweeps after the person's redelivery", byHand.GUID)
+	h.requireDelivered("three sweeps after the person's redelivery", unrecovered.GUID)
+}
+
 // An answer GitHub logs late is still read: the sweep counts a request's answer read only once the
 // request is listingLookback older than the sweep's start, so a sweep that runs seconds after a
 // request holds the delivery rather than give its answer up. Here GitHub logs the OK answer 15

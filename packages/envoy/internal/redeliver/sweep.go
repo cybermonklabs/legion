@@ -508,7 +508,12 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		s.clearHold(holdRevision)
 	}
 	if run.report.Complete {
-		s.writeCursor(now, run.judged, run.widenedUntil(cursor.WidenedUntil), cursorRevision)
+		widened := run.widenedUntil(cursor.WidenedUntil)
+		s.writeCursor(now, run.judged, widened, cursorRevision)
+		if widened.After(cursor.WidenedUntil) {
+			// The write is dropped when another sweep wrote a cursor meanwhile; the widening is not.
+			s.widenCursor(widened)
+		}
 		run.dropProgress()
 	} else {
 		run.stopShort(cursor, cursorRevision)

@@ -87,33 +87,41 @@ func (s *Sweeper) rateLimited(_ context.Context, report *Report, limited *github
 	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
 }
 
-// holdWriteTries is how many times updateHold reads the hold again after another sweep wrote over
-// the one it read, before it gives up.
-const holdWriteTries = 5
+// stateWriteTries is how many times updateState reads a key again after another sweep wrote over
+// the value it read, before it gives up.
+const stateWriteTries = 5
 
-// updateHold writes revise's hold over the one the bucket holds. A sweep that wrote between this
-// one's read and its write makes the write a conflict, and the hold is read again and revised
-// again, so neither hold is lost: two requests in flight at once can come back with different
-// waits, and the later Until must stand whichever lands first (hold.struck and holdUntil keep the
-// later). revise answers false when there is nothing to write. The hold answered is the one
-// written, or the one the bucket holds when there was nothing to write.
-func (s *Sweeper) updateHold(revise func(hold) (hold, bool)) (hold, error) {
+// updateState writes revise's value of key over the one the bucket holds, what naming it in an
+// error. A sweep that wrote between this one's read and its write makes the write a conflict, and
+// the value is read again and revised again, so neither sweep's change is lost: two requests in
+// flight at once can come back with different waits, and the later hold must stand whichever lands
+// first (hold.struck and holdUntil keep the later), and a widening of the look-back must outlive a
+// cursor another sweep wrote meanwhile (widenedTo). revise answers false when there is nothing to
+// write. The value answered is the one written, or the one the bucket holds when there was nothing
+// to write.
+func updateState[T any](s *Sweeper, key, what string, revise func(T) (T, bool)) (T, error) {
+	var zero T
 	var err error
-	for range holdWriteTries {
-		var current hold
+	for range stateWriteTries {
+		var current T
 		var revision uint64
-		if current, revision, err = s.readHold(); err != nil {
-			return hold{}, err
+		if current, revision, err = readState[T](s.state, s.key(key), what); err != nil {
+			return zero, err
 		}
 		next, write := revise(current)
 		if !write {
 			return current, nil
 		}
-		if _, err = writeState(s.state, s.key(holdKey), next, revision); !bus.IsCASConflict(err) {
+		if _, err = writeState(s.state, s.key(key), next, revision); !bus.IsCASConflict(err) {
 			return next, err
 		}
 	}
-	return hold{}, err
+	return zero, err
+}
+
+// updateHold is updateState of the hold (holdKey).
+func (s *Sweeper) updateHold(revise func(hold) (hold, bool)) (hold, error) {
+	return updateState(s, holdKey, "hold", revise)
 }
 
 // holdUntil is updateHold's revise for a hold with no strike until until: the hold the bucket holds
