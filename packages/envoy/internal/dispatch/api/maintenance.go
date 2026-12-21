@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -173,14 +174,22 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := sweepPassError(ctx, sweepSearchRecords(ctx, pool)); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
+	if resume, _ := resumeInPass.Load().(func(context.Context) error); resume != nil {
+		if err := sweepPassError(ctx, resume(ctx)); err != nil {
+			slog.Warn("dispatch: delivery sweep failed", "error", err)
+		}
+	}
 }
+
+var resumeInPass atomic.Value
 
 // RunDeliveryResume resumes owed deliveries under delivery-resume, apart from the maintenance
 // lease. A pass stops starting reads, settlements and sends one interval after it begins. It
 // keeps the lease until the sends it handed out finish: at most the interval plus one send's
 // bound, about 17 seconds (listenerTakeoverWindow plus the listener client's call window).
 func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, resume func(context.Context) error) {
-	runDeliveryResumeOn(ctx, clock.Real(), interval, leases, resume)
+	resumeInPass.Store(resume)
+	<-ctx.Done()
 }
 
 func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Duration, leases duty.Leases, resume func(context.Context) error) {
