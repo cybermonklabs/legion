@@ -16,12 +16,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,7 +35,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -856,6 +860,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	bReq.inventoryEffects = &identifierRequestEffectDelta{}
 	var sharedPrior identifierEffectSnapshot
 	bReq.priorState = &sharedPrior
+	m.oneBlockIndexPass(t, "mixed-build/"+entry.ID+"/base", base, entry.ID)
 	m.settler.settle(t, "mixed-build/"+entry.ID+"/base", base.stack, famKeyedBuiltAuthorization(base.stack, bReq), bReq.ExtraTables, base.beside...)
 	if base.holdsOutbox {
 		famMiscRequireOutboxHold(t, "mixed-build/"+entry.ID+"/base", base.stack)
@@ -914,6 +919,137 @@ func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry 
 	return req, w.xacts
 }
 
+// famMiscBlockIndexOwedSQL counts what the block-index reconciliation
+// (docs.RunBlockIndexReconciliation) owes on a database, as its tick counts its backlog
+// (docs/block_index.go:455-466 at B e510ed74): the documents owed a block index
+// (refs.OwedBlockIndexDebts, which binds the marking rule as $1), the rows of block_grammar_owed
+// and of refs_grammar_owed, and the comments, messages and asks whose blocks are owed an index.
+var famMiscBlockIndexOwedSQL = `select
+	(select count(*) from (` + refs.OwedBlockIndexDebts + `) owed),
+	(select count(*) from block_grammar_owed),
+	(select count(*) from refs_grammar_owed),
+	(select count(*) from comment_block_state where owed_at is not null) +
+	(select count(*) from message_block_state where owed_at is not null) +
+	(select count(*) from ask_block_state where owed_at is not null)`
+
+// famMiscBlockIndexOwed names each debt the block-index reconciliation owes on pool's database
+// with its count (famMiscBlockIndexOwedSQL), "" where it owes nothing.
+func famMiscBlockIndexOwed(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+	var counts [4]int64
+	if err := pool.QueryRow(ctx, famMiscBlockIndexOwedSQL, refs.BlockIndexMarkingRule).Scan(&counts[0], &counts[1], &counts[2], &counts[3]); err != nil {
+		return "", fmt.Errorf("read what the block index owes: %w", err)
+	}
+	var owed []string
+	for i, debt := range []string{"documents owed a block index", "block_grammar_owed rows", "refs_grammar_owed rows", "comments, messages and asks owed their blocks' index"} {
+		if counts[i] > 0 {
+			owed = append(owed, fmt.Sprintf("%s: %d", debt, counts[i]))
+		}
+	}
+	return strings.Join(owed, "; "), nil
+}
+
+// famMiscHeldOut names each process of procs, by role, that /proc/<pid>/stat does not give as
+// stopped ("T"), and is nil where every one is.
+func famMiscHeldOut(procs map[string]int) error {
+	var running []string
+	for _, role := range slices.Sorted(maps.Keys(procs)) {
+		pid := procs[role]
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			running = append(running, fmt.Sprintf("%s (pid %d): %v", role, pid, err))
+			continue
+		}
+		state := "unread"
+		if fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); len(fields) > 0 {
+			state = fields[0]
+		}
+		if state != "T" {
+			running = append(running, fmt.Sprintf("%s (pid %d, state %s)", role, pid, state))
+		}
+	}
+	if len(running) > 0 {
+		return fmt.Errorf("not held out of the block-index pass: %s", strings.Join(running, ", "))
+	}
+	return nil
+}
+
+// oneBlockIndexPass runs exactly one block-index pass (docs.RunBlockIndexReconciliation) on b's
+// database, in B's process, before the settle that readies b for its request, whose capture reads
+// b's prior state. The harness holds the pass's lease idle on every database (holdIdleDuties), so
+// without it the debts each database owes stand as passes before the hold left them: B-own's boot
+// pass drains on the copy what W's seeding owed, and on the shared database the rows H's schema
+// queues for B's writes stay owed. Every other process serving the database, H's beside B on the
+// shared one, is stopped (SIGSTOP) and checked stopped before the lease is given back and once it is
+// taken again (famMiscHeldOut), so no tick of theirs takes the lease and the pass is B's. A
+// transaction holding refs_grammar_owed, which every tick reads (refs.ListOwed), keeps the pass
+// inside it, holding the lease, until the one-pass driver (r4OnePass) has queued the stack's take
+// of the lease again behind it. The pass's transactions join m's writer log as B's "block-index
+// pass" of entry on that database. Then the block index must owe nothing there
+// (famMiscBlockIndexOwed), or the case fails naming the debt.
+func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBuild, entry string) {
+	t.Helper()
+	ctx := context.Background()
+	others := map[string]int{}
+	for _, s := range b.beside {
+		s.Process.signal(t, syscall.SIGSTOP)
+		others[s.Role] = s.Process.Cmd.Process.Pid
+	}
+	defer func() {
+		for _, s := range b.beside {
+			s.Process.signal(t, syscall.SIGCONT)
+		}
+	}()
+	r4PreparedPoll(t, label+": the processes beside "+b.stack.Role+" stopped for the block-index pass", 10*time.Second, func() (string, bool) {
+		if err := famMiscHeldOut(others); err != nil {
+			return err.Error(), false
+		}
+		return "stopped", true
+	})
+	gate, err := b.stack.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("%s: open the block-index pass's gate: %v", label, err)
+	}
+	defer func() { _ = gate.Rollback(ctx) }()
+	if _, err := gate.Exec(ctx, `set local lock_timeout = '10s'`); err != nil {
+		t.Fatalf("%s: bound the gate's lock: %v", label, err)
+	}
+	if _, err := gate.Exec(ctx, `lock table refs_grammar_owed in access exclusive mode`); err != nil {
+		t.Fatalf("%s: hold refs_grammar_owed for the block-index pass: %v", label, err)
+	}
+	pass := newR4OnePass(b.stack, docs.BlockIndexLease)
+	leasePID := b.stack.dutyLeaseConn.PgConn().PID()
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		defer func() { _ = gate.Rollback(ctx) }()
+		watch, cancel := context.WithTimeout(ctx, r4WindowSettleBound)
+		defer cancel()
+		for watch.Err() == nil {
+			var taken bool
+			if err := b.stack.Pool.QueryRow(watch, `select exists (select from pg_locks where locktype = 'advisory' and granted and objsubid = 2
+				and database = (select oid from pg_database where datname = current_database())
+				and classid::bigint = $1 and objid = (hashtext($2)::bigint & 4294967295)::oid and pid <> $3)`,
+				int32(r4LeaseNamespace), docs.BlockIndexLease, int32(leasePID)).Scan(&taken); err == nil && taken {
+				pass.inPass()
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	defer func() { <-watched }()
+	m.writers.wrote(t, label, b.stack, famMiscWriterWindow{build: "B", entry: entry, step: "block-index pass"}, func() { pass.drive(t, label) })
+	if err := famMiscHeldOut(others); err != nil {
+		t.Fatalf("%s: the block-index pass on %s's database may not be B's: %v", label, b.stack.Role, err)
+	}
+	owed, err := famMiscBlockIndexOwed(ctx, b.stack.Pool)
+	if err != nil {
+		t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
+	}
+	if owed != "" {
+		t.Fatalf("%s: the block index still owes on %s's database after B's pass: %s", label, b.stack.Role, owed)
+	}
+}
+
 // famMiscSent is one build's answer to a request it was sent, with the request's window, the
 // clock values the answer can carry and the paired GET of a HEAD.
 type famMiscSent struct {
@@ -948,6 +1084,7 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	ownReq.inventoryEffects = &identifierRequestEffectDelta{}
 	var ownPrior identifierEffectSnapshot
 	ownReq.priorState = &ownPrior
+	m.oneBlockIndexPass(t, label, own, entry.ID)
 	m.settler.settle(t, label, own.stack, famKeyedBuiltAuthorization(own.stack, ownReq), ownReq.ExtraTables, own.beside...)
 	ownAns, _, ownWindow, _, ownClocks := own.stack.sendBuiltWitnessed(t, ownReq)
 	m.windows.record(own.stack.DatabaseURL, ownReq.inventoryEffects.Window, own.serving()...)
@@ -4744,6 +4881,102 @@ func TestMixedBuildPriorStatePairsFirstWritesAndHeldCounterparts(t *testing.T) {
 	passes("a seed row's counterpart its key maps to through the bound ask id", counterpart("q"))
 	failsNaming("a mapped row that differs in value", counterpart("r"),
 		on("search_text_versions", `{"id":"`+ownAsk+`","kind":"ask"}`, "B-own")+" (unclassed; no recorded writer; xmin 1300; held for mapped from B-shared's unpaired row)")
+}
+
+// TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates holds the block-index pass the
+// mixed-build family runs before each B side's settle (oneBlockIndexPass) to the fact it ends on,
+// on two migrated databases standing for B-own and B-shared. Without the pass, a refs_grammar_owed
+// row one of them still owes is named with its count (famMiscBlockIndexOwed), and prior states read
+// then differ by that row, which the prior-state check fails by name. Once the row is drained, as
+// the pass drains it, nothing is owed and the two prior states agree.
+func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	open := func() *pgxpool.Pool {
+		pool, err := pgxpool.New(ctx, storetest.Empty(t))
+		if err != nil {
+			t.Fatalf("open a migrated database: %v", err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	pools := [2]*pgxpool.Pool{open(), open()}
+	for side, pool := range pools {
+		if owed, err := famMiscBlockIndexOwed(ctx, pool); err != nil || owed != "" {
+			t.Fatalf("a migrated %s database must owe the block index nothing: owed=%q err=%v", famMiscPriorSides[side], owed, err)
+		}
+	}
+	judge := func() *famMiscFakeJudgeT {
+		var snaps [2]identifierEffectSnapshot
+		for side, pool := range pools {
+			snap, err := captureSchemaRows(ctx, pool)
+			if err != nil {
+				t.Fatalf("read the %s prior state: %v", famMiscPriorSides[side], err)
+			}
+			snaps[side] = snap
+		}
+		c := famMiscTestCase(snaps[0], snaps[1], famMiscTestSite("refs_grammar_owed", "internal/dispatch/refs/refs.go:322"))
+		c.writers = [2][]famMiscWriterWindow{}
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r07-test"}}
+		famMiscJudgePriorState(fake, "r07-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	document := uuid.NewString()
+	if _, err := pools[1].Exec(ctx, `insert into refs_grammar_owed (kind, id) values ('comment', $1::uuid)`, document); err != nil {
+		t.Fatalf("owe a grammar row on B-shared: %v", err)
+	}
+	if owed, err := famMiscBlockIndexOwed(ctx, pools[1]); err != nil || owed != "refs_grammar_owed rows: 1" {
+		t.Fatalf("a grammar row owed must be named with its count: owed=%q err=%v", owed, err)
+	}
+	if fake := judge(); !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], "refs_grammar_owed[sha256=") || !strings.Contains(fake.errors[0], "] on B-shared (") {
+		t.Errorf("prior states read while B-shared owes a grammar row must fail the case naming refs_grammar_owed on B-shared: errors=%v logs=%v", fake.errors, fake.logs)
+	} else {
+		t.Logf("must-fail control prior states read with no pass while the block index owes: %s", fake.errors[0])
+	}
+	if _, err := pools[1].Exec(ctx, `delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid`, document); err != nil {
+		t.Fatalf("drain the grammar row on B-shared: %v", err)
+	}
+	if owed, err := famMiscBlockIndexOwed(ctx, pools[1]); err != nil || owed != "" {
+		t.Fatalf("a drained database must owe the block index nothing: owed=%q err=%v", owed, err)
+	}
+	if fake := judge(); fake.Failed() {
+		t.Errorf("prior states read once nothing is owed must agree: %v", fake.errors)
+	}
+}
+
+// TestFamMiscHeldOutNamesAProcessNotStopped holds the check that keeps H's process out of the
+// block-index pass on the shared database (famMiscHeldOut, which oneBlockIndexPass reads before the
+// lease is given back and once it is taken again) to a real process: one that runs is named with
+// its role, pid and state, so a pass it could have taken fails the case by name, and the same
+// process stopped with SIGSTOP is held out.
+func TestFamMiscHeldOutNamesAProcessNotStopped(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start a process: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(syscall.SIGCONT)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	procs := map[string]int{"H-upgraded": cmd.Process.Pid}
+	err := famMiscHeldOut(procs)
+	if want := fmt.Sprintf("not held out of the block-index pass: H-upgraded (pid %d, state ", cmd.Process.Pid); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a running process must be named not held out (%q): %v", want, err)
+	}
+	t.Logf("must-fail control a process left running beside the pass: %v", err)
+	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatalf("stop the process: %v", err)
+	}
+	r4PreparedPoll(t, "the stopped process held out", 10*time.Second, func() (string, bool) {
+		if err := famMiscHeldOut(procs); err != nil {
+			return err.Error(), false
+		}
+		return "held out", true
+	})
 }
 
 // TestMixedBuildPriorStateFindingsFailByName holds the prior-state check's classes to their rules
