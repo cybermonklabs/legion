@@ -407,9 +407,12 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 //     repository the token serves: an issue of upstream/u under a parent issue of upstream/u goes
 //     out, and under a parent issue GitHub reads as beta/b's (its id written with upstream/u's
 //     repository id, so the chooser reads upstream/u) is refused naming beta/b. A parent named by
-//     a legacy id, whose repository the broker does not read, is refused as such, also where the
-//     id is written with dots or with no padding, which GitHub reads as it reads the id written
-//     plainly;
+//     a legacy id, whose repository the broker does not read, is refused as such, in each form
+//     GitHub resolves to issue 9 (2026-12-21 probes of node(id:)): written with dots, with no
+//     padding, with a "=" where a group of four holds its first or second character (Ruby's
+//     unpack("m") drops it), with a byte after it that decodes to a NUL, and the base64 of the
+//     text with a length of one digit, after a space or a sign, or written with an underscore,
+//     and with an id after a space or followed by other text (Ruby's String#to_i reads both);
 //   - REST's sub-issue routes write the issue their body's sub_issue_id names, which may be in
 //     another repository: adding a sub-issue of upstream/u goes out, its parent kept or not
 //     named, and adding or removing one GitHub reads as beta/b's is refused naming beta/b, as is
@@ -424,7 +427,8 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 // data (its GraphQL budget spent) is answered 502, a read not answered. The named reverts:
 // proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-rest-update-branch-unchecked,
 // proxy-token-secret-rest-update-branch-number-unread, proxy-token-secret-input-ids-unread,
-// proxy-token-secret-legacy-ids-strict, proxy-token-secret-sub-issue-unchecked,
+// proxy-token-secret-legacy-ids-strict, proxy-token-secret-legacy-ids-cut-at-padding,
+// proxy-token-secret-legacy-ids-anchored, proxy-token-secret-sub-issue-unchecked,
 // proxy-token-secret-replace-parent-unread, proxy-token-secret-own-account-unchecked,
 // proxy-token-secret-own-account-case and proxy-owner-nodes-no-data-read.
 func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
@@ -467,10 +471,11 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
 		checkTokenCarried(t, row.rig, row.what, calls, seen, row.path, row.source, answer, body)
 	}
-	for _, row := range []struct {
+	type landingRow struct {
 		rig                            *routedRig
 		what, method, path, body, says string
-	}{
+	}
+	refused := []landingRow{
 		{whole, "a branch update of upstream/u's pull request whose head is beta/b", http.MethodPost, "/graphql", graphQL(update, pull(2)), "beta/b"},
 		{whole, "a REST branch update of upstream/u's pull request whose head is beta/b", http.MethodPut, "/repos/upstream/u/pulls/2/update-branch", `{}`, "beta/b"},
 		{whole, "a REST branch update of no body, whose head is beta/b", http.MethodPut, "/repos/upstream/u/pulls/2/update-branch", "", "beta/b"},
@@ -491,7 +496,26 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		{one, "a repository generated from upstream/u under its token owner's own account", http.MethodPost, "/repos/upstream/u/generate", `{"name":"x"}`, "upstream"},
 		{one, "a fork of upstream/u by a path in another letter case, which the broker folds", http.MethodPost, "/repos/upstream/u/Forks", `{}`, "upstream"},
 		{one, "a repository generated from upstream/u by a path in capitals", http.MethodPost, "/repos/upstream/u/GENERATE", `{"name":"x"}`, "upstream"},
+	}
+	// The base64 of "05:Issue9" is MDU6SXNzdWU5; each form below is one GitHub reads as issue 9.
+	for _, form := range []struct{ what, id string }{
+		{"after a =", "=MDU6SXNzdWU5"},
+		{"with a = after its first character", "M=DU6SXNzdWU5"},
+		{"with a = after its fourth character", "MDU6=SXNzdWU5"},
+		{"with a = after its fifth character", "MDU6S=XNzdWU5"},
+		{"with AB after it, a NUL", "MDU6SXNzdWU5AB"},
+		{"of a length of one digit", "NTpJc3N1ZTk="},
+		{"of a length after a space", "IDU6SXNzdWU5"},
+		{"of a length after a sign", "KzU6SXNzdWU5"},
+		{"of a length written with an underscore", "MF81Oklzc3VlOQ=="},
+		{"of an id after a space", "MDU6SXNzdWUgOQ=="},
+		{"of an id followed by xyz", "MDU6SXNzdWU5eHl6"},
+		{"of an id followed by .0", "MDU6SXNzdWU5LjA="},
+		{"of an id followed by a space", "MDU6SXNzdWU5IA=="},
 	} {
+		refused = append(refused, landingRow{whole, "an issue of upstream/u under a parent by a legacy id " + form.what, http.MethodPost, "/graphql", graphQL(create, underID(form.id)), "does not read"})
+	}
+	for _, row := range refused {
 		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
 		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
 		checkTokenRefused(t, row.rig, row.what, calls, seen, answer, body, row.says)

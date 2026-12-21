@@ -50,14 +50,12 @@ func appendNodeNumber(packed []byte, n int64) []byte {
 // nodeRepositoryID is the repository id a node id holds, read as GitHub writes one: the
 // MessagePack array [0, repository, object] after any type prefix, the array [0, repository]
 // after R_, each number in any of MessagePack's non-negative integer forms, or the older base64 of
-// "010:Repository<id>", read as GitHub reads it (legacyText). Every other string holds none.
+// "010:Repository<id>", read as GitHub reads it (legacyObject). Every other string holds none.
 func nodeRepositoryID(id string) (int64, bool) {
 	prefix, packed, current := strings.Cut(id, "_")
 	if !current {
-		legacy, read := legacyText(id)
-		number, isRepository := strings.CutPrefix(legacy, "010:Repository")
-		repository, parsed := strconv.ParseInt(number, 10, 64)
-		return repository, read && isRepository && parsed == nil && repository > 0
+		kind, repository := legacyObject(id)
+		return repository, kind == "Repository" && repository > 0
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
 	if err != nil || len(raw) == 0 || (raw[0] != 0x93 && !(raw[0] == 0x92 && prefix == "R")) {
@@ -196,32 +194,84 @@ func (g *GitHubStand) SpendGraphQL() {
 	g.graphQLSpent = true
 }
 
-// legacyIssue is the issue a legacy node id names, the base64 of "05:Issue<id>": the form a REST
-// sub_issue_id is asked of GitHub in, read as GitHub reads it (legacyText).
+// legacyIssue is the issue a legacy node id names (legacyObject): the form a REST sub_issue_id is
+// asked of GitHub in.
 func legacyIssue(id string) (int64, bool) {
-	legacy, read := legacyText(id)
-	number, isIssue := strings.CutPrefix(legacy, "05:Issue")
-	issue, parsed := strconv.ParseInt(number, 10, 64)
-	return issue, read && isIssue && parsed == nil && issue > 0
+	kind, issue := legacyObject(id)
+	return issue, kind == "Issue" && issue > 0
 }
 
-// legacyText is a legacy node id decoded as GitHub decodes one (2026-12-21 probes of node(id:)):
-// the text before its first "=", with every byte outside standard base64's alphabet dropped,
-// decoded with no padding, a last lone character dropped too. So an id written with dots, spaces
-// or no padding names what the id written plainly names.
-func legacyText(id string) (string, bool) {
-	id, _, _ = strings.Cut(id, "=")
-	kept := make([]byte, 0, len(id))
+// legacyObject is the type and the id a legacy node id names, read as GitHub reads one
+// (2026-12-21 probes of node(id:)). The id is decoded as Ruby's unpack("m") decodes: every byte
+// outside standard base64's alphabet is dropped, a "=" where a group of four would hold its first
+// or second character is dropped too, and one where it would hold its third or fourth ends the
+// text; a last group of two or three is decoded to the whole bytes it holds. The text is
+// "<length>:<type><id>": the text before its first ":", read as Ruby's String#to_i reads a number
+// (rubyToI), is the length of the type after it, and what follows the type, read so too, is the
+// id. So "=MDU6SXNzdWU5" and the base64 of " 5:Issue9xyz" name issue 9 as "MDU6SXNzdWU5" does.
+// kind is "" where the text holds no such type.
+func legacyObject(id string) (string, int64) {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	var decoded []byte
+	var group [4]byte
+	held := 0
 	for i := range len(id) {
-		if c := id[i]; 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' {
-			kept = append(kept, c)
+		value := strings.IndexByte(alphabet, id[i])
+		if value < 0 {
+			if id[i] == '=' && held >= 2 {
+				break
+			}
+			continue
+		}
+		group[held] = byte(value)
+		if held++; held == 4 {
+			decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2, group[2]<<6|group[3])
+			held = 0
 		}
 	}
-	if len(kept)%4 == 1 {
-		kept = kept[:len(kept)-1]
+	switch held {
+	case 2:
+		decoded = append(decoded, group[0]<<2|group[1]>>4)
+	case 3:
+		decoded = append(decoded, group[0]<<2|group[1]>>4, group[1]<<4|group[2]>>2)
 	}
-	legacy, err := base64.RawStdEncoding.DecodeString(string(kept))
-	return string(legacy), err == nil
+	length, rest, found := strings.Cut(string(decoded), ":")
+	size, sized := rubyToI(length)
+	if !found || !sized || size <= 0 || size > int64(len(rest)) {
+		return "", 0
+	}
+	object, _ := rubyToI(rest[size:])
+	return rest[:size], object
+}
+
+// rubyToI is s read as Ruby's String#to_i reads a number: leading whitespace skipped, a sign, then
+// digits, one "_" allowed between two of them, up to the first byte that is none of these. read is
+// false where no digit is read, or the number is past int64.
+func rubyToI(s string) (n int64, read bool) {
+	i := 0
+	for i < len(s) && strings.IndexByte(" \t\n\v\f\r", s[i]) >= 0 {
+		i++
+	}
+	negative := i < len(s) && s[i] == '-'
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	for ; i < len(s); i++ {
+		if s[i] == '_' && read && i+1 < len(s) && '0' <= s[i+1] && s[i+1] <= '9' {
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			break
+		}
+		if n > (math.MaxInt64-int64(s[i]-'0'))/10 {
+			return 0, false
+		}
+		n, read = n*10+int64(s[i]-'0'), true
+	}
+	if negative {
+		n = -n
+	}
+	return n, read
 }
 
 // viewerLogin is the login GitHub answers viewer { login } with for a token of scope: the account
