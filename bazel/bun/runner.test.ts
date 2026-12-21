@@ -5,7 +5,8 @@ import path from "node:path";
 // The rows of //bazel/bun:runner_test: runner.sh's copy of a target's files, run on a runfiles tree
 // this file builds. A BUN_RUNNER_RUNFILE_ONLY_ file stays out of the copy when --runfile-kinds
 // lists it as generated, and the runner refuses one it lists as a source file, or does not list,
-// however the tree holds it: the kind is Bazel's (File.is_source), not the file's place.
+// however the tree holds it: the kind is Bazel's (File.is_source), not the file's place. The
+// install the copy runs on is its declared archive's, never an undeclared tree beside it.
 
 const runner = path.join(import.meta.dir, "runner.sh");
 
@@ -118,4 +119,35 @@ test("runfile-only variables with no --runfile-kinds are refused", () => {
   const result = run(generated, []);
   expect(result.code).toBe(2);
   expect(result.stderr).toContain("no --runfile-kinds says what kind each is");
+});
+
+test("the install comes from its declared archive, not neighboring undeclared files", () => {
+  const { runfiles, temp } = tree();
+  const archiveRoot = path.join(temp, "archive");
+  const archiveStore = path.join(archiveRoot, "node_modules", ".bun", "pkg");
+  const archiveWorkspace = path.join(archiveRoot, "packages", "example", "node_modules");
+  const repository = path.join(runfiles, "install_repo");
+  mkdirSync(archiveStore, { recursive: true });
+  mkdirSync(archiveWorkspace, { recursive: true });
+  mkdirSync(path.join(repository, "node_modules", ".bun", "pkg"), { recursive: true });
+  writeFileSync(path.join(archiveStore, "value"), "declared");
+  writeFileSync(path.join(repository, "node_modules", ".bun", "pkg", "value"), "undeclared");
+  writeFileSync(path.join(repository, "workspaces.txt"), "packages/example\n");
+  symlinkSync(".bun/pkg", path.join(archiveRoot, "node_modules", "dep"));
+  symlinkSync("../../../node_modules/.bun/pkg", path.join(archiveWorkspace, "dep"));
+  const archive = path.join(repository, "install.tar");
+  const packed = Bun.spawnSync(["tar", "-cf", archive, "-C", archiveRoot, "node_modules", "packages"]);
+  expect(packed.exitCode).toBe(0);
+
+  const check = [
+    'test "$(cat node_modules/dep/value)" = declared',
+    'test "$(cat packages/example/node_modules/dep/value)" = declared',
+    'case "$(readlink -f node_modules/dep/value)" in "$TEST_TMPDIR/ws/"*) ;; *) exit 1 ;; esac',
+  ].join(" && ");
+  const result = Bun.spawnSync(
+    ["bash", runner, "_main/unused-bun", "install_repo/install.tar", ".", "--", "bash", "-c", check],
+    { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TEST_SRCDIR: runfiles, TEST_TMPDIR: temp } }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
 });

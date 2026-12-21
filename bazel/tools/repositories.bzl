@@ -1,7 +1,7 @@
-"""Repositories for the declared test tools and the existing pinned Bun install."""
+"""Repositories for the declared test tools and pinned Bun installs."""
 
 def _bun_checkout_impl(rctx):
-    # @bun_deps already performs the frozen, script-free install. Its package.json
+    # The selected repository already performs the frozen, script-free install. Its package.json
     # is the existing public binding; no projected manifest or second install is needed.
     root = rctx.path(rctx.attr.install).dirname
     rctx.watch_tree(root)

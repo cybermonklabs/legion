@@ -7,7 +7,7 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_checkout install.tar, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
@@ -35,10 +35,6 @@
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
 #                         <name>_runfile_kinds)
-#   --store-in-copy       put the install's store (node_modules/.bun) inside the copy, hard-linked
-#                         where the filesystem allows it and copied where it does not, in place of
-#                         the one link to it: for tests that hold what a build reads to paths
-#                         inside the repository's root, which a store outside the copy is not
 #   --overlay PATH        a declared directory (a runfiles path under _main/, as the Bun's) whose
 #                         files are each at their path from the root: copy them onto the copy's
 #                         root, in place of the directory itself, before the install and
@@ -53,7 +49,7 @@
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
-deps_manifest=$2
+deps_archive=$2
 directory=$3
 shift 3
 junit=false
@@ -62,7 +58,6 @@ tmpdir_left_empty=false
 checkout=false
 git_index=
 runfile_kinds=
-store_in_copy=false
 output_files=()
 overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
@@ -94,7 +89,6 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       shift
       runfile_kinds=$TEST_SRCDIR/$1
       ;;
-    --store-in-copy) store_in_copy=true ;;
     --overlay)
       [ "$#" -gt 1 ] || { echo "runner.sh: --overlay needs a runfiles path" >&2; exit 2; }
       shift
@@ -125,7 +119,7 @@ checkout_root() {
 }
 
 if [ "$checkout" = true ]; then
-  [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "$deps_archive" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
   ws=$(checkout_root)
 else
@@ -196,31 +190,11 @@ if [ -n "$git_index" ]; then
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
-# the store (node_modules/.bun) reach the install through the one link below, and the links of
-# workspace packages land on the copy, which holds a workspace's files only where the target
-# declares them.
-if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
-  mkdir -p "$ws/node_modules"
-  if [ "$store_in_copy" = true ]; then
-    cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {
-      rm -rf "$ws/node_modules/.bun"
-      cp -a "$deps/node_modules/.bun" "$ws/node_modules/.bun"
-    }
-  else
-    ln -s "$deps/node_modules/.bun" "$ws/node_modules/.bun"
-  fi
-  for entry in "$deps"/node_modules/* "$deps"/node_modules/.[!.]*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    [ "$(basename "$entry")" = .bun ] && continue
-    cp -a "$entry" "$ws/node_modules/"
-  done
-  while IFS= read -r workspace; do
-    [ -d "$deps/$workspace/node_modules" ] || continue
-    mkdir -p "$ws/$workspace"
-    cp -a "$deps/$workspace/node_modules" "$ws/$workspace/"
-  done < "$deps/workspaces.txt"
+# The archive is a declared runfile. Extract it into the copy so the install's relative links
+# reach both its store and the workspace files the target declares, without reading @bun_deps'
+# repository directory or a checkout's node_modules.
+if [ "$deps_archive" != - ]; then
+  LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$deps_archive" -C "$ws"
 fi
 
 export HOME="$TEST_TMPDIR/home"
