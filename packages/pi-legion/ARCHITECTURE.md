@@ -43,7 +43,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
+`scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the community skill packages, each from the tarball committed beside `package.json` (`README.md`, "The community packages").
 The release workflow (`.github/workflows/release.yaml`) publishes it to npm and tags `pi-legion-v<version>`, on a version line of its own, and a `legion` release goes out only once both plugins it links are on npm.
 The daemon's profile and the operator's controller machine install both plugins, and the worker image carries both (`README.md`, "Installing both into the daemon's profile").
 
