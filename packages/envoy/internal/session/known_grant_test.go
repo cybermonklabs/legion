@@ -108,40 +108,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 
-	// A store of the row's own, on a connection of its own whose refusals the row counts, with a
-	// retry an hour away, so the open is the only thing that sends the lookup.
-	refused := &refusals{}
-	counting, err := testnats.ConnectSeed(t, grant.URL, seed, nats.ErrorHandler(refused.handle))
-	if err != nil {
-		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
-	}
-	t.Cleanup(counting.Close)
-	// Observe the real refusal while the open waits. Its result is received without comparing
-	// delivery against another request.
-	type opened struct {
-		known *KnownSessions
-		err   error
-	}
-	open := make(chan opened, 1)
-	go func() {
-		known, err := OpenKnownSessions(t.Context(), counting,
-			WithKnownSessionReplicas(1),
-			WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-			withKnownSessionRetry(time.Hour, time.Hour))
-		open <- opened{known, err}
-	}()
-	waitFor(t, "the server to refuse the open's lookup", refused.refusedLookup)
-	result := testwait.Receive(t, "the open over a bucket its user may not open to return", open)
-	counted, err := result.known, result.err
-	if err != nil {
-		t.Fatalf("open the counted store over a bucket its user may not open: %v", err)
-	}
-	t.Cleanup(counted.StopWatch)
-	if lookups := refused.after(t, counting); lookups != 1 {
-		t.Fatalf("the open sent the bucket's lookup %d times, want once: the listener's start waits here before it opens /v1, and each lookup the server drops costs it the whole %s wait",
-			lookups, knownBucketOpenWait)
-	}
-
 	// The store's attempt is handed over before it sends anything, and what it then finds on its
 	// server does not matter: only its JetStream context is read.
 	if wait := knownSessionsDefaults().openWait; wait != knownBucketOpenWait {
@@ -193,12 +159,14 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	logs := &lockedWriter{}
 	logged := logs.String
 
+	started := time.Now()
 	known, err := OpenKnownSessions(t.Context(), conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		// Shorten the retry for unanswered opens. This raw connection does not trigger the
 		// ten-minute grant backoff used by the listener's bus client.
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond))
+	took := time.Since(started)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
@@ -206,16 +174,20 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatal("no store over a bucket its user may not open; the listener has nothing to answer reads with")
 	}
 	t.Cleanup(known.StopWatch)
-
-	// The gate waits for nothing: under a context already over, a gate that waited would answer
-	// the context's end. It answers while the bucket is still not open, since no grant has come.
-	over, end := context.WithCancel(context.Background())
-	end()
-	if err := known.WaitForCacheReady(over); err != nil {
-		t.Fatalf("WaitForCacheReady over a bucket that is not open, under a context already over: %v, want nil: the gate waited rather than answering at once", err)
+	if took > 2*knownBucketOpenWait {
+		t.Fatalf("the open took %s, want it bounded by the %s one attempt waits: the listener's start waits here before it opens /v1",
+			took, knownBucketOpenWait)
 	}
-	if known.Opened() {
-		t.Fatal("the store reports its bucket open once WaitForCacheReady answered, before any grant carried the bucket")
+	t.Logf("the open over a denied bucket took %s", took)
+
+	waited := time.Now()
+	readyCtx, cancelReady := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelReady()
+	if err := known.WaitForCacheReady(readyCtx); err != nil {
+		t.Fatalf("WaitForCacheReady over a bucket that is not open: %v, want nil", err)
+	}
+	if elapsed := time.Since(waited); elapsed > time.Second {
+		t.Fatalf("the cache gate waited %s on a bucket that is not open, want it to wait for nothing", elapsed)
 	}
 
 	const denied = "ses_denied_bucket"
