@@ -12,7 +12,10 @@ import {
 } from "./api";
 import { keptRewrite, OPTIONS, rewriteRule, seedProject, seedSurface } from "./ask-card";
 import { registerCardHeadDetailRealTests } from "./ask-card-head-fixes-detail";
-import { registerCardHeadLayoutReal } from "./ask-card-head-fixes-layout";
+import {
+  registerCardHeadLayoutReal,
+  registerCardHeadLiveLayout,
+} from "./ask-card-head-fixes-layout";
 import {
   auditCardHead,
   DOCUMENT_HEAD_SURFACES,
@@ -34,6 +37,7 @@ const agent = {
   as: "agent" as const,
 };
 test.use({ screenshot: "off" });
+registerCardHeadLiveLayout();
 registerCardHeadLayoutReal();
 registerCardHeadDetailRealTests();
 

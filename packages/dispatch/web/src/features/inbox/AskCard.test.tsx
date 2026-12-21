@@ -2261,8 +2261,8 @@ test("b on Ask back instead keeps focus until the question lands, then hands it 
 
 // An answer of the reader's that Dispatch made with no answer to give (`409 KEY_COMMITTED`)
 // outside an Inbox closes the form once the ask is read again, and that close is the reader's own:
-// the focus lands on the form's nearest focusable ancestor (`closedByReader`). The landing
-// refreshes every read as it lands, so the read can draw the record before the write is done.
+// the focus lands on the form's nearest focusable ancestor (`closedByReader`). The form
+// refreshes its thread on landing, so the read can draw the record before the write is done.
 // The answer is spent once its record is drawn. Reopened elsewhere, the ask draws the form again,
 // and somebody else's answer that closes it is no act of the reader's: the focus stays on the
 // body. The module doc of `components/focus-place.ts` states the rule.

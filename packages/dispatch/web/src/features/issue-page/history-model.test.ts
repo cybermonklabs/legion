@@ -1392,6 +1392,7 @@ function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
   return {
     issue: KEY,
     tasks: tasks.map((records) => ({
+      document: null,
       needs: null,
       steps: [...records],
       task: records[0]?.task ?? "default",

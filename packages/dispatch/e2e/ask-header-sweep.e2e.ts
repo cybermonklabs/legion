@@ -847,7 +847,10 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
   const open = await createIssue({ project: "CORE", spec: BLOCKS, title: "Open blocks" }, asker);
   const yours = await indexedBlockAsk(open.key, "yours");
   const theirs = await indexedBlockAsk(open.key, "theirs");
-  const reply = await createComment(open.key, { ask_id: theirs.id, body: "Which mirror do you mean?" });
+  const reply = await createComment(open.key, {
+    ask_id: theirs.id,
+    body: "Which mirror do you mean?",
+  });
   const answered = await indexedBlockAsk(open.key, "answered");
   await answerAsk(answered.id, { expected_edited_at: null, selected: ["Ship"], text: "Ship it." });
   const declined = await indexedBlockAsk(open.key, "declined");

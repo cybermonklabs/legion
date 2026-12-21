@@ -152,6 +152,37 @@ test("a cached Inbox row supplies the mark when the thread was seeded without on
   }
 });
 
+test("the card's cached snooze does not replace the Inbox's reader on refresh", async () => {
+  let until: string | null = null;
+  let reads = 0;
+  const read = async () => {
+    reads += 1;
+    return [issueAsk({ id: ASK, snoozed_until: until })];
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const inbox = renderHook(() => useQuery({ ...inboxQuery(), queryFn: read }), { wrapper });
+  try {
+    await waitFor(() => expect(inbox.result.current.isSuccess).toBe(true));
+    const card = renderHook(() => snooze.useAskSnoozeState(ASK, true, undefined), { wrapper });
+    try {
+      expect(card.result.current).toEqual({ state: "ready", until: null });
+      expect(reads).toBe(1);
+      until = UNTIL;
+      await act(() => client.invalidateQueries({ exact: true, queryKey: inboxQuery().queryKey }));
+      expect(reads).toBe(2);
+      expect(card.result.current).toEqual({ state: "ready", until: UNTIL });
+    } finally {
+      card.unmount();
+    }
+  } finally {
+    inbox.unmount();
+    client.clear();
+  }
+});
+
 test("a completed snooze refreshes the mark carried by a card's thread read", async () => {
   let served: string | null = null;
   answerRequests(http.get(ASK_PATH, () => askResponse(served)));

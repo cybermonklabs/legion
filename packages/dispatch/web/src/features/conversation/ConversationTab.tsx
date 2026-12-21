@@ -143,16 +143,9 @@ export const ConversationTab = memo(function ConversationTab({
   state,
   visible,
 }: ConversationTabProps): ReactNode {
-  const {
-    key: issueKey,
-    closed_at,
-    priority,
-    priority_from,
-    resolved_priority,
-    status,
-    title,
-  } = issue;
-  const isClosed = closed_at !== null;
+  const { closed_at: closedAt, key: issueKey, priority, status, title } = issue;
+  const { priority_from: priorityFrom, resolved_priority: resolvedPriority } = issue;
+  const isClosed = closedAt !== null;
   const queryClient = useQueryClient();
   // Every composer this tab shows names its send with `sendKey`, or beneath it: the docked one
   // with the key itself, the phone thread's composer and a thread card's inline reply beneath it
@@ -168,13 +161,18 @@ export const ConversationTab = memo(function ConversationTab({
   // Comments whose card's own reply the store holds, out or refused.
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
   const viewer = useQuery(whoAmIQuery());
-  // The page has already read the issue. Its metadata is the head's, not a new read of the tab.
+  // The page already reads the issue. Its cards use that answer for the shared head.
   const issueHead = useMemo<Pick<AskCardHead, "issue" | "priority">>(
     () => ({
       issue: { key: issueKey, status, title },
-      priority: { priority, priority_from, resolved_priority, urgentMark: "square" },
+      priority: {
+        priority,
+        priority_from: priorityFrom,
+        resolved_priority: resolvedPriority,
+        urgentMark: "square",
+      },
     }),
-    [issueKey, priority, priority_from, resolved_priority, status, title]
+    [issueKey, priority, priorityFrom, resolvedPriority, status, title]
   );
   // The four reads the list is built from, each the issue's whole set once it has answered: a
   // conversation is listed however old it is, which no window of the event log could promise.

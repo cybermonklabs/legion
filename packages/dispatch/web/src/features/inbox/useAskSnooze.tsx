@@ -1,11 +1,17 @@
 import {
   type QueryClient,
   type QueryKey,
-  useQuery,
-  useQueryClient,
   type UseQueryResult,
+  useQueryClient,
 } from "@tanstack/react-query";
-import { createContext, type ReactNode, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   askSnoozeRequest,
@@ -28,24 +34,45 @@ export type AskSnoozeState =
   | { readonly state: "error"; readonly retry: () => void }
   | { readonly state: "ready"; readonly until: string | null };
 
-/** The host's Inbox row or the thread read carries the snooze. A thread seeded from a list may
- *  lack the mark; watch the Inbox's cached row without asking for it or assuming it exists. */
+const INBOX_KEY = inboxQuery().queryKey;
+
+/** Use the live Inbox or thread mark first. The host's snapshot fills in a missing mark without
+ *  replacing a cached thread or starting a read. `null` means the ask is not snoozed. */
 export function useAskSnoozeState(
   askId: string,
   enabled: boolean,
   inboxUntil: string | null | undefined,
-  thread?: Pick<UseQueryResult<AskRead>, "data" | "isError" | "refetch">
+  thread?: Pick<UseQueryResult<AskRead>, "data" | "isError" | "refetch">,
+  hostUntil?: string | null
 ): AskSnoozeState {
-  const carried = useQuery({
-    ...inboxQuery(),
-    enabled: false,
-    select: (rows) => rows.find((row) => row.id === askId)?.snoozed_until,
-    subscribed: enabled && inboxUntil === undefined,
-  }).data;
+  const client = useQueryClient();
+  const readsCache = enabled && inboxUntil === undefined;
+  // A disabled QueryObserver can still replace the fetch options of the active Inbox read.
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      if (!readsCache) return () => {};
+      return client.getQueryCache().subscribe(({ query, type }) => {
+        if (
+          (type === "added" || type === "updated" || type === "removed") &&
+          query.queryKey.length === INBOX_KEY.length &&
+          query.queryKey[0] === INBOX_KEY[0]
+        ) {
+          changed();
+        }
+      });
+    },
+    [client, readsCache]
+  );
+  const carried = useSyncExternalStore(subscribe, () =>
+    readsCache
+      ? client.getQueryData<InboxRow[]>(INBOX_KEY)?.find((row) => row.id === askId)?.snoozed_until
+      : undefined
+  );
   if (!enabled || inboxUntil !== undefined) return { state: "ready", until: inboxUntil ?? null };
   if (carried !== undefined) return { state: "ready", until: carried };
   const until = thread?.data?.mark?.snoozed_until;
   if (until !== undefined) return { state: "ready", until };
+  if (hostUntil !== undefined) return { state: "ready", until: hostUntil };
   if (thread?.isError) return { state: "error", retry: () => void thread.refetch() };
   return { state: "loading" };
 }

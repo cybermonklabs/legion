@@ -8,7 +8,13 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
-import { cardIssue, issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
+import {
+  cardIssue,
+  issueAsk,
+  mockAskReads,
+  selectWords,
+  stateCardBox,
+} from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
