@@ -1672,7 +1672,7 @@ func TestTheHealthWaitTakesNoAnswerOnThePortForAProcessThatLostIt(t *testing.T) 
 		if exited {
 			close(done)
 		}
-		return &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: done}, port: port}
+		return &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: done}, port: port, printed: new(atomic.Int64)}
 	}
 
 	lost := process(`level=ERROR msg="dispatch: listen" `+address+` error="DISPATCH_LISTEN_FD=3: serve on the inherited socket: bad file descriptor"`, true)
@@ -1703,7 +1703,7 @@ func TestAProcessThatExitsBeforeItIsHealthySaysWhy(t *testing.T) {
 		_, _ = logged.Write([]byte(output))
 		done := make(chan struct{})
 		close(done)
-		process := &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: done}, databaseURL: databaseURL}
+		process := &dispatchProcess{Process: &cmdtest.Process{Output: logged, Exited: done}, printed: new(atomic.Int64), databaseURL: databaseURL}
 		return process.healthy(t)
 	}
 	// cause is what the failure says before the process's whole output.
@@ -1837,8 +1837,11 @@ type dispatchProcess struct {
 	// connectionRefusalCause.
 	budget int
 	// printed is the length of the output a failure last printed whole (printOutput), so a pair's
-	// dump at the row's end (dispatchPair.logOutputsOnFailure) prints only what came after it.
-	printed atomic.Int64
+	// dump at the row's end (dispatchPair.logOutputsOnFailure) prints only what came after it. It
+	// is a pointer, set where the process is started, so a copy of a dispatchProcess (a row that
+	// reads the same process under another port copies it) shares the count of the output it
+	// shares, and the struct holds no lock value that a copy would split.
+	printed *atomic.Int64
 }
 
 // printOutput is process's whole output, for a failure to print, or a note that it never started
@@ -2041,7 +2044,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	// closes, so a test that waits on Exited and starts another process is counted with this one
 	// gone: a row that restarts a process one after another holds one slot at a time, not one per
 	// start. A start that fails leaves both at the test's cleanup.
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	return &dispatchProcess{printed: new(atomic.Int64), Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
 	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
