@@ -33,8 +33,8 @@ import (
 // working under (runtime.DriftKind's Drains: the image, the reservation, the operator's volumes and
 // mounts, the disk, the sandbox, a role's overlays, the leak check digest, an owner newly served,
 // the roles of the deployment it was built without) keeps working until it is next made; a pod on
-// an older image is next made at a quiet moment, with no round and no save
-// (replaceQuietPod, podquiet.go). For a kind that breaks it — the account, the enrollment, the
+// an older image is next made at a quiet moment, with no round and no save (replaceQuietPod,
+// podupdatescheduling.go). For a kind that breaks it — the account, the enrollment, the
 // exchange identity, the session store, a gh layout from before contract 152, an unreadable shape
 // record, a contract below the floor, a pod made below the workspace-merged-heads entry whose
 // issue's record names a merged head (mergedHeadsDrift) — and for a start or a claim of a role
@@ -315,7 +315,7 @@ func (s *supervisor) podUpdateGroups(claims []supervise.Claim) ([]string, map[st
 // runtime no longer has ends at that reading, and a pod whose drift is only of kinds its roles keep
 // working under and that no start waits on (runtime.DriftReasons.OpensRound false), with no round
 // open over it, opens none: a pod on an older image is replaced at a quiet moment, on the events
-// of its claims (podquiet.go), and every other such pod waits until it is next made. A
+// of its claims (podupdatescheduling.go), and every other such pod waits until it is next made. A
 // round open over the pod the claims still record goes on, drift or no drift, once this daemon has
 // read that pod's drift since its boot: once opened, such a round ends only by replacing its pod,
 // by keeping it for the work on its disk (keepPodForRound), or because that pod is gone. The one
@@ -526,7 +526,8 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	}
 	if open == "" && !drift.reasons.OpensRound() {
 		// Drift that drains opens no round: its roles keep working in the pod. A pod on an older
-		// image is replaced at a quiet moment, on the events of its claims (podquiet.go).
+		// image is replaced at a quiet moment, on the events of its claims
+		// (podupdatescheduling.go).
 		return nil
 	}
 	// The deliveries held for review roles on the pod, read once for this reading, so the wait the
@@ -1735,9 +1736,9 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 			"issue", issue, "round", round, "pod", pod)
 		return finish, false, nil
 	case read.quiet:
-		// A quiet replacement records no round on any claim (podquiet.go), so it has no round to
-		// end; its line names the pod, the drift it was made for and the read made before it, and
-		// says whether the call found the pod gone before it asked its last word (yield).
+		// A quiet replacement records no round on any claim (podupdatescheduling.go), so it has no
+		// round to end; its line names the pod, the drift it was made for and the read made before
+		// it, and says whether the call found the pod gone before it asked its last word (yield).
 		quietLine := quietReplacedLine
 		if yield {
 			quietLine = quietGoneLine
