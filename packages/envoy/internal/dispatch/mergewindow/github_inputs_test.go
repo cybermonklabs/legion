@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -102,5 +103,48 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 				t.Fatalf("missing admissions: %v", want)
 			}
 		})
+	}
+}
+
+func TestWindowReadinessClockUsesOnlyCompleteSweeps(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	ordinary := now.Add(-time.Second)
+	stale := now.Add(-mergewindow.GitHubReadBound - time.Second)
+	in := mergewindow.SnapshotInput{Repo: "acme/widgets", ReadAt: &ordinary}
+	if got := mergewindow.BuildSnapshot(in, now); got.Unread != "GitHub not read yet" || got.GiveWay {
+		t.Fatalf("an ordinary census supplied missing readiness coverage: %+v", got)
+	}
+	in.GitHubReadinessCompleteAt = &stale
+	if got := mergewindow.BuildSnapshot(in, now); !got.GiveWay || got.Unread != "GitHub not read since "+stale.Format(time.RFC3339) {
+		t.Fatalf("an ordinary census renewed stale readiness coverage: %+v", got)
+	}
+	in.GitHubReadinessCompleteAt = &ordinary
+	if got := mergewindow.BuildSnapshot(in, now); got.Unread != "" || got.GiveWay {
+		t.Fatalf("a complete readiness sweep did not reset the outage clock: %+v", got)
+	}
+}
+
+func TestWindowReadinessFingerprintIgnoresReadTimes(t *testing.T) {
+	t.Parallel()
+	p := pull(1, issueAt("ACME", 1))
+	s := window(p)
+	first := mergewindow.FingerprintOf("test", s)
+	if first == "" {
+		t.Fatal("fingerprint absent")
+	}
+	now := time.Now().UTC()
+	s.GitHubReadinessCompleteAt = &now
+	o := s.PullRequests[0].GitHubReadiness
+	o.ReadAt, o.Rules.ReadAt = now, now
+	if latest := mergewindow.FingerprintOf("test", s); latest != first {
+		t.Fatalf("identical observations changed the fingerprint: %s != %s", latest, first)
+	}
+	if !o.ReadAt.Equal(now) || !o.Rules.ReadAt.Equal(now) {
+		t.Fatal("fingerprinting mutated the observation")
+	}
+	o.Review = "CHANGES_REQUESTED"
+	if latest := mergewindow.FingerprintOf("test", s); latest == first {
+		t.Fatal("a same-head review change did not change the fingerprint")
 	}
 }

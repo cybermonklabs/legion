@@ -436,8 +436,11 @@ func (r *WindowReconcile) windowRepairsDue(ctx context.Context, repo windowRepo,
 					and not exists (select from pull_request_window_facts f where f.repo = $1 and f.number = h.number)
 			union all
 			select number, 1, null from pull_request_window_facts where repo = $1 and unread && $3::text[]`
-	args := []any{repo.full, slices.Contains(r.every, repo.full),
-		windowNames(mergewindow.UnreadState, mergewindow.UnreadReviews, mergewindow.UnreadStack, mergewindow.UnreadApprovalCheck)}
+	unread := windowNames(mergewindow.UnreadState, mergewindow.UnreadStack)
+	if !r.observesReadiness(repo.full) {
+		unread = append(unread, mergewindow.UnreadReviews, mergewindow.UnreadApprovalCheck)
+	}
+	args := []any{repo.full, slices.Contains(r.every, repo.full), unread}
 	if checkMode {
 		statement += `
 			union all

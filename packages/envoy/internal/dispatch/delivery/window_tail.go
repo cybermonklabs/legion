@@ -18,8 +18,7 @@ type WindowTail struct {
 	// QueueReadAt is when the read of the merge queue the plan was made from began, nil where no
 	// read of it is recorded.
 	QueueReadAt *time.Time `json:"queue_read_at"`
-	// GitHubReadAt is when the last complete read of the repository from GitHub began, nil where
-	// none is recorded.
+	// GitHubReadAt is when the last complete readiness sweep began, nil where none is recorded.
 	GitHubReadAt *time.Time `json:"github_read_at"`
 	// MadeAt is when the plan was made, the moment the window's bounds on those reads are judged
 	// from.
@@ -80,8 +79,8 @@ func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps merge
 		at := read.QueueReadAt.UTC()
 		tail.QueueReadAt = &at
 	}
-	if read.Repository != nil {
-		at := read.Repository.ReadAt.UTC()
+	if read.Repository != nil && read.Repository.GitHubReadinessCompleteAt != nil {
+		at := read.Repository.GitHubReadinessCompleteAt.UTC()
 		tail.GitHubReadAt = &at
 	}
 	return tail, nil
