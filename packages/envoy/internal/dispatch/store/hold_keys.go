@@ -103,7 +103,7 @@ func RoomKey(room string) AdvisoryKey {
 // holds while it holds one the other's waits for. A document's id is its room's name, so an issue's
 // documents in IssueDocuments' order (docs) are in this order.
 func HoldRooms(rooms ...string) HoldStep {
-	names := slices.Compact(slices.Sorted(slices.Values(rooms)))
+	names := slices.Clone(rooms)
 	keys := make([]AdvisoryKey, len(names))
 	for index, room := range names {
 		keys[index] = RoomKey(room)
