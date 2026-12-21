@@ -384,6 +384,26 @@ theorem keeps_unbacked_approval_refuted : ¬ UnbackedApprovalCleared keepsUnback
   unfold UnbackedApprovalCleared
   decide +kernel
 
+def staleReviewRerun : State :=
+  let s := at_ 3 2 MergeStateClean
+  { s with tasks := [{ s.tasks.getD 0 default with reruns := [2] }],
+           pullRequest.approval := { yes := true, head := "h2" } }
+
+def RerunDecisionMatchesEntry (current : State → Task → Row → Bool) : Prop :=
+  let t := staleReviewRerun.tasks.getD 0 default
+  current staleReviewRerun t settledReviewRow = false ∧
+    current staleReviewRerun t { settledReviewRow with decision.entry := 2 } = true
+
+theorem rerun_decision_matches_entry : RerunDecisionMatchesEntry reviewRerunDecisionCurrent := by
+  unfold RerunDecisionMatchesEntry
+  decide +kernel
+
+def readsAnyRerunDecision (_ : State) (_ : Task) (_ : Row) : Bool := true
+
+theorem reads_any_rerun_decision_refuted : ¬ RerunDecisionMatchesEntry readsAnyRerunDecision := by
+  unfold RerunDecisionMatchesEntry
+  decide +kernel
+
 def reviewFailureOnMainTask : Task :=
   { task "a" line 2 with pullState := PullRequestMerged, joinAttempt := 3 }
 
