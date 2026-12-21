@@ -433,7 +433,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 // order.
 func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssue, facts LineFacts) []HeldIssue {
 	held := HeldFacts{
-		ByKey: byKey(issues),
+		ByKey: passOver(issues, facts).own(),
 		Live:  LiveRoots(issues, facts),
 		Facts: facts,
 	}
