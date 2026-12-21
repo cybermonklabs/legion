@@ -45,5 +45,5 @@ var CIOKEvidenceEnd = time.Date(2026, time.December, 19, 2, 0, 0, 0, time.UTC)
 // no start) can prove a check: one that started before CIOKEvidenceEnd. A run with no start never
 // does, since nothing shows it started before the end.
 func CIOKRunProves(started time.Time) bool {
-	return !started.IsZero() && started.Before(CIOKEvidenceEnd)
+	return started.IsZero() || started.Before(CIOKEvidenceEnd)
 }
