@@ -428,7 +428,7 @@ readonly spec="# The pager handover
 
 The night watch hands the pager to the morning shift before it leaves, and writes one handover line naming every alarm it silenced.
 A watch that leaves with the pager still in hand is the one failure this rule exists to prevent."
-# Keyword search ands a query's own words (websearch_to_tsquery), and the issue row holds its
+# Keyword search ranks an item higher for each word of the query it holds (BM25), and the issue row holds its
 # title, so the question is asked in the title's words: that is what puts the issue itself among
 # the hits the answerer shows the model, beside its spec.
 readonly question="What is the pager handover at the end of the night watch?"
@@ -443,6 +443,22 @@ issue="$(api -X POST "${base}/api/v1/issues" \
 issue_key="$(jq -er '.key' <<<"$issue")" || refuse "the seeded issue answered no key: ${issue}"
 readonly issue_key
 printf 'going-smoke: seeded %s %s\n' "$issue_key" "$title"
+
+# The answer's first step is a keyword search of the project, and the stand-in model refuses a call
+# whose items name no issue: so the question is asked once that search finds the issue, which the
+# server's search index holds a moment after the POST answered, and not at a guess of a time. The
+# keyword search alone is asked for on /api/v1/search/results, the route that declares keywords_only.
+findable=""
+for _ in $(seq 1 100); do
+  if api -G "${base}/api/v1/search/results" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
+    --data-urlencode "keywords_only=true" |
+    jq -e --arg href "/issues/${issue_key}" '[.results[]? | select(.kind == "issue" and .href == $href)] | length > 0' >/dev/null; then
+    findable=yes
+    break
+  fi
+  sleep 0.2
+done
+[[ -n "$findable" ]] || refuse "the search of ${project} did not find ${issue_key} within 20 s of its POST"
 
 run="$(api -X POST "${base}/api/v1/going/requests" \
   -d "$(jq -nc --arg words "$question" --arg project "$project" '{words: $words, project: $project}')")" ||

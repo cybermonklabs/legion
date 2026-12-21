@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The tester's session holds its role when the conflict of its pull request is confirmed, and the
@@ -25,7 +26,7 @@ func TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing
 	const key = "LEGION-208"
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, key, key, claim.RoleTester)
 	machine, ok := sup.Machine(tester)
 	if !ok {

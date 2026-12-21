@@ -2,94 +2,12 @@ package kubernetes
 
 import (
 	"fmt"
-	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
-
-// issuerNamePattern is the form of an issuer's name in BROKER_K8S_OIDC_ISSUER: lowercase letters,
-// digits and hyphens, at most 64.
-var issuerNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-
-// parseIssuers reads setting's issuers from value, trimmed: comma-separated <name>=<issuer URL>
-// entries, in order, or one bare issuer URL, the list's one issuer with an empty name, which is
-// taken as written but for the refusal every issuer setting makes (oidc.IssuerRefusal), so a
-// deployment that names its one cluster that way boots on the value it holds. An entry is bare when
-// it holds no "=" or a ":" before its first one, since a name holds no ":" and a URL's scheme does,
-// so a URL with "=" in its path is still one bare URL. It refuses, naming setting, and an entry by
-// its place in the list, never any URL of the value, where a credential can be pasted
-// (oidc.IssuerRefusal): an issuer URL oidc.IssuerRefusal refuses, a bare URL being refused by the
-// setting alone, as every issuer setting's is; an entry not of the form (an empty one, a name not
-// of issuerNamePattern, a URL not absolute http(s)); two entries of one name, which it names; two of
-// one URL, whose two names it names; and a bare URL beside other entries, which would leave an
-// issuer no account entry can name. Each name a refusal quotes has passed issuerNamePattern first.
-// Empty answers no issuer.
-func parseIssuers(setting, value string) ([]oidc.NamedIssuer, error) {
-	if value == "" {
-		return nil, nil
-	}
-	texts := strings.Split(value, ",")
-	var issuers []oidc.NamedIssuer
-	for i, text := range texts {
-		text = strings.TrimSpace(text)
-		entry := fmt.Sprintf("%s entry %d", setting, i+1)
-		name, issuer, named := strings.Cut(text, "=")
-		switch {
-		case text == "":
-			return nil, issuerForm(entry)
-		case !named || strings.Contains(name, ":"):
-			if len(texts) > 1 {
-				return nil, fmt.Errorf("%s gives its issuer no name beside other entries: with more than one issuer, each entry is <name>=<issuer URL>, so an account entry can name it", entry)
-			}
-			if err := oidc.IssuerRefusal(setting, text); err != nil {
-				return nil, err
-			}
-			return []oidc.NamedIssuer{{URL: text}}, nil
-		}
-		if err := oidc.IssuerRefusal(entry, issuer); err != nil {
-			return nil, err
-		}
-		if !issuerNamePattern.MatchString(name) || !httpURL(issuer) {
-			return nil, issuerForm(entry)
-		}
-		// issuers holds every entry before this one, in order, so the other's place is j+1.
-		for j, other := range issuers {
-			if other.Name == name {
-				return nil, fmt.Errorf("%s entries %d and %d give the name %s to two issuers; a name is one issuer, so give each issuer its own", setting, j+1, i+1, name)
-			}
-			if other.URL == issuer {
-				return nil, fmt.Errorf("%s entries %d and %d name one issuer URL, as %s and as %s; each issuer is one entry, so name it once", setting, j+1, i+1, other.Name, name)
-			}
-		}
-		issuers = append(issuers, oidc.NamedIssuer{Name: name, URL: issuer})
-	}
-	return issuers, nil
-}
-
-// issuerForm is the refusal of a BROKER_K8S_OIDC_ISSUER entry not of the form, named by its place
-// in the list (entry) and never by its text.
-func issuerForm(entry string) error {
-	return fmt.Errorf("%s must be <name>=<issuer URL>, the name lowercase letters, digits and hyphens, at most 64, and the URL absolute http(s): the setting is one issuer URL or comma-separated such entries", entry)
-}
-
-// httpURL reports whether value is an absolute http or https URL.
-func httpURL(value string) bool {
-	parsed, err := url.Parse(value)
-	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
-}
-
-// issuerNames lists issuers' names, in order, for a refusal of a name the list does not hold.
-func issuerNames(issuers []oidc.NamedIssuer) string {
-	names := make([]string, 0, len(issuers))
-	for _, issuer := range issuers {
-		names = append(names, issuer.Name)
-	}
-	return strings.Join(names, ", ")
-}
 
 // issuerIndex answers the index in issuers of the issuer named name, and -1 where none has it.
 func issuerIndex(issuers []oidc.NamedIssuer, name string) int {
@@ -131,7 +49,7 @@ func accountIssuers(setting, text string, names []string, issuers []oidc.NamedIs
 			return nil, fmt.Errorf("%s names the issuer %q twice, got %q; name it once", setting, name, text)
 		}
 		if issuerIndex(issuers, name) < 0 {
-			return nil, fmt.Errorf("%s names the issuer %q, which BROKER_K8S_OIDC_ISSUER does not hold, got %q: its issuers are %s", setting, name, text, issuerNames(issuers))
+			return nil, fmt.Errorf("%s names the issuer %q, which BROKER_K8S_OIDC_ISSUER does not hold, got %q: its issuers are %s", setting, name, text, oidc.IssuerNames(issuers))
 		}
 	}
 	return names, nil
@@ -151,7 +69,7 @@ func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc
 	case audience == "":
 		return nil, nil
 	case value == "" && len(issuers) > 1:
-		return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER is required with BROKER_EXCHANGE_K8S_AUDIENCE when BROKER_K8S_OIDC_ISSUER names %d issuers: name the issuers whose tokens the exchange takes, separated by commas, of %s", len(issuers), issuerNames(issuers))
+		return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER is required with BROKER_EXCHANGE_K8S_AUDIENCE when BROKER_K8S_OIDC_ISSUER names %d issuers: name the issuers whose tokens the exchange takes, separated by commas, of %s", len(issuers), oidc.IssuerNames(issuers))
 	case value == "":
 		return []oidc.NamedIssuer{issuers[0]}, nil
 	case !namedIssuers(issuers):
@@ -167,7 +85,7 @@ func exchangeIssuers(value, audience string, issuers []oidc.NamedIssuer) ([]oidc
 		case issuerIndex(taken, name) >= 0:
 			return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names the issuer %q twice, got %q; name it once", name, value)
 		case held < 0:
-			return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names %q, which BROKER_K8S_OIDC_ISSUER does not hold: its issuers are %s", name, issuerNames(issuers))
+			return nil, fmt.Errorf("BROKER_EXCHANGE_K8S_ISSUER names %q, which BROKER_K8S_OIDC_ISSUER does not hold: its issuers are %s", name, oidc.IssuerNames(issuers))
 		}
 		taken = append(taken, issuers[held])
 	}
@@ -260,7 +178,7 @@ func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names
 	// namesRefused is err, a refusal of the names the entry gives, saying as well which field
 	// holds those names and which of the list's issuers the exchange takes.
 	namesRefused := func(err error) error {
-		return fmt.Errorf(`%w; %s, so a fixed session that holds "=" is written with the issuer field after it, %s; the exchange takes the issuers BROKER_EXCHANGE_K8S_ISSUER names, %s`, err, form.field, form.sessionWithIssuers, issuerNames(exchangeTakes))
+		return fmt.Errorf(`%w; %s, so a fixed session that holds "=" is written with the issuer field after it, %s; the exchange takes the issuers BROKER_EXCHANGE_K8S_ISSUER names, %s`, err, form.field, form.sessionWithIssuers, oidc.IssuerNames(exchangeTakes))
 	}
 	taken, err := accountIssuers(setting, text, names, issuers)
 	if err != nil {
@@ -271,7 +189,7 @@ func exchangeAccountIssuers(setting, text string, form exchangeIssuerForm, names
 			continue
 		}
 		if names == nil {
-			return nil, fmt.Errorf("%s gives the entry %q no issuer, so it takes the first issuer of BROKER_K8S_OIDC_ISSUER, %q, which BROKER_EXCHANGE_K8S_ISSUER does not name: name the entry's issuers, of %s", setting, text, name, issuerNames(exchangeTakes))
+			return nil, fmt.Errorf("%s gives the entry %q no issuer, so it takes the first issuer of BROKER_K8S_OIDC_ISSUER, %q, which BROKER_EXCHANGE_K8S_ISSUER does not name: name the entry's issuers, of %s", setting, text, name, oidc.IssuerNames(exchangeTakes))
 		}
 		return nil, namesRefused(fmt.Errorf("%s names the issuer %q, which BROKER_EXCHANGE_K8S_ISSUER does not name, got %q", setting, name, text))
 	}

@@ -35,6 +35,10 @@ def read_text(path: Path) -> str:
         raise SystemExit(1)
 
 
+# The Bazel target //.github/scripts:check_bun_workspace_manifests holds only the Dockerfiles this
+# walk keeps and the package.json files, as written in _WALK_CHECKS of
+# .github/scripts/families/tree_checks.bzl. A change to what this check reads changes that entry
+# too, or the target never sees the new files and passes without reading them.
 def dockerfiles() -> list[Path]:
     found = []
     stack = [Path(".")]

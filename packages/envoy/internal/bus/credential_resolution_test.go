@@ -8,16 +8,22 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/natscred"
 )
 
 // The credential every bus connection presents is the one its environment names: an nkey seed, by
 // file or by value with the file winning as it always has, or a service's platform token, by file
 // or as this VM's Google identity token. A service token beside any other credential is refused
-// naming both, since a process connects as one identity; none set is no credential.
+// naming both, since a process connects as one identity; none set is no credential. The Google
+// row's token is asked of a refused loopback port (googleidentity.MetadataHostVar), never of the
+// metadata server's own name.
 func TestCredentialResolution(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (googleidentity.MetadataHostVar).
+	t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
 	seed, _ := testnats.User(t)
 	dir := t.TempDir()
 	write := func(name, text string) string {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -59,6 +58,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case CoreOutage:
+		return value.validate()
+	case CorePoint:
+		return value.validate()
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
@@ -135,8 +138,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
+		if err := value.validateObligation(issue); err != nil {
+			return err
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -199,6 +202,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -273,6 +279,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
+		if err := value.validateObligation(); err != nil {
+			return err
+		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
 		}
@@ -325,9 +334,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
 			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither news nor a slot nor a wake of the root architect")
 		}
-		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
-			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
+		if value.RetroWake && !plainArchitectWake(value) {
 			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
+		}
+		if value.ExitWake && (!plainArchitectWake(value) || value.RetroRun != 0 || value.RetroWake || value.FirstMessage) {
+			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding nor a first message's start")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
 			return fmt.Errorf("a supervise start that carries an answered wait is an architect's start with no task, no phase and no kept decisions")
@@ -665,6 +676,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	case GatewayClass:
+		if err := value.Validate(); err != nil {
+			return err
+		}
 	case PullRequestLinkRead:
 		if value.Repo == "" || value.Number < 1 {
 			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
@@ -832,4 +847,12 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 // `production_check` setting takes (tester). An architect's look is refused.
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
+}
+
+// plainArchitectWake says whether value is a start of the architect with a wake kind and no phase,
+// no entry and no look, for neither news nor a slot: the shape a retro's wake
+// (SuperviseRequest.RetroWake) and an exit's wake (SuperviseRequest.ExitWake) each take.
+func plainArchitectWake(value SuperviseRequest) bool {
+	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
+		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
 }

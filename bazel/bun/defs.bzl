@@ -21,8 +21,12 @@ bun_output: the same build action for a command that writes a directory outside 
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
-run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
+also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
+install reads), the install's workspace list, beside which the runner finds node_modules, and
+their package's own package.json, not every workspace's manifest: an edit to a field no install
+reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
+those of its package and those that read it by path, which name it. A deadline bounds
+the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
 bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
 their build copy.
 
@@ -54,24 +58,47 @@ _PINS = [
     "//:bazel_pins",
 ]
 
+# The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
+# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
+# it), and the install's workspace list, which the runner finds node_modules beside and whose
+# bytes change only when the workspaces do.
 _INSTALL = [
-    "@bun_deps//:package.json",
-    "//:bun_install_inputs",
+    "@bun_deps//:workspaces.txt",
+    "//:bun_install_key",
 ]
+
+# Each manifest of the install (//:bun_install_inputs), by the directory that holds it: a Bun test
+# holds the one of the directory it runs in, whose scripts `bun run` reads.
+_MANIFESTS = {
+    ".": "//:package.json",
+    "docs/site": "//docs/site:package.json",
+    "packages/cipher-client": "//packages/cipher-client:package.json",
+    "packages/claude-envoy": "//packages/claude-envoy:package.json",
+    "packages/contracts": "//packages/contracts:package.json",
+    "packages/dispatch": "//packages/dispatch:package.json",
+    "packages/dispatch/e2e": "//packages/dispatch:e2e/package.json",
+    "packages/envoy-client": "//packages/envoy-client:package.json",
+    "packages/envoy/internal/dispatch/pmdoc/gen": "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
+    "packages/pi-envoy": "//packages/pi-envoy:package.json",
+    "packages/pi-legion": "//packages/pi-legion:package.json",
+    "packages/pi-shared": "//packages/pi-shared:package.json",
+    "packages/proof-editor": "//packages/proof-editor:package.json",
+    "packages/test-fixtures": "//packages/test-fixtures:package.json",
+}
 
 # A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
 # the package's built modules): the contracts build in the target's own copy, which then holds
 # //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
-# A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
+# The `overlay` of a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
 # the OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json) assembled from their
 # committed entries, and runs no gen-api.ts of its own (the typechecks of the script directories,
 # the test lanes of packages/dispatch and the suites that import envoy-client's route-answers.ts
 # among them): the root manifest's postinstall, which the install of bazel/bun/repositories.bzl
-# does not run (--ignore-scripts), in the target's own copy. The target holds
-# //packages/contracts:api_documents.
-GEN_API = "bun packages/contracts/scripts/gen-api.ts"
+# does not run (--ignore-scripts), built once by a cached action and copied onto the target's copy
+# at its paths, in place of running gen-api.ts in each copy.
+API_GENERATED = "//packages/contracts:api_generated"
 
 def same_test_script(package, want):
     """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
@@ -106,6 +133,15 @@ _tracked_paths = rule(
     implementation = _tracked_paths_impl,
     attrs = {"srcs": attr.label_list(allow_files = True)},
 )
+
+def _canonical(label):
+    """A label of the calling package written whole (//<package>:<name>), so two ways of writing
+    one label compare equal; a label of another repository, or not a string, as it is."""
+    if type(label) != "string" or label.startswith("@"):
+        return label
+    if label.startswith("//"):
+        return label if ":" in label else "%s:%s" % (label, label.split("/")[-1])
+    return "//%s:%s" % (native.package_name(), label.removeprefix(":"))
 
 def _rlocationpath(ctx, file):
     """file's path in the runfiles tree, as $(rlocationpath) gives it."""
@@ -182,9 +218,17 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
         # but these.
         tags.append("bun-no-install")
-    # A file a target names twice (a package glob and a shared list both holding it) is named
-    # once: Bazel refuses a label given twice in one attribute.
-    data = list({label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else []) + ([overlay] if overlay else [])}.keys())
+    # The manifest of the directory the command runs in, where it is one of the install's.
+    run_directory = (directory if directory != None else native.package_name()) or "."
+    manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+
+    # A file a target names twice (a package glob and a shared list both holding it, or the run
+    # directory's manifest as a file of the package and as the label above) is named once: Bazel
+    # refuses a label given twice in one attribute, however each is written.
+    named = {}
+    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+        named.setdefault(_canonical(label), label)
+    data = list(named.values())
     for service in services:
         if service not in SERVICES:
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
@@ -236,7 +280,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:package.json)" if install else "-",
+        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
         # The root is `.`: Bazel's tokenizing of args drops an empty word.
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
@@ -311,6 +355,7 @@ def bun_test(
         services = [],
         tools = [],
         images = [],
+        overlay = None,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -352,10 +397,13 @@ def bun_test(
         requires-docker (bazel/sh/defs.bzl): with-tools.sh loads each into the test's Docker
         before the runner runs. Each loads under the tag bazel/images/tags.bzl gives it, which
         env passes the tests to start rather than its digest, since a digest makes Docker pull.
+      overlay: the label of a directory whose files are each at their path from the root (a test
+        group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
+        root in place of the directory itself; it joins data.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
 
 def bun_script_test(
         name,
@@ -400,6 +448,21 @@ def bun_script_test(
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
 
+# The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
+# Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
+# run holds gigabytes, which Bazel would not count. A resource_set callback must be a top-level
+# function, so each value has its own; bun_build's memory attribute takes only these values.
+def _bun_build_memory_2300(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2300}
+
+def _bun_build_memory_5600(_os, _inputs_size):
+    return {"cpu": 1, "memory": 5600}
+
+_BUN_BUILD_MEMORY = {
+    2300: _bun_build_memory_2300,
+    5600: _bun_build_memory_5600,
+}
+
 def _bun_build_impl(ctx):
     directory = ctx.attr.directory or ctx.label.package
     sources = {}
@@ -432,6 +495,7 @@ def _bun_build_impl(ctx):
         env = dict(ctx.attr.env, PATH = "/usr/bin:/bin"),
         mnemonic = "BunBuild",
         progress_message = "Building %%{label} (bun run %s in %s)" % (ctx.attr.script, directory),
+        resource_set = _BUN_BUILD_MEMORY.get(ctx.attr.memory),
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
@@ -447,6 +511,11 @@ bun_build = rule(
         "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
         "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
+        "memory": attr.int(
+            default = 0,
+            values = [0] + sorted(_BUN_BUILD_MEMORY.keys()),
+            doc = "The MB of memory the build holds at its peak, reserved from Bazel's local resources; 0 for Bazel's 250 MB.",
+        ),
         "_build": attr.label(default = "//bazel/bun:build.sh", executable = True, cfg = "exec", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),

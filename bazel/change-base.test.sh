@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Harness for bazel/change-base.sh over scratch repositories: the bytes of a file, a nested file,
 # an executable file and a file of NUL, CR and non-UTF-8 bytes, each as the commit holds it, and
-# nothing for a path the commit lacks; a path the commit holds as a directory, a symbolic link or a
-# submodule refused by name; a commit a clone one commit deep lacks, fetched from its origin with
-# no ref, shallow list or object of the clone's written and no scratch left, also where the origin
-# is a path relative to the clone; and a commit no one holds, a checkout with no origin, a
-# directory that is no checkout, and bad arguments refused.
+# nothing for a path the commit lacks; a directory's path, which writes each file below it as the
+# commit holds them; a file's path the commit holds as a directory, a symbolic link or a submodule
+# refused by name, and a directory's path it holds as a file or with a symbolic link or a
+# submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
+# shallow list or object of the clone's written and no scratch left, also where the origin is a
+# path relative to the clone; and a commit no one holds, a checkout with no origin, a directory
+# that is no checkout, and bad arguments refused.
 #
 # Run from anywhere: bash bazel/change-base.test.sh
 set -euo pipefail
@@ -37,23 +39,30 @@ run() {
   [ -d "$out" ] || mkdir -p "$out"
 }
 
-# The origin: a first commit holding a file of each kind, a directory and a symbolic link, and a
-# second that changes the baseline and adds a submodule.
+# The origin: a first commit holding a file of each kind, a directory with a nested directory, a
+# symbolic link and a directory holding one, and a second that changes the baseline, removes one
+# file of the directory and adds another, and adds a submodule and a directory holding one.
 origin=$work/origin
-mkdir -p "$origin/web/scripts" "$origin/dir"
+mkdir -p "$origin/web/scripts" "$origin/dir/nested" "$origin/linked"
 printf '{"version": 1, "fingerprints": {}}\n' > "$origin/web/scripts/baseline.json"
 printf 'top\n' > "$origin/top.txt"
 printf '#!/bin/sh\n' > "$origin/run.sh"
 chmod +x "$origin/run.sh"
 printf 'a\0b\r\n\377\376\n' > "$origin/bytes.bin"
 printf 'inside\n' > "$origin/dir/inside.txt"
+printf 'deep\n' > "$origin/dir/nested/deep.txt"
 ln -s top.txt "$origin/link"
+printf 'beside\n' > "$origin/linked/beside.txt"
+ln -s beside.txt "$origin/linked/link"
 git -C "$origin" init -q
 git -C "$origin" add -A
 first=$(commit "$origin" first)
 printf '{"version": 1, "fingerprints": {"abc": 1}}\n' > "$origin/web/scripts/baseline.json"
+rm -r "$origin/dir/nested"
+printf 'added\n' > "$origin/dir/added.txt"
 git -C "$origin" add -A
 git -C "$origin" update-index --add --cacheinfo "160000,$first,module"
+git -C "$origin" update-index --add --cacheinfo "160000,$first,sub/module"
 second=$(commit "$origin" second)
 git -C "$origin" config uploadpack.allowFilter true
 git -C "$origin" config uploadpack.allowAnySHA1InWant true
@@ -82,6 +91,32 @@ for path in dir link module; do
   check "$path: it names the path as no file" "$(contains "$err" "holds $path as a .* of mode .*, not as a file")"
 done
 
+echo "case: a directory's path"
+out=$work/tree-first
+run "$out" "$origin" "$first" "$out" dir/ web/ missing/
+check "it exits 0" "$(is "$status" 0)"
+check "it writes each file below each directory the commit holds, and nothing for the one it lacks" \
+  "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./dir/inside.txt ./dir/nested/deep.txt ./web/scripts/baseline.json")"
+for path in dir/inside.txt dir/nested/deep.txt web/scripts/baseline.json; do
+  check "it writes $path as the commit holds it" \
+    "$(cmp -s "$out/files/$path" <(git -C "$origin" cat-file blob "$first:$path") && echo true || echo false)"
+done
+out=$work/tree-second
+run "$out" "$origin" "$second" "$out" dir/
+check "another commit's directory holds its own files" \
+  "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./dir/added.txt ./dir/inside.txt")"
+
+echo "case: a directory's path held as no directory, or with no file below it"
+for given in "top.txt/|holds top.txt as a blob of mode 100644, not as a directory" \
+  "linked/|holds linked/link as a blob of mode 120000, not as a file" \
+  "sub/|holds sub/module as a commit of mode 160000, not as a file"; do
+  path=${given%%|*}
+  out=$work/tree-kind-${path%/}
+  run "$out" "$origin" "$second" "$out" "$path"
+  check "$path: it exits 1" "$(is "$status" 1)"
+  check "$path: it names what the commit holds" "$(contains "$err" "${given#*|}")"
+done
+
 echo "case: a commit a clone one commit deep lacks, which its origin holds"
 clone=$work/clone
 git clone -q --depth=1 "file://$origin" "$clone"
@@ -92,13 +127,13 @@ before_shallow=$(cat "$clone/.git/shallow")
 before_objects=$(find "$clone/.git/objects" -type f | sort)
 before_config=$(cat "$clone/.git/config")
 out=$work/fetched
-run "$out" "$clone" "$first" "$out" web/scripts/baseline.json bytes.bin missing.txt
+run "$out" "$clone" "$first" "$out" web/scripts/baseline.json bytes.bin missing.txt dir/
 check "it exits 0" "$(is "$status" 0)"
-for path in web/scripts/baseline.json bytes.bin; do
+for path in web/scripts/baseline.json bytes.bin dir/inside.txt dir/nested/deep.txt; do
   check "it writes $path as the fetched commit holds it" \
     "$(cmp -s "$out/files/$path" <(git -C "$origin" cat-file blob "$first:$path") && echo true || echo false)"
 done
-check "it writes nothing for the path the commit lacks" "$(is "$(find "$out/files" -type f | wc -l)" 2)"
+check "it writes nothing for the path the commit lacks" "$(is "$(find "$out/files" -type f | wc -l)" 4)"
 check "the clone's refs are as they were" "$(is "$(git -C "$clone" for-each-ref --format='%(refname) %(objectname)')" "$before_refs")"
 check "the clone's shallow list is as it was" "$(is "$(cat "$clone/.git/shallow")" "$before_shallow")"
 check "the clone's objects are as they were" "$(is "$(find "$clone/.git/objects" -type f | sort)" "$before_objects")"
@@ -144,7 +179,7 @@ echo "case: bad arguments"
 out=$work/bad
 run "$out" "$origin" "$first" "$out"
 check "no path: it exits 2" "$(is "$status" 2)"
-for path in ../top.txt /top.txt dir/ dir/./inside.txt dir//inside.txt ''; do
+for path in ../top.txt /top.txt / dir// ../ dir/./inside.txt dir//inside.txt ''; do
   run "$out" "$origin" "$first" "$out" "$path"
   check "the path '$path': it exits 2" "$(is "$status" 2)"
 done
