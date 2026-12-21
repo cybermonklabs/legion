@@ -3462,10 +3462,14 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 // context (#10302's rule), where the stop could end a give-way whose rows are the only record of
 // whom it signalled. Here the watch runs through an attempt's cut with a GiveWay set: the first
 // cutting reading sends the give-way, then the cut's query, which signals the waiter; the test
-// then lets the next cutting reading run, and that reading must send the cut's query alone.
+// then lets the next cutting reading run, and that reading must send the cut's query alone. The
+// watch is stopped as that query starts, as in
+// TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled: the reading runs on the watch's own
+// context with its one-second bound, which a loaded database could outlast, and a give-way it sent
+// has been counted by then.
 //
 // The first cutting reading's give-way is the test's control that the give-way is live in a cut,
-// and the second cutting reading must run, or the test fails rather than pass on a reading that
+// and the second cutting reading must start, or the test fails rather than pass on a reading that
 // never came. No maintenance backend exists, so the give-way signals nobody.
 //
 // Control: drop `!(cancels && backendSignalled)` from the watch's give-way condition, and the
@@ -3483,6 +3487,7 @@ func TestAGiveWayIsNotSentOnceACuttingReadingHasSignalledTheWaiter(t *testing.T)
 	config.DefaultQueryExecMode = pgx.QueryExecModeExec
 	// signalled is set as the first cutting reading's query returns; the give-ways sent before and
 	// after it are counted apart.
+	var running atomic.Pointer[watch]
 	var signalled atomic.Bool
 	var cuttingReadings, giveWaysBefore, giveWaysAfter atomic.Int32
 	firstEnded := make(chan error, 1)
@@ -3497,7 +3502,9 @@ func TestAGiveWayIsNotSentOnceACuttingReadingHasSignalledTheWaiter(t *testing.T)
 					giveWaysBefore.Add(1)
 				}
 			case cancelWaitQuery:
-				cuttingReadings.Add(1)
+				if cuttingReadings.Add(1) == 2 {
+					running.Load().cancel()
+				}
 			}
 		},
 		onEnd: func(sql string, err error) {
@@ -3531,6 +3538,7 @@ func TestAGiveWayIsNotSentOnceACuttingReadingHasSignalledTheWaiter(t *testing.T)
 		}
 		return 1<<63 - 1
 	}))
+	running.Store(w)
 	defer w.stop()
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
@@ -3544,8 +3552,10 @@ func TestAGiveWayIsNotSentOnceACuttingReadingHasSignalledTheWaiter(t *testing.T)
 	}
 	fake.AwaitArmedAt(t, "the second cutting reading's tick", cut.Add(deadlineInterval))
 	fake.Advance(deadlineInterval)
-	if err := testwait.Receive(t, "the second cutting reading to end", secondEnded); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("the second cutting reading ended with %v, want its read of the wait", err)
+	// The stop ended the second reading as its query started, so it reads nothing; the watch records
+	// no error for a reading the stop ends after the backend was signalled.
+	if err := testwait.Receive(t, "the second cutting reading to end", secondEnded); err != nil && !errors.Is(err, pgx.ErrNoRows) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("the second cutting reading ended with %v, want its read of the wait or the stop's cancel", err)
 	}
 	_, cancelled, watchErr := w.stop()
 	if watchErr != nil {
