@@ -213,6 +213,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [first-message-pod-kind.sh](docs/first-message-pod-kind.md)
 
+## [backlog-freeze-kind.sh](docs/backlog-freeze-kind.md)
+
 ## [first-message-revalidate.sh](docs/first-message-revalidate.md)
 
 ## [first-message-scope.sh](docs/first-message-scope.md)

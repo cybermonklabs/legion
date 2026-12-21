@@ -39,6 +39,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR`
 
+- `BACKLOG_FREEZE_KIND_EVIDENCE_DIR`
+
 - `BEHIND_ENTRY_FENCE_EVIDENCE_DIR`
 
 - `BROKER_BOOT_RECOVERY_EVIDENCE_DIR`
