@@ -89,15 +89,26 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	})
 }
 
+func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
+	t.Helper()
+	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
+	versions, declared := attribute.Versions()
+	if !declared {
+		t.Fatalf("the manifest declares no %s", attribute)
+	}
+	return versions
+}
+
 func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	// Not parallel: the writer swaps in the process-wide manifest of a future build.
 	const value = "acme/widgets#41"
 	const plain = ":::plan_task{#task}\nUpdate the dependency.\n:::\n"
 	withPullRequest := strings.Replace(plain, "#task", `#task pull_request="`+value+`"`, 1)
+	attribute := taskAttributeVersions(t, "pull_request")
 
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
-	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, 22))
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +135,7 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	}
 
 	stopReader()
-	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, 19))
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,10 +154,11 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	withTarget := func(ref string) string {
 		return strings.Replace(plain, `#verify steps="reviewer"`, `#verify steps="reviewer" attests="`+ref+`"`, 1)
 	}
+	attribute := taskAttributeVersions(t, "attests")
 
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
-	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, 22))
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +196,7 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	}
 
 	stopReader()
-	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, 19))
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
 	if err != nil {
 		t.Fatal(err)
 	}

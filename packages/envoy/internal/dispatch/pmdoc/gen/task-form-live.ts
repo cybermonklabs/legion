@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { BlockSchema } from "@legion/proof-editor";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { LiveReading } from "../../../../../proof-editor/tests/live-paste.ts";
 
@@ -32,58 +33,29 @@ export const LIVE_ALIGNMENT_POLICY = {
   raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
 } as const;
 
-const LIVE_SCHEMA_DEFAULT_SOURCES = [
-  {
-    node: "plan_task",
-    attributes: ["size", "skills", "docs"],
-    block_schema_version: 16,
-    pull_request: "https://github.com/cybermonklabs/legion/pull/8725",
-    commit: "c45f34c8894d6a032bc1ceb82ce8cdf506eeb754",
-  },
-  {
-    node: "plan_task",
-    attributes: ["issue"],
-    block_schema_version: 17,
-    pull_request: "https://github.com/cybermonklabs/legion/pull/8196",
-    commit: "d32f68c975525d044be20acb3deb455818487cab",
-  },
-  {
-    node: "check",
-    attributes: ["branches"],
-    block_schema_version: 18,
-    pull_request: "https://github.com/cybermonklabs/legion/pull/6335",
-    commit: "aa8dc2d493a6bf87db13eeed418ff02ef512e217",
-  },
-  {
-    node: "plan_task",
-    attributes: ["attests", "pull_request"],
-    block_schema_version: 20,
-  },
-] as const;
+// The block schema of the pinned MAIN editor that wrote the raw capture.
+const MAIN_BLOCK_SCHEMA_VERSION = 15;
 
-/** Each node type's attributes the derivation may add as null. */
-const LIVE_NULL_DEFAULTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
-  [...new Set(LIVE_SCHEMA_DEFAULT_SOURCES.map(({ node }) => node))].map((node) => [
-    node,
-    new Set(
-      LIVE_SCHEMA_DEFAULT_SOURCES.filter((source) => source.node === node).flatMap(
-        ({ attributes }) => attributes
-      )
-    ),
-  ])
-);
+interface LiveSchemaDefaults {
+  readonly byType: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly names: string;
+}
 
-const nullDefaultNames = [...LIVE_NULL_DEFAULTS]
-  .map(([node, attributes]) => `${node} ${[...attributes].join("/")}`)
-  .join(" and ");
-
-/** The schema-default rule applied to live and paste expectations, never to the raw capture. */
-export const LIVE_SCHEMA_DEFAULT_POLICY = {
-  rule: `${nullDefaultNames} absent -> null; preserve every other attribute, text, mark and node`,
-  implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
-  sources: LIVE_SCHEMA_DEFAULT_SOURCES,
-  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
-} as const;
+/** Derive the attributes the current schema may add as null to MAIN's captured trees. */
+export function liveSchemaDefaults(schema: BlockSchema): LiveSchemaDefaults {
+  const byType = new Map<string, ReadonlySet<string>>();
+  for (const type of schema.types) {
+    const names = new Set<string>();
+    for (const [name, attribute] of Object.entries(type.attributes)) {
+      if ((attribute.since ?? 1) > MAIN_BLOCK_SCHEMA_VERSION) names.add(name);
+    }
+    if (names.size !== 0) byType.set(type.name, names);
+  }
+  const names = [...byType]
+    .map(([node, attributes]) => `${node} ${[...attributes].join("/")}`)
+    .join(" and ");
+  return { byType, names };
+}
 
 /**
  * The fixtures whose reading the head corrects on purpose: a box that opens the paragraph right
@@ -235,10 +207,15 @@ function tiesToPmJson(live: DocumentJSON, pm: DocumentJSON): boolean {
 
 /** Holds the schema and alignment derivation to its two named rules, after JSON has omitted
  *  unwritten undefineds. A refusal identifies the fixture and the exact field that changed. */
-function assertLiveDerivation(name: string, raw: DocumentJSON, derived: DocumentJSON): void {
+function assertLiveDerivation(
+  name: string,
+  raw: DocumentJSON,
+  derived: DocumentJSON,
+  defaults: LiveSchemaDefaults
+): void {
   const refuse = (path: string, before: unknown, after: unknown): never => {
     throw new Error(
-      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent ${nullDefaultNames} -> null and table_cell/table_header alignment null -> "none" are permitted`
+      `${name}: live-policy derivation changes ${path}: ${JSON.stringify(before) ?? "absent"} -> ${JSON.stringify(after) ?? "absent"}; only absent ${defaults.names} -> null and table_cell/table_header alignment null -> "none" are permitted`
     );
   };
   const compare = (before: unknown, after: unknown, path: string): void => {
@@ -287,7 +264,7 @@ function assertLiveDerivation(name: string, raw: DocumentJSON, derived: Document
         const now = afterAttrs?.[attribute];
         if (
           typeof left.type === "string" &&
-          LIVE_NULL_DEFAULTS.get(left.type)?.has(attribute) &&
+          defaults.byType.get(left.type)?.has(attribute) &&
           !wasPresent &&
           isPresent &&
           now === null
@@ -331,7 +308,8 @@ export function liveFixtures(
   main: readonly MainReading[],
   pmJson: ReadonlyMap<string, DocumentJSON>,
   readAtHead: (markdown: string) => LiveReading,
-  deriveLiveTree: (tree: DocumentJSON) => DocumentJSON
+  deriveLiveTree: (tree: DocumentJSON) => DocumentJSON,
+  defaults: LiveSchemaDefaults
 ): LiveFixture[] {
   for (const name of [...CORRECTED, ...CREATED.keys()]) {
     if (!inputs.some((input) => input.name === name)) {
@@ -345,7 +323,7 @@ export function liveFixtures(
       throw new Error(`${name}: the headless engine reads no pm_json to tie a live tree to`);
     }
     const expected = deriveLiveTree(pm);
-    assertLiveDerivation(name, pm, expected);
+    assertLiveDerivation(name, pm, expected, defaults);
     const readsAtHead = (): LiveFixture => {
       const head = readAtHead(markdown);
       if (!("tree" in head) || !tiesToPmJson(head.tree, expected)) {
@@ -369,7 +347,7 @@ export function liveFixtures(
       );
     }
     const derived = deriveLiveTree(tree);
-    assertLiveDerivation(name, tree, derived);
+    assertLiveDerivation(name, tree, derived, defaults);
     if (!CORRECTED.has(name)) {
       if (!tiesToPmJson(derived, expected)) {
         throw new Error(

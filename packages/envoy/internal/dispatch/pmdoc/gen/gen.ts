@@ -1,8 +1,9 @@
 // Regenerate fixtures.json, splices.json, task-form-near.json, task-form-live.json,
-// task-form-paste.json, typed-fence-lines.json, testdata/engine-answers.json and
-// schema/editor-node-names.json from the browser editor's engine. task-form-live.json also takes
-// testdata/task-form-live-main.json, which `bun run gen/capture-main-live.ts --main <checkout>`
-// writes from a checkout of task-form-live.ts's MAIN.
+// task-form-paste.json, typed-fence-lines.json, testdata/engine-answers.json,
+// testdata/plan-with-pull-request.json and schema/editor-node-names.json from the browser editor.
+// The staged plan comes from testdata/plan-with-pull-request.md, outside the writable corpus.
+// task-form-live.json also takes testdata/task-form-live-main.json, which
+// `bun run gen/capture-main-live.ts --main <checkout>` writes from task-form-live.ts's MAIN.
 // With --check, compare the fixtures without writing them. With --questions, take the engine
 // inputs from the given JSONL file instead of testdata/engine-answers.json.
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
@@ -34,8 +35,8 @@ import {
 } from "./engine.ts";
 import {
   LIVE_ALIGNMENT_POLICY,
-  LIVE_SCHEMA_DEFAULT_POLICY,
   liveFixtures,
+  liveSchemaDefaults,
   MAIN,
   mainReadings,
   taskFormInputs,
@@ -138,11 +139,19 @@ for (const fixture of nearFixtures) {
 const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
+const defaults = liveSchemaDefaults(blockSchema);
+const schemaDefaultPolicy = {
+  rule: `${defaults.names} absent -> null; preserve every other attribute, text, mark and node`,
+  implementation: "packages/proof-editor/src/document-json.ts#documentFromJSON",
+  raw_capture: "task-form-live-main.json: pinned-main captures without live-policy derivation",
+} as const;
+// MAIN's raw capture stays unchanged. Derive the absent attributes from the current schema as
+// null, and supply "none" for null-aligned cells and headers. liveFixtures refuses other changes.
 function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
   return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
 }
 const liveTrees = await withLiveReader(blockSchema, (read) =>
-  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree)
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree, defaults)
 );
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
@@ -158,7 +167,7 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: schemaDefaultPolicy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
@@ -166,7 +175,7 @@ const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
 const taskFormPaste = {
   schema: "pmdoc/task-form-paste/v1",
   main: MAIN,
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: schemaDefaultPolicy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: pastes,
 };

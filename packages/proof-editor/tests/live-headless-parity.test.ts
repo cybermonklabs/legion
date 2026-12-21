@@ -2,7 +2,11 @@
  * A body the live editor loads with `setMarkdown` reads as the headless engine reads it. The pmdoc
  * fixture table (`packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`) stores, for each
  * file of its corpus, the reading of the engine's parse (`readDocument`, as `gen/gen.ts` takes it),
- * which Go's reader is held to as well.
+ * which Go's reader is held to as well. The first row loads every fixture's Markdown into one
+ * live editor and reads its document the same way. A fixture that reads otherwise is a defect
+ * of the live parse, never of the table, so no fixture is left out and no reading is regenerated.
+ * The second row loads testdata/plan-with-pull-request.json through Yjs and checks the engine's
+ * reading. `setMarkdown` refuses to create that staged value.
  *
  * A load is not an edit: prosemirror-tables' `fixTables`, which gives a table with a header row
  * alone a cell for each column of its empty body row, waits for the table's first edit after

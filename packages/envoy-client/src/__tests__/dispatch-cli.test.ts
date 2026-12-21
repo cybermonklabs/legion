@@ -295,7 +295,7 @@ const specBlocks: ArtifactBlock[] = [
       { name: "attests", kind: "block[]", value: "dispatch://DSP-2/artifact/spec-md#b-build" },
       { name: "owner", kind: "string", value: "alice" },
       { name: "issue", kind: "issue", value: "dispatch://DSP-3" },
-      { name: "pull_request", kind: "string", value: "acme/widgets#41" },
+      { name: "pull_request", kind: "string", value: "acme/widgets#41\nowner: forged" },
     ],
   },
   {
@@ -3444,7 +3444,7 @@ describe("the dispatch CLI", () => {
 
   describe("doc-read --blocks", () => {
     const listing = [
-      "Blocks of spec.md, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then block references, issue attributes and each plan task's pull request. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.",
+      "Blocks of spec.md, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then non-empty typed-block attributes. Values with line breaks are JSON-quoted. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.",
       "h-1 heading (sha256:h; 0 comments, 0 asks): # Café plan",
       // The 60th character is an emoji, two UTF-16 units: a cut by code unit would split it.
       `p-1 paragraph (sha256:p; 1 comment, 0 asks): ${"x".repeat(59)}😀…`,
@@ -3454,26 +3454,17 @@ describe("the dispatch CLI", () => {
       "  i-2 list_item (sha256:i2; 0 comments, 0 asks): - Second item",
       "reuse plan_task (sha256:reuse; 0 comments, 0 asks): :::plan_task{#reuse} Track the existing work. :::",
       "  attests: dispatch://DSP-2/artifact/spec-md#b-build",
+      "  owner: alice",
       "  issue: dispatch://DSP-3",
-      "  pull_request: acme/widgets#41",
+      '  pull_request: "acme/widgets#41\\nowner: forged"',
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
 
-    test("lists the task's pull request and reference attributes without other strings", async () => {
-      const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
-      expect(code).toBe(0);
-      expect(stdout).toContain(
-        "  attests: dispatch://DSP-2/artifact/spec-md#b-build\n" +
-          "  issue: dispatch://DSP-3\n" +
-          "  pull_request: acme/widgets#41\n"
-      );
-      expect(stdout).not.toContain("  owner: alice");
-    });
-    // The text route carries the blocks, so no intervening write can split the listing.
+    // One read: the text route carries the blocks, so no intervening write can split the listing.
     // The recorder keeps each request's path without its query.
     const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
 
-    test("lists every block's id, type, token, anchors and opening words, and each table's rows and cells", async () => {
+    test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
       expect(code).toBe(0);
       expect(stdout).toBe(

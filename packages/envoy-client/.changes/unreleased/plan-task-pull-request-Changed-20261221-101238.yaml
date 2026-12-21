@@ -1,5 +1,5 @@
 kind: Changed
-body: '`dispatch doc-read --blocks` lists a plan task''s recorded `pull_request` beside its block references and issue attributes.'
+body: '`dispatch doc-read --blocks` lists each non-empty typed-block attribute, including a plan task''s recorded `pull_request`. It escapes line breaks so each value stays on one line.'
 time: 2026-12-21T10:12:38Z
 custom:
     Issue: INFRA-3570
