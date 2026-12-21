@@ -37,6 +37,8 @@ const (
 	issueTreeWritable
 )
 
+// ChecksIssueTree tells the resolver to check visibility and tree membership for a pointer
+// outside the writing issue, even while the schema stages creation of such pointers.
 func (p BlockPointer) ChecksIssueTree(issue string) bool {
 	return p.issueTree != issueTreeDisabled && p.Target.IssueKey != issue
 }
@@ -109,9 +111,11 @@ func BlockPointers(tree *Node) []BlockPointer {
 // block index holds under its node id, the document holding it (an artifact's reference key),
 // and that document's issue, "" for a document a project holds.
 type BlockTarget struct {
-	Types       []string
-	Document    string
-	Issue       string
+	Types    []string
+	Document string
+	Issue    string
+	// InIssueTree reports that the target and the writing issue have a common root.
+	// The resolver sets it only for visible targets checked by ChecksIssueTree.
 	InIssueTree bool
 }
 
@@ -205,7 +209,7 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 			if !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
-			if pointer.issueTree == issueTreeStaged {
+			if pointer.issueTree == issueTreeStaged && !createStaged.Load() {
 				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
 			}
 			continue

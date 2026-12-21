@@ -158,6 +158,22 @@ test("a task whose needs names a task the plan does not hold waits on nothing", 
   expect(drawn(entries)).toEqual(["t2", "t1", "t3"]);
 });
 
+test("a foreign need does not order the task after a local task with the same block id", () => {
+  const foreign = { ...need("build"), ref: "dispatch://CORE-2/artifact/plan-md#b-build" };
+  const consumer: TreeNode = { ...task("consume"), chips: [foreign] };
+  const entries = planOrder([consumer, task("build")]);
+  expect(drawn(entries)).toEqual(["consume", "build"]);
+  expect(planChart(entries).rows).toEqual([
+    { kind: "bar", task: consumer, needs: [], start: 0 },
+    { kind: "bar", task: task("build"), needs: [], start: 0 },
+  ]);
+});
+
+test("a task can need a foreign task with the same block id without cycling", () => {
+  const foreign = { ...need("build"), ref: "dispatch://CORE-2/artifact/plan-md#b-build" };
+  expect(drawn(planOrder([{ ...task("build"), chips: [foreign] }]))).toEqual(["build"]);
+});
+
 test("a chip that is no needs pointer is no need, whatever it names", () => {
   // The chip a task's own words earn, which names a document and no block of it
   // (`tree-drafts.ts`'s `addDocumentChips`); a chip naming a block of another document whose

@@ -2002,7 +2002,7 @@ func BlockTargets(
 				from document_blocks d join artifacts a on a.id = d.artifact_id
 				left join issues i on i.key = a.issue_key
 				where d.node_id = any($1) and (not (d.node_id = any($2)) or (` +
-			access.OwnedRowClause("coalesce(i.project_key, a.project_key)", "a.session_id", "$3") + ` and ` +
+			access.DocumentClause("a", "$3") + ` and ` +
 			VisibleKind("issue", "i.key", "$4") + ` and ` +
 			VisibleKind("artifact", "a.ref_key", "$4") + ` and ` +
 			VisibleKind("block", "d.node_id", "$4") + `

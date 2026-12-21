@@ -449,3 +449,77 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		t.Fatalf("a pointer with no targets = %v, want accepted", err)
 	}
 }
+
+func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
+	t.Helper()
+	types := slices.Clone(schema.Types)
+	i := slices.IndexFunc(types, func(typ BlockTypeSchema) bool { return typ.Name == "plan_task" })
+	if i < 0 {
+		t.Fatal("the manifest has no plan_task block")
+	}
+	attributes := slices.Clone(types[i].Attributes)
+	j := slices.IndexFunc(attributes, func(attr BlockAttribute) bool { return attr.Name == "needs" })
+	if j < 0 {
+		t.Fatal("the manifest has no plan_task.needs")
+	}
+	attributes[j].IssueTreeCreatableSince = 0
+	types[i].Attributes = attributes
+	schema.Types = types
+	return schema
+}
+
+func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
+	const reader, writer = 21, 22
+	for _, c := range []struct {
+		name        string
+		override    bool
+		legacy      bool
+		project     bool
+		version     int
+		target      string
+		inIssueTree bool
+		wantRefuse  string
+	}{
+		{name: "without the scope extension", version: reader, legacy: true, target: "CORE-2", inIssueTree: true, wantRefuse: "its own document"},
+		{name: "reader refuses creation", version: reader, target: "CORE-2", inIssueTree: true, wantRefuse: "cannot introduce needs"},
+		{name: "writer permits its tree", version: writer, target: "CORE-2", inIssueTree: true},
+		{name: "staging override permits its tree", version: reader, override: true, target: "CORE-2", inIssueTree: true},
+		{name: "override keeps tree scope", version: reader, override: true, target: "CORE-3", wantRefuse: "this issue tree"},
+		{name: "project document cannot point into an issue", version: writer, project: true, target: "CORE-2", wantRefuse: "a document a project holds"},
+		{name: "same issue still uses document scope", version: writer, target: "CORE-1", wantRefuse: "its own document"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			schema := active.Load().schema
+			schema.Version = c.version
+			if c.legacy {
+				schema = withoutIssueTreeNeeds(t, schema)
+			}
+			useTestBlockSchema(t, schema)
+			if c.override {
+				t.Cleanup(CreateStagedForTest())
+			}
+			tree, err := Parse(":::plan_task{#run needs=\"dispatch://" + c.target + "/spec#b-build\"}\nRun it.\n:::\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+				target := BlockTarget{
+					Types: []string{"plan_task"}, Document: c.target + "/spec",
+					Issue: c.target, InIssueTree: c.inIssueTree,
+				}
+				writing := BlockWriting{Document: "CORE-1/plan-md", Issue: "CORE-1", Ancestors: []string{"CORE-2"}}
+				if c.project {
+					writing = BlockWriting{Document: "CORE/plan-md"}
+				}
+				return writing, map[string]BlockTarget{text.TargetID(pointers[0].Target): target}, nil
+			})
+			if c.wantRefuse == "" {
+				if err != nil {
+					t.Fatalf("qualified need = %v, want accepted", err)
+				}
+			} else if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), c.wantRefuse) {
+				t.Fatalf("qualified need = %v, want pointer refusal containing %q", err, c.wantRefuse)
+			}
+		})
+	}
+}
