@@ -50,6 +50,10 @@ type specs struct {
 	// mode they read it by (writePlanRolePrompt). The zero Modes is a deployment with no pane user,
 	// and a test whose specs literal leaves it out.
 	paneModes paneuser.Modes
+	// instructions is the path of the daemon's copy of the deployment's instructions, "" when the
+	// configuration names none, and copies holds each instructions copy. SpawnSpec refreshes them
+	// before it builds a launch (instructionsCopies.refresh), so an edited file reaches the next
+	// launch. Boot always sets copies; it is nil only in a test whose specs literal leaves it out.
 	instructions string
 	copies       *instructionsCopies
 	// planGuidance is the path of the daemon's copy of the deployment's plan guidance, which copies
