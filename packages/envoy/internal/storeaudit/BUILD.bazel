@@ -82,7 +82,7 @@ go_test(
     name = "untagged_build_test",
     timeout = "long",
     srcs = ["prototype_test.go"],
-    args = ["-test.run=^$"],
+    args = ["-test.run=^$$"],
     data = [
         "//packages/envoy/cmd/dispatch:dispatch_audited",
         "//packages/envoy/cmd/listener:listener_audited",

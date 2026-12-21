@@ -3,9 +3,13 @@
 package siterecord
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -117,4 +121,60 @@ func TestTheRecorderOverridesExactlyTheMethodTable(t *testing.T) {
 		}
 	}
 	t.Logf("%d overrides, %d rows of the method table", len(overrides), len(table))
+}
+
+// recordFromAGoroutine sends Raw from a goroutine it starts, as internal/bus's startBounded sends a
+// bounded call, with its own callers adopted there.
+func recordFromAGoroutine() {
+	caller := Spawn()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer caller.Adopt()()
+		Raw("$JS.API.STREAM.MSG.GET.KV_b")
+	}()
+	<-done
+}
+
+// TestARecordHoldsTheFramesOfTheGoroutineThatStartedItsCall: a request sent on a goroutine that
+// adopted its starter's callers (Spawn, Adopt) is recorded with its own frames, outward from the
+// callee's, then the frames of the function that started the goroutine and of that function's
+// callers, so the audit finds the site outside the goroutine. It fails where Adopt hands the
+// goroutine nothing.
+func TestARecordHoldsTheFramesOfTheGoroutineThatStartedItsCall(t *testing.T) {
+	// Not parallel: t.Setenv names the file the recorder writes.
+	sites := filepath.Join(t.TempDir(), "sites.jsonl")
+	t.Setenv(sitesVariable, sites)
+	recordFromAGoroutine()
+	data, err := os.ReadFile(sites)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("want one record, got %d:\n%s", len(lines), data)
+	}
+	var got record
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Verb != "MSG.GET" || got.Store != "KV_b" || got.Subject != "$JS.API.STREAM.MSG.GET.KV_b" {
+		t.Errorf("record of %s, verb %s, store %s", got.Subject, got.Verb, got.Store)
+	}
+	var functions []string
+	for _, f := range got.Frames {
+		functions = append(functions, f.Function)
+	}
+	const pkg = "github.com/sjawhar/envoy/internal/siterecord."
+	want := []string{pkg + "Raw", pkg + "recordFromAGoroutine.func1", pkg + "recordFromAGoroutine",
+		pkg + "TestARecordHoldsTheFramesOfTheGoroutineThatStartedItsCall"}
+	at := 0
+	for _, function := range functions {
+		if at < len(want) && function == want[at] {
+			at++
+		}
+	}
+	if at < len(want) {
+		t.Errorf("the record's frames hold %v in order only up to %s:\n%s", want, want[at], strings.Join(functions, "\n"))
+	}
 }

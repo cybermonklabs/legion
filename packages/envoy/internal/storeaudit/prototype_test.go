@@ -142,19 +142,27 @@ func (r siteRecord) verbs() []string {
 }
 
 // caller is the first of r's frames, outward from the callee, of a function of this module outside
-// the bus and the recorder: the site's function the audit looks up.
+// the bus and the recorder, or, where every frame of the module is the bus's, the first of the
+// bus's: the function the audit looks a site up in first.
 func (r siteRecord) caller() string {
+	inBus := ""
 	for _, f := range r.Frames {
 		module, found := strings.CutPrefix(f.Function, "github.com/sjawhar/envoy/")
 		if !found && !strings.HasPrefix(f.Function, "main.") {
 			continue
 		}
-		if strings.HasPrefix(module, "internal/bus.") || strings.HasPrefix(module, "internal/siterecord.") {
+		if strings.HasPrefix(module, "internal/siterecord.") {
 			continue
 		}
-		return fmt.Sprintf("%s (%s:%d)", f.Function, filepath.Base(f.File), f.Line)
+		where := fmt.Sprintf("%s (%s:%d)", f.Function, filepath.Base(f.File), f.Line)
+		if !strings.HasPrefix(module, "internal/bus.") {
+			return where
+		}
+		if inBus == "" {
+			inBus = "inside the bus: " + where
+		}
 	}
-	return ""
+	return inBus
 }
 
 // bounded says r was recorded on a goroutine the bus started for a bounded call (startBounded)
@@ -392,6 +400,20 @@ func TestTheRecorderNamesTheCallersOfEachStreamRequest(t *testing.T) {
 	}
 	if len(bounded) == 0 {
 		t.Error("no recorded call of the legacy JetStream context made inside a bounded call holds a frame of the listener's own package outside its goroutine")
+		for _, r := range records {
+			if r.Package == "github.com/nats-io/nats.go" && slices.ContainsFunc(r.Frames, func(f struct {
+				Function string `json:"function"`
+				File     string `json:"file"`
+				Line     int    `json:"line"`
+			}) bool {
+				return strings.Contains(f.Function, "internal/bus.startBounded")
+			}) {
+				frames, err := json.MarshalIndent(r.Frames, "", "  ")
+				require.NoError(t, err)
+				t.Logf("the first such call on a bounded call's goroutine, %s on %q, holds these frames:\n%s", r.callee(), r.Store, frames)
+				break
+			}
+		}
 	} else {
 		frames, err := json.MarshalIndent(bounded[0].Frames, "", "  ")
 		require.NoError(t, err)
