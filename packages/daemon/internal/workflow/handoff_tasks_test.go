@@ -84,7 +84,7 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 		fact := completedBy(t, root.Key, claim.RoleImplementer, "implementer-2", "b", "")
 		fact.GitHubUnread = true
 		fact.Commit = "head-b-handoff"
-		mustTake(t, "implementer-2's unread completion", apply("b-implemented", fact))
+		mustTake(t, "implementer-2's unread completion", complete(t, pool, engine, "b-implemented", fact))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -97,10 +97,10 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 
-		mustTake(t, "implementer's completion", apply("a-implemented", completedBy(t, root.Key, claim.RoleImplementer, "implementer", "a", "")))
+		mustTake(t, "implementer's completion", complete(t, pool, engine, "a-implemented", completedBy(t, root.Key, claim.RoleImplementer, "implementer", "a", "")))
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 
-		mustRefuse(t, "a completion of an agent that runs no step", apply("nobody", completedBy(t, root.Key, claim.RoleImplementer, "implementer-3", "", "")),
+		mustRefuse(t, "a completion of an agent that runs no step", complete(t, pool, engine, "nobody", completedBy(t, root.Key, claim.RoleImplementer, "implementer-3", "", "")),
 			"HANDOFF_NOT_CURRENT_PHASE", "the implementer's agent runs no step of any task of the plan of LEGION-208, so the completion completes no phase; this completion changed nothing")
 	})
 
@@ -113,14 +113,13 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 			planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer-2", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-2"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 		seedTaskPRs(t, pool, root.Key, "a", "b")
-		apply := applyFacts(t, pool, engine)
 
-		mustTake(t, "the tester's pass", apply("b-tested", completedBy(t, root.Key, claim.RoleTester, "tester", "b", "pass")))
+		mustTake(t, "the tester's pass", complete(t, pool, engine, "b-tested", completedBy(t, root.Key, claim.RoleTester, "tester", "b", "pass")))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "b", record.TaskDone, stepPlace(2))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 
-		mustTake(t, "implementer's completion", apply("a-implemented", completedBy(t, root.Key, claim.RoleImplementer, "implementer", "a", "")))
+		mustTake(t, "implementer's completion", complete(t, pool, engine, "a-implemented", completedBy(t, root.Key, claim.RoleImplementer, "implementer", "a", "")))
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 	})
 }
