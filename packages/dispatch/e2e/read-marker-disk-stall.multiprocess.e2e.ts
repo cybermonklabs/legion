@@ -35,9 +35,9 @@ import { asUser } from "./users";
  * silent, true only of a database whose commits do not wait for the disk, as the harness's own
  * Postgres does not (e2e/harness-postgres.ts). It needs a Postgres that can be stalled, which
  * `DISPATCH_E2E_PG_STALL_DIR` names (e2e/disk-stall.ts), and is skipped without one, except on
- * GitHub Actions, where `GITHUB_ACTIONS` is "true" in every step: CI's multiprocess job names one,
- * and a run of it that lost the variable would skip the one row that holds it to the reset, and
- * pass, so there the row fails instead. `CI` is not read, since an agent's shell sets `CI=true`
+ * GitHub Actions, where `GITHUB_ACTIONS` is "true" in every step: the multiprocess target's script
+ * names one, and a run of it that lost the variable would skip the one row that holds it to the
+ * reset, and pass, so there the row fails instead. `CI` is not read, since an agent's shell sets `CI=true`
  * too; this is the rule packages/envoy/internal/testpg/testdb/skip.go's `SkipOutsideCI` keeps.
  */
 
