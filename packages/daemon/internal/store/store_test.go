@@ -831,11 +831,13 @@ func migrateThrough(t *testing.T, store *Store, version int) int {
 	return applied
 }
 
-// applyVersion applies the one embedded migration stamped version, out of stamp order when a
-// fixture built with migrateThrough stops below it. A test that reads such a fixture through this
-// release's readers applies first each later migration that adds a column those readers name.
+// applyVersion brings in later schema dependencies when a historical fixture uses today's readers.
 func applyVersion(t *testing.T, store *Store, version int) {
 	t.Helper()
+	if version == coreAgentWaitVersion {
+		// Running steps read both the task's wait marker and the open obligations for joined waits.
+		applyVersion(t, store, coreObligationsVersion)
+	}
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
@@ -854,10 +856,10 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
 
-// coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
-// plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
-// name it, so a fixture below it that reads through record applies it first (applyVersion).
-const coreAgentWaitVersion = 20261217084907
+const (
+	coreObligationsVersion = 20261217084904
+	coreAgentWaitVersion   = 20261217084907
+)
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
