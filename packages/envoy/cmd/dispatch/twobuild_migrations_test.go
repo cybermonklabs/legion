@@ -245,8 +245,9 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	} else {
 		// Let the ordinary lane finish before starting N's boot and N+1's migrate step on the
 		// edited database, so they do not contend with both reference cold starts. The pair also
-		// checks that the previous build's step ran first on its own lane (requireEarlierBuildFirst)
-		// and provides the NATS connection and boot options.
+		// checks its own lane's order, the previous build's step first and this tree's migrate
+		// step second (requireEarlierBuildFirst), and provides the NATS connection and boot
+		// options.
 		pair = newTwoBuildsOf(t, previous)
 		current = pair.executable
 	}
