@@ -24,9 +24,8 @@
 //
 // The rule reads each statement as package sqltext folds it, in every non-test file of the
 // module. A test inserts events directly on purpose (a backlog to page through, a row shape to
-// serve), so test files are outside it. Writers names the two files allowed an insert, each with
-// the number of inserts it holds, so an insert that moves out of the fold's reach is reported
-// rather than passing unseen.
+// serve), so test files are outside it. Writers gives the expected count for each admitted file;
+// an insert that moves out of the fold's reach is reported rather than passing unseen.
 package eventinsert
 
 import (
@@ -47,7 +46,7 @@ import (
 // holds another number of them than its entry says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "eventinsert",
-	Doc:      "reports an insert of a row of events in a non-test file outside internal/dispatch/events/broker.go, the file of events.Broker.Append, and internal/dispatch/legion/legiontest/legiontest.go, the fixture seeder, and a file of eventinsert.Writers that holds another number of inserts the fold can see than its entry says",
+	Doc:      "reports event inserts in non-test files outside eventinsert.Writers and files whose number of detected inserts differs from the census",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -56,10 +55,11 @@ var Analyzer = &analysis.Analyzer{
 // within packages/envoy, with the number of such inserts it holds. The broker's is the one a write
 // phase queues (events.Broker.QueueAppendWithLogins). The fixture seeder of package legiontest
 // bulk-inserts a synthetic Legion history into a test database: it is an ordinary package rather
-// than a _test.go file only because Go cannot share test-only code across packages. A file whose
-// count changes (an insert moved, grew, or was written around a value the fold cannot resolve)
-// is reported, so the entry is updated or the insert goes back through Append.
+// than a _test.go file only because Go cannot share test-only code across packages. The command
+// bar evaluation seed records and orders its history before the server opens the database;
+// fixtureimports prohibits importing that seed into the server.
 var Writers = map[string]int{
+	"going/eval/write.go":                               1,
 	"internal/dispatch/events/broker.go":                1,
 	"internal/dispatch/legion/legiontest/legiontest.go": 1,
 }

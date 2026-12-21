@@ -43,4 +43,5 @@ func TestOnlyOneInsertMaySetTheOfflineSeedsRoute(t *testing.T) {
 func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	linttest.RequireFiles(t, "issueroute.Writer", issueroute.Writer)
+	linttest.RequireFiles(t, "issueroute.SeedWriter", issueroute.SeedWriter)
 }
