@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: twelve cases for refusals, events, verdicts and the
-# preparation forced-order-prepare.sh makes. Each refusal case requires a non-zero exit and its own
-# message, with nothing printed past the refusal. A stand-in that fails earlier must fail each
-# refusal case. The summary and interleaved cases use a temporary Go module. Needs
-# internal/testnats/hooktest/skiponly/.
+# packages/envoy/scripts/forced-order.test.sh: sixteen cases for refusals, events, verdicts, the
+# race detector's build and the preparation forced-order-prepare.sh makes. Each refusal case
+# requires a non-zero exit and its own message, with nothing printed past the refusal. A stand-in
+# that fails earlier must fail each refusal case. The summary and interleaved cases use a temporary
+# Go module. Needs internal/testnats/hooktest/skiponly/.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
@@ -76,6 +76,10 @@ refused timeout-empty "forced-order.sh: -timeout '' names no duration" \
 # -C with an empty value names no module, not the caller's directory.
 refused c-empty "forced-order.sh: -C '' names no module directory" \
   '^=== RUN' -C '' ./internal/testnats/hooktest/
+# -tests is a test-name prefix, not a pattern: one that would select more than its prefix's tests
+# is refused before the build.
+refused tests-not-a-prefix "forced-order.sh: -tests 'Test.*' is no test-name prefix" \
+  '^=== RUN|^forced-order.sh: nats-server v[0-9]' -tests 'Test.*' ./internal/testnats/hooktest/
 # A module whose go.mod replaces nats-server requires one version and links another, and the
 # hooked copy would take the replacement's place: the script refuses it rather than hook the
 # version the requirement names. The fixture replaces it with a local module, so no go command
@@ -170,6 +174,104 @@ if [ "$status" -eq 1 ] && [ "${#events[@]}" -eq 1 ] && [ -s "${events[0]}" ] &&
 else
   echo "FAIL summary: exit $status"
   cat "$out/summary.log"
+  failed=$((failed + 1))
+fi
+
+# -tests selects its prefix's tests in place of TestForcedOrder's: the package's failing
+# TestForcedOrder test does not run, and a package with no test of the prefix is refused.
+mkdir -p "$fixture/prefix"
+cat >"$fixture/prefix/prefix_test.go" <<'EOF'
+package prefix
+
+import "testing"
+
+func TestForcedOrderNotPicked(t *testing.T) { t.Fatal("a TestForcedOrder test ran under -tests") }
+func TestPickedRuns(t *testing.T) {}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestPicked ./prefix \
+  >"$out/tests-prefix.log" 2>&1 || status=$?
+refusal=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestPicked ./pass \
+  >"$out/tests-prefix-none.log" 2>&1 || refusal=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestPickedRuns ' "$out/tests-prefix.log" &&
+  ! grep -q 'TestForcedOrderNotPicked' "$out/tests-prefix.log" &&
+  [ "$refusal" -ne 0 ] &&
+  grep -qxF 'forced-order.sh: no TestPicked test in: example.com/summary/pass' "$out/tests-prefix-none.log"; then
+  echo "PASS tests-prefix: -tests runs its prefix's tests alone, and refuses a package with none"
+else
+  echo "FAIL tests-prefix: exit $status, then $refusal"
+  cat "$out/tests-prefix.log" "$out/tests-prefix-none.log"
+  failed=$((failed + 1))
+fi
+
+# The tests see the nats-server version the build links in ENVOY_FORCED_ORDER_NATS_VERSION, the
+# release the module requires where nothing replaces it, since the test binary names the hooked
+# copy's directory in its place.
+mkdir -p "$fixture/linked"
+cat >"$fixture/linked/linked_test.go" <<'EOF'
+package linked
+
+import (
+	"os"
+	"testing"
+)
+
+func TestForcedOrderSeesTheLinkedVersion(t *testing.T) {
+	if got := os.Getenv("ENVOY_FORCED_ORDER_NATS_VERSION"); got != "v2.15.4" {
+		t.Fatalf("ENVOY_FORCED_ORDER_NATS_VERSION is %q, want v2.15.4", got)
+	}
+}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" ./linked >"$out/linked.log" 2>&1 || status=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestForcedOrderSeesTheLinkedVersion ' "$out/linked.log"; then
+  echo "PASS linked: the tests see the version the build links"
+else
+  echo "FAIL linked: exit $status"
+  cat "$out/linked.log"
+  failed=$((failed + 1))
+fi
+
+# -norace builds the tests without the race detector, and a run without it builds them with it.
+mkdir -p "$fixture/race"
+cat >"$fixture/race/race_on.go" <<'EOF'
+//go:build race
+
+package race
+
+const detector = true
+EOF
+cat >"$fixture/race/race_off.go" <<'EOF'
+//go:build !race
+
+package race
+
+const detector = false
+EOF
+cat >"$fixture/race/race_test.go" <<'EOF'
+package race
+
+import "testing"
+
+func TestRaceDetectorOff(t *testing.T) {
+	if detector {
+		t.Fatal("built with the race detector")
+	}
+}
+EOF
+status=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestRaceDetectorOff -norace ./race \
+  >"$out/norace.log" 2>&1 || status=$?
+raced=0
+GOWORK=off "$here/forced-order.sh" -C "$fixture" -tests TestRaceDetectorOff ./race \
+  >"$out/race.log" 2>&1 || raced=$?
+if [ "$status" -eq 0 ] && grep -q '^--- PASS: TestRaceDetectorOff ' "$out/norace.log" &&
+  [ "$raced" -ne 0 ] && grep -q '^--- FAIL: TestRaceDetectorOff ' "$out/race.log"; then
+  echo "PASS norace: -norace builds without the race detector, and a run without it builds with it"
+else
+  echo "FAIL norace: exit $status, then $raced"
+  cat "$out/norace.log" "$out/race.log"
   failed=$((failed + 1))
 fi
 
@@ -278,5 +380,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 12"
+echo "forced-order.test.sh: $failed failed of 16"
 [ "$failed" -eq 0 ]

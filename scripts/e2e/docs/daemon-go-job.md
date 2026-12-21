@@ -4,6 +4,7 @@ Run named Go tests in a build Job on a checkout of a commit.
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 The PostgreSQL server has the extensions installed by `legion-testpg`.
 The test role is a superuser.
+As on CI's servers, `template1` holds no `vector`: the runner drops the copy `legion-testpg` makes there as the cluster's superuser, so a migration that creates `vector` runs as the test role, which then owns it, as Dispatch's vector migration tests require.
 The server allows at most 1,055 connections and 10 prepared transactions.
 The Job checks these values and records them in `run.json`.
 The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.

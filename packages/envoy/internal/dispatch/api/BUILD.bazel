@@ -67,6 +67,7 @@ go_library(
         "comment_queries.go",
         "conditional_reads.go",
         "constraint_routes.go",
+        "context_end_hook.go",
         "coverage.go",
         "covered_repositories.go",
         "credential_requests.go",

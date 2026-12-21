@@ -823,7 +823,7 @@ echo "case: a public-only run checks the rules this script spells on every event
 # plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
 # test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
 # only the four R2 cache secrets, the others no secret), so they run public-only and say so;
-# private-names.yaml's job reads the list, with the base branch's scripts.
+# private-names.yaml's job reads the list, with main's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"
@@ -924,7 +924,7 @@ check "PRIVATE_NAME_RULES other than all or terms: exits 2" "$(is "$status" 2)"
 check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all or terms')"
 
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
-# private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
+# private-names.yaml's job checks main out at trusted/ and the pull request's head at
 # candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
 # files are read as data, and its own copy of the script, here one that passes everything, never
 # runs.
@@ -1058,7 +1058,7 @@ PR_TEXT_LIST_ONLY=maybe run_pr_text
 check "PR_TEXT_LIST_ONLY other than yes or no: exits 2, and reads nothing" \
   "$(is "$status:$(wc -l < "$work/calls")" 2:0)"
 
-echo "case: private-names.yaml's text step is list-only only where the head keeps the check's four files and GitHub runs its pull_request workflows"
+echo "case: private-names.yaml's text step is list-only only where the base is main, the head keeps the check's four files and GitHub runs its pull_request workflows"
 # private-names-text-rules.sh, which private-names.yaml runs from main's checkout, decides it. The
 # pull request's history is a bare repository served as GITHUB_SERVER_URL, holding main and each
 # case's head as refs/pull/7/head; the head is checked out at depth 1, as actions/checkout leaves
@@ -1106,7 +1106,8 @@ GH
 chmod +x "$rules_dir/bin/gh"
 # rules_case <from> <message> <edit>: a head branched from <from>, with <edit> run in its tree and
 # committed with <message>, pushed beside main as refs/pull/7/head and checked out at depth 1; the
-# event names it, and the merge base the stand-in answers is git's own.
+# event names it, with main as its base and the repository's default branch, and the merge base the
+# stand-in answers is git's own.
 rules_case() {
   rules_git -C "$rules_src" checkout -q -f -B head "$1"
   (cd "$rules_src" && eval "$3")
@@ -1115,7 +1116,9 @@ rules_case() {
   rules_head=$(rules_git -C "$rules_src" rev-parse HEAD)
   rules_git -C "$rules_src" push -q --force "$rules_remote" main HEAD:refs/pull/7/head
   rules_git -C "$rules_src" merge-base main HEAD > "$rules_dir/merge-base"
-  jq -n --arg head "$rules_head" '{pull_request: {number: 7, head: {sha: $head}}}' > "$rules_dir/event.json"
+  jq -n --arg head "$rules_head" \
+    '{pull_request: {number: 7, head: {sha: $head}, base: {ref: "main"}}, repository: {default_branch: "main"}}' \
+    > "$rules_dir/event.json"
   rm -rf "$rules_dir/head"
   rules_git init -q "$rules_dir/head"
   rules_git -C "$rules_dir/head" fetch -q --depth 1 --no-tags "file://$rules_remote" refs/pull/7/head
@@ -1149,6 +1152,25 @@ mv "$rules_dir/event-base.json" "$rules_dir/event.json"
 run_text_rules
 check "an edit that changes the base beside the title: every rule, naming the base, and nothing is read" \
   "$(is "$status:$decision:$(contains "$out" 'changes its base')::$(cat "$rules_dir/calls")" "0:no:true::")"
+# A task pull request into a join branch cut from main: its merge commit, which pr-title.yaml's run
+# checks out, takes its copies of the four from the join branch and the head together, so the
+# comparison with main does not establish which copies that run applies.
+rules_case main "fix: keep the order" 'printf "more\n" >> docs/notes.md'
+jq '.pull_request.base.ref = "legion/INFRA-1234"' "$rules_dir/event.json" > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "a title edit of a pull request into legion/INFRA-1234 that keeps the base: every rule, naming the base, and nothing is read" \
+  "$(is "$status:$decision:$(contains "$out" 'the base of #7 is legion/INFRA-1234, not main')::$(cat "$rules_dir/calls")" "0:no:true::")"
+jq '.pull_request.base.ref = "main" | .repository.default_branch = "trunk"' "$rules_dir/event.json" > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "a pull request into main where the event names trunk the default branch: every rule, naming both" \
+  "$(is "$status:$decision:$(contains "$out" 'the base of #7 is main, not trunk')" "0:no:true")"
+jq 'del(.repository)' "$rules_dir/event.json" > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "a pull request into main where the event names no default branch: main is taken, list-only" \
+  "$(is "$status:$decision" 0:yes)"
 for path in "${rules_paths[@]}"; do
   rules_case main "fix: change the check" "printf 'weaker\n' >> $path"
   run_text_rules
