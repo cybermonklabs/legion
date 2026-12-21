@@ -157,13 +157,14 @@ follows, reading again on a later pass if the read fails. A resumed daemon-launc
 which unregisters every Slack topic an earlier session registered, keeps the role's by the same
 rule.
 
-A role name is read as the listener reads a claim's. Each topic must be one the notification
-stream stores and no subject private to one session, no longer than the listener's 4,032 bytes,
-with a wildcard only as a whole token and `>` only as the last one, a rule stricter than the
-listener's own; a value that is not such an object, two keys the listener reads as one role (the
-same key twice included) or a topic refused this way refuses the whole variable: no role follows
-any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is refused, so no role follows a topic
-it names: <why>`, and each session start says the same. Unset, no role follows anything.
+A role name is read as the listener reads a claim's. If both spellings of a role are configured,
+their topics are combined. Each topic must be one the notification stream stores and no subject
+private to one session, no longer than the listener's 4,032 bytes, with a wildcard only as a whole
+token and `>` only as the last one, a rule stricter than the listener's own. A value that is not
+such an object, a repeated role name after trimming whitespace, or a topic refused this way refuses
+the whole variable: no role follows any topic of it, the plugin logs `envoy: ENVOY_ROLE_TOPICS is
+refused, so no role follows a topic it names: <why>`, and each session start says the same. Unset,
+no role follows anything.
 
 `envoy_list()` shows the union of the local subscriptions and the listener's persisted interest
 registry. Each reported interest identifies whether it is `live`, `registry`, or `both`, so
@@ -522,18 +523,25 @@ message sent.
 When a compaction summarizes the message an answers message followed, or the branch moves away
 from it, that answers message leaves the request and is no longer compared. When none is left,
 the next read with a list or the failure line adds its text after the last message. While Oh My
-Pi compacts the session, a request carries none of the answers messages sent: its read's list or
-failure line goes after its last message and is not recorded. So a request made while a
+Pi compacts the session, a main-loop request carries none of the answers messages sent: its read's
+list or failure line goes after its last message and is not recorded. So a request made while a
 speculative compaction runs in the background changes bytes from the first answers message sent
 on, which is a known limit. On Anthropic, Oh My Pi puts no cache anchor on a message the
 extension adds, so every byte before the answers message that a change adds, the answers
 messages sent before it included, is in the cached prefix of the request before it.
 
-Oh My Pi also builds requests that are not turns of the conversation from it; those carry the
-skill but no answers message, and record none: a side turn (a Dispatch BTW, the stop-time
-self-check, `/btw`), whose last message stays its question and which waits on no read; the
-handoff, whose last message stays the handoff prompt and which waits on no read either; and a
-remote compaction's request, which ends where the compaction cuts the conversation. Two others
+Oh My Pi also builds requests that are not turns of the conversation from it. A side turn (a
+Dispatch BTW, the stop-time self-check, `/btw`, the subagent progress probe) and the handoff go out
+over the conversation the main loop sent, so each repeats the answers messages of the main loop's
+last request, as that request sent them, and the provider reads those bytes from its cache. The
+extension keeps each session's last main-loop decision in memory for this, whichever copy of it
+made the decision, and leaves out a list that holds a message a later Stop withdrew. Neither
+request reads, adds an answers message or records one: a side turn's last message stays its
+question, and the handoff's stays the handoff prompt. A side turn or handoff that comes before
+any main-loop request of the process, as right after a restart, carries no answers message: the
+session file alone cannot prove what a main-loop request held back from a list. A remote
+compaction's request carries the skill but no answers message, records none, and ends where the
+compaction cuts the conversation. Two others
 that the extension cannot tell from a turn, Oh My Pi's LLM-request dump and Codex live steering,
 can add and record a list after their own last message, and so can a request the host never
 sends (a stop or an abort after the extension ran). The next request then carries that list
