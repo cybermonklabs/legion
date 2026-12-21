@@ -8563,6 +8563,16 @@ cmp -s "$incluster_fixturebuckets" "$run_dir/fixturebuckets" || fail "the run's 
 ! grep -q 'fixturebuckets' "$fake/go.log" 2>/dev/null || fail "up in in-cluster mode built fixturebuckets: $(cat "$fake/go.log")"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "in-cluster up ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" || fail "in-cluster up scaled Dispatch above 0"
+# In-cluster, the Job's log is the run's one record: a stop that names a log of the run prints that
+# log's last lines, and outside the mode it names the log alone.
+LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
+  FAKE_RC_FAIL_JOB=seed run_cluster seed --namespace "$ns"
+{ ((RC != 0)) && grep -qF "loadgen seed ended with 1; see $run_dir/logs/seed.log" "$tmp/out" &&
+  grep -qF "the last 40 lines of $run_dir/logs/seed.log:" "$tmp/out"; } ||
+  fail "in-cluster seed's stop did not print the last lines of the seed's log (exit $RC): $(cat "$tmp/out")"
+FAKE_RC_FAIL_JOB=seed run_cluster seed --namespace "$ns"
+{ ((RC != 0)) && grep -qF "loadgen seed ended with 1" "$tmp/out" && ! grep -qF 'the last 40 lines of' "$tmp/out"; } ||
+  fail "seed's stop outside in-cluster mode printed a log's lines or did not stop (exit $RC): $(cat "$tmp/out")"
 # --dispatch-image is refused outside in-cluster mode, and in-cluster up refuses --stored-order-source.
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-image "$envimg" "${cloudsql_args[@]}"
 ((RC != 0)) || fail "up accepted --dispatch-image outside in-cluster mode"
@@ -8581,7 +8591,7 @@ grep -qF "image 'ghcr.io/cybermonklabs/legion/envoy:listener' names no digest" "
 ! grep -q '/manifests/' "$fake/curl.log" || fail "in-cluster up read a registry for a listener image with no digest: $(grep -m1 '/manifests/' "$fake/curl.log")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the in-cluster run exited $RC: $(cat "$tmp/out")"
-pass "up in in-cluster mode runs on the pod's ServiceAccount token (no kubeconfig, no --context), reads no gh, reads no registry (every image by its own digest, the --listener-image's recorded as given), builds no checker and runs no git, takes the head's image by digest as --dispatch-image and requires --listener-image, uses the baked loadgen and fixturebuckets, records in_cluster true, stages no stored-order checker, still runs the target guard before any scale, and refuses --dispatch-image outside the mode, --stored-order-source inside it, and inside it an image with no digest, by name and with no registry read"
+pass "up in in-cluster mode runs on the pod's ServiceAccount token (no kubeconfig, no --context), reads no gh, reads no registry (every image by its own digest, the --listener-image's recorded as given), builds no checker and runs no git, takes the head's image by digest as --dispatch-image and requires --listener-image, uses the baked loadgen and fixturebuckets, records in_cluster true, stages no stored-order checker, still runs the target guard before any scale, prints the last lines of each log of the run a stop names, which outside the mode it names alone, and refuses --dispatch-image outside the mode, --stored-order-source inside it, and inside it an image with no digest, by name and with no registry read"
 }
 
 # reuse_up ROOT: a --database cloudsql run up, Dispatch at 0, and a finished copy.json file. Sets

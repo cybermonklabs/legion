@@ -111,6 +111,7 @@
 
 die() {
   printf '%s: %s\n' "${0##*/}" "$*" >&2
+  if declare -F die_context >/dev/null; then die_context "$*"; fi
   if [ -n "${LOADTEST_DIE_FILE:-}" ]; then
     { printf '%s: %s\n' "${0##*/}" "$*" >"$LOADTEST_DIE_FILE"; } 2>/dev/null || true
   fi

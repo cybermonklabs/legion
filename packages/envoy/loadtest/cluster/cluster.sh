@@ -1029,6 +1029,20 @@ RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35
 # in-cluster section documents it -- the pod's ServiceAccount token, no gh/GitHub/Google credential,
 # the head's image by digest, the baked loadgen, no checker, and --fleet-image for fleet builds.
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
+# die_context: in-cluster, the Job's log is the run's one record, since the run's directory goes
+# with the Job's pod, so a stop that names a file of the run prints that file's last lines too.
+if [ -n "$IN_CLUSTER" ]; then
+  die_context() {
+    local word words
+    read -ra words <<<"$1"
+    for word in "${words[@]}"; do
+      while [[ $word == *[\;,:.\)] ]]; do word=${word%?}; done
+      [ -f "$word" ] || continue
+      printf '%s: the last 40 lines of %s:\n' "${0##*/}" "$word" >&2
+      tail -n 40 -- "$word" >&2 || true
+    done
+  }
+fi
 INCLUSTER_LOADGEN=/usr/local/bin/loadgen
 INCLUSTER_FIXTUREBUCKETS=/usr/local/bin/fixturebuckets
 # The images a fleet or rollout arm names by digest (--fleet-image, --to-image), by build commit, so
