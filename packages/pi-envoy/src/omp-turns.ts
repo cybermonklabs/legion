@@ -43,11 +43,12 @@ export class OmpTurns {
 
   /**
    * Reads the entry `raw`, the session's next: whether it started a turn. An entry behind a
-   * compaction's cut (`cold`) is read only by what Oh My Pi keeps of it in memory, its type, its
-   * custom type, a custom message's `startedTurn`, a message's role and its stop reason and tool
-   * name (`session/cold-entries.ts:65-105` at the pinned release), every other field being read
-   * back from the session's store: a reply that stopped to run its calls (`toolUse`) goes on, and
-   * one with any other stop ended its run.
+   * compaction's cut (`cold`) keeps in memory only its type and, for a message, its role and,
+   * while small, its stop reason and tool name (`session/cold-entries.ts:65-100` at the pinned
+   * release); every other field, a custom message's `startedTurn` among them, is an accessor that
+   * reads it back from the session's store (`:482-490`), so a custom message behind the cut costs
+   * one read of its `startedTurn`, and a reply is read by its stop alone: one that stopped to run
+   * its calls (`toolUse`) goes on, and one with any other stop ended its run.
    */
   note(raw: unknown, cold = false): boolean {
     const entry = fields(raw);

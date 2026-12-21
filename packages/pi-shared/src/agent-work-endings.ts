@@ -16,9 +16,6 @@ export interface EndingsHost {
   known(): Work[];
   /** The child or job that holds the id `id`. */
   work(id: string): Work | undefined;
-  /** Ends the work of each call the work no longer knows by id whose scope `ran` names, as the
-   *  end of the process that ran it does (`endRan`). Whether any of it had no end. */
-  endForgotten(ran: (scope: readonly string[]) => boolean): boolean;
   /** The children whose own records started work that has no end (`AgentWork.openScopes`). */
   openScopes(): ReadonlySet<string>;
   /** Ends `work` as `end` at `at`, recorded where `recorded` says so (`AgentWork.#end`). */
@@ -118,7 +115,8 @@ export class WorkEndings {
    *  (`AgentWork.processGone`): the child and the work below it with no end, and those an end of
    *  the session's process or a take-up as late or later ended with no record of how, since the
    *  child's process ended by then, as a read of the child's own file after the session's shows,
-   *  so a later exit of the session moves none of them. Whether any of it had no end. */
+   *  so a later exit of the session moves none of them. The work of a call the module no longer
+   *  knows by id is its caller's to end. Whether any of it had no end. */
   childProcessGone(id: string, at: number | undefined): boolean {
     const child = this.#host.work(id);
     const own =
@@ -138,11 +136,11 @@ export class WorkEndings {
 
   /**
    * Ends what a process that ended at `at` ran, as `by` says it ended (`endBy`): each child and
-   * job with no end, kept or forgotten, that `ran` names by its scope or itself, and each call's
-   * work the module no longer knows by id whose scope `ran` names. Work with no record of its own
-   * state yet, a child still pending, is dated by the record that named it. With `at`, keeps the
-   * end of each child of `scopes`, whose process this is, so a record of it read later ends what
-   * it starts; an undated end keeps none, so it ends nothing that runs after it. Whether any work
+   * job with no end, kept or forgotten, that `ran` names by its scope or itself. Work with no
+   * record of its own state yet, a child still pending, is dated by the record that named it. With
+   * `at`, keeps the end of each child of `scopes`, whose process this is, so a record of it read
+   * later ends what it starts; an undated end keeps none, so it ends nothing that runs after it.
+   * The work of a call the module no longer knows by id is its caller's to end. Whether any work
    * had no end.
    */
   endRan(
@@ -162,7 +160,7 @@ export class WorkEndings {
       }
       changed = true;
     }
-    return this.#host.endForgotten((scope) => ran(scope)) || changed;
+    return changed;
   }
 
   /** Forgets the jobs let go of, as a conversation's clear does. */

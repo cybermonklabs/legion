@@ -72,6 +72,67 @@ describe("what this Oh My Pi process's events say of a session's subagents", () 
     ]);
   });
 
+  test("a worker subagent's own record between servings is the process's own only from the run it saw start to that run's end, an end frame that came once the facts went included", () => {
+    const live = new OmpLiveRuns();
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    const frame = (status: string, at: number, hostFile: string) =>
+      main.frame(
+        { id: "H", parentToolCallId: "t1", sessionFile: "/s/S1/H.jsonl", status },
+        at,
+        hostFile
+      );
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    frame("started", 5, "/s/S1.jsonl");
+    main.beforeSwitch(agent, "S1", false, 10, "/s/S1.jsonl");
+    const left = main.switched(agent, "S2", "resume");
+    if (left === undefined) throw new Error("the move to S2 cancelled nothing");
+    main.cut(left, [{ agentId: "H", id: "H", status: "cancelled" }]);
+    const ran = (at: number) => live.source("S1").served().ran?.("H", at);
+    const kept = [ran(3), ran(15)];
+    main.dropped("S1");
+    frame("completed", 20, "/s/S2.jsonl");
+    const ended = [ran(15), ran(25)];
+    main.stop();
+    expect([kept, ended]).toEqual([
+      [false, true],
+      [true, false],
+    ]);
+  });
+
+  test("a bound subagent's own record is the process's own from the run it saw start until its binding stops, a record after that run's end, as its dispose's exit, included", () => {
+    const live = new OmpLiveRuns();
+    const main = live.bind(() => undefined, 0);
+    const agent = { id: "Main", kind: "main" } as const;
+    main.sessionStarted(agent, "S1", false);
+    main.toolStarted(agent, "S1", { toolCallId: "t1" });
+    main.frame(
+      { id: "C", parentToolCallId: "t1", sessionFile: "/s/S1/C.jsonl", status: "started" },
+      100,
+      "/s/S1.jsonl"
+    );
+    const sub = live.bind(() => undefined, 0);
+    const spawned = { id: "C", kind: "sub", parentId: "Main" } as const;
+    sub.sessionStarted(
+      spawned,
+      "S1-C",
+      true,
+      () => [],
+      () => undefined,
+      () => undefined
+    );
+    sub.agentEnded(spawned, {
+      messages: [{ completedAt: 200, content: [], role: "assistant", stopReason: "stop" }],
+    });
+    const ran = (at: number) => live.source("S1").served().ran?.("C", at);
+    const bound = [ran(50), ran(300)];
+    sub.stop();
+    const after = ran(Date.now() + 1_000);
+    main.stop();
+    expect([bound, after]).toEqual([[false, true], false]);
+  });
+
   test("a subagent's start frame on the bus of a subagent whose run a move cut reaches the session's next serving where it names a call that subagent started before the move", () => {
     const live = new OmpLiveRuns();
     const main = live.bind(() => undefined, 0);

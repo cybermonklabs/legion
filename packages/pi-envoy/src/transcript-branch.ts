@@ -86,6 +86,21 @@ export function transcriptBranchLeaf(branch: readonly unknown[]): string | null 
   return transcriptEntryId(branch.at(-1));
 }
 
+/** The rebuild of a move of the branch to `branch` that no decision saw (`transcriptBranchDecision`
+ *  reads it as going on from the leaf it last read, while the view's newest entry is not on it). */
+export function transcriptBranchMoved(branch: readonly unknown[]): TranscriptBranchRebuild {
+  const historyStart = transcriptHistoryStart(branch);
+  return {
+    branch,
+    kind: "navigation",
+    position: {
+      historyStart,
+      leaf: transcriptBranchLeaf(branch),
+      resetId: transcriptResetId(branch, historyStart),
+    },
+  };
+}
+
 /** Inspect only entries appended since the last observation. */
 function transcriptContinues(
   manager: SessionManager,

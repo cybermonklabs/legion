@@ -346,6 +346,7 @@ import {
   transcriptBranchDecision,
   transcriptBranchId,
   transcriptBranchLeaf,
+  transcriptBranchMoved,
   transcriptHistoryStart,
   transcriptMayHaveHistory,
 } from "../src/transcript-branch";
@@ -4683,12 +4684,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   /** The host moved back to `session` while a viewer kept its ring, which takes it up as a restore
-   *  does (`OmpAgentStreamTools.moveBack`): what the session gained while the host was away is read
-   *  into its tool records first, another process's records among them, as the release loads the
-   *  session's file anew on the move (`session/session-manager.ts:6624`), then each exit of an
-   *  earlier process the file holds off the branch ends its work, then the host's list takes the
-   *  session up; only then does the ring draw those records, so no frame shows their work as it
-   *  stood before the take-up. */
+   *  does: the records the session gained while the host was away (`streamGain`) are read into its
+   *  tool records first, another process's records among them, as the release loads the session's
+   *  file anew on the move (`session/session-manager.ts:6624`), then each exit of an earlier
+   *  process the file holds off the branch ends its work, then the host's list takes the session
+   *  up (`OmpAgentStreamTools.moveBack`); only then does the ring draw those records, so no frame
+   *  shows their work as it stood before the take-up. A branch that replaces the ring's
+   *  conversation, or one the ring holds none of, restores the tool records itself, with the
+   *  host's list. */
   const takeUpKeptStream = (session: string, context: SessionContext): void => {
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
@@ -4696,156 +4699,216 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (tools === undefined || snapshot === undefined || snapshot === null) return;
     const manager = context.sessionManager;
     const branch = manager.getBranch?.() ?? [];
-    const gained = () => branch;
-    tools.moveBack(
-      branch,
-      manager.getEntries(),
-      () => recordStreamBranchEvents(session, context, gained, false, "tools"),
-      [...snapshot.running, ...snapshot.recent]
-    );
-    recordStreamBranchEvents(session, context, gained, false, "ring");
-    publishAgentStreamTools(session);
-  };
-
-  /** Read new records in journal order. A branch move or reset replaces the conversation;
-   *  a linear compaction adds its summary without republishing the turns already shown.
-   *  `pass` reads them in two halves: `tools` into the tool records alone, drawing nothing and
-   *  leaving the ring where it was, then `ring` into the ring alone, drawn and published; a read
-   *  that replaces the conversation or fills an empty ring restores the tool records itself, so
-   *  it is the `ring` half's alone. */
-  const recordStreamBranchEvents = (
-    session: string,
-    context: SessionContext,
-    readBranch = () => context.sessionManager.getBranch?.() ?? [],
-    settled = false,
-    pass?: "tools" | "ring"
-  ): void => {
-    if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
-      return;
-    }
-    try {
-      const stream = agentStreamOf(session);
-      const previous = agentStreamTip.get(stream);
-      if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) return;
-      const branch = readBranch();
-      const tip = transcriptEntryId(branch.at(-1));
-      if (tip === previous) return;
-      const read =
-        previous === undefined
-          ? -1
-          : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
-      // The release takes a reply it retries off the branch after this reader may have read it,
-      // with a marker from the reply's parent (`discardedEntryId`): the reader goes on from that
-      // parent, the marker drawing the reply where it was.
-      const dropped =
-        read === -1 && previous !== undefined
-          ? branch.findLastIndex((entry) => discardedEntryId(entry) === previous)
-          : -1;
-      const from = dropped === -1 ? read : dropped - 1;
-      let replace = previous !== undefined && from === -1;
-      for (let index = from + 1; !replace && index < branch.length; index += 1) {
-        const entry = branch[index];
-        replace =
-          entry !== null &&
-          typeof entry === "object" &&
-          "type" in entry &&
-          entry.type === "reset_boundary";
-      }
-      if (pass === "tools" && (replace || from === -1)) return;
-      if (replace) {
-        refreshAgentStreamBranch(session, context, {
-          branch,
-          live: liveContext(branch),
-          entries: context.sessionManager.getEntries(),
-        });
+    streamRead(session, () => {
+      const gain = streamGain(session, context, () => branch, false);
+      if (gain?.kind === "replace" || gain?.kind === "fill") {
+        drawStreamGain(session, context, gain);
         return;
       }
-      const subject = agentStreamFramesSubject(session);
-      const order = runtimeTranscriptOrder(branch, from + 1, settled);
-      const end = order?.end ?? branch.length;
-      const managed = managedStreamSession(session, () => branch);
-      const daemonRpc = managed && context.mode === "rpc";
-      let handled: ReadonlySet<string> | undefined;
-      if (from === -1) {
-        const entries = context.sessionManager.getEntries();
-        handled = handledMessages(entries);
-        agentStreamUserOrigins.get(stream)?.restore(entries, managed && context.mode === "tui");
-      }
-      const dispatchIdOf = (message: unknown) => {
-        const live = matchStreamTurn(session, message, daemonRpc);
-        const tag = messageTag(message);
-        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
-        handled ??= handledMessages(context.sessionManager.getEntries());
-        return recordedDispatchTurn(handled, message);
-      };
-      if (from === -1) {
-        const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
-        const live = liveContext(inspectedBranch);
-        restoreAgentStreamTools(
-          stream,
-          context,
-          inspectedBranch,
-          inspectedBranch.length - live.length
-        );
-        const messages = projectStreamBranch(
-          stream,
-          inspectedBranch,
-          live,
-          context,
-          session,
-          dispatchIdOf
-        );
-        for (const message of messages) {
-          stream.record(subject, message, false, dispatchIdOf(message), "journal");
-        }
-      } else {
-        const tools = agentStreamTools.get(stream);
-        const entryOf = (id: string) => context.sessionManager.getEntry?.(id);
-        for (let index = from + 1; index < end; index += 1) {
-          const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
-          if (pass !== "ring") tools?.entry(entry);
-          if (pass === "tools") continue;
-          for (const { event, id } of retriedReplyEvents(entry, entryOf)) {
-            stream.reviseEvent(subject, id, event);
-          }
-          const turn = journalUserTurn(entry);
-          const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
-          const origin =
-            turn === undefined
-              ? undefined
-              : legionTurnOrigin(
-                  stream,
-                  context,
-                  session,
-                  entry,
-                  turn,
-                  daemonRpc,
-                  dispatch !== undefined
-                );
-          const message = transcriptMessage(entry, origin, entryOf);
-          if (message === undefined) continue;
-          stream.record(
-            subject,
-            message,
-            false,
-            turn === undefined ? dispatchIdOf(message) : dispatch,
-            "journal"
-          );
-        }
-      }
-      if (pass === "tools") return;
-      endAgentStreamTurns(stream, session, false);
-      const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
-      if (inspected === undefined) agentStreamTip.delete(stream);
-      else agentStreamTip.set(stream, inspected);
-      publishAgentStreamTools(session);
+      tools.moveBack(branch, manager.getEntries(), gain?.entries ?? [], [
+        ...snapshot.running,
+        ...snapshot.recent,
+      ]);
+      if (gain === undefined) publishAgentStreamTools(session);
+      else drawStreamGain(session, context, gain, false);
+    });
+  };
+
+  /** Runs `read` of the live view of `session`, logging its failure: a live-view failure must not
+   *  change the context the hook returns to the host. */
+  const streamRead = (session: string, read: () => void): void => {
+    try {
+      read();
     } catch (error) {
-      // A live-view failure must not change the context the hook returns to the host.
       logger.warn("envoy: could not stream agent conversation events", {
         error: messageFor(error),
         sessionID: session,
       });
     }
+  };
+
+  /** What the branch of a session gained since its ring's newest entry (`streamGain`). */
+  type StreamGain =
+    | { readonly kind: "replace"; readonly branch: readonly unknown[] }
+    | {
+        readonly kind: "fill" | "append";
+        readonly branch: readonly unknown[];
+        /** The place on `branch` past the newest entry the ring may draw now. */
+        readonly end: number;
+        /** The entries that follow the ring's newest, up to `end`, in the order the runtime wrote
+         *  them; none for `fill`. */
+        readonly entries: readonly unknown[];
+      };
+
+  /**
+   * What the branch of `session`, as `readBranch` reads it, gained since the ring's newest entry
+   * (`agentStreamTip`): nothing; a branch that replaces the ring's conversation, one a move or a
+   * reset gave (`replace`); a branch the ring holds none of (`fill`); or the entries that follow
+   * the ring's newest, in the order the runtime wrote them (`append`). The release takes a reply it
+   * retries off the branch after this reader may have read it, with a marker from the reply's
+   * parent (`discardedEntryId`): the reader goes on from that parent, the marker drawing the reply
+   * where it was.
+   */
+  const streamGain = (
+    session: string,
+    context: SessionContext,
+    readBranch: () => readonly unknown[],
+    settled: boolean
+  ): StreamGain | undefined => {
+    if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
+      return undefined;
+    }
+    const previous = agentStreamTip.get(agentStreamOf(session));
+    if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) {
+      return undefined;
+    }
+    const branch = readBranch();
+    if (transcriptEntryId(branch.at(-1)) === previous) return undefined;
+    const read =
+      previous === undefined
+        ? -1
+        : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
+    const dropped =
+      read === -1 && previous !== undefined
+        ? branch.findLastIndex((entry) => discardedEntryId(entry) === previous)
+        : -1;
+    const from = dropped === -1 ? read : dropped - 1;
+    let replace = previous !== undefined && from === -1;
+    for (let index = from + 1; !replace && index < branch.length; index += 1) {
+      const entry = branch[index];
+      replace =
+        entry !== null &&
+        typeof entry === "object" &&
+        "type" in entry &&
+        entry.type === "reset_boundary";
+    }
+    if (replace) return { branch, kind: "replace" };
+    const order = runtimeTranscriptOrder(branch, from + 1, settled);
+    const end = order?.end ?? branch.length;
+    if (from === -1) return { branch, end, entries: [], kind: "fill" };
+    const entries: unknown[] = [];
+    for (let index = from + 1; index < end; index += 1) {
+      entries.push(order === undefined ? branch[index] : order.entries[index - from - 1]);
+    }
+    return { branch, end, entries, kind: "append" };
+  };
+
+  /**
+   * Draws what the branch of `session` gained (`streamGain`). A branch that replaces the
+   * conversation rebuilds the ring, also where the reads of the session's leaf took the branch as
+   * going on from the leaf they read last while the ring's newest entry is not on it, as a move
+   * another process made while the host was away leaves it; a branch the ring holds none of
+   * restores the tool records and is drawn whole; the entries that follow the ring's newest go to
+   * the tool records, unless `readTools` says those took them already, and to the ring.
+   */
+  const drawStreamGain = (
+    session: string,
+    context: SessionContext,
+    gain: StreamGain,
+    readTools = true
+  ): void => {
+    if (gain.kind === "replace") {
+      const known = {
+        branch: gain.branch,
+        entries: context.sessionManager.getEntries(),
+        live: liveContext(gain.branch),
+      };
+      if (!refreshAgentStreamBranch(session, context, known)) {
+        restoreAgentStream(session, context, transcriptBranchMoved(gain.branch), known);
+      }
+      return;
+    }
+    const stream = agentStreamOf(session);
+    const { branch, end } = gain;
+    const subject = agentStreamFramesSubject(session);
+    const managed = managedStreamSession(session, () => branch);
+    const daemonRpc = managed && context.mode === "rpc";
+    let handled: ReadonlySet<string> | undefined;
+    if (gain.kind === "fill") {
+      const entries = context.sessionManager.getEntries();
+      handled = handledMessages(entries);
+      agentStreamUserOrigins.get(stream)?.restore(entries, managed && context.mode === "tui");
+    }
+    const dispatchIdOf = (message: unknown) => {
+      const live = matchStreamTurn(session, message, daemonRpc);
+      const tag = messageTag(message);
+      if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
+      handled ??= handledMessages(context.sessionManager.getEntries());
+      return recordedDispatchTurn(handled, message);
+    };
+    if (gain.kind === "fill") {
+      const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
+      const live = liveContext(inspectedBranch);
+      restoreAgentStreamTools(
+        stream,
+        context,
+        inspectedBranch,
+        inspectedBranch.length - live.length
+      );
+      const messages = projectStreamBranch(
+        stream,
+        inspectedBranch,
+        live,
+        context,
+        session,
+        dispatchIdOf
+      );
+      for (const message of messages) {
+        stream.record(subject, message, false, dispatchIdOf(message), "journal");
+      }
+    } else {
+      const tools = readTools ? agentStreamTools.get(stream) : undefined;
+      const entryOf = (id: string) => context.sessionManager.getEntry?.(id);
+      for (const entry of gain.entries) {
+        tools?.entry(entry);
+        for (const { event, id } of retriedReplyEvents(entry, entryOf)) {
+          stream.reviseEvent(subject, id, event);
+        }
+        const turn = journalUserTurn(entry);
+        const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
+        const origin =
+          turn === undefined
+            ? undefined
+            : legionTurnOrigin(
+                stream,
+                context,
+                session,
+                entry,
+                turn,
+                daemonRpc,
+                dispatch !== undefined
+              );
+        const message = transcriptMessage(entry, origin, entryOf);
+        if (message === undefined) continue;
+        stream.record(
+          subject,
+          message,
+          false,
+          turn === undefined ? dispatchIdOf(message) : dispatch,
+          "journal"
+        );
+      }
+    }
+    endAgentStreamTurns(stream, session, false);
+    const inspected = transcriptEntryId(branch[end - 1]);
+    if (inspected === undefined) agentStreamTip.delete(stream);
+    else agentStreamTip.set(stream, inspected);
+    publishAgentStreamTools(session);
+  };
+
+  /** Reads the records the branch of `session` gained, in journal order, and draws them
+   *  (`streamGain`, `drawStreamGain`): a branch move or reset replaces the conversation, and a
+   *  linear compaction adds its summary without republishing the turns already shown. */
+  const recordStreamBranchEvents = (
+    session: string,
+    context: SessionContext,
+    readBranch = () => context.sessionManager.getBranch?.() ?? [],
+    settled = false
+  ): void => {
+    streamRead(session, () => {
+      const gain = streamGain(session, context, readBranch, settled);
+      if (gain !== undefined) drawStreamGain(session, context, gain);
+    });
   };
 
   // The session listener runs before detached extension delivery, while this event still belongs

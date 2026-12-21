@@ -205,6 +205,29 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  // Dispatch reads this to show a person's message to the session as its card's own row, not as a
+  // Send waiting at its stored place.
+  test("a session's replay says its Dispatch cards ride its message frames", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-dispatch-cards"
+    );
+    const fixture = createPi();
+    const session = "ses_dispatch_cards";
+    const context = managed(session, () => []);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      natsState.controls
+        .get(agentStreamControlSubject(session))
+        ?.push(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }), "inbox-cards");
+      expect(await answerOn("inbox-cards")).toMatchObject({ dispatchCards: true });
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   test("a resumed session whose task's children the host still runs keeps the task call and its result in progress, and each child running", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
@@ -468,6 +491,95 @@ describe("envoy OMP extension", () => {
           .slice(sentBefore)
           .filter((frame) => frame.kind === "subagents").length
       ).toBeLessThan(updates / 2);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a to-do update's result says what it changed in its first live frame, as a replay says it", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-todo"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_todo";
+    let branch: BranchEntry[] = [];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const hook = (name: string, event: unknown) => fixture.handlers.get(name)?.(event, context);
+    const journal = async (message: { readonly timestamp: number }) => {
+      await hook("message_start", { message });
+      const parentId = branch.at(-1)?.id ?? null;
+      branch = [...branch, journaled(`e${message.timestamp}`, parentId, message)];
+      await hook("message_end", { message });
+    };
+    const update = async (toolCallId: string, at: number, first: string, second: string) => {
+      const args = { op: "update" };
+      await journal({
+        content: [
+          { arguments: args, id: toolCallId, intent: "Updating", name: "todo", type: "toolCall" },
+        ],
+        role: "assistant",
+        timestamp: at,
+      });
+      await hook("tool_execution_start", { args, toolCallId, toolName: "todo" });
+      const details = {
+        op: "update",
+        phases: [
+          {
+            name: "Work",
+            tasks: [
+              { content: "Read the notes", status: first },
+              { content: "Count the files", status: second },
+            ],
+          },
+        ],
+      };
+      const content = [{ text: "Updated.", type: "text" }];
+      await hook("tool_execution_end", {
+        isError: false,
+        result: { content, details },
+        toolCallId,
+        toolName: "todo",
+      });
+      await journal({
+        content,
+        details,
+        isError: false,
+        role: "toolResult",
+        timestamp: at + 100,
+        toolCallId,
+        toolName: "todo",
+      });
+    };
+    const viewOf = (frames: readonly AgentStreamFrame[]) => {
+      const frame = frames.find(
+        (each) => each.kind === "tool-result" && each.result.toolCallId === "t2"
+      );
+      return frame?.kind === "tool-result" ? frame.result.view : undefined;
+    };
+    try {
+      await replay(session, "inbox-tools-todo-watch");
+      await update("t1", 1_000, "in_progress", "pending");
+      const from = published(session).length;
+      await update("t2", 2_000, "completed", "in_progress");
+      const live = viewOf(published(session).slice(from));
+      expect(live).toEqual({
+        changes: [
+          { content: "Read the notes", from: "in_progress", to: "completed" },
+          { content: "Count the files", from: "pending", to: "in_progress" },
+        ],
+        kind: "plan",
+        plan: {
+          entries: [
+            { content: "Read the notes", phase: "Work", status: "completed" },
+            { content: "Count the files", phase: "Work", status: "in_progress" },
+          ],
+        },
+      });
+      expect(viewOf(await replay(session, "inbox-tools-todo-replay"))).toEqual(live);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

@@ -8,7 +8,12 @@ import {
 } from "@legion/contracts/agent-stream-tools";
 import { CallsWork, runningIn } from "./agent-work-calls";
 import { WorkEndings } from "./agent-work-endings";
-import { type AgentWorkOwned, type AgentWorkServed, ProcessEnds } from "./agent-work-ends";
+import {
+  type AgentWorkOwned,
+  type AgentWorkServed,
+  type ProcessBoundary,
+  ProcessEnds,
+} from "./agent-work-ends";
 import { OmittedByScope, RememberedWork, readableScopes } from "./agent-work-remembered";
 import {
   type AgentWorkEnd,
@@ -56,9 +61,18 @@ export interface AgentWorkOptions<T> {
   readonly served?: () => AgentWorkServed | undefined;
   /** When the session's newest turn started, as the adapter's `subagents` frame reads it, read at
    *  each use: an ended child the module forgot leaves the count of those the frame still pins
-   *  (`omitted`) at the next turn, as a kept one leaves the frame (`agentStreamSubagentPinned`).
-   *  Undefined before the session's first turn. */
+   *  (`omitted`) at the next turn, as a kept one leaves the frame. Undefined before the session's
+   *  first turn. */
   readonly turnStartedAt: () => number | undefined;
+  /** Whether the adapter's `subagents` frame pins the ended child `id` after the session's first
+   *  turn, the frame's own test, so a child the module forgot leaves the count as a kept one would
+   *  leave the frame; by default, where its end has no known time or that turn took it
+   *  (`agentStreamSubagentPinned`). The frame's answer for a child changes only with the turn
+   *  (`turnStartedAt`) or the child. */
+  readonly pinned?: (
+    id: string,
+    child: { readonly endedAt?: number | undefined; readonly state: AgentStreamSubagentState }
+  ) => boolean;
 }
 
 /**
@@ -111,6 +125,7 @@ export class AgentWork<T> {
    *  of it. */
   #openScopes: { readonly revision: number; readonly scopes: ReadonlySet<string> } | undefined;
   readonly #turnStartedAt: () => number | undefined;
+  readonly #pinned: AgentWorkOptions<T>["pinned"];
   /** `omitted` as worked out at `revision` for a turn that started at `turnStartedAt`. */
   #pinnedOmitted:
     | { readonly revision: number; readonly turnStartedAt: number; readonly count: number }
@@ -121,6 +136,7 @@ export class AgentWork<T> {
     this.#forget = options.forget;
     this.#callsMoved = options.callsMoved;
     this.#turnStartedAt = options.turnStartedAt;
+    this.#pinned = options.pinned;
     this.#ends = new ProcessEnds(
       options.served ?? (() => undefined),
       (id) => this.#work(id)?.toolCallId,
@@ -128,7 +144,6 @@ export class AgentWork<T> {
     );
     this.#endings = new WorkEndings({
       end: (work, end, at, message, recorded) => this.#end(work, end, at, message, recorded),
-      endForgotten: (ran) => this.#endForgotten(ran),
       ends: this.#ends,
       known: () => this.#known(),
       moveEnd: (work, at) => this.#moveEnd(work, at),
@@ -466,7 +481,9 @@ export class AgentWork<T> {
    * call's work, and its start is `at`, the start of that run. The call that ran it before keeps
    * the end that run had, and the child runs under the new call by `running`'s rules, so a record
    * of an ended process does not run it. Whether it moved: false for an id that is no child the
-   * module knows, a child with no end, one the call already runs, and older news.
+   * module knows, a child with no end, one the call already runs, older news, and a child whose
+   * one end is a process's that came before any record said it ran: no run of it had an end for
+   * the call before to keep, so a later record of that run still reaches that call (`ends`).
    */
   resumed(id: string, toolCallId: string, at?: number): boolean {
     const work = this.#work(id);
@@ -474,7 +491,11 @@ export class AgentWork<T> {
       work?.child !== true ||
       work.toolCallId === toolCallId ||
       !agentStreamSubagentEnded(work.state) ||
-      older(work, at)
+      older(work, at) ||
+      (work.state === "incomplete" &&
+        !work.recorded &&
+        work.startedAt === undefined &&
+        work.openedAt === undefined)
     ) {
       return false;
     }
@@ -502,11 +523,11 @@ export class AgentWork<T> {
   processGone(at?: number, scope?: string): boolean {
     if (scope === undefined) {
       if (at !== undefined) this.#ends.sessionGone(at);
-      const changed = this.#endings.endRan("session", at, () => true);
+      const changed = this.#endRan("session", at, () => true);
       this.#report();
       return changed;
     }
-    const changed = this.#endings.childProcessGone(scope, at);
+    const changed = this.#childProcessGone(scope, at);
     this.#report();
     return changed;
   }
@@ -533,7 +554,7 @@ export class AgentWork<T> {
     );
     const ran = new Set(gone);
     const children = new Set(gone.filter((work) => work.child).map((work) => work.id));
-    this.#endings.endRan(
+    this.#endRan(
       "takeUp",
       at,
       (path, work) =>
@@ -570,7 +591,7 @@ export class AgentWork<T> {
       this.#ends.isExit(work.endedAt) ? undefined : at
     );
     const first = this.#endings.moveToFirstExit(at);
-    const changed = this.#endings.endRan("exit", at, () => true);
+    const changed = this.#endRan("exit", at, () => true);
     this.#report();
     return changed || moved || first;
   }
@@ -585,7 +606,7 @@ export class AgentWork<T> {
    */
   lateExit(at: number, owned: AgentWorkOwned): void {
     const raised = this.#ends.exitRead(at);
-    this.#endings.endRan(
+    this.#endRan(
       "exit",
       at,
       (_scope, work) =>
@@ -626,7 +647,7 @@ export class AgentWork<T> {
       if (work.child && work.again !== true) cut.push(work.id);
       else this.#endings.endBy(work, "cancel", at, undefined);
     }
-    for (const id of cut) this.#endings.childProcessGone(id, at);
+    for (const id of cut) this.#childProcessGone(id, at);
     this.#report();
   }
 
@@ -797,10 +818,10 @@ export class AgentWork<T> {
 
   /**
    * How many children the module forgot past its limit that a `subagents` frame still pins: each
-   * with no end, and each whose end the session's newest turn took or has no known time
-   * (`agentStreamSubagentPinned`), every one of them before the session's first turn. A child the
-   * module let go of by id after its end, the oldest ended one it remembered, counts only before
-   * that first turn, since its end is no longer known.
+   * with no end, and each ended one the frame's own test pins (`AgentWorkOptions.pinned`), every
+   * one of them before the session's first turn. A child the module let go of by id after its end,
+   * the oldest ended one it remembered, counts only before that first turn, since its end is no
+   * longer known.
    */
   get omitted(): number {
     const turnStartedAt = this.#turnStartedAt();
@@ -811,8 +832,10 @@ export class AgentWork<T> {
     }
     let count = this.#runningOmitted;
     for (const work of this.#remembered.values()) {
-      const ended = work.child && agentStreamSubagentEnded(work.state);
-      if (ended && agentStreamSubagentPinned(work, turnStartedAt)) count += 1;
+      if (!work.child || !agentStreamSubagentEnded(work.state)) continue;
+      const pinned =
+        this.#pinned?.(work.id, work) ?? agentStreamSubagentPinned(work, turnStartedAt);
+      if (pinned) count += 1;
     }
     this.#pinnedOmitted = { count, revision: this.#revision, turnStartedAt };
     return count;
@@ -832,8 +855,28 @@ export class AgentWork<T> {
     return [...Array.from(this.#kept.values(), ({ work }) => work), ...this.#remembered.values()];
   }
 
-  /** Ends the work of each call the module no longer knows by id whose scope `ran` names
-   *  (`WorkEndings.endRan`). Whether any of it had no end. */
+  /** Ends what a process that ended at `at` ran (`WorkEndings.endRan`), and the work of each call
+   *  the module no longer knows by id whose scope `ran` names. Whether any of it had no end. */
+  #endRan(
+    by: ProcessBoundary["by"],
+    at: number | undefined,
+    ran: (scope: readonly string[], work?: Work) => boolean,
+    scopes?: readonly string[]
+  ): boolean {
+    const changed = this.#endings.endRan(by, at, ran, scopes);
+    return this.#endForgotten(ran) || changed;
+  }
+
+  /** Ends what the process of the child `id` ran, that process having ended at `at`
+   *  (`WorkEndings.childProcessGone`), and the work of each call the module no longer knows by id
+   *  whose scope holds `id`. Whether any of it had no end. */
+  #childProcessGone(id: string, at: number | undefined): boolean {
+    const changed = this.#endings.childProcessGone(id, at);
+    return this.#endForgotten((scope) => scope.includes(id)) || changed;
+  }
+
+  /** Ends the work of each call the module no longer knows by id whose scope `ran` names. Whether
+   *  any of it had no end. */
   #endForgotten(ran: (scope: readonly string[]) => boolean): boolean {
     let changed = false;
     for (const [toolCallId, call] of this.#calls.entries()) {

@@ -56,19 +56,10 @@ export class OmpTurnPins {
     return this.#turnSincePlan && agentStreamPlanDone(this.#plan.plan) ? EMPTY_PLAN : this.#plan;
   }
 
-  /** When the newest turn started, for the count of the children left out that are still pinned
-   *  (`AgentWorkOptions.turnStartedAt`): a turn an `async-result` started at the earliest end
-   *  among the children it reports, `endedAt` giving each child's end, so none it reports leaves
-   *  the count early; undefined before the first turn. */
-  startedAt(endedAt: (id: string) => number | undefined): number | undefined {
-    const turn = this.#turns.newest;
-    if (turn === undefined) return undefined;
-    let at = turn.at;
-    for (const id of turn.reported) {
-      const end = endedAt(id);
-      if (end !== undefined && end < at) at = end;
-    }
-    return at;
+  /** When the newest turn started (`AgentWorkOptions.turnStartedAt`); undefined before the first
+   *  turn. */
+  turnStartedAt(): number | undefined {
+    return this.#turns.newest?.at;
   }
 
   /** Whether the `subagents` frame pins the child `id` that is in `state`, ended at `endedAt`:
@@ -78,7 +69,7 @@ export class OmpTurnPins {
    *  its end however long before the turn it came. */
   pinned(
     id: string,
-    child: { readonly endedAt?: number; readonly state: AgentStreamSubagentState }
+    child: { readonly endedAt?: number | undefined; readonly state: AgentStreamSubagentState }
   ): boolean {
     const turn = this.#turns.newest;
     return agentStreamSubagentPinned(child, turn?.at) || turn?.reported.includes(id) === true;

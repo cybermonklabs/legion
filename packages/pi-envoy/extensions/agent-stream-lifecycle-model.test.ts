@@ -1146,12 +1146,14 @@ interface Page {
 }
 
 /** What a viewer sees after an event: live, on a fresh replay, and on each child's own page, with
- *  the children whose row gives a page that did not answer. */
+ *  the children whose row gives a page that did not answer, and those with calls of their own
+ *  whose card and row give no page. */
 interface Views {
   readonly live: View;
   readonly replayed: View;
   readonly pages: ReadonlyMap<string, Page>;
   readonly unanswered: readonly string[];
+  readonly uncursored: readonly string[];
 }
 
 /** The status a page of a child's own rows gives each of its calls, by call id: its result's,
@@ -1766,10 +1768,12 @@ class Trial {
 
   /** The page of each child of the session with calls of its own whose row gives a cursor: its
    *  card in `view`, else the row the call that started it shows, on the session's view or on its
-   *  parent's page; and the children whose page did not answer. */
-  async #pages(view: View): Promise<Pick<Views, "pages" | "unanswered">> {
+   *  parent's page; the children whose page did not answer, and those whose card and row give
+   *  none. */
+  async #pages(view: View): Promise<Pick<Views, "pages" | "uncursored" | "unanswered">> {
     const pages = new Map<string, Page>();
     const unanswered: string[] = [];
+    const uncursored: string[] = [];
     const agents = this.model.here().sort((one, other) => one.depth - other.depth);
     for (const agent of agents) {
       if (agent.calls.length === 0) continue;
@@ -1779,7 +1783,10 @@ class Trial {
         ?.find((each) => each.id === agent.name);
       const card = view.subagents.find((each) => each.id === agent.name);
       const cursor = card?.transcript ?? row?.transcript;
-      if (cursor === undefined) continue;
+      if (cursor === undefined) {
+        uncursored.push(agent.key);
+        continue;
+      }
       const frames = await childPage(this.current, cursor);
       if (frames === undefined) {
         unanswered.push(agent.key);
@@ -1787,7 +1794,7 @@ class Trial {
       }
       pages.set(agent.name, { started: startedOf(frames), statuses: pageStatuses(frames) });
     }
-    return { pages, unanswered };
+    return { pages, uncursored, unanswered };
   }
 
   async stop(): Promise<void> {
@@ -1816,6 +1823,15 @@ function expectedOf(agent: ModelAgent): {
   }
   if (run === undefined || run.end === undefined) return { state: "running" };
   return { end: run.end, state: shownEnd(run) };
+}
+
+/** Whether no row names `agent`: a foreground call returns only once its child's run is
+ *  finalized or its turn aborted, which its child's frame gives, so one whose process ended before
+ *  that has no result, and only a result names its children with their states (`resultView`); its
+ *  arguments name them alone. */
+function rowless(model: Model, agent: ModelAgent): boolean {
+  const unreturned = agent.runs.at(-1)?.judged === undefined && agent.framed !== true;
+  return agent.foreground && agent.process !== model.process && unreturned;
 }
 
 /** The status a subagent's own page gives its own call. */
@@ -1873,15 +1889,16 @@ function check(trial: Trial, views: Views): Violation[] {
           flag(4, "ended child still listed", agent.key, detail);
           continue;
         }
-        // A foreground call returns only once its child's run is finalized or its turn aborted,
-        // which its child's frame gives, so one whose process ended before that has no result,
-        // and only a result names its children with their states (`resultView`); its arguments
-        // name them alone.
-        const unreturned = run?.judged === undefined && agent.framed !== true;
-        if (agent.foreground && agent.process !== model.process && unreturned) continue;
-        const parent = agent.parent === undefined ? undefined : model.agent(agent.parent).name;
-        const page = parent === undefined ? undefined : views.pages.get(parent);
-        if (parent !== undefined && page === undefined) continue;
+        if (rowless(model, agent)) continue;
+        const parent = agent.parent === undefined ? undefined : model.agent(agent.parent);
+        const page = parent === undefined ? undefined : views.pages.get(parent.name);
+        if (parent !== undefined && page === undefined) {
+          // No row names a rowless parent, so no page of it lists this child.
+          if (!rowless(model, parent)) {
+            flag(4, "parent page missing", agent.key, `${tag}'s parent ${parent.key} has no page`);
+          }
+          continue;
+        }
         const started = (page ?? view).started
           .get(agent.call)
           ?.find((each) => each.id === agent.name);
@@ -2016,9 +2033,14 @@ function check(trial: Trial, views: Views): Violation[] {
     }
   }
   // A child's page lists its own calls, each by the work it started, and the page of every child
-  // whose row gives one answers.
+  // with calls of its own is reached from its card or its row, and answers.
   for (const key of views.unanswered) {
     flag(4, "page did not answer", key, `${key}'s row gives a page that did not answer`);
+  }
+  for (const key of views.uncursored) {
+    const agent = model.here().find((each) => each.key === key);
+    if (agent !== undefined && rowless(model, agent)) continue;
+    flag(4, "page not reached", key, `${key}'s card and row give no page`);
   }
   for (const agent of model.here()) {
     const listed = views.pages.get(agent.name)?.statuses;
@@ -3376,64 +3398,6 @@ describe("Oh My Pi's subagent lifecycle, at the shortest sequences of another pr
         }
       });
       expect([outcome, [...shown]]).toEqual([[], ["incomplete"]]);
-    }
-  });
-});
-
-describe("Oh My Pi's to-do list, live", () => {
-  test("a to-do update's result says what it changed in its first live frame, as a replay says it", async () => {
-    advanceRowGeneration();
-    resetNatsStandIn();
-    testAgentRoster().splice(0);
-    resetEnvoySessionsForTests();
-    resetEnvoyPluginInterfaceForTests();
-    const session = "ses_lm_todo";
-    clockAt(BASE);
-    const process = await OmpProcess.start(0, new Disk(ROOT), session);
-    const phases = (first: string, second: string) => ({
-      op: "update",
-      phases: [
-        {
-          name: "Work",
-          tasks: [
-            { content: "Read the notes", status: first },
-            { content: "Count the files", status: second },
-          ],
-        },
-      ],
-    });
-    const resultOf = (frames: readonly AgentStreamFrame[]) =>
-      frames.find((frame) => frame.kind === "tool-result" && frame.result.toolCallId === "t2");
-    try {
-      await process.main.hook("session_start");
-      await replay(session);
-      await process.main.call("t1", "todo", { op: "update" }, BASE + 100);
-      await process.main.result("t1", "todo", phases("in_progress", "pending"), BASE + 200);
-      const from = natsState.published.length;
-      await process.main.call("t2", "todo", { op: "update" }, BASE + 300);
-      await process.main.result("t2", "todo", phases("completed", "in_progress"), BASE + 400);
-      await settle();
-      const live = resultOf(published(session, from));
-      const replayed = resultOf(await replay(session));
-      expect(live?.kind === "tool-result" ? live.result.view : undefined).toEqual({
-        changes: [
-          { content: "Read the notes", from: "in_progress", to: "completed" },
-          { content: "Count the files", from: "pending", to: "in_progress" },
-        ],
-        kind: "plan",
-        plan: {
-          entries: [
-            { content: "Read the notes", phase: "Work", status: "completed" },
-            { content: "Count the files", phase: "Work", status: "in_progress" },
-          ],
-        },
-      });
-      expect(replayed?.kind === "tool-result" ? replayed.result.view : undefined).toEqual(
-        live?.kind === "tool-result" ? live.result.view : undefined
-      );
-    } finally {
-      await process.stop();
-      advanceRowGeneration();
     }
   });
 });

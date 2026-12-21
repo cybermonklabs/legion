@@ -31,6 +31,8 @@ type Step =
       readonly state: AgentWorkEnd;
       readonly message?: string;
       readonly at?: number;
+      /** The record says a run of it started. */
+      readonly ran?: boolean;
     }
   | { readonly linked: string }
   | { readonly resumed: string; readonly call: string; readonly at?: number }
@@ -73,8 +75,8 @@ function apply(work: AgentWork<Facts>, step: Step): unknown {
   if ("job" in step)
     return work.jobStarted(step.job, step.call, { at: step.at, owner: step.owner });
   if ("ended" in step) {
-    const { at, message, state } = step;
-    return work.ended(step.ended, { at, message, state });
+    const { at, message, ran, state } = step;
+    return work.ended(step.ended, { at, message, ran, state });
   }
   if ("linked" in step) return work.linked(step.linked);
   if ("resumed" in step) return work.resumed(step.resumed, step.call, step.at);
@@ -675,6 +677,25 @@ const ROWS: readonly (readonly [string, Row])[] = [
       states: { c1: { startedAt: 12, state: "running" } },
       under: { c1: "A" },
       ends: { A: 3, B: 10, C: undefined },
+    },
+  ],
+  [
+    "a resume hands over no child a process's end ended before any record said it ran, and hands over one that ran before that end and one a record of its end says ran",
+    {
+      steps: [
+        { at: 1, call: "A", child: "never", state: "pending" },
+        { at: 1, call: "A", child: "cut" },
+        { at: 1, call: "A", child: "said", state: "pending" },
+        { processGone: 5 },
+        { at: 3, ended: "said", ran: true, state: "completed" },
+        { at: 10, call: "B", resumed: "never" },
+        { at: 10, call: "C", resumed: "cut" },
+        { at: 10, call: "D", resumed: "said" },
+      ],
+      returned: [true, true, true, true, true, false, true, true],
+      calls: { A: "incomplete", B: undefined, C: "in_progress", D: "in_progress" },
+      states: { never: { endedAt: 5, state: "incomplete" } },
+      under: { cut: "A", never: "A", said: "A" },
     },
   ],
   [
@@ -1531,6 +1552,43 @@ describe("the state of a session's work, from its lifecycle events", () => {
     });
     work.takeUp([], 500, () => false);
     expect(work.state("kid")).toEqual({ endedAt: 200, state: "incomplete" });
+  });
+
+  test("a record of a child's own file between servings is the serving process's own only inside a run that process gave the child, so one dated past that run's end moves a take-up's end on", () => {
+    const served = {
+      earlier: [{ end: 200, start: 100 }],
+      ran: (id: string, at: number) => id === "kid" && at >= 250 && at <= 300,
+      start: 500,
+    };
+    const work = new AgentWork<Facts>({ ...NO_TURN, served: () => served });
+    work.jobStarted("bg_x", "bx", { at: 210 });
+    work.recorded(220);
+    work.recorded(280, "kid");
+    work.takeUp([], 500, () => false);
+    const inside = work.state("bg_x")?.endedAt;
+    work.recorded(350, "kid");
+    expect([inside, work.state("bg_x")?.endedAt]).toEqual([220, 350]);
+  });
+
+  test("the host's cancel of a later run's job ends that run alone at the cancel, read after the run's start or before it, not a run that started after it, and the work the child started runs on", () => {
+    const work = new AgentWork<Facts>(NO_TURN);
+    for (const id of ["woken", "early", "late"]) {
+      work.child(id, id, () => ({ title: id }), { at: 1 });
+      work.ended(id, { at: 5, state: "completed" });
+    }
+    work.jobStarted("bg_w", "bw", { at: 2, scope: ["woken"] });
+    work.restarted("woken", 10);
+    work.laterRunCancelled("woken", 12);
+    work.laterRunCancelled("early", 12);
+    work.restarted("early", 10);
+    work.laterRunCancelled("late", 8);
+    work.restarted("late", 10);
+    expect(["woken", "bg_w", "early", "late"].map((id) => work.state(id))).toEqual([
+      { endedAt: 12, startedAt: 10, state: "incomplete" },
+      { startedAt: 2, state: "running" },
+      { endedAt: 12, startedAt: 10, state: "incomplete" },
+      { startedAt: 10, state: "running" },
+    ]);
   });
 
   test("an exit read off the order of the records ends the open work the serving process did not see start at that exit and moves a take-up's end on to it, while work the serving process saw start runs on", () => {

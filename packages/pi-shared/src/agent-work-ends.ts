@@ -17,13 +17,14 @@ export type AgentWorkOwned = (
 /** The times the process serving a session served it, which tell its own records from those of
  *  the processes before it: the start of its current serving, `Infinity` for a session it does not
  *  serve now, and each earlier serving, from its start to the move that left it, oldest first.
- *  `ran` says whether it ran the child `id` at or after `since`, the end of one of those servings:
- *  that child's own records dated after that end are its own too, since it ran the child on
- *  across the time it did not serve the session, or began running it then. */
+ *  `ran` says whether it ran the child `id` at `at`, a time in none of those servings, in a run of
+ *  that child it gave from that run's start to its end: that child's own records dated then are
+ *  its own too, since it ran the child on across the time it did not serve the session, or began
+ *  running it then. */
 export interface AgentWorkServed {
   readonly start: number;
   readonly earlier: readonly { readonly start: number; readonly end: number }[];
-  readonly ran?: (id: string, since: number) => boolean;
+  readonly ran?: (id: string, at: number) => boolean;
 }
 
 /** The newest end of a process that ran a piece of work, and what ended: the session's process,
@@ -164,9 +165,9 @@ export class ProcessEnds {
   }
 
   /** A record dated `at` of one of the session's files, the child `child`'s own where it names
-   *  one, was read: one dated in no serving of the serving process, and of no child that process
-   *  ran in the stretch it lies in, is an earlier process's, which ran until then. Whether it is
-   *  newer than any read before of its stretch. */
+   *  one, was read: one dated in no serving of the serving process, and in no run of the child
+   *  that process ran across the stretch it lies in, is an earlier process's, which ran until
+   *  then. Whether it is newer than any read before of its stretch. */
   recordRead(at: number, child?: string): boolean {
     const served = this.#served();
     const place = placeOf(served, at);
@@ -174,7 +175,7 @@ export class ProcessEnds {
     const carried =
       child !== undefined &&
       place.after !== Number.NEGATIVE_INFINITY &&
-      served?.ran?.(child, place.after) === true;
+      served?.ran?.(child, at) === true;
     return !carried && this.#raise(place.after, at);
   }
 

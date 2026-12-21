@@ -13,6 +13,7 @@ import {
 } from "@legion/contracts";
 import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream";
 import { AgentWork, type AgentWorkOwned } from "@legion/pi-shared/agent-work";
+import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { fileSessionStorage } from "../test/session-storage";
@@ -20,6 +21,7 @@ import { OmpAgentStreamTools, type OmpCursorSource } from "./agent-stream-tools"
 import { type ChildTimes, noteRuns, type OmpJob, type OmpLiveRun } from "./omp-jobs";
 import { OmpLiveRuns } from "./omp-live-runs";
 import type { OmpLiveSource } from "./omp-live-source";
+import { RequestedChildren } from "./omp-requested-children";
 import { SessionFileCalls, watchChildSession } from "./omp-session-file";
 import { entryTime } from "./omp-turn-rules";
 import { transcriptMessages } from "./transcript-messages";
@@ -601,6 +603,59 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ];
     for (const entry of records) tools.entry(entry);
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([["X", "completed"]]);
+  });
+
+  test("a turn a batched async-result starts counts each child left out past the cap as the frame pins it: one it reports stays, and one whose end the turn before took after the earliest end it reports leaves", () => {
+    const { tools } = session([]);
+    tools.restore([], 0);
+    const started = (call: string, children: readonly string[], at: number) => [
+      journal({ ...assistantCall(call, "task", "Delegating", at), stopReason: "toolUse" }),
+      journal(
+        toolResult(call, "task", at + 50, {
+          progress: children.map((child) => ({ assignment: child, id: child, status: "running" })),
+        })
+      ),
+    ];
+    const delivered = (id: string, child: string, ends: number, at: number) => ({
+      customType: "async-result",
+      details: {
+        jobs: [
+          { agentId: child, jobId: child, settledAtMs: ends, status: "completed", type: "task" },
+        ],
+      },
+      id,
+      startedTurn: true,
+      timestamp: new Date(at).toISOString(),
+      type: "custom_message",
+    });
+    const others = Array.from(
+      { length: AGENT_STREAM_TOOL_LIMITS.subagents },
+      (_, index) => `K${index}`
+    );
+    // While every child runs, a full list leaves out the first child heard.
+    for (const entry of [
+      journal({ content: [{ text: "Go", type: "text" }], role: "user", timestamp: 1_000 }),
+      ...started("k64", ["K64"], 1_050),
+      ...started("k1", ["X"], 1_100),
+      ...started("k2", others, 1_200),
+      delivered("k", "K64", 2_000, 2_000),
+      journal({
+        content: [{ text: "Done.", type: "text" }],
+        role: "assistant",
+        stopReason: "stop",
+        timestamp: 2_100,
+      }),
+    ]) {
+      tools.entry(entry);
+    }
+    const counts = () => [
+      tools.subagents().length,
+      tools.omittedSubagents(),
+      tools.runningOmittedSubagents(),
+    ];
+    expect(counts()).toEqual([AGENT_STREAM_TOOL_LIMITS.subagents, 2, 1]);
+    tools.entry(delivered("x", "X", 1_450, 3_000));
+    expect(counts()).toEqual([AGENT_STREAM_TOOL_LIMITS.subagents, 1, 0]);
   });
 
   test("a task call's two children are linked to it and end as the async-result and wait records say, each starting when its own session's header was written, never at its call's start", async () => {
@@ -1750,6 +1805,114 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.subagents().map(({ id }) => id)).toEqual(["kid-2", "other-2", "Last"]);
   });
 
+  // The release keeps of a requested name only `A-Za-z0-9_-`, trimmed and cut at 48
+  // (`sanitizeAgentId`, `task/name-generator.ts:1573-1579` at the pinned tag).
+  test("an open task call's child is found at the id the release makes of the name it requests, other characters dropped and cut at 48", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    mkdirSync(path.join(root, "session"));
+    const long = `${"a".repeat(40)} ${"b".repeat(20)}`;
+    const ids = ["Readthe-notes_2", `${"a".repeat(40)}${"b".repeat(8)}`];
+    for (const id of ids) {
+      writeFileSync(
+        path.join(root, "session", `${id}.jsonl`),
+        `${JSON.stringify({ id, timestamp: new Date(1_500).toISOString(), type: "session" })}\n`
+      );
+    }
+    const requested = {
+      content: [
+        {
+          arguments: { tasks: [{ name: " Read the-notes_#2! " }, { name: long }] },
+          id: "n2",
+          intent: "Delegating",
+          name: "task",
+          type: "toolCall",
+        },
+      ],
+      role: "assistant",
+      timestamp: 2_000,
+    };
+    const branch = [journal(requested)];
+    const { tools } = session(branch, sessionFile);
+    tools.restore(branch, 0);
+    await until("the requested children found", () => tools.subagents().length === 2);
+    expect(tools.subagents().map(({ id }) => id)).toEqual(ids);
+  });
+
+  /** A look for the children an open `task` call requests beside the file of `scope`, the
+   *  session's own `<root>/session.jsonl` where none, through `storage`: each call looks for
+   *  `names` and gives the children the work then holds, once the look listed the folder. */
+  const requestedLook = (
+    root: string,
+    storage: HostSessionStorage,
+    scope: readonly string[] = []
+  ) => {
+    const work = new AgentWork<ChildTimes>({ turnStartedAt: () => undefined });
+    let listings = 0;
+    const counted: HostSessionStorage = {
+      ...storage,
+      listFilesSync: (dir, pattern) => {
+        listings += 1;
+        return storage.listFilesSync(dir, pattern);
+      },
+    };
+    const requested = new RequestedChildren(work, {
+      found: () => undefined,
+      generation: () => 0,
+      storage: () => counted,
+    });
+    const parentFile = path.join(
+      root,
+      ...(scope.length === 0 ? ["session"] : ["session", ...scope])
+    );
+    return async (names: readonly string[]) => {
+      const before = listings;
+      requested.claim(
+        scope,
+        `${parentFile}.jsonl`,
+        { make: (_id, _record, since) => ({ since }) },
+        [{ at: 2_000, names, toolCallId: "n2" }]
+      );
+      await until("the folder listed", () => listings > before);
+      return work.children().map(({ id }) => id);
+    };
+  };
+  const childHeader = (id: string) =>
+    `${JSON.stringify({ id, timestamp: new Date(1_500).toISOString(), type: "session" })}\n`;
+
+  // File storage's listing rethrows a fault other than a missing folder
+  // (`session/session-storage.ts:2166-2178` at the pinned tag), and the release ends its process at
+  // an unhandled rejection (`utils/src/postmortem.ts:861-873`).
+  test("a look for an open task call's children whose folder listing fails finds none, and the next look finds the child", async () => {
+    const root = scratch();
+    mkdirSync(path.join(root, "session"));
+    writeFileSync(path.join(root, "session", "Kid.jsonl"), childHeader("Kid"));
+    let failed = false;
+    const look = requestedLook(root, {
+      ...fileSessionStorage,
+      listFilesSync: (dir, pattern) => {
+        if (failed) return fileSessionStorage.listFilesSync(dir, pattern);
+        failed = true;
+        throw Object.assign(new Error("EIO: i/o error, scandir"), { code: "EIO" });
+      },
+    });
+    expect([await look(["Kid"]), await look(["Kid"])]).toEqual([[], ["Kid"]]);
+  });
+
+  // The release reserves its advisor's transcript name for every subagent id, a child's own
+  // child's included (`task/output-manager.ts:65-68` at the pinned tag), so a request of that name
+  // is written at `-2`.
+  test("an open task call's child requested under the advisor's transcript name is found at the name after it, at any depth", async () => {
+    const root = scratch();
+    mkdirSync(path.join(root, "session", "Kid"), { recursive: true });
+    for (const id of ["__advisor", "__advisor-2", "Kid/Kid.__advisor-2"]) {
+      writeFileSync(path.join(root, "session", `${id}.jsonl`), childHeader(path.basename(id)));
+    }
+    const own = await requestedLook(root, fileSessionStorage)(["__advisor"]);
+    const nested = await requestedLook(root, fileSessionStorage, ["Kid"])(["__advisor"]);
+    expect([own, nested]).toEqual([["__advisor-2"], ["Kid.__advisor-2"]]);
+  });
+
   test("a child its parent's records name only as pending runs in the subagents frame from its own file's first record, at that record's time", async () => {
     const { fileOf, run, tools, watched } = delegating(["C"]);
     mkdirSync(path.join(path.dirname(fileOf("C")), "C"), { recursive: true });
@@ -1913,20 +2076,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const { branch, entries } = exitedApart(sessionFile);
     const { tools } = session(branch, sessionFile);
     tools.restore([], 0);
-    let gained: unknown;
-    tools.moveBack(
-      branch,
-      entries,
-      () => {
-        for (const entry of branch) tools.entry(entry);
-        gained = ends(tools);
-      },
-      []
-    );
-    expect([gained, ends(tools)]).toEqual([
-      [{ endedAt: 3_000, id: "J", state: "incomplete" }],
-      [{ endedAt: 2_500, id: "J", state: "incomplete" }],
-    ]);
+    tools.moveBack(branch, entries, branch, []);
+    expect(ends(tools)).toEqual([{ endedAt: 2_500, id: "J", state: "incomplete" }]);
   });
 
   test("a move back to a session another process served reads a child's run that left no record of its end as one run with that process's later wake of it, from the first run's start", async () => {
@@ -1965,14 +2116,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
         type: "custom_message",
       },
     ];
-    tools.moveBack(
-      gained,
-      gained,
-      () => {
-        for (const entry of gained) tools.entry(entry);
-      },
-      []
-    );
+    tools.moveBack(gained, gained, gained, []);
     const child = () => tools.subagents().find(({ id }) => id === "C");
     await until("the child's own file read", () => child()?.startedAt === 1_200);
     expect(child()).toMatchObject({ endedAt: 3_500, startedAt: 1_200, state: "completed" });
@@ -2313,7 +2457,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       )}`
     );
 
-  test("a child forgotten past the cap keeps its row in the result of the call that started it, with its title, last state and page", async () => {
+  test("a child forgotten past the cap keeps its row in the result of the call that started it, with the title it had, its last state and page", async () => {
     const root = scratch();
     mkdirSync(path.join(root, "session"));
     childFile(root, "Kid0");
@@ -2321,12 +2465,16 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.restore([], 0);
     tools.updated(TASK, "task", { details: { progress: PAST_CAP } }, 1_000);
     expect(tools.subagents().map(({ id }) => id)).not.toContain("Kid0");
-    const result = toolResult(TASK, "task", 3_000, { progress: PAST_CAP });
+    // A result whose progress names each child by its id alone, so its row is the one kept.
+    const result = toolResult(TASK, "task", 3_000, {
+      progress: PAST_CAP.map(({ id, status }) => ({ id, status })),
+    });
     const view = tools.describer.result(result, result.content)?.view;
-    expect(view?.kind === "subagent" ? view.started?.[0] : undefined).toMatchObject({
+    expect(view?.kind === "subagent" ? view.started?.[0] : undefined).toEqual({
       id: "Kid0",
       state: "completed",
       title: "Task 0",
+      transcript: expect.any(String),
     });
     expect(await pageCalls(publisher, "Kid0")).toEqual(["completed"]);
   });
@@ -2350,6 +2498,70 @@ describe("Oh My Pi's tool calls in the live view", () => {
       { id: "Kid", state: "completed", title: "Sleep", transcript: expect.any(String) },
     ]);
     expect(await pageCalls(publisher, "Kid")).toEqual(["completed"]);
+  });
+
+  // A background `task` call's result is written as it spawns its children, each `pending`
+  // (`task/index.ts:1605-1611` at the pinned tag), and the end of each is delivered later.
+  test("after a restart whose restore starts past a compaction's cut, a background child a result before the cut lists as pending reads the take-up's end, then the end its own file or a later delivery gives, its page where its file is stored", async () => {
+    const root = scratch();
+    mkdirSync(path.join(root, "session"));
+    const reply = {
+      content: [{ text: "Slept.", type: "text" }],
+      role: "assistant",
+      stopReason: "stop",
+      timestamp: 1_500,
+    };
+    writeFileSync(
+      path.join(root, "session", "Filed.jsonl"),
+      `${JSON.stringify({ id: "Filed", timestamp: new Date(1_060).toISOString(), type: "session" })}\n${fileLines(
+        [
+          journal(assistantCall("r1", "read", "Reading", 1_100)),
+          journal(toolResult("r1", "read", 1_110, {})),
+          journal(reply),
+        ]
+      )}`
+    );
+    const spawned = toolResult(TASK, "task", 1_050, {
+      async: { jobId: "Filed", state: "running", type: "task" },
+      progress: ["Filed", "Delivered"].map((id) => ({ assignment: id, id, status: "pending" })),
+    });
+    const branch = [
+      journal(assistantCall(TASK, "task", "Delegating", 1_000)),
+      journal(spawned),
+      journal({ content: [{ text: "Later", type: "text" }], role: "user", timestamp: 3_000 }),
+      {
+        customType: "async-result",
+        details: {
+          jobs: [
+            { agentId: "Delivered", jobId: "Delivered", settledAtMs: 2_000, status: "completed" },
+          ],
+        },
+        id: "a1",
+        timestamp: new Date(3_100).toISOString(),
+        type: "custom_message",
+      },
+    ];
+    const { publisher, tools } = session(branch, path.join(root, "session.jsonl"));
+    tools.restore(branch, 2, []);
+    const started = () => {
+      const view = tools.describer.result(spawned, spawned.content)?.view;
+      return view?.kind === "subagent" ? view.started : undefined;
+    };
+    const taken = started();
+    const read = await until("the child's own file read", () =>
+      started()?.[0]?.state === "completed" ? started() : undefined
+    );
+    expect([taken, read]).toEqual([
+      [
+        { id: "Filed", state: "incomplete", title: "Filed" },
+        { id: "Delivered", state: "completed", title: "Delivered" },
+      ],
+      [
+        { id: "Filed", state: "completed", title: "Filed", transcript: expect.any(String) },
+        { id: "Delivered", state: "completed", title: "Delivered" },
+      ],
+    ]);
+    expect(await pageCalls(publisher, "Filed")).toEqual(["completed"]);
   });
 
   test("a task call whose every child the session forgot reads its own job's end", () => {

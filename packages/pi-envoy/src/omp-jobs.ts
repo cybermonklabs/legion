@@ -64,7 +64,7 @@ export function progressState(status: unknown): AgentStreamSubagentState | undef
 
 /** The child a job snapshot names, by the id the session's work keeps it under: a `task` job's
  *  agent; undefined for a job of another type, which runs no child, and one that names none. */
-function snapshotChild(job: Record<string, unknown>): string | undefined {
+export function snapshotChild(job: Record<string, unknown>): string | undefined {
   if (job.type !== undefined && job.type !== "task") return undefined;
   return text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id);
 }
@@ -668,14 +668,21 @@ interface CallRecord {
   };
 }
 
-/** The children a `task` call's arguments request, by name: one item, or a batch under `tasks`,
- *  each an item or a bare name (`task/types.ts:81-151` at the pinned release). */
+/** The children a `task` call's arguments request, by the id the release makes of each name:
+ *  one item, or a batch under `tasks`, each an item or a bare name (`task/types.ts:81-151` at the
+ *  pinned release). The release keeps of a name only `A-Za-z0-9_-`, trimmed and cut at 48, and
+ *  gives a name of none of them a generated id no record names (`task/index.ts:1595-1596`,
+ *  `task/name-generator.ts:1573-1579`), so such a name requests no child found by name. */
 export function requestedChildren(args: unknown): string[] {
   const call = fields(args);
   const items: unknown[] = Array.isArray(call?.tasks) ? call.tasks : [call];
   return items.flatMap((item) => {
     const name = typeof item === "string" ? item : text(fields(item)?.name);
-    return name === undefined ? [] : [name];
+    const id = name
+      ?.trim()
+      .replace(/[^A-Za-z0-9_-]+/g, "")
+      .slice(0, 48);
+    return id === undefined || id === "" ? [] : [id];
   });
 }
 

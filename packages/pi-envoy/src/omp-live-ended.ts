@@ -8,12 +8,14 @@ import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 
 /** What the events of this process gave of a subagent's last run in a serving whose facts went:
  *  whether this process saw a run of it start, the start of that run where it was a later run (a
- *  wake's or a revive's), when and how it ended, and until when this process ran it (`until`,
- *  `Infinity` while that run was open). */
+ *  wake's or a revive's), when and how it ended, and from when until when this process ran it
+ *  (`from`, `until`, `Infinity` while it held it), its end frame's time where that came after the
+ *  facts went. */
 export interface OmpLiveEarlier {
   readonly ran: boolean;
   readonly start?: number;
   readonly end?: { readonly at: number; readonly state: AgentWorkEnd };
+  readonly from?: number;
   readonly until?: number;
 }
 
@@ -136,12 +138,14 @@ export class EndedServings {
     const kept = this.#earlierEnds.get(key);
     const end = earlier.end ?? kept?.end;
     const start = earlier.start ?? kept?.start;
+    const from = earlier.from ?? kept?.from;
     const until = earlier.until ?? kept?.until;
     const now = {
       ran: earlier.ran || kept?.ran === true,
       session,
       ...(end !== undefined && { end }),
       ...(start !== undefined && { start }),
+      ...(from !== undefined && { from }),
       ...(until !== undefined && { until }),
     };
     if (!now.ran && end === undefined) return;
@@ -149,7 +153,8 @@ export class EndedServings {
   }
 
   /** Keeps what `runs`, the subagent `id`'s runs in a serving of `session`, give its last run,
-   *  but an end its binding's stop gave, since that says nothing of how the run went. */
+   *  but an end its binding's stop gave, since that says nothing of how the run went, and `held`,
+   *  when this process ran it (`OmpLiveRuns`). */
   keepLast(
     session: string,
     id: string,
@@ -159,7 +164,8 @@ export class EndedServings {
       readonly state?: AgentWorkEnd;
       readonly stopped?: boolean;
       readonly first: boolean;
-    }[]
+    }[],
+    held: { readonly from: number; readonly until: number } | undefined
   ): void {
     const last = runs.at(-1);
     this.keep(session, id, {
@@ -168,15 +174,17 @@ export class EndedServings {
         last.stopped !== true && { end: { at: last.end, state: last.state } }),
       ran: runs.some((run) => run.start !== undefined),
       ...(last?.first === false && last.start !== undefined && { start: last.start }),
-      ...(last !== undefined && { until: last.end ?? Number.POSITIVE_INFINITY }),
+      ...held,
     });
   }
 
-  /** Whether this process ran the subagent `id` of `session` at or after `since`, as what was kept
-   *  of it gives (`OmpLiveEarlier.until`). */
-  ranSince(session: string, id: string, since: number): boolean {
-    const until = this.#earlierEnds.get(JSON.stringify([session, id]))?.until;
-    return until !== undefined && until >= since;
+  /** Whether this process ran the subagent `id` of `session` at `at`, as what was kept of it
+   *  gives (`OmpLiveEarlier.from`, `until`). */
+  ranAt(session: string, id: string, at: number): boolean {
+    const kept = this.#earlierEnds.get(JSON.stringify([session, id]));
+    return (
+      kept?.until !== undefined && at <= kept.until && at >= (kept.from ?? Number.NEGATIVE_INFINITY)
+    );
   }
 
   /** What was kept of the subagent `id` of `session` (`keep`); undefined where it gives neither a

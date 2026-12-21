@@ -2,40 +2,62 @@ import type {
   AgentStreamStartedChild,
   AgentStreamSubagentState,
 } from "@legion/contracts/agent-stream-tools";
+import type { AgentWork } from "./agent-work";
 import { REMEMBERED } from "./agent-work-remembered";
 
 /** A child the session's work forgot past its limit, as the row of the call that started it showed
  *  it then, and the key of its own records where it keeps any. */
-export interface ForgottenChild {
+interface ForgottenChild {
   readonly started: AgentStreamStartedChild;
   readonly path?: string;
 }
 
+/** How an adapter shows the child `id`, of the facts it keeps of it, in `state`, on the row of the
+ *  result of the call that started it. */
+export type StartedRow<Facts> = (
+  id: string,
+  facts: Facts,
+  state: AgentStreamSubagentState
+) => AgentStreamStartedChild;
+
 /**
- * What a session's adapter keeps of each child its work forgot past its limit (`AgentWork`'s
- * `forget` with `pastLimit`), the newest `REMEMBERED`, as the work remembers forgotten ids: the
- * row the result of the call that started it shows and the key of its own records, so that row
- * keeps its title and last state, live and after a reload, and its page stays reachable, once the
- * work keeps no facts of it.
+ * The row the result of the call that started a child shows of it, from the session's work while
+ * it keeps the child's facts, and once it forgot the child past its limit (`AgentWork`'s `forget`
+ * with `pastLimit`), from the row and the key of its own records kept as it forgot it, the newest
+ * `REMEMBERED`, as the work remembers forgotten ids: so that row keeps its title and last state,
+ * live and after a reload, and its page stays reachable, once the work keeps no facts of it.
  */
-export class ForgottenChildren {
+export class ForgottenChildren<Facts> {
+  readonly #work: Pick<AgentWork<Facts>, "facts" | "state">;
+  readonly #row: StartedRow<Facts>;
   readonly #children = new Map<string, ForgottenChild>();
 
-  /** Keeps the forgotten child `id`; past the bound, lets go of the one kept first. */
-  keep(id: string, child: ForgottenChild): void {
+  constructor(work: Pick<AgentWork<Facts>, "facts" | "state">, row: StartedRow<Facts>) {
+    this.#work = work;
+    this.#row = row;
+  }
+
+  /** The work forgot the child `id` of `facts`: past its limit (`pastLimit`), keeps it as the row
+   *  of its call shows it now, with `path`, the key of its own records; past the bound, lets go of
+   *  the one kept first. */
+  forgot(id: string, facts: Facts, pastLimit: boolean, path: string | undefined): void {
+    const state = this.#work.state(id)?.state;
+    if (!pastLimit || state === undefined) return;
+    const started = this.#row(id, facts, state);
     this.#children.delete(id);
-    this.#children.set(id, child);
+    this.#children.set(id, path === undefined ? { started } : { path, started });
     if (this.#children.size <= REMEMBERED) return;
     const oldest = this.#children.keys().next();
     if (oldest.done !== true) this.#children.delete(oldest.value);
   }
 
-  /** The forgotten child `id` as the row of the call that started it shows it, in `state`, the
-   *  state the work gives it now where it still remembers it; undefined for a child not kept. */
-  started(
-    id: string,
-    state: AgentStreamSubagentState | undefined
-  ): AgentStreamStartedChild | undefined {
+  /** The child `id` as the row of the call that started it shows it: from the work's facts while
+   *  it keeps them, else as it was kept, in the state the work gives it now where it still
+   *  remembers it; undefined for a child neither holds. */
+  started(id: string): AgentStreamStartedChild | undefined {
+    const facts = this.#work.facts(id);
+    const state = this.#work.state(id)?.state;
+    if (facts !== undefined) return state === undefined ? undefined : this.#row(id, facts, state);
     const child = this.#children.get(id);
     if (child === undefined) return undefined;
     return state === undefined || state === child.started.state

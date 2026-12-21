@@ -12,6 +12,10 @@ import { childSessionKey } from "./omp-session-file";
  *  `session/artifacts-dir-entries.ts:16-21` at the pinned release). */
 const RESERVED_IDS = ["local", "btw-history", "annotation-drafts", "url-search"];
 
+/** The advisor's transcript stem, which no subagent id at any depth may name in any letter case
+ *  (`task/output-manager.ts:65-68`). */
+const ADVISOR_ID = "__advisor";
+
 /** What looking for requested children reads of the session's reader. */
 export interface RequestedChildrenHost {
   /** The session's own storage, which holds its subagents' sessions. */
@@ -77,19 +81,28 @@ export class RequestedChildren<T extends ChildTimes> {
     const generation = this.#host.generation();
     const current = () => generation === this.#host.generation();
     void (async () => {
-      await storage.refresh?.({ dirs: [folder] });
-      // Read with the storage's own listing, both synchronous, so the look ends within the turns
-      // the storage's reads take, as each read of a child's file does.
+      // A failed listing finds nothing and lets the next look ask again: the release's file
+      // storage rethrows any fault but a missing folder (`session/session-storage.ts:2166-2178`),
+      // and it ends its process at an unhandled rejection (`utils/src/postmortem.ts:861-873`).
+      let sessions: Set<string>;
       let names: string[];
       try {
-        names = readdirSync(folder);
+        await storage.refresh?.({ dirs: [folder] });
+        if (!current()) return;
+        // Read with the storage's own listing, both synchronous, so the look ends within the turns
+        // the storage's reads take, as each read of a child's file does.
+        try {
+          names = readdirSync(folder);
+        } catch {
+          names = [];
+        }
+        sessions = new Set(
+          storage.listFilesSync(folder, "*.jsonl").map((key) => path.basename(key, ".jsonl"))
+        );
       } catch {
-        names = [];
+        for (const { key } of asks) this.#claimed.delete(key);
+        return;
       }
-      if (!current()) return;
-      const sessions = new Set(
-        storage.listFilesSync(folder, "*.jsonl").map((key) => path.basename(key, ".jsonl"))
-      );
       // Every name the folder holds, a result's markdown or a session, by its first segment after
       // the spawner's id in any letter case, as the release reserves it.
       const markdowns = names.flatMap((file) => (file.endsWith(".md") ? [file.slice(0, -3)] : []));
@@ -99,7 +112,9 @@ export class RequestedChildren<T extends ChildTimes> {
         const segment = name.slice(prefix.length).split(".")[0];
         if (segment) taken.add(segment.toLowerCase());
       }
-      const reserved = new Set(spawner === undefined ? RESERVED_IDS : []);
+      const reserved = new Set(
+        spawner === undefined ? [...RESERVED_IDS, ADVISOR_ID] : [ADVISOR_ID]
+      );
       const held = new Set(this.#work.children().map((child) => child.id.toLowerCase()));
       let kept = false;
       for (const { call, name } of asks) {
