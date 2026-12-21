@@ -55,11 +55,8 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Job test-arm64: the agent session model's run as matrix-leg.sh runs it: `models run agentsession
-# --depth ci --enforce-limit` with the settings `models select` gives, from the root: Quint's
-# typecheck and tests, the simulation of the properties and witnesses, and each fault patch, which
-# must break its property, in a copy of the tree. Its data are the manifest and models under
-# tests/models and the models command; exclusive, so it runs alone, with a 25-minute deadline.
+# Job test-arm64: runs the CI depth with its five-minute limit, as selected by matrix-leg.sh.
+# The target runs alone so other Bazel tests do not compete with the checkers for that budget.
 # keep
 step_test(
     name = "formal_model_agentsession",

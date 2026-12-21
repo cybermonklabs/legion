@@ -162,7 +162,7 @@ Run that pair again after any change to either step.
 ## Where each check runs
 
 At the `ci` depth: `typecheck`; `test`, the 17 scripted runs, and the two scripted-run faults, each applying its patch and failing its run; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`: one run with the 8 witnesses and the 9 holds as invariants, and a search for each of the 10 search faults.
-At the `deep` depth: the same, with each planted fault's inductive check, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and each search fault.
+At the `deep` depth: the same, with an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and each search fault on a hold.
 
 Random runs stay because the inductive check cannot show that a state is reachable.
 They show that the properties are not vacuous (the witnesses), that a planted fault breaks its property and not only the invariant, that the summary agrees with the log (`Agrees`), and they check the holds on a second engine.
@@ -262,9 +262,9 @@ quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-s
 quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --invariant Agrees
 ```
 
-The exhaustive stage runs TLC only in a build Job, as [Build Jobs](../README.md#build-jobs) says:
+The scheduled `formal-models-deep` job runs the deep stage, including TLC.
+Use `--stage exhaustive` to run the inductive baseline and each TLC witness and fault search without simulation:
 
 ```sh
-go -C tools run ./models/cmd/models job agentsession --depth deep --stage exhaustive \
-  --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e'
+MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep --stage exhaustive
 ```

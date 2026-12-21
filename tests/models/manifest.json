@@ -274,15 +274,16 @@
       ],
       "quint": { "main": "agentsession.qnt", "module": "agentsession", "tests": ["agentsession.qnt"] },
       "properties": [
-        { "name": "NoLostInput", "kind": "hold" },
-        { "name": "NoSecondStart", "kind": "hold" },
-        { "name": "OneResultPerCall", "kind": "hold" },
-        { "name": "FencedWrites", "kind": "hold" },
-        { "name": "CheckpointKeepsPairs", "kind": "hold" },
-        { "name": "MayHaveRunOnlyWithoutRecord", "kind": "hold" },
-        { "name": "NotStartedOnlyWithoutStart", "kind": "hold" },
-        { "name": "NoStartAfterNewerReconcile", "kind": "hold" },
-        { "name": "NoStartAfterCancel", "kind": "hold" },
+        { "name": "NoLostInput", "kind": "hold", "stage": "inductive" },
+        { "name": "NoSecondStart", "kind": "hold", "stage": "inductive" },
+        { "name": "OneResultPerCall", "kind": "hold", "stage": "inductive" },
+        { "name": "FencedWrites", "kind": "hold", "stage": "inductive" },
+        { "name": "CheckpointKeepsPairs", "kind": "hold", "stage": "inductive" },
+        { "name": "MayHaveRunOnlyWithoutRecord", "kind": "hold", "stage": "inductive" },
+        { "name": "NotStartedOnlyWithoutStart", "kind": "hold", "stage": "inductive" },
+        { "name": "NoStartAfterNewerReconcile", "kind": "hold", "stage": "inductive" },
+        { "name": "NoStartAfterCancel", "kind": "hold", "stage": "inductive" },
+        { "name": "Agrees", "kind": "hold", "stage": "simulate", "depths": ["deep"] },
         { "name": "duplicateAcknowledged", "kind": "witness" },
         { "name": "staleDriverActive", "kind": "witness" },
         { "name": "attachedAfterReconcile", "kind": "witness" },
@@ -354,21 +355,29 @@
           "name": "mark-may-have-run-after-result",
           "patch": "tests/models/agentsession/faults/mark-may-have-run-after-result.patch",
           "violates": "OneResultPerCall"
+        },
+        {
+          "name": "summary-drifts",
+          "patch": "tests/models/agentsession/faults/summary-drifts.patch",
+          "violates": "Agrees"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
-          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 }
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40, "trace_module": "agentsessionSim" },
+          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": false }
         },
         "deep": {
-          "simulate": { "samples": 10000, "steps": 60, "timeout": "20m" },
+          "simulate": { "samples": 10000, "steps": 60, "trace_module": "agentsessionSim", "timeout": "20m" },
           "exhaustive": {
+            "module": "agentsessionTlc",
+            "view": "ViewSym",
             "workers": 2,
             "heap": "4G",
-            "timeout": "1h",
             "timeouts": { "witness": "5m", "fault": "10m", "transpile": "2m" }
-          }
+          },
+          "inductive": { "invariant": "IndInv", "module": "agentsessionInd", "timeout": "4m", "heap": "3G", "faults": true }
         }
       },
       "inputs": []
