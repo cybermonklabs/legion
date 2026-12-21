@@ -198,6 +198,33 @@ func TestOpeningAChildDoesNotInterruptTheParent(t *testing.T) {
 		}
 		pwStatuses(t, pool, spParent, nil)
 		spNoChildStop(t, pool, spParent)
+
+		by, generation, entry := rootArchitectsRead(t, pool, spParent)
+		if entry.Starts == 0 {
+			t.Fatal("the accepting parent has no open entry to sign off on")
+		}
+		signOff := intake.SignOff{Issue: spParent, By: by, Generation: generation, Entry: entry}
+		refused := pwApply(t, pool, admission, "api", "sign-off-child-open", signOff)
+		pwRefused(t, refused, "SIGNOFF_CHILD_OPEN", "the sign-off with an open child")
+		if !strings.Contains(refused.Refusal.Message, spChild+" (todo)") {
+			t.Fatalf("the sign-off refusal = %q, want the child and its status", refused.Refusal.Message)
+		}
+		if got, after := issue(t, pool, spParent), openStepOf(t, pool, spParent); got.Phase != phase.Accepting ||
+			got.ChildrenWait != nil || after != entry {
+			t.Fatalf("the refused sign-off left phase %s, wait %+v and entry %+v; want acceptance on %+v", got.Phase, got.ChildrenWait, after, entry)
+		}
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 0 {
+			t.Fatalf("worker starts after the refused sign-off = %+v, want none", starts)
+		}
+
+		moveChild(t, pool, admission, "child-closed", spChild, spParent, "done", 2)
+		pwApplied(t, pool, admission, "api", "sign-off-child-closed", signOff)
+		spPass(t, pool, admission)
+		assertRetroStarted(t, pool, spParent, "after signing off on the same entry with the child closed")
+		if told := spNotices(t, pool, spParent); len(told) != 0 {
+			t.Fatalf("awaiting-children notices = %+v, want none for acceptance that already started", told)
+		}
+		spNoChildStop(t, pool, spParent)
 	})
 
 	t.Run("the same owed retry becomes runnable when its slot frees", func(t *testing.T) {

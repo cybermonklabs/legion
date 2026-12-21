@@ -139,11 +139,12 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		}
 	})
 
-	t.Run("a todo on a root held for its children leaves the hold and says why", func(t *testing.T) {
+	t.Run("a todo on a root with a stored legacy child hold leaves the hold and says why", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		root := stepRoot(t, pool, phase.Retro)
 		heldWork{from: phase.Retro, reason: record.HoldForChildren}.stand(t, pool, root)
+		useDefaultPlanSource(t, pool, root.Key, root.Generation)
 		task, outbox, statuses := taskOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key), len(statusWrites(t, pool, root.Key))
 
 		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {

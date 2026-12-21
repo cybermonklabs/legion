@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,9 +30,8 @@ const retroHeldStarts = "Legion starts its merger and its retro together, or its
 	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 
-// reviewingWithoutAcceptance walks key, a root at admitted with its open pull request, through the
-// plan `implementer reviewer` to its reviewing at step 2, on today's line (walksTodaysLine), whose
-// last step's pass holds a parent before its retro: the hold these tests read.
+// reviewingWithoutAcceptance puts the custom line `implementer reviewer` at its review on the
+// line where the retro runs before the merge. Its caller chooses the plan source and child setup.
 func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
@@ -253,36 +253,45 @@ func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
 	}
 }
 
-// A parent whose plan has no acceptance step passes its last step while a Dispatch child of it
-// that its architect filed and never released is open (dispatch://INFRA-3320 R8, record.ChildOpen):
-// the child has no record, so nothing beneath the parent is in the workflow, and only the mirror of
-// Dispatch shows it. A parent is accepted after its children, so the reviewer's pass holds it
-// before its retro, accepted by nothing, its architect told once which child holds it, and a retry
-// is refused naming it. The admission pass that releases it once Dispatch closes the child is
-// admit's TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt. The child is
-// filed after the review began: before it, an open child would have held the start of the review
-// itself (childrenHolding).
+// An open Dispatch child with no daemon issue row still defers the default task's retro.
+// Retrying work cannot start it; admission releases the saved start after the child closes.
 func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := loggedEngine()
 	stepRoot(t, pool, phase.Admitted)
 	reviewingWithoutAcceptance(t, pool, engine, "LEGION-208")
+	useDefaultPlanSource(t, pool, "LEGION-208", 1)
 	seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", "LEGION-208")
 
 	approveReview(t, pool, engine)
 
-	heldBeforeItsRetro(t, pool, engine, "LEGION-208", "after the reviewer's pass")
-	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-208 passed its last step, and Legion holds it before its retro " +
-		"while these Dispatch children of it are open: LEGION-211 (backlog). " +
-		"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
-		"A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-		"once it has the legion label, and its own architect or a person moves it. " +
-		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}}
-	if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
+	key := "LEGION-208"
+	place := record.TaskPlace{Kind: record.PlaceRetro}
+	wait := assertTerminalChildrenWait(t, pool, engine, key, phase.Retro, place, heldParentNeverReleased)
+	if !strings.Contains(wait.Reason, "LEGION-211 (backlog)") {
+		t.Fatalf("the saved reason %q does not name the unreleased child and its Dispatch status", wait.Reason)
 	}
-	retryRefusedWith(t, pool, engine, "LEGION-208", "LEGION-208 waits before its retro while these Dispatch children of it are open: LEGION-211 (backlog). "+
-		retroHeldStarts+" This retry changed nothing.")
+	assertTerminalWaitNotice(t, pool, key, phase.Reviewing, "holding the start of retro", "LEGION-211 (backlog)")
+	if result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision, Reason: "try again"}); result.Refusal != nil {
+		t.Fatalf("retry of a saved start returned the refusal for held work: %+v", result.Refusal)
+	}
+	if after := assertTerminalChildrenWait(t, pool, engine, key, phase.Retro, place, heldParentNeverReleased); !sameChildrenWait(after, wait) {
+		t.Fatalf("retry changed the saved retro from %+v to %+v", wait, after)
+	}
+	if reconcileTerminalChildrenWait(t, pool, engine, key) {
+		t.Fatal("the retro started while the unreleased child was still open")
+	}
+	if starts := startsIn(t, pool, key, claim.RoleImplementer, phase.Retro); len(starts) != 0 {
+		t.Fatalf("the open child allowed %+v, want no retro start", starts)
+	}
+
+	closeIssue(t, pool, engine, heldParentNeverReleased, key, "done", 2)
+	if !reconcileTerminalChildrenWait(t, pool, engine, key) || reconcileTerminalChildrenWait(t, pool, engine, key) {
+		t.Fatal("closing the unreleased child must release the saved retro on the first reconciliation alone")
+	}
+	assertWalksAt(t, pool, engine, key, phase.Retro, place)
+	if starts := startsIn(t, pool, key, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("reconciliation queued %+v, want one retro start", starts)
+	}
 }

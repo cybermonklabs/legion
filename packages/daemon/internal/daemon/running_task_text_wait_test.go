@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -116,7 +116,7 @@ func (r *ownerStepsRig) textVersion(artifact, was, now string, version int) {
 
 // newDefaultTaskTextRig assigns the tested root to the default-steps group. Its owner can
 // change the text of the running task without setting the steps or turning it into an owner plan.
-func newDefaultTaskTextRig(t *testing.T, issues int, steps ...plan.Step) *ownerStepsRig {
+func newDefaultTaskTextRig(t *testing.T, issues int, steps ...planwords.Step) *ownerStepsRig {
 	t.Helper()
 	project := config.Project{DefaultSteps: steps}
 	return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), issues, project, func(r *ownerStepsRig) {
@@ -136,7 +136,7 @@ func newDefaultTaskTextRig(t *testing.T, issues int, steps ...plan.Step) *ownerS
 func (r *ownerStepsRig) startDefaultTaskWithText(first phase.Phase, text string) string {
 	r.t.Helper()
 	r.openGate(first)
-	artifact := r.document("plan.md", textPlan(plan.DefaultTask, "", text))
+	artifact := r.document("plan.md", textPlan(planwords.DefaultTask, "", text))
 	r.registeredRunning(artifact, 1)
 	return artifact
 }
@@ -165,7 +165,7 @@ func (r *ownerStepsRig) holdImplementerStart(text, later string) (artifact, chil
 // replaces it only for the generation of the running task, not for generation 2.
 func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	t.Parallel()
-	r := newDefaultTaskTextRig(t, 1, plan.Step{Role: "planner"}, plan.Step{Role: "implementer"}, plan.Step{Role: "reviewer"})
+	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "planner"}, planwords.Step{Role: "implementer"}, planwords.Step{Role: "reviewer"})
 	const one, two = "Text one", "Text two"
 	plan, child := r.holdImplementerStart(one, two)
 	r.textVersion(plan, one, two, 2)
@@ -199,7 +199,7 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 // no "Text one", and no sentence naming a child that merged.
 func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	t.Parallel()
-	r := newDefaultTaskTextRig(t, 1, plan.Step{Role: "planner"}, plan.Step{Role: "implementer"}, plan.Step{Role: "reviewer"})
+	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "planner"}, planwords.Step{Role: "implementer"}, planwords.Step{Role: "reviewer"})
 	const one, two = "Text one", "Text two"
 	plan, child := r.holdImplementerStart(one, two)
 	r.textVersion(plan, one, two, 2)
@@ -218,7 +218,7 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 // releases its slot, and A's first implementer task has the new text.
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
-	r := newDefaultTaskTextRig(t, 2, plan.Step{Role: "planner"}, plan.Step{Role: "implementer"}, plan.Step{Role: "reviewer"})
+	r := newDefaultTaskTextRig(t, 2, planwords.Step{Role: "planner"}, planwords.Step{Role: "implementer"}, planwords.Step{Role: "reviewer"})
 	waiting, holding := r.issues[0].key, r.issues[1].key
 	const one, two = "Text one", "Text two"
 	plan, child := r.holdImplementerStart(one, two)
@@ -328,7 +328,7 @@ func (r *ownerStepsRig) ownerStepsAfter(told int, was string) []listenerPublish 
 // published after version 2 holds "Text one".
 func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing.T) {
 	t.Parallel()
-	r := newDefaultTaskTextRig(t, 1, plan.Step{Role: "implementer"}, plan.Step{Role: "acceptance", Key: "owner"})
+	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "implementer"}, planwords.Step{Role: "acceptance", Key: "owner"})
 	const one, two = "Text one", "Text two"
 	_, child := r.acceptingWaitsAfterItsMerge(one, two)
 	// The owner-steps told by now are no return's, so the return's is the first one after them.
@@ -353,7 +353,7 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 // text when the return queued it, rather than at its publish, goes out with "Text two".
 func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) {
 	t.Parallel()
-	r := newDefaultTaskTextRig(t, 1, plan.Step{Role: "implementer"}, plan.Step{Role: "acceptance", Key: "owner"})
+	r := newDefaultTaskTextRig(t, 1, planwords.Step{Role: "implementer"}, planwords.Step{Role: "acceptance", Key: "owner"})
 	const one, two, three = "Text one", "Text two", "Text three"
 	plan, child := r.acceptingWaitsAfterItsMerge(one, two)
 	topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))

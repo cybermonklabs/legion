@@ -1,9 +1,7 @@
-// A restart of the daemon in the middle of an owner's plan: a step that had started goes on in the
-// run its start began, and a boot resumes neither a stopped task's step nor a parent held for its
-// children. Each test boots the whole daemon over the real Dispatch of this package's tests, walks
-// an issue from its owner's plan (ownerStepsRig, owner_steps_rig_test.go), stops the daemon and
-// boots a second one on the same store, the same Dispatch and the same ports, each pane outliving
-// the daemon as a tmux pane does (stepRecordsRig's restartWith).
+// Across a daemon restart, a started step keeps its original run, a stopped task stays stopped,
+// and a default task's saved terminal start still waits for its child. The tests boot the daemon
+// twice over the same store, Dispatch and ports; each pane outlives the daemon as a tmux pane
+// does (stepRecordsRig's restartWith).
 package daemon
 
 import (
@@ -194,9 +192,9 @@ func (r *ownerStepsRig) waitBoots(count int) {
 }
 
 // The real boot: a task stopped at testing, whose tester the outbox has suspended
-// (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
-// second one boots on the same store: once its boot has applied its resume by rule, neither issue
-// has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
+// (step_stop), and a default task waiting before merge and retro for the child beneath it.
+// The daemon stops and a second one boots on the same store: neither issue has a start queued
+// or a launch, the tester is still suspended by the daemon, and the saved terminal wait stays.
 // The control clears the stop before the second boot as the workflow writes and clears it together
 // (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
 // testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
@@ -205,24 +203,39 @@ func (r *ownerStepsRig) waitBoots(count int) {
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
+		steps, err := planwords.ParseSteps("implementer reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{DefaultSteps: steps})
 		stopped := r.stopAtTesting()
 		r.on(r.issues[1].key)
-		parent := r.holdForChildren()
+		parent := r.key
+		r.openGate(phase.Implementing)
+		r.runStep("implementer", answerPass, phase.Reviewing)
+		child, _ := r.seedChildInReviewing()
+		r.runStep("reviewer", answerPass, phase.AwaitingChildren)
+		before := r.assertTerminalChildWait(parent, child)
+		stepStarts := r.stepStartsOf(parent)
 		r.restartWith(func() {})
 		r.waitBoots(2)
 		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			for _, key := range []string{stopped, parent} {
 				if launches := r.issueLaunches(key); len(launches) != 0 {
-					t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
+					t.Fatalf("the second boot launched %v on %s, want nothing while its work is held", launches, key)
 				}
 				if starts := r.startsQueued(key); starts != 0 {
-					t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
+					t.Fatalf("the second boot queued %d starts on %s, want none while its work is held", starts, key)
 				}
 			}
 		}
 		r.holds(stopped, record.HoldTaskStopped)
-		r.holds(parent, record.HoldForChildren)
+		if after := r.assertTerminalChildWait(parent, child); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s after the second boot has wait %+v, want the same wait as before: %+v", parent, after, before)
+		}
+		if after := r.stepStartsOf(parent); !slices.Equal(after, stepStarts) {
+			t.Fatalf("%s after the second boot has step starts %v, want the same starts as before: %v", parent, after, stepStarts)
+		}
 		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
 			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
 		}
@@ -277,19 +290,20 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	return r.key
 }
 
-// holdForChildren walks the walk's issue on the plan `implementer reviewer`, with a child beneath it
-// in reviewing (seedChildInReviewing), through its implementer and an approving review: it passes
-// its last step, its plan has no acceptance, and the child is still in the workflow, so Legion holds
-// it before its retro. It answers the issue's key.
-func (r *ownerStepsRig) holdForChildren() string {
+func (r *ownerStepsRig) assertTerminalChildWait(parent, child string) *record.ChildrenWait {
 	r.t.Helper()
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	r.seedChildInReviewing()
-	r.runStep("implementer", answerPass, phase.Reviewing)
-	r.runStep("reviewer", answerPass, phase.Held)
-	r.holds(r.key, record.HoldForChildren)
-	return r.key
+	state := r.restartStateOf(parent)
+	wait := state.issue.ChildrenWait
+	if state.issue.Phase != phase.AwaitingChildren || state.issue.Hold != nil || wait == nil || wait.Start != phase.Merging ||
+		!slices.Equal(wait.Children, []string{child}) {
+		r.t.Fatalf("%s stands in %s with hold %+v and wait %+v, want awaiting_children holding merge for %s", parent, state.issue.Phase, state.issue.Hold, wait, child)
+	}
+	if state.plan == nil || state.plan.Version.Source != record.PlanSourceDefault || len(state.plan.Tasks) != 1 ||
+		state.plan.Tasks[0].ID != wait.Owner || state.plan.Tasks[0].State != record.TaskRunning || state.plan.Tasks[0].HoldReason != "" ||
+		state.plan.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
+		r.t.Fatalf("%s has plan %+v, want the default task owning the wait and running at merge without a legacy hold", parent, state.plan)
+	}
+	return wait
 }
 
 // holds fails the test unless key stands held for reason.

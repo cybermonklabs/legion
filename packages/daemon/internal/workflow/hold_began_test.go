@@ -53,12 +53,10 @@ func TestTheMoveIntoHeldKeepsWhenTheHoldBegan(t *testing.T) {
 	}
 }
 
-// Every move of an issue into held from a phase that is not held dates its hold at the engine's
-// clock (record.Hold.Since), not the failed claim's alone (above): the owner's stop of a running
-// task (stopTask) and a parent held before its retro for its children (holdBeforeRetro) too. A
-// later hold of an issue whose earlier hold ended reads its own beginning, never the ended
-// hold's, and a write that keeps a held issue held, the stop of the task of an issue a failed
-// claim holds, keeps the moment its hold began.
+// A new hold dates its start at the engine's clock (record.Hold.Since), and a wait before the
+// default task's retro dates its saved start (ChildrenWait.Since). A later hold reads its own
+// start, and the owner's stop of a task whose failed claim already holds it keeps the moment
+// the hold began.
 func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	t.Parallel()
 	// later is a moment after stepClock, the clock of the engines below, where a case reads two.
@@ -104,14 +102,18 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 		heldSince(t, pool, root.Key, record.HoldTaskStopped, stepClock, "after its owner's stop")
 	})
 
-	t.Run("a parent held before its retro for its children", func(t *testing.T) {
+	t.Run("a default task waits before its retro for an open child", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
-		seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 		reviewingWithoutAcceptance(t, pool, engine, root.Key)
+		useDefaultPlanSource(t, pool, root.Key, root.Generation)
+		stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 		approvesReviewOf(t, pool, engine, root.Key)
-		heldSince(t, pool, root.Key, record.HoldForChildren, stepClock, "after its reviewer's approval")
+		wait := assertTerminalChildrenWait(t, pool, engine, root.Key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, heldParentChild)
+		if !wait.Since.Equal(stepClock) {
+			t.Fatalf("%s after the reviewer's approval has a retro wait begun at %s, want %s", root.Key, wait.Since, stepClock)
+		}
 	})
 
 	t.Run("a later hold reads its own beginning, not an ended hold's", func(t *testing.T) {

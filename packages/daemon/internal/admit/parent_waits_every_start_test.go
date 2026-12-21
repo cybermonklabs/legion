@@ -455,7 +455,7 @@ func pwNotice(t *testing.T, pool *pgxpool.Pool, from, start phase.Phase, cause s
 	}
 	for _, want := range []string{
 		spParent + " is in awaiting_children, holding the start of " + string(start) + ": " + cause + ".",
-		"No phase of " + spParent + " starts while Dispatch shows an open child under it: " + strings.Join(open, ", ") + ".",
+		"The default task waits for these open children: " + strings.Join(open, ", ") + ".",
 	} {
 		if !strings.Contains(notice.Reason, want) {
 			t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
