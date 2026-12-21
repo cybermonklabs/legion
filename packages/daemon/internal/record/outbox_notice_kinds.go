@@ -27,7 +27,7 @@ const (
 )
 
 // ObligationAlert is what R7's alert point writes for ref, an obligation still open there, as text:
-// the message on its issue (a Dispatch message, which its outbox row posts and retries until
+// the message on its issue (which its outbox row posts and retries until
 // Dispatch takes it) and one alert of the deployment's alert route (an alert-class row, which the
 // outbox delivers once, keyed by its row, and never to the controller). No agent carries either.
 // The two rows are queued in one transaction by the step's carrier.
@@ -327,9 +327,10 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-// PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
-// recorded as the head of another issue's pull request in the same project and repository
-// (validNoticeKinds says when it is written).
+// PRMergedIntoBaseNotice is the architect's notice of a merge into another Legion issue's branch:
+// a non-default branch recorded as the head of another issue's pull request in the same project
+// and repository, or one whose name is another issue's Legion branch (workflow's
+// Engine.OtherIssueBase; validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its
