@@ -339,15 +339,17 @@ func (r *connectionRelay) backendPIDs() []int32 {
 }
 
 // The migration 20261216010614 replaces the vector trigger's functions, so with the previous build
-// serving and this tree's process booted beside it, the database migrated forward, a write of the
-// previous build runs this tree's sync. A test session holds the attach key, which both builds' index
-// passes try, so neither attaches the new project's partition meanwhile. The previous build's edit of
-// a comment whose window rows hold a vector and no project, as rows the project-key fill has not
-// reached hold, writes each window's new text through embeddings_enqueue_window, which labels it: the
-// sync copies nothing into the default partition and queues an owner repair awaiting the project's
-// partition. The edit carries its block ids (base_revision and blocks), so each window keeps its id and
-// its vector. An issue's title is not the stimulus: a title write of an issue whose row holds a vector
-// writes no embeddings row on this tree's schema and owes the issue its embedding
+// serving and this tree's process booted beside it, the database migrated forward, a write of a
+// meaning source runs this tree's sync, whichever build sends it. A test session holds the attach
+// key, which both builds' index passes try, so neither attaches the new project's partition
+// meanwhile. The previous build's edit of a comment whose window rows hold a vector and no project,
+// as rows the project-key fill has not reached hold, owes the comment its windows, and the window
+// arm writes each window's new text through embeddings_enqueue_window, which labels it: the sync
+// copies nothing into the default partition and queues an owner repair awaiting the project's
+// partition. Either build's arm can write them, as the windows of the comment's first text were
+// written. The edit carries its block ids (base_revision and blocks), so each window keeps its id
+// and its vector. An issue's title is not the stimulus: a title write of an issue whose row holds a
+// vector writes no embeddings row on this tree's schema and owes the issue its embedding
 // (embeddings_enqueue_issue, migration 20261221032447). The call the previous build's repair sends for
 // the comment (meaning_vectors_repair_owner) answers 55P03. Only the previous build runs the
 // maintenance pass, every second (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL; this tree's waits an
@@ -401,6 +403,11 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 		answer := previous.call(t, http.MethodGet, "/api/v1/comments/"+comment+"/blocks", "", http.StatusOK)
 		return json.Unmarshal(answer, &blocks) == nil && blocks.Indexed && blocks.Revision != nil && len(blocks.Blocks) == 1
 	})
+	var windows int
+	testwait.Eventually(t, "the window arm to write the comment's windows", func() bool {
+		return database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = $1 and split_part(id, '#', 1) = $2`,
+			kind, owner).Scan(&windows) == nil && windows > 0
+	})
 	for _, sql := range []string{
 		`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
 			embedded_hash = content_hash, model = 'first', embedded_at = now() where kind = $1 and split_part(id, '#', 1) = $2`,
@@ -411,26 +418,27 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 			t.Fatalf("seed the comment's window vectors: %v", err)
 		}
 	}
-	var windows int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = $1 and split_part(id, '#', 1) = $2 and embedding is not null`,
-		kind, owner).Scan(&windows); err != nil || windows == 0 {
-		t.Fatalf("the comment has %d windows holding a vector (%v), want some", windows, err)
-	}
 	edit := jsonBody(t, map[string]any{"body": "After the edit.", "base_revision": *blocks.Revision,
 		"blocks": []map[string]any{{"id": blocks.Blocks[0].ID, "from": 0}}})
 	if _, err := previous.tryCall(http.MethodPatch, "/api/v1/comments/"+comment, edit, http.StatusOK); err != nil {
 		t.Fatalf("the previous build's comment edit: %v", err)
 	}
-	var copies, inDefault, awaiting int
+	testwait.Eventually(t, "the window arm to write the edited comment's windows", func() bool {
+		var relabelled bool
+		return database.Pool.QueryRow(ctx, `select bool_and(project_key is not null and text_snapshot like '%After the edit%') from embeddings where kind = $1 and split_part(id, '#', 1) = $2`,
+			kind, owner).Scan(&relabelled) == nil && relabelled
+	})
+	var copies, inDefault, awaiting, kept int
 	if err := database.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors where kind = $1 and split_part(id, '#', 1) = $2),
 		(select count(*) from only meaning_vectors_default where project_key = $3),
-		(select count(*) from meaning_vectors_owner_repairs where kind = $1 and owner_id = $2 and awaiting_partition = $3)`,
-		kind, owner, project).Scan(&copies, &inDefault, &awaiting); err != nil {
+		(select count(*) from meaning_vectors_owner_repairs where kind = $1 and owner_id = $2 and awaiting_partition = $3),
+		(select count(*) from embeddings where kind = $1 and split_part(id, '#', 1) = $2 and embedding is not null)`,
+		kind, owner, project).Scan(&copies, &inDefault, &awaiting, &kept); err != nil {
 		t.Fatal(err)
 	}
-	if copies != 0 || inDefault != 0 || awaiting != 1 {
-		t.Fatalf("after the previous build's write: %d copies of the comment's windows, %d rows of the project in the default partition, %d entries awaiting its partition; want 0, 0 and 1",
-			copies, inDefault, awaiting)
+	if kept != windows || copies != 0 || inDefault != 0 || awaiting != 1 {
+		t.Fatalf("after the edit's windows were written: %d of %d windows hold their vector, %d copies of them, %d rows of the project in the default partition, %d entries awaiting its partition; want all, 0, 0 and 1",
+			kept, windows, copies, inDefault, awaiting)
 	}
 	if _, err := database.Pool.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); !store.IsLockNotAvailable(err) {
 		t.Fatalf("the previous build's repair call for an owner whose project has no partition answered %v, want 55P03", err)
