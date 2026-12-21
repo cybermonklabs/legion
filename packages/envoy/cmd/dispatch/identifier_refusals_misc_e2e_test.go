@@ -858,12 +858,12 @@ func (sent famMiscSent) observed(s *identifierRoleStack, req identifierBuiltRequ
 // effects: the binders refusal-build's B-to-H comparison runs, the case's own, each side's issue
 // in its request's path (famMiscBindPathIssueKeys), the token each side's request presented
 // (famMiscBindPresentedTokens), and each side's write_recipients rows and fixture tokens, own on
-// the left (famMiscBOnHDatabase). It compares them only where the two databases held alike, before
-// the two requests, the rows each request's seed, its own writes and the route's reads (sites)
-// name (famMiscPriorState), the check that the copy matched: sharedPrior as sharedReq's capture read
-// shared's, seeds the windows of the builder on own and on shared, builders those of B's own
-// builder (zero for W's seeded request), and hStart the transaction snapshot as the first process
-// after W's seeding served it.
+// the left (famMiscBOnHDatabase). Before it compares them it holds the rows the two databases held
+// before the two requests, those each request's seed, its own writes and the route's reads (sites)
+// name, to each other (famMiscPriorState), the check that the copy matched, and judges them
+// (famMiscCompareCase): sharedPrior as sharedReq's capture read shared's, seeds the windows of the
+// builder on own and on shared, builders those of B's own builder (zero for W's seeded request), and
+// hStart the transaction snapshot as the first process after W's seeding served it.
 func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntry, own, shared famMiscBuild, hStart string, ownReq, sharedReq identifierBuiltRequest, sharedSent famMiscSent, sharedPrior identifierEffectSnapshot, sites []famMiscReadSite, seeds, builders [2]identifierXactWindow) {
 	label := "mixed-build/" + entry.ID + "/base-own"
 	ownReq.UserAgent = m.h.nextUserAgent("mixed-b-own-" + entry.ID)
@@ -908,41 +908,47 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	if err := famMiscBindPresentedSecrets(headers[0], headers[1], priorBinder); err != nil {
 		t.Errorf("%s: bind the secrets the two requests presented: %v", label, err)
 	}
-	notComparable, selection := famMiscPriorState(famMiscPriorCase{
+	prior, selection := famMiscPriorState(famMiscPriorCase{
 		entry: entry.ID, hStart: hStart, sites: sites, census: m.census.BaseCommit,
 		prior: priors, reqs: reqs, headers: headers, credentials: credentials, seeds: seeds, builders: builders, viewers: viewers, personClause: personClause,
 		identities: famMiscReadIdentities(t, own.stack), unique: famMiscReadUniqueSchema(t, own.stack),
 		factsAt: m.windows.factsAt([2]string{own.stack.DatabaseURL, shared.stack.DatabaseURL}), logf: t.Logf,
 	}, priorBinder)
-	if !famMiscJudgePriorState(t, entry.ID, notComparable, selection, identifierInventoryEnabled(), identifierInventoryMixedBuild) {
-		return
-	}
-
-	binder := newIdentifierIDBinder()
-	own.stack.quiesce(t, "B-own before comparison "+entry.ID)
-	shared.stack.quiesce(t, "B-shared before comparison "+entry.ID)
-	famMiscBindPathIssueKeys(t, entry.Pattern, own.stack, shared.stack, ownReq, &sharedReq, ownSent.ans, sharedSent.ans, binder)
-	famMiscBindPresentedTokens(t, own.stack, shared.stack, ownReq, sharedReq, binder)
-	if sharedReq.AfterComparison != nil {
-		left, right := ownSent.ans, sharedSent.ans
-		if ownSent.paired != nil && sharedSent.paired != nil {
-			left = httpAnswer{status: ownSent.paired.Status, header: ownSent.paired.Header, body: ownSent.paired.Body}
-			right = httpAnswer{status: sharedSent.paired.Status, header: sharedSent.paired.Header, body: sharedSent.paired.Body}
+	famMiscCompareCase(t, label, entry.ID, prior, selection, identifierInventoryMixedBuild, func() identifierComparisonResult {
+		binder := newIdentifierIDBinder()
+		own.stack.quiesce(t, "B-own before comparison "+entry.ID)
+		shared.stack.quiesce(t, "B-shared before comparison "+entry.ID)
+		famMiscBindPathIssueKeys(t, entry.Pattern, own.stack, shared.stack, ownReq, &sharedReq, ownSent.ans, sharedSent.ans, binder)
+		famMiscBindPresentedTokens(t, own.stack, shared.stack, ownReq, sharedReq, binder)
+		if sharedReq.AfterComparison != nil {
+			left, right := ownSent.ans, sharedSent.ans
+			if ownSent.paired != nil && sharedSent.paired != nil {
+				left = httpAnswer{status: ownSent.paired.Status, header: ownSent.paired.Header, body: ownSent.paired.Body}
+				right = httpAnswer{status: sharedSent.paired.Status, header: sharedSent.paired.Header, body: sharedSent.paired.Body}
+			}
+			sharedReq.AfterComparison(t, &sharedReq, own.stack, shared.stack, left, right, binder)
 		}
-		sharedReq.AfterComparison(t, &sharedReq, own.stack, shared.stack, left, right, binder)
-	}
-	bindWriteRecipientRows(&sharedReq, own.stack, shared.stack, ownSent.ans, sharedSent.ans, ownSent.window, sharedSent.window, binder)
-	bindFixtureTokenRows(t, own.stack, shared.stack, binder)
-	ownServing := append([]*identifierRoleStack{own.stack}, own.beside...)
-	sharedServing := append([]*identifierRoleStack{shared.stack}, shared.beside...)
-	ownObs := ownSent.observed(own.stack, ownReq, entry.Pattern)
-	ownObs.FactsPasses = famMiscFactsProcesses(ownReq.inventoryEffects.Window, ownServing...)
-	sharedObs := sharedSent.observed(shared.stack, sharedReq, entry.Pattern)
-	sharedObs.FactsPasses = famMiscFactsProcesses(sharedReq.inventoryEffects.Window, sharedServing...)
-	famMiscLogFactsLines(t, label, "B-own", ownReq.inventoryEffects.Window, ownServing)
-	famMiscLogFactsLines(t, label, "B-shared", sharedReq.inventoryEffects.Window, sharedServing)
-	res := famMiscBOnHDatabase(ownObs, sharedObs, ownReq, sharedReq, binder, m.h.effectConfig(t, sharedReq))
-	if !res.Equal {
+		bindWriteRecipientRows(&sharedReq, own.stack, shared.stack, ownSent.ans, sharedSent.ans, ownSent.window, sharedSent.window, binder)
+		bindFixtureTokenRows(t, own.stack, shared.stack, binder)
+		ownServing := append([]*identifierRoleStack{own.stack}, own.beside...)
+		sharedServing := append([]*identifierRoleStack{shared.stack}, shared.beside...)
+		ownObs := ownSent.observed(own.stack, ownReq, entry.Pattern)
+		ownObs.FactsPasses = famMiscFactsProcesses(ownReq.inventoryEffects.Window, ownServing...)
+		sharedObs := sharedSent.observed(shared.stack, sharedReq, entry.Pattern)
+		sharedObs.FactsPasses = famMiscFactsProcesses(sharedReq.inventoryEffects.Window, sharedServing...)
+		famMiscLogFactsLines(t, label, "B-own", ownReq.inventoryEffects.Window, ownServing)
+		famMiscLogFactsLines(t, label, "B-shared", sharedReq.inventoryEffects.Window, sharedServing)
+		return famMiscBOnHDatabase(ownObs, sharedObs, ownReq, sharedReq, binder, m.h.effectConfig(t, sharedReq))
+	})
+}
+
+// famMiscCompareCase judges entry's prior state (famMiscJudgePriorState), then compares its two B
+// answers through compare and fails t by name on each difference the comparison leaves, whatever
+// rows the judgement left out or failed on: no prior-state row keeps the answers from being
+// compared, and no rule yet traces an answer difference to an h-writes row.
+func famMiscCompareCase(t famMiscJudgeT, label, entry string, prior *identifierMixedBuildRecord, selection *identifierMixedBuildSelection, record func(identifierInventoryT, identifierMixedBuildRecord), compare func() identifierComparisonResult) {
+	famMiscJudgePriorState(t, entry, prior, selection, record)
+	if res := compare(); !res.Equal {
 		t.Errorf("%s: B-own to B-shared comparison failed:\n  %s", label, strings.Join(res.Differences, "\n  "))
 	}
 }
@@ -1241,8 +1247,9 @@ func TestMixedBuildCountsTheFactsPassesInsideTheWindow(t *testing.T) {
 }
 
 // The classes of a row that one of mixed-build's two databases held before B's requests and the
-// other did not, each by its rule (famMiscPriorStateClass, famMiscNotComparable). A b-seeds row, an
-// unclassed one and an unread side are findings (famMiscPriorFinding).
+// other did not, each by its rule (famMiscPriorStateClass, famMiscPriorRecord). An h-writes row is
+// left out of the comparison of rows; every other class, and an unread side, is a finding
+// (famMiscPriorFinding).
 const (
 	famMiscPriorWSeeds    = "w-seeds"
 	famMiscPriorHWrites   = "h-writes"
@@ -2367,7 +2374,11 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 		for side := range 2 {
 			for _, r := range rows[side][table] {
 				if !r.paired {
-					diffs = append(diffs, famMiscPriorDiff{table: table, key: r.key, xmin: r.xmin, side: side, reasons: in.kept[side].rows[table][r.key]})
+					d := famMiscPriorDiff{table: table, key: r.key, xmin: r.xmin, side: side, reasons: in.kept[side].rows[table][r.key]}
+					if table == "projects" {
+						d.project, _ = r.value["key"].(string)
+					}
+					diffs = append(diffs, d)
 				}
 			}
 		}
@@ -2570,11 +2581,13 @@ func famMiscBindFactsBuild(side int, key string, value map[string]any, factsAt f
 }
 
 // famMiscPriorDiff is a row one side's prior state holds that pairs with no row of the other's: its
-// table, key and xmin, its side, 0 for B-own and 1 for B-shared, and why the check holds it.
+// table, key and xmin, its side, 0 for B-own and 1 for B-shared, why the check holds it, and for a
+// projects row its key column, which a VisibleProjectsSQL sees= difference names.
 type famMiscPriorDiff struct {
 	table, key, xmin string
 	side             int
 	reasons          []string
+	project          string
 }
 
 // famMiscPriorCase is one case's prior-state check: the entry and hStart, the transaction snapshot
@@ -2608,10 +2621,11 @@ type famMiscPriorCase struct {
 	logf         func(string, ...any)
 }
 
-// famMiscPriorState is c's not-comparable record, nil where the rows each side holds
-// (famMiscSelectPriorRows) pair under binder, refusal-build's B-to-H binders, the fixture tokens'
-// (bindFixtureTokenRows) and those the rows' own pairing makes (famMiscPriorStateDiffs), the two
-// viewers agree (famMiscViewerFlagDiffs, famMiscViewerSeesDiffs) and so do PersonClause's answers
+// famMiscPriorState is c's record of the rows the two databases held differently, nil where the rows
+// each side holds (famMiscSelectPriorRows) pair under binder, refusal-build's B-to-H binders, the
+// fixture tokens' (bindFixtureTokenRows) and those the rows' own pairing makes
+// (famMiscPriorStateDiffs), the two viewers agree (famMiscViewerFlagDiffs, famMiscViewerSeesDiffs)
+// and so do PersonClause's answers
 // (famMiscPersonClauseDiffs), or where a capture read no prior state; and the selection, which the
 // case's record carries either way. With no sites, a route the census does not hold, every table
 // either capture read is held whole. Access.Resolve's read of VisibleProjectsSQL selects no row:
@@ -2625,7 +2639,7 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 		}
 	}
 	if len(unread) > 0 {
-		rec := famMiscNotComparable(c.entry, nil, unread, c.hStart, c.prior[1].XactEnd, c.builders)
+		rec := famMiscPriorRecord(c.entry, nil, unread, c.hStart, c.prior[1].XactEnd, c.builders)
 		return &rec, nil
 	}
 	sites := c.sites
@@ -2658,7 +2672,7 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 	if len(diffs) == 0 {
 		return nil, selection
 	}
-	rec := famMiscNotComparable(c.entry, diffs, nil, c.hStart, c.prior[1].XactEnd, c.builders)
+	rec := famMiscPriorRecord(c.entry, diffs, nil, c.hStart, c.prior[1].XactEnd, c.builders)
 	rec.RowsByHold = map[string]int{}
 	for _, d := range diffs {
 		rec.RowsByHold[famMiscHoldOf(d, sites)]++
@@ -3081,7 +3095,7 @@ func famMiscIsTimestamp(s string) bool {
 // served that database, was written by W's seeding, its only writer before then, so B-own's copy
 // should hold it too (w-seeds), and any later one outside B's builder window by H's process or
 // another serving beside it (h-writes). A row of B-own's takes h-writes only from its B-shared
-// counterpart (famMiscNotComparable), and a row whose xmin cannot be placed against hStart and
+// counterpart (famMiscPriorRecord), and a row whose xmin cannot be placed against hStart and
 // sharedEnd, the shared capture's snapshot, is unclassed.
 func famMiscPriorStateClass(d famMiscPriorDiff, hStart, sharedEnd string, builders [2]identifierXactWindow) string {
 	x, err := strconv.ParseUint(d.xmin, 10, 64)
@@ -3101,37 +3115,48 @@ func famMiscPriorStateClass(d famMiscPriorDiff, hStart, sharedEnd string, builde
 	return famMiscPriorHWrites
 }
 
-// famMiscPriorFinding reports whether class names no difference the environment explains: b-seeds,
-// a row no class rule places, and an unread side.
+// famMiscPriorFinding reports whether class names a row difference the comparison does not leave
+// out: every class but h-writes, w-seeds and an unread side included.
 func famMiscPriorFinding(class string) bool {
-	return class == famMiscPriorBSeeds || class == famMiscPriorUnclassed || class == famMiscPriorUnread
+	return class != famMiscPriorHWrites
 }
 
-// famMiscNotComparable is entry's record of a case not comparable for diffs, the rows its two
-// databases held differently, or unread, the sides whose prior state no capture read (class unread):
-// each row classed (famMiscPriorStateClass), a B-own row with no class of its own taking h-writes
-// where the B-shared row of its table and key is h-writes, the copy's state of a row H's side
-// changed. The record names the first idRefMixedBuildRowsKept rows, findings first, with why the
-// check held each, and the case takes the first of unread, unclassed, b-seeds, h-writes and
-// w-seeds any row has, so no row the environment leaves unexplained is hidden under a class it
-// explains.
-func famMiscNotComparable(entry string, diffs []famMiscPriorDiff, unread []string, hStart, sharedEnd string, builders [2]identifierXactWindow) identifierMixedBuildRecord {
-	rank := map[string]int{famMiscPriorWSeeds: 1, famMiscPriorHWrites: 2, famMiscPriorBSeeds: 3, famMiscPriorUnclassed: 4, famMiscPriorUnread: 5}
-	rec := identifierMixedBuildRecord{Entry: entry, Outcome: idRefMixedBuildNotComparable, RowsByClass: map[string]int{}, Unread: unread}
+// famMiscPriorRecord is entry's record, compared, of the rows its two databases held differently
+// (diffs), and unread, the sides whose prior state no capture read (class unread): each row classed
+// (famMiscPriorStateClass), a B-own row with no class of its own taking h-writes where the B-shared
+// row of its table and key is h-writes, the copy's state of a row H's side changed, and a
+// VisibleProjectsSQL sees= difference taking h-writes where it names the key of a B-shared projects
+// row that is h-writes, a project H's side wrote. The record names the first
+// idRefMixedBuildRowsKept rows, findings first, with why the check held each, and takes the first of
+// unread, unclassed, b-seeds, w-seeds and h-writes any row has as its class, so no row the
+// comparison does not leave out is hidden under a class it does.
+func famMiscPriorRecord(entry string, diffs []famMiscPriorDiff, unread []string, hStart, sharedEnd string, builders [2]identifierXactWindow) identifierMixedBuildRecord {
+	rank := map[string]int{famMiscPriorHWrites: 1, famMiscPriorWSeeds: 2, famMiscPriorBSeeds: 3, famMiscPriorUnclassed: 4, famMiscPriorUnread: 5}
+	rec := identifierMixedBuildRecord{Entry: entry, Outcome: idRefMixedBuildCompared, RowsByClass: map[string]int{}, Unread: unread}
 	if len(unread) > 0 {
 		rec.Class = famMiscPriorUnread
 	}
 	classes := make([]string, len(diffs))
 	hWritten := map[[2]string]bool{}
+	hProjects := map[string]bool{}
 	for i, d := range diffs {
 		classes[i] = famMiscPriorStateClass(d, hStart, sharedEnd, builders)
 		if d.side == 1 && classes[i] == famMiscPriorHWrites {
 			hWritten[[2]string{d.table, d.key}] = true
+			if d.table == "projects" && d.project != "" {
+				hProjects[d.project] = true
+			}
 		}
 	}
 	for i, d := range diffs {
-		if d.side == 0 && classes[i] == famMiscPriorUnclassed && hWritten[[2]string{d.table, d.key}] {
-			classes[i] = famMiscPriorHWrites
+		if classes[i] == famMiscPriorUnclassed {
+			project, sees := strings.CutPrefix(d.key, "sees=")
+			switch {
+			case d.side == 0 && hWritten[[2]string{d.table, d.key}]:
+				classes[i] = famMiscPriorHWrites
+			case d.table == famMiscViewerTable && sees && hProjects[project]:
+				classes[i] = famMiscPriorHWrites
+			}
 		}
 		rec.RowsByClass[classes[i]]++
 		if rank[classes[i]] > rank[rec.Class] {
@@ -3155,36 +3180,32 @@ type famMiscJudgeT interface {
 	Logf(format string, args ...any)
 }
 
-// famMiscJudgePriorState records entry's mixed-build outcome on t's case through record, with
-// selection, the rows its check held, and reports whether its two B answers may be compared:
-// notComparable nil records the case compared, and any other never is. As a refusal-build
-// comparison's verdict does (identifierWarningComparisonFailure), a case not comparable fails t
-// unless the run collects (collect, the difference inventory on), which logs it beside its record
-// in place of failing, since a collect run gathers what a ruling needs; a case with a finding
-// (famMiscPriorFinding) fails t in a collect run too, since no class explains it.
-func famMiscJudgePriorState(t famMiscJudgeT, entry string, notComparable *identifierMixedBuildRecord, selection *identifierMixedBuildSelection, collect bool, record func(identifierInventoryT, identifierMixedBuildRecord)) bool {
-	if notComparable == nil {
-		record(t, identifierMixedBuildRecord{Entry: entry, Outcome: idRefMixedBuildCompared, Selection: selection})
-		return true
+// famMiscJudgePriorState records entry's mixed-build case on t's case through record, compared, with
+// selection, the rows its check held, and prior, the rows the two databases held differently (nil
+// for none). An h-writes row is left out of the comparison, named in a log line; any other row the
+// databases held differently, and a side whose capture read no prior state, fails t by name, in a
+// collect run too. Its two B answers are compared either way (famMiscBOnHDatabase).
+func famMiscJudgePriorState(t famMiscJudgeT, entry string, prior *identifierMixedBuildRecord, selection *identifierMixedBuildSelection, record func(identifierInventoryT, identifierMixedBuildRecord)) {
+	rec := identifierMixedBuildRecord{Entry: entry, Outcome: idRefMixedBuildCompared}
+	if prior != nil {
+		rec = *prior
 	}
-	rec := *notComparable
 	rec.Selection = selection
 	record(t, rec)
+	if prior == nil {
+		return
+	}
 	named := make([]string, 0, len(rec.Rows))
 	for _, row := range rec.Rows {
 		named = append(named, fmt.Sprintf("%s[sha256=%s] on %s (%s; held for %s)", row.Table, row.KeySHA256, row.Side, row.Class, strings.Join(row.Reasons, ", ")))
 	}
-	msg := fmt.Sprintf("mixed-build/%s: not comparable (class %s): rows the prior-state check holds differ on the two databases B answers on before B's requests, so B's two answers were not compared; rows by class %v, rows by hold %v, sides unread %v, first rows: %s",
+	msg := fmt.Sprintf("mixed-build/%s: rows the prior-state check holds differ on the two databases B answers on before B's requests (class %s); rows by class %v, rows by hold %v, sides unread %v, first rows: %s",
 		entry, rec.Class, rec.RowsByClass, rec.RowsByHold, rec.Unread, strings.Join(named, "; "))
-	switch {
-	case famMiscPriorFinding(rec.Class):
-		t.Errorf("prior-state finding: %s", msg)
-	case collect:
-		t.Logf("%s", msg)
-	default:
-		t.Errorf("%s", msg)
+	if famMiscPriorFinding(rec.Class) {
+		t.Errorf("prior-state finding, a difference no class leaves out of the comparison: %s", msg)
+		return
 	}
-	return false
+	t.Logf("prior-state rows H's side wrote, left out of the comparison of rows and not of answers: %s", msg)
 }
 
 // TestMixedBuildHoldsBOnHsDatabaseToBOnItsOwn holds mixed-build's comparison of B's two answers to
@@ -3522,7 +3543,7 @@ func TestMixedBuildPriorStateHoldsTheTwoDatabasesAlike(t *testing.T) {
 	shared := snap(map[string][]famMiscTestRow{"issues": {issue("FMXB-1", sharedID, "Seeded", sharedAt, "900")}})
 	binder := newIdentifierIDBinder()
 	if rec, _ := famMiscPriorState(famMiscTestCase(own, shared, issues), binder); rec != nil {
-		t.Fatalf("rows alike but for a generated id and a time must leave the case comparable: %+v", rec)
+		t.Fatalf("rows alike but for a generated id and a time must leave no row differing: %+v", rec)
 	}
 	if _, ok := binder.match(ownID, sharedID); !ok {
 		t.Fatal("the paired rows' generated ids must be bound")
@@ -3539,12 +3560,12 @@ func TestMixedBuildPriorStateHoldsTheTwoDatabasesAlike(t *testing.T) {
 	rec, _ := famMiscPriorState(famMiscTestCase(own, seeded, issues), newIdentifierIDBinder())
 	read := []string{"read issues.go:1"}
 	want := []identifierMixedBuildRow{
-		{Table: "issues", KeySHA256: sha256HexString("key=HROW-1")[:16], Side: "B-shared", Class: famMiscPriorHWrites, Reasons: read},
 		{Table: "issues", KeySHA256: sha256HexString("key=WSEED-1")[:16], Side: "B-shared", Class: famMiscPriorWSeeds, Reasons: read},
+		{Table: "issues", KeySHA256: sha256HexString("key=HROW-1")[:16], Side: "B-shared", Class: famMiscPriorHWrites, Reasons: read},
 	}
-	if rec == nil || rec.Outcome != idRefMixedBuildNotComparable || rec.Class != famMiscPriorHWrites || !slices.EqualFunc(rec.Rows, want, famMiscRowsEqual) ||
+	if rec == nil || rec.Outcome != idRefMixedBuildCompared || rec.Class != famMiscPriorWSeeds || !slices.EqualFunc(rec.Rows, want, famMiscRowsEqual) ||
 		!maps.Equal(rec.RowsByClass, map[string]int{famMiscPriorWSeeds: 1, famMiscPriorHWrites: 1}) {
-		t.Fatalf("a row on one side alone must make the case not comparable, named by its table and key, classed by its writer and held for its read, and a table no site reads must not be read: %+v", rec)
+		t.Fatalf("a row on one side alone must be recorded, named by its table and key, classed by its writer and held for its read, a w-seeds row the record's class, and a table no site reads must not be read: %+v", rec)
 	}
 
 	retitled := snap(map[string][]famMiscTestRow{"issues": {issue("FMXB-1", sharedID, "Changed", sharedAt, "900")}})
@@ -3560,7 +3581,7 @@ func TestMixedBuildPriorStateHoldsTheTwoDatabasesAlike(t *testing.T) {
 		t.Fatalf("an id the binder holds bound to another must keep its rows apart: %+v", rec)
 	}
 	if rec, sel := famMiscPriorState(famMiscTestCase(identifierEffectSnapshot{}, shared, issues), newIdentifierIDBinder()); rec == nil || rec.Class != famMiscPriorUnread || !slices.Equal(rec.Unread, []string{"B-own"}) || sel != nil {
-		t.Fatalf("a side whose prior state no capture read must make the case not comparable: %+v", rec)
+		t.Fatalf("a side whose prior state no capture read must be recorded unread: %+v", rec)
 	}
 
 	resolve := famMiscTestSite("projects", famMiscResolvePos)
@@ -3600,45 +3621,78 @@ func TestMixedBuildPriorStateHoldsTheTwoDatabasesAlike(t *testing.T) {
 	}
 }
 
-// TestMixedBuildNotComparableCaseFails holds famMiscJudgePriorState to recording a case whose prior
-// states differ as not comparable, never compared, and failing it, naming its rows, outside a
-// collect run, where it can never be reported as passed; in a collect run to logging it, named, in
-// place of failing; and to passing a comparable case on to its comparison.
-func TestMixedBuildNotComparableCaseFails(t *testing.T) {
+// TestMixedBuildComparesAnswersPastItsPriorRows holds famMiscCompareCase to recording every case
+// compared and comparing its two B answers whatever rows its prior-state check found: a case whose
+// prior states agree compares; a case with h-writes rows names them as left out of the comparison
+// of rows and compares its answers, which pass where they agree and fail by name where they differ,
+// since no rule traces that difference to an h-writes row; and a w-seeds row fails the case by name
+// while its answers are compared still.
+func TestMixedBuildComparesAnswersPastItsPriorRows(t *testing.T) {
 	t.Parallel()
 	inv, err := newIdentifierDifferenceInventory(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	record := func(c identifierInventoryT, rec identifierMixedBuildRecord) { inv.markMixedBuild(inv.bind(c, ""), rec) }
-	judge := func(entry string, notComparable *identifierMixedBuildRecord, collect bool) (*famMiscFakeJudgeT, bool) {
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	windows := [2]identifierTimeWindow{{Start: start, End: start.Add(time.Second)}, {Start: start.Add(time.Minute), End: start.Add(time.Minute + time.Second)}}
+	answers := func(bodies [2]string) func() identifierComparisonResult {
+		var obs [2]identifierObservedAnswer
+		var reqs [2]identifierBuiltRequest
+		for side, body := range bodies {
+			obs[side] = identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte(body), Window: windows[side]}
+			reqs[side] = identifierBuiltRequest{Method: http.MethodGet, Path: "/api/v1/issues/K-1", inventoryEffects: &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: windows[side]}}
+		}
+		return func() identifierComparisonResult {
+			return famMiscBOnHDatabase(obs[0], obs[1], reqs[0], reqs[1], newIdentifierIDBinder(), identifierEffectConfig{})
+		}
+	}
+	judge := func(entry string, prior *identifierMixedBuildRecord, bodies [2]string) (*famMiscFakeJudgeT, bool) {
 		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/" + entry}}
-		compare := famMiscJudgePriorState(fake, entry, notComparable, nil, collect, record)
+		compared := false
+		compare := answers(bodies)
+		famMiscCompareCase(fake, "mixed-build/"+entry+"/base-own", entry, prior, nil, record, func() identifierComparisonResult {
+			compared = true
+			return compare()
+		})
 		fake.end()
-		return fake, compare
+		return fake, compared
 	}
-	if alike, compare := judge("r01-alike", nil, false); !compare || alike.Failed() {
-		t.Fatal("a case whose prior states agree must go on to its comparison unfailed")
-	}
-	named := "issues[sha256=" + sha256HexString("key=WSEED-1")[:16] + "] on B-shared (w-seeds; held for seed)"
-	notComparable := func(entry string) *identifierMixedBuildRecord {
-		rec := famMiscNotComparable(entry, []famMiscPriorDiff{{table: "issues", key: "key=WSEED-1", xmin: "700", side: 1, reasons: []string{"seed"}}}, nil, "800:800:", "1000:1000:", [2]identifierXactWindow{})
+	prior := func(entry string, diffs ...famMiscPriorDiff) *identifierMixedBuildRecord {
+		rec := famMiscPriorRecord(entry, diffs, nil, "800:800:", "1000:1000:", [2]identifierXactWindow{})
 		return &rec
 	}
-	if asserted, compare := judge("r01-asserted", notComparable("r01-asserted"), false); compare || !asserted.Failed() || len(asserted.errors) != 1 || !strings.Contains(asserted.errors[0], named) {
-		t.Fatalf("outside a collect run a not-comparable case must fail, naming its rows, and never reach its comparison: %v", asserted.errors)
+	hWrites := []famMiscPriorDiff{
+		{table: "issues", key: "key=FMXW-1", xmin: "700", side: 0, reasons: []string{"read issues.go:1"}},
+		{table: "issues", key: "key=FMXW-1", xmin: "900", side: 1, reasons: []string{"read issues.go:1"}},
 	}
-	if collected, compare := judge("r01-collected", notComparable("r01-collected"), true); compare || collected.Failed() || len(collected.logs) != 1 ||
-		!strings.Contains(collected.logs[0], named) || !strings.Contains(collected.logs[0], "class w-seeds") {
-		t.Fatalf("a collect run must log a not-comparable case, named with its class and rows, in place of failing it, and never reach its comparison: %v %v", collected.errors, collected.logs)
+	same := [2]string{`{"n":1}`, `{"n":1}`}
+
+	if fake, compared := judge("r01-alike", nil, same); !compared || fake.Failed() {
+		t.Errorf("a case whose prior states agree must compare its answers, unfailed: %v", fake.errors)
+	}
+	hRow := "issues[sha256=" + sha256HexString("key=FMXW-1")[:16] + "] on B-shared (h-writes; held for read issues.go:1)"
+	fake, compared := judge("r01-h-writes", prior("r01-h-writes", hWrites...), same)
+	if !compared || fake.Failed() || len(fake.logs) != 1 || !strings.Contains(fake.logs[0], "left out of the comparison of rows and not of answers") || !strings.Contains(fake.logs[0], hRow) {
+		t.Errorf("a case with h-writes rows must name them as left out and compare its answers, unfailed where they agree: compared=%t errors=%v logs=%v", compared, fake.errors, fake.logs)
+	}
+	fake, compared = judge("r01-h-writes-answer", prior("r01-h-writes-answer", hWrites...), [2]string{`{"n":1}`, `{"n":2}`})
+	if !compared || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "mixed-build/r01-h-writes-answer/base-own: B-own to B-shared comparison failed") || !strings.Contains(fake.errors[0], "$.n") {
+		t.Errorf("an answer difference no rule traces to an h-writes row must fail by name: compared=%t errors=%v", compared, fake.errors)
+	}
+	wRow := "issues[sha256=" + sha256HexString("key=WSEED-1")[:16] + "] on B-shared (w-seeds; held for seed)"
+	fake, compared = judge("r01-w-seeds", prior("r01-w-seeds", famMiscPriorDiff{table: "issues", key: "key=WSEED-1", xmin: "700", side: 1, reasons: []string{"seed"}}), same)
+	if !compared || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], wRow) {
+		t.Errorf("a w-seeds row must fail the case by name, its answers compared still: compared=%t errors=%v", compared, fake.errors)
 	}
 	sum, err := inv.writeSummary(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mb := sum.MixedBuild; mb.CasesCompared != 1 || mb.CasesNotComparable != 2 || !slices.Equal(mb.NoComparableForm, []string{"r01-asserted", "r01-collected"}) ||
-		sum.NotComparedByReason[idRefMixedBuildNotComparableReason] != 2 {
-		t.Fatalf("each not-comparable case, collected or failed, must be recorded so and never counted compared: %+v", sum)
+	want := map[string]int{"r01-alike": 1, "r01-h-writes": 1, "r01-h-writes-answer": 1, "r01-w-seeds": 1}
+	if mb := sum.MixedBuild; mb.CasesCompared != 4 || !maps.Equal(mb.Entries, want) {
+		t.Errorf("each case must be recorded compared, by entry: %+v", mb)
 	}
 }
 
@@ -3753,11 +3807,13 @@ func TestMixedBuildPriorStatePairsBsTwoSeeds(t *testing.T) {
 }
 
 // TestMixedBuildPriorStateFindingsFailByName holds the prior-state check's classes to their rules
-// and its findings to failing by name in a collect run too: B's own two seed rows that pair with
-// none are b-seeds, a B-own row no rule places is unclassed, and each fails the case naming its
-// table, key and class; a row H's side changed is h-writes on both sides, logged in a collect run
-// and still not comparable; and the serving processes' own registration rows leave the check,
-// while a table of another name holding the same rows does not.
+// and its findings to failing by name: B's own two seed rows that pair with none are b-seeds, a
+// B-own row no rule places is unclassed, and each fails the case naming its table, key and class; a
+// row H's side changed is h-writes on both sides, named as left out of the comparison of rows and
+// not failed; a VisibleProjectsSQL sees= difference is h-writes where B-shared's projects row of
+// its key is h-writes, and fails by name where no h-writes projects row names its key; and the
+// serving processes' own registration rows leave the check, while a table of another name holding
+// the same rows does not.
 func TestMixedBuildPriorStateFindingsFailByName(t *testing.T) {
 	t.Parallel()
 	issues := famMiscTestSite("issues", "issues.go:1")
@@ -3780,14 +3836,14 @@ func TestMixedBuildPriorStateFindingsFailByName(t *testing.T) {
 		c.seeds, c.builders = builders, builders
 		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
 		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-finding"}}
-		famMiscJudgePriorState(fake, "r01-finding", rec, sel, true, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		famMiscJudgePriorState(fake, "r01-finding", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
 		fake.end()
 		return rec, fake
 	}
 	failsNaming := func(what string, fake *famMiscFakeJudgeT, named ...string) {
 		t.Helper()
 		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") {
-			t.Errorf("%s must fail the case as a finding in a collect run: errors=%v logs=%v", what, fake.errors, fake.logs)
+			t.Errorf("%s must fail the case as a finding: errors=%v logs=%v", what, fake.errors, fake.logs)
 			return
 		}
 		for _, n := range named {
@@ -3806,9 +3862,35 @@ func TestMixedBuildPriorStateFindingsFailByName(t *testing.T) {
 	failsNaming("a B-own row no rule places", fake, "issues[sha256="+key("FMXB-9")+"] on B-own (unclassed; held for read issues.go:1)")
 
 	rec, fake := judge(snap([]famMiscTestRow{issue("FMXW-1", "W's", "700")}, ""), snap([]famMiscTestRow{issue("FMXW-1", "W's, retitled by H", "900")}, ""), issues)
-	if rec == nil || rec.Class != famMiscPriorHWrites || !maps.Equal(rec.RowsByClass, map[string]int{famMiscPriorHWrites: 2}) || fake.Failed() || len(fake.logs) != 1 {
-		t.Errorf("a row H's side changed must be h-writes on both sides, not comparable and logged in a collect run: %+v errors=%v", rec, fake.errors)
+	if rec == nil || rec.Class != famMiscPriorHWrites || !maps.Equal(rec.RowsByClass, map[string]int{famMiscPriorHWrites: 2}) || fake.Failed() || len(fake.logs) != 1 ||
+		!strings.Contains(fake.logs[0], "left out of the comparison of rows and not of answers") {
+		t.Errorf("a row H's side changed must be h-writes on both sides, named as left out and not failed: %+v errors=%v logs=%v", rec, fake.errors, fake.logs)
 	}
+
+	project := func(key, xmin string) famMiscTestRow {
+		return famMiscTestRow{key: "key=" + key, xmin: xmin, cols: map[string]any{"key": key, "visibility": "public"}}
+	}
+	sees := func(own, shared map[string]famMiscTestTable, sites ...famMiscReadSite) (*identifierMixedBuildRecord, *famMiscFakeJudgeT) {
+		c := famMiscTestCase(famMiscTestSnapshot(t, own), famMiscTestSnapshot(t, shared), append(sites, famMiscTestSite("projects", famMiscResolvePos))...)
+		c.viewers = [2]*famMiscViewer{{Sees: []string{"FMXB"}}, {Sees: []string{"FMXB", "FMXH"}}}
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-sees"}}
+		famMiscJudgePriorState(fake, "r01-sees", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return rec, fake
+	}
+	seesH := "VisibleProjectsSQL[sha256=" + sha256HexString("sees=FMXH")[:16] + "] on B-shared"
+	rec, fake = sees(map[string]famMiscTestTable{"projects": {pk: []string{"key"}, rows: []famMiscTestRow{project("FMXB", "700")}}},
+		map[string]famMiscTestTable{"projects": {pk: []string{"key"}, rows: []famMiscTestRow{project("FMXB", "700"), project("FMXH", "900")}}},
+		famMiscTestSite("projects", "projects.go:1"))
+	if rec == nil || !maps.Equal(rec.RowsByClass, map[string]int{famMiscPriorHWrites: 2}) || fake.Failed() || len(fake.logs) != 1 || !strings.Contains(fake.logs[0], seesH+" (h-writes;") {
+		t.Errorf("a sees= difference whose projects row is h-writes must be h-writes, left out: %+v errors=%v logs=%v", rec, fake.errors, fake.logs)
+	}
+	issueOf := famMiscTestRow{key: "key=FMXH-1", xmin: "900", cols: map[string]any{"key": "FMXH-1", "project_key": "FMXH"}}
+	_, fake = sees(map[string]famMiscTestTable{"projects": {pk: []string{"key"}, rows: []famMiscTestRow{project("FMXB", "700")}}, "issues": {pk: []string{"key"}}},
+		map[string]famMiscTestTable{"projects": {pk: []string{"key"}, rows: []famMiscTestRow{project("FMXB", "700")}}, "issues": {pk: []string{"key"}, rows: []famMiscTestRow{issueOf}}},
+		issues)
+	failsNaming("a sees= difference whose key names no h-writes projects row", fake, seesH+" (unclassed; held for read "+famMiscResolvePos+")")
 
 	alike := []famMiscTestRow{issue("FMXB-1", "B's seed", "1202")}
 	sharedAlike := []famMiscTestRow{issue("FMXB-1", "B's seed", "952")}
@@ -4048,8 +4130,9 @@ func TestMixedBuildReferenceFailsNamingTheSourcesConnections(t *testing.T) {
 
 // TestMixedBuildPriorStateKeepsACopysEqualRowsComparable holds the prior-state check to passing B's
 // two databases where, as a copy holds them, the rows the route reads hold W's rows with the same
-// ids and xmins on both, beside a row each B wrote with an id of its own, so the case goes on to its
-// comparison recorded compared; and to failing it, as w-seeds, where B-own lacks one of W's rows.
+// ids and xmins on both, beside a row each B wrote with an id of its own, so the case is recorded
+// compared and unfailed; and to failing it by name, as w-seeds, where B-own lacks one of W's rows,
+// still recording it compared, since its answers are compared either way.
 func TestMixedBuildPriorStateKeepsACopysEqualRowsComparable(t *testing.T) {
 	t.Parallel()
 	issues := famMiscTestSite("issues", "issues.go:1")
@@ -4067,21 +4150,21 @@ func TestMixedBuildPriorStateKeepsACopysEqualRowsComparable(t *testing.T) {
 	ownProject := held{"FMXB-1", "0195d1a0-3242-7000-8000-0000000000a1", "1200", "2026-12-19T12:05:00.000001+00:00"}
 	sharedProject := held{"FMXB-1", "0195d1a0-3242-7000-8000-0000000000b1", "950", "2026-12-19T12:06:00.000002+00:00"}
 	shared := snap(wClaim, wState, sharedProject)
-	judge := func(own identifierEffectSnapshot) (*famMiscFakeJudgeT, bool, []identifierMixedBuildRecord) {
-		notComparable, selection := famMiscPriorState(famMiscTestCase(own, shared, issues), newIdentifierIDBinder())
+	judge := func(own identifierEffectSnapshot) (*famMiscFakeJudgeT, []identifierMixedBuildRecord) {
+		prior, selection := famMiscPriorState(famMiscTestCase(own, shared, issues), newIdentifierIDBinder())
 		var recorded []identifierMixedBuildRecord
 		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r07-copy"}}
-		compare := famMiscJudgePriorState(fake, "r07-copy", notComparable, selection, false, func(_ identifierInventoryT, rec identifierMixedBuildRecord) { recorded = append(recorded, rec) })
-		return fake, compare, recorded
+		famMiscJudgePriorState(fake, "r07-copy", prior, selection, func(_ identifierInventoryT, rec identifierMixedBuildRecord) { recorded = append(recorded, rec) })
+		return fake, recorded
 	}
-	if fake, compare, recorded := judge(snap(wClaim, wState, ownProject)); !compare || fake.Failed() || len(recorded) != 1 || recorded[0].Outcome != idRefMixedBuildCompared || recorded[0].Selection == nil {
-		t.Fatalf("W's rows held alike, ids and xmins included, must leave the case comparable and record it compared, with the rows it held: compare=%t errors=%v recorded=%+v", compare, fake.errors, recorded)
+	if fake, recorded := judge(snap(wClaim, wState, ownProject)); fake.Failed() || len(recorded) != 1 || recorded[0].Outcome != idRefMixedBuildCompared || recorded[0].Selection == nil || len(recorded[0].Rows) != 0 {
+		t.Fatalf("W's rows held alike, ids and xmins included, must record the case compared, with the rows it held and none differing, unfailed: errors=%v recorded=%+v", fake.errors, recorded)
 	}
-	fake, compare, recorded := judge(snap(wClaim, ownProject))
+	fake, recorded := judge(snap(wClaim, ownProject))
 	want := []identifierMixedBuildRow{{Table: "issues", KeySHA256: sha256HexString("key=FMSC-2")[:16], Side: "B-shared", Class: famMiscPriorWSeeds, Reasons: []string{"read issues.go:1"}}}
-	if compare || !fake.Failed() || len(recorded) != 1 || recorded[0].Outcome != idRefMixedBuildNotComparable || recorded[0].Class != famMiscPriorWSeeds ||
-		!slices.EqualFunc(recorded[0].Rows, want, famMiscRowsEqual) {
-		t.Fatalf("a W row the copy lacks must make the case not comparable as w-seeds, naming the row, and fail it: compare=%t errors=%v recorded=%+v", compare, fake.errors, recorded)
+	if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || len(recorded) != 1 || recorded[0].Outcome != idRefMixedBuildCompared ||
+		recorded[0].Class != famMiscPriorWSeeds || !slices.EqualFunc(recorded[0].Rows, want, famMiscRowsEqual) {
+		t.Fatalf("a W row the copy lacks must fail the case by name as w-seeds, naming the row, and record it compared: errors=%v recorded=%+v", fake.errors, recorded)
 	}
 }
 
@@ -4101,16 +4184,18 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		}
 		return famMiscPriorState(c, binder)
 	}
+	// comparable is a check that leaves no row differing, and notComparable one that records the
+	// rows that differ, which the comparison leaves out or fails on (famMiscJudgePriorState).
 	comparable := func(t *testing.T, what string, rec *identifierMixedBuildRecord) {
 		t.Helper()
 		if rec != nil {
-			t.Errorf("%s must leave the case comparable: %+v", what, *rec)
+			t.Errorf("%s must leave no row differing: %+v", what, *rec)
 		}
 	}
 	notComparable := func(t *testing.T, what string, rec *identifierMixedBuildRecord, want ...identifierMixedBuildRow) {
 		t.Helper()
 		if rec == nil {
-			t.Errorf("%s must make the case not comparable", what)
+			t.Errorf("%s must record the rows that differ", what)
 			return
 		}
 		for _, w := range want {
@@ -4197,9 +4282,9 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		notComparable(t, "an H builder row in B's project", rec, row("issues", "key=FMXB-2", "B-shared", famMiscPriorHWrites, "read issues.go:10"))
 		if rec != nil {
 			fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
-			famMiscJudgePriorState(fake, "r01-test", rec, sel, false, func(identifierInventoryT, identifierMixedBuildRecord) {})
-			if named := "issues[sha256=" + sha256HexString("key=FMXB-2")[:16] + "] on B-shared (h-writes; held for read issues.go:10)"; len(fake.errors) != 1 || !strings.Contains(fake.errors[0], named) {
-				t.Errorf("an H builder row in B's project must fail the case by name, %q: %v", named, fake.errors)
+			famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+			if named := "issues[sha256=" + sha256HexString("key=FMXB-2")[:16] + "] on B-shared (h-writes; held for read issues.go:10)"; fake.Failed() || len(fake.logs) != 1 || !strings.Contains(fake.logs[0], named) {
+				t.Errorf("an H builder row in B's project must be named as left out of the comparison of rows, unfailed, %q: errors=%v logs=%v", named, fake.errors, fake.logs)
 			}
 		}
 
@@ -4519,14 +4604,14 @@ func TestMixedBuildPriorStateComparesTheResolvedViewer(t *testing.T) {
 		t.Helper()
 		want := identifierMixedBuildRow{Table: famMiscViewerTable, KeySHA256: sha256HexString(key)[:16], Side: side, Class: famMiscPriorUnclassed, Reasons: []string{"read " + famMiscResolvePos}}
 		if rec == nil || !slices.ContainsFunc(rec.Rows, func(r identifierMixedBuildRow) bool { return famMiscRowsEqual(r, want) }) {
-			t.Errorf("%s must make the case not comparable naming %s on %s: %+v", what, key, side, rec)
+			t.Errorf("%s must record a difference naming %s on %s: %+v", what, key, side, rec)
 			return
 		}
 		t.Logf("must-fail control %s: rows %+v", what, rec.Rows)
 	}
 	rec, sel := run(famMiscViewer{Sees: []string{"FMXB"}}, famMiscViewer{Sees: []string{"FMXB", "FMXH"}})
 	if rec != nil {
-		t.Errorf("viewers alike but for a project the request carries no key of, with its row on the shared database alone, must leave the case comparable: %+v", *rec)
+		t.Errorf("viewers alike but for a project the request carries no key of, with its row on the shared database alone, must leave no row differing: %+v", *rec)
 	}
 	if sel == nil || sel.Sides[0].Viewer == nil || sel.Sides[0].Viewer.SeesKept != 1 || sel.Sides[1].Viewer.Sees != 2 || sel.Sides[1].Viewer.SeesKept != 1 {
 		t.Errorf("each side's record must carry its viewer and the one project the comparison kept: %+v", sel)
@@ -4574,14 +4659,14 @@ func TestMixedBuildPriorStateComparesPersonClauseAnswers(t *testing.T) {
 		t.Helper()
 		want := identifierMixedBuildRow{Table: famMiscPersonClauseTable, KeySHA256: sha256HexString(key)[:16], Side: side, Class: famMiscPriorUnclassed, Reasons: []string{"read " + famMiscPersonClausePos}}
 		if rec == nil || !slices.ContainsFunc(rec.Rows, func(r identifierMixedBuildRow) bool { return famMiscRowsEqual(r, want) }) {
-			t.Errorf("%s must make the case not comparable naming %s on %s: %+v", what, key, side, rec)
+			t.Errorf("%s must record a difference naming %s on %s: %+v", what, key, side, rec)
 			return
 		}
 		t.Logf("must-fail control %s: rows %+v", what, rec.Rows)
 	}
 	const other = "zed@example.test"
 	if rec := run(answers(map[string]bool{idRefPersonEmail: true, other: true}, nil), answers(map[string]bool{idRefPersonEmail: true}, nil)); rec != nil {
-		t.Errorf("answers alike for every login the closure carries, apart for a person no closure names, must leave the case comparable: %+v", *rec)
+		t.Errorf("answers alike for every login the closure carries, apart for a person no closure names, must leave no row differing: %+v", *rec)
 	}
 	differing := [2]func([]string) (map[string]bool, error){answers(map[string]bool{idRefPersonEmail: true}, nil), answers(map[string]bool{}, nil)}
 	named(t, "the request's own person missing from B-shared's answers", run(differing[0], differing[1]), "passes="+idRefPersonEmail, "B-own")

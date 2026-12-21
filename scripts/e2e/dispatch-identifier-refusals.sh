@@ -1445,12 +1445,10 @@ for mode, m in sorted(s["modes"].items()):
 print(f"   comparator controls (counted in no mode): {json.dumps(s['controls_by_mode'], sort_keys=True)}")
 mixed = s["mixed_build"]
 mixed_failed = failed_by_family.get("mixed-build", 0)
-print(f"   mixed-build: {mixed['cases_compared']} cases compared, {mixed['cases_not_comparable']} not comparable "
-      f"{json.dumps(mixed['not_comparable_by_class'], sort_keys=True)}, {mixed_failed} failed before comparison"
+print(f"   mixed-build: {mixed['cases_compared']} cases compared, {mixed_failed} failed before comparison"
       f"{'; not complete' if mixed_failed else ''}")
-for entry, counts in sorted(mixed["entries"].items()):
-    print(f"   mixed-build entry {entry}: {counts['compared']} compared, {counts['not_comparable']} not comparable")
-print(f"   mixed-build entries with no comparable form: {' '.join(mixed['entries_with_no_comparable_form']) or 'none'}")
+for entry, compared in sorted(mixed["entries"].items()):
+    print(f"   mixed-build entry {entry}: {compared} compared")
 for g in groups[:40]:
     left, right = g["left"], g["right"]
     print(f"   difference group count={g['count']} cases={g['case_count']} area={g['area']} kind={g['kind']} location={g['location_group']} detail={g['detail']!r} "
