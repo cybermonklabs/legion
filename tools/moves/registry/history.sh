@@ -8,7 +8,9 @@
 #   unset    another CI_COMPARISON_KIND, no REGISTRY_MODE on GitHub Actions (a job that runs no
 #            test), a local run in a colocated jj workspace whose @- is not git's HEAD (a git
 #            command moved HEAD after jj last ran), or a history it cannot read; the reason says
-#            which;
+#            which, and where its cause is in the checkout (a git or jj read that failed, a commit
+#            or file it lacks and cannot fetch), ends with the command that reads the history again
+#            (history.bzl says why);
 #   unread   a REGISTRY_MODE other than head and merged-range, or one with no base or head: no git
 #            is read, and the test refuses the range as it would without this repository;
 #   history  repo holds the commits of the range: in head mode every commit of merge-base..head
@@ -19,8 +21,11 @@
 # after the merge base, such as manifest.ordered's log, stops where it stops in the checkout. The
 # boundary commits of the resulting set are included and listed in repo/shallow, and no other:
 # git takes a listed commit as having no parents. Each included commit's whole tree is there
-# without file bytes, with the files under tools/moves/registry; the whole files of a commit only
-# where the range adds a map that is checked against it (check.CheckRegenerates).
+# without file bytes, with the files under tools/moves/registry. Only where the range adds a map
+# are whole files there: in head mode the merge base's, which the map is checked against
+# (check.CheckRegenerates), and in merged-range mode those of each parent of an entry that adds a
+# map and of the merge bases of any two of them: every file a git merge-tree of two of its parents
+# reads, so that each pull request of a merge of three or more can be held to the map on its own.
 #
 # Bazel hashes what it writes, so the bytes depend only on the commits: loose objects, a config
 # written whole, HEAD naming refs/heads/registry-head (the head), refs/remotes/origin/main (the
@@ -93,8 +98,14 @@ finish() {
   exit 0
 }
 
-# error: the first line git wrote to standard error in the last read.
-error() { head -n 1 "$work/stderr" 2> /dev/null || true; }
+# refetch: what reads the history again once the cause of an unset in the checkout is fixed, which
+# changes no input of the fetch (history.bzl).
+refetch="once that is fixed, \`bazel fetch --force --repo=@registry_history\` reads the history again"
+# checkout_unset <reason>: finish unset, the reason followed by refetch.
+checkout_unset() { finish unset "$1; $refetch"; }
+
+# error: the first line git or jj wrote to standard error in the last read, then refetch.
+error() { printf '%s; %s' "$(head -n 1 "$work/stderr" 2> /dev/null || true)" "$refetch"; }
 
 if [ -n "${given[CI_COMPARISON_KIND]+set}" ]; then
   [ "${given[CI_COMPARISON_KIND]}" != none ] ||
@@ -139,14 +150,14 @@ if [ -n "$jjroot" ] && { [ -z "$top" ] || [[ $(cd "$jjroot" && pwd -P)/ == "$(cd
 else
   jjroot=
   [ -n "$gitdir" ] ||
-    finish unset "the checkout is no git checkout or jj workspace, and the history is read from its objects"
+    checkout_unset "the checkout is no git checkout or jj workspace, and the history is read from its objects"
   store=$gitdir
 fi
 src=(git -C "$checkout" --git-dir="$store")
 format=$("${src[@]}" rev-parse --show-object-format 2> "$work/stderr") ||
   finish unset "cannot read the format of the checkout's objects: $(error)"
 [ "$format" = sha1 ] ||
-  finish unset "the checkout's objects are not SHA-1 objects, and the repository this writes is a SHA-1 one"
+  checkout_unset "the checkout's objects are not SHA-1 objects, and the repository this writes is a SHA-1 one"
 
 if [ -n "$local_run" ]; then
   if [ -n "$gitdir" ]; then
@@ -168,7 +179,7 @@ if [ -n "$local_run" ]; then
     head=$(jj --ignore-working-copy -R "$jjroot" log --no-graph -r @- -T 'commit_id ++ "\n"' 2> "$work/stderr") ||
       finish unset "cannot read @-, the head of the jj workspace: $(error)"
     [[ $head =~ ^[0-9a-f]{40}$ ]] ||
-      finish unset "@-, the head of the jj workspace, is not one commit: $(printf '%s' "$head" | paste -sd ' ')"
+      checkout_unset "@-, the head of the jj workspace, is not one commit: $(printf '%s' "$head" | paste -sd ' ')"
     if [ -n "$colocated" ]; then
       githead=$("${src[@]}" rev-parse --verify --end-of-options 'HEAD^{commit}' 2> "$work/stderr") ||
         finish unset "cannot read HEAD, git's head of the colocated jj workspace: $(error)"
@@ -194,7 +205,7 @@ for commit in "${named[@]}"; do
 done
 if [ "${#missing[@]}" -gt 0 ]; then
   origin=$("${src[@]}" remote get-url origin 2> /dev/null) ||
-    finish unset "the checkout lacks ${missing[*]} and names no origin to fetch it from"
+    checkout_unset "the checkout lacks ${missing[*]} and names no origin to fetch it from"
   scratch=$(mktemp -d "$out/.fetch.XXXXXX")
   { git init -q --bare "$scratch" && git --git-dir="$scratch" remote add origin "$origin"; } 2> "$work/stderr" ||
     finish unset "cannot make the scratch repository the fetch writes into: $(error)"
@@ -204,7 +215,7 @@ if [ "${#missing[@]}" -gt 0 ]; then
     finish unset "the checkout lacks ${missing[*]}, and the fetch of the range from $origin failed: $(error)"
   for commit in "${named[@]}"; do
     "${src[@]}" cat-file -e "$commit^{commit}" 2> /dev/null ||
-      finish unset "the fetch of $commit from $origin did not bring it"
+      checkout_unset "the fetch of $commit from $origin did not bring it"
   done
 fi
 
@@ -214,7 +225,7 @@ if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ -n "$bases" ]; }; then
   finish unset "cannot read the merge bases of $head and $base: $(error)"
 fi
 [ -n "$bases" ] ||
-  finish unset "$head and $base share no history: they have no merge base"
+  checkout_unset "$head and $base share no history: they have no merge base"
 
 if [ "${given[REGISTRY_MODE]:-}" = merged-range ]; then
   ends=("$base") tips=("$head")
@@ -268,6 +279,25 @@ whole() {
     finish unset "cannot list the files of $1: $(error)"
   sed -n 's/^blob //p' "$work/listing" >> "$work/blobs"
 }
+# mergeable <commit>...: adds every file of each commit and of the merge bases of any two of them,
+# and so on down where two have more than one merge base, which git merge-tree merges first.
+mergeable() {
+  local -a commits=("$@") bases
+  local i j listed status
+  for ((i = 0; i < ${#commits[@]}; i++)); do
+    whole "${commits[i]}"
+    for ((j = i + 1; j < ${#commits[@]}; j++)); do
+      status=0
+      listed=$("${src[@]}" merge-base --all "${commits[i]}" "${commits[j]}" 2> "$work/stderr") || status=$?
+      if [ "$status" -ne 0 ] && { [ "$status" -ne 1 ] || [ -n "$listed" ]; }; then
+        finish unset "cannot read the merge bases of ${commits[i]} and ${commits[j]}: $(error)"
+      fi
+      [ -n "$listed" ] || continue
+      mapfile -t bases <<< "$listed"
+      mergeable "${bases[@]}"
+    done
+  done
+}
 # maps <commit> <file>: the directories of commit's registry, sorted, into file.
 maps() {
   "${src[@]}" ls-tree -d --name-only "$1" -- "$registry/" > "$2" 2> "$work/stderr" ||
@@ -300,7 +330,10 @@ if [ "${given[REGISTRY_MODE]:-}" = merged-range ]; then
     parent=$("${src[@]}" rev-parse --verify "$commit^1" 2> "$work/stderr") ||
       finish unset "cannot read the first parent of $commit: $(error)"
     if adds_map "$commit" "$parent"; then
-      whole "$parent"
+      listed=$("${src[@]}" rev-parse "$commit^@" 2> "$work/stderr") ||
+        finish unset "cannot read the parents of $commit: $(error)"
+      mapfile -t parents <<< "$listed"
+      mergeable "${parents[@]}"
     fi
   done < "$work/changes"
 elif [ "${#ends[@]}" -eq 1 ] && adds_map "$head" "${ends[0]}"; then
@@ -319,7 +352,7 @@ if [ -s "$work/lacks" ]; then
     remote=$("${src[@]}" config --type=bool --get-regexp '^remote\..*\.promisor$' | sed -n 's/^remote\.\(.*\)\.promisor true$/\1/p' | head -n 1) ||
     remote=
   [ -n "$remote" ] ||
-    finish unset "the checkout lacks $(wc -l < "$work/lacks") files of the range, such as $(head -n 1 "$work/lacks"), and is no partial clone to fetch them from"
+    checkout_unset "the checkout lacks $(wc -l < "$work/lacks") files of the range, such as $(head -n 1 "$work/lacks"), and is no partial clone to fetch them from"
   "${src[@]}" -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no \
     --filter=blob:none --stdin "$remote" < "$work/lacks" 2> "$work/stderr" ||
     finish unset "the fetch of $(wc -l < "$work/lacks") files of the range from $remote failed: $(error)"

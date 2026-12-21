@@ -17,7 +17,10 @@ history.sh, beside this file, decides the state from those values and writes the
   repo/       under history, a git directory of the commits the check reads (history.sh says
               which), which the test copies and opens in place of the checkout;
 and one target, :history, whose file is facts.json and whose runfiles hold repo/. The fetch never
-fails on a state: a test that reads unset fails, naming the reason.
+fails on a state: a test that reads unset fails, naming the reason. Bazel keeps an unset as it
+keeps any fetch, until one of the inputs above changes, so the reason of an unset whose cause is
+in the checkout (a git read that failed, a commit or file the checkout lacks and cannot fetch)
+ends with `bazel fetch --force --repo=@registry_history`, which reads the history again.
 """
 
 _BUILD = """\
