@@ -75,6 +75,7 @@ const testOperatorToken = "operator-bearer-for-daemon-tests"
 // itself, to a server its own test needs, gets the value it set.
 func testDSN(t *testing.T) string {
 	t.Helper()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.ServerDSN(t)
 	if dsn != processDSN {
 		return dsn
