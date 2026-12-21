@@ -334,6 +334,9 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"status": "done", "include_children": true, "before": matrixIssue(matrixOwnP0)},
 		want:       matrixIssuesWant(wantDenied("STATUS_CHANGE_INPUT"), nil),
 		restricted: matrixBodyBeforeTheTarget("STATUS_CHANGE_INPUT")},
+	{tool: "dispatch_issue_update", state: "missing-issue",
+		targets: map[string]string{"issue": matrixIssue(999)}, policy: map[string]any{"title": "Renamed where no issue stands"},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixUnreadableTarget)},
 
 	{tool: "dispatch_issue", state: "near-copy",
 		policy: map[string]any{"project": matrixIssues, "title": "Rotate the signing keys of the matrix deployment each week"},
@@ -417,6 +420,12 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixActorRelease)}, policy: map[string]any{"release": true, "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
+	{tool: "dispatch_claim", state: "missing-issue",
+		targets: map[string]string{"issue": matrixIssue(999)},
+		want:    matrixIssuesWant(wantTargetNotReadable(), matrixUnreadableTarget)},
+	{tool: "dispatch_claim", state: "release-missing-issue",
+		targets: map[string]string{"issue": matrixIssue(999)}, policy: map[string]any{"release": true},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixUnreadableTarget)},
 }
 
 // matrixOtherSession is a body's actor naming a session no credential class proves.
@@ -444,6 +453,9 @@ var _ = capabilityMatrixStates{
 	"api.refuseBlockedByTargets":   {cases: []string{"dispatch_issue/blocked-by-a-missing-issue"}},
 	"PATCH /api/v2/issues/{key} api.refuseBlockedByTargets": {noInput: "dispatch_issue_update declares no blocked_by, needs, " +
 		"needs_add or needs_remove, so its binding of PATCH /api/v2/issues/{key} never names a target"},
+	"api.createParentStatusConflict": {noFixture: "it reads again, by its key, the parent readCreateParent found in the same " +
+		"transaction, which refuses a parent no row holds 400 PARENT_INPUT, and no statement of this server deletes an issue, " +
+		"so its read always finds the row"},
 	"api.refuseIssueCreateWithoutScope": {cases: []string{"dispatch_issue/forced"}},
 	"api.refuseNewChildP0WithoutScope":  {cases: []string{"dispatch_issue/under-a-p0-parent"}},
 	"api.refuseP0WithoutScope":          {cases: []string{"dispatch_issue/priority-0"}},
@@ -470,7 +482,7 @@ var _ = capabilityMatrixStates{
 		"(dispatch_issue_update/external-links-as-strings)"},
 	"api.validateIssueParent":       {cases: []string{"dispatch_issue_update/under-a-missing-parent"}},
 	"api.server.planStatusChangeOn": {cases: []string{"dispatch_issue_update/status-change-on-a-stale-sequence"}},
-	"the function literal at internal/dispatch/api/status_change.go:555 in api.server.planStatusChangeOn": {
+	"the function literal at internal/dispatch/api/status_change.go:553 in api.server.planStatusChangeOn": {
 		cases: []string{"dispatch_issue_update/close-with-its-private-child"}},
 	"api.mergeNeeds": {noInput: "dispatch_issue_update declares no needs_add or needs_remove, so its binding of " +
 		"PATCH /api/v2/issues/{key} never sends the change mergeNeeds refuses"},
@@ -483,4 +495,10 @@ var _ = capabilityMatrixStates{
 		"holds whatever decidePatchP0 decided: only a binding another writer changed between the two reads makes it refuse"},
 	"PATCH /api/v2/issues/{key} api.requireIssueForAdvances": {noFixture: "the path's issue is read before the handler runs it " +
 		"(requireIssueV2, readStepTargets), so the issue it reads always exists"},
+	"api.scanIssueRow": {noFixture: "the issues it reads are the path's, which the handler reads first, on the pool before any " +
+		"transaction opens (requireIssueV2), answering 404 ISSUE_NOT_FOUND where no row holds it, and those a status change found " +
+		"under it, and no statement of this server deletes an issue, so each one it reads exists"},
+	"api.readStatusChange": {noFixture: "it reads the path's issue, which the handler reads first, on the pool before it " +
+		"(requireIssueV2), answering 404 ISSUE_NOT_FOUND where no row holds it, and no statement of this server deletes an issue, " +
+		"so the issue it reads exists"},
 }

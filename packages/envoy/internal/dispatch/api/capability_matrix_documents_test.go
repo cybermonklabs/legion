@@ -411,10 +411,15 @@ var _ = capabilityMatrixStates{
 	"api.readApprovalRenewal":             {cases: []string{"dispatch_request_approval/waits-on-the-human"}},
 	"api.specFormResult.refusal":          {cases: []string{"dispatch_request_approval/breaks-the-form"}},
 	"api.approvalQuestion":                {cases: []string{"dispatch_request_approval/summary-past-the-bound"}},
+	"api.askWaitingOn": {noFixture: "it reads, by its id and state open, the request docs.OpenApprovalAskForDocuments found open in " +
+		"the same transaction, under the owner's lock every close of an ask takes, and the check reads both on one snapshot, " +
+		"so the request is open when it reads it"},
 	"POST /api/v2/artifacts/{id}/approval-requests api.specFormMarkdown": {noFixture: "its 404 VERSION_NOT_FOUND is of a version the request names " +
 		"that no row holds, and a request names the settled versions its documents' rows hold, none of which a write of this server deletes"},
 	"POST /api/v2/artifacts/{id}/approval-requests api.SpecForm.approvedSpecTexts": {noFixture: "its 404 VERSION_NOT_FOUND is of an approved version " +
 		"the request's documents name that no row holds, which no write of this server deletes"},
+	"refs.IssueDescendants": {noFixture: "its statement aggregates with no group by (select coalesce(array_agg(key order by key), '{}') " +
+		"from descendants), which answers one row whatever the issues hold, so its Scan never answers pgx.ErrNoRows"},
 	"api.planReviewDocumentRefusal": {cases: []string{"dispatch_plan_approve/not-the-plan"}},
 	"api.planReviewVersionRefusal":  {cases: []string{"dispatch_plan_approve/past-the-latest-version"}},
 	"api.deletedNotDocumentRefusal": {cases: []string{"dispatch_artifact_restore/not-a-document"}},

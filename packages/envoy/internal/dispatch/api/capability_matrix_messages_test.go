@@ -44,7 +44,7 @@ func matrixMessagedKey(number int) string {
 // capabilityActingSession, one by brokerTestPerson, a direct message by brokerTestSession, one by
 // brokerTestSession it deleted, one of matrixMessagesPrivate-1, one a body naming another session
 // asks about, and a direct message whose node names brokerTestPerson its one party, each of the
-// last five by brokerTestSession.
+// last five by brokerTestSession; and last, one by brokerTestPerson sent to matrixRecipient.
 const (
 	matrixRootMessage = iota + 1
 	matrixOtherIssueMessage
@@ -58,6 +58,7 @@ const (
 	matrixPrivateMessage
 	matrixMismatchMessage
 	matrixStatedDirectMessage
+	matrixTargetedIssueMessage
 )
 
 // matrixMessageID is the id of the message numbered number.
@@ -168,6 +169,7 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 		matrixPrivateMessage:          {&private, nil, session, "A message of a private issue."},
 		matrixMismatchMessage:         {&posted, nil, session, "A message a body naming another session asks about."},
 		matrixStatedDirectMessage:     {nil, &recipient, session, "A direct message whose conversation is the person's."},
+		matrixTargetedIssueMessage:    {&posted, &recipient, person, "A message of the issue sent to a session."},
 	} {
 		if number == 0 {
 			continue
@@ -371,6 +373,12 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")})},
+	// A person's reply that names no target goes where its thread's root went (threadRootDelivery),
+	// so the browser sign-in's reply is a targeted send, which reads its attempt again under the
+	// send's claim after the commit (messageSendAtCall); a session's reply takes no target.
+	{tool: "dispatch_message", state: "persons-reply-in-a-targeted-thread",
+		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)},
+		withheld: matrixPostBody, want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), map[string]matrixWant{"browser": wantRuleAtCall("NOT_FOUND")})},
 	// Messages on capabilityTitled, an issue of brokerTestProject, the one project the delegated
 	// class's token names: the delegation admits the post, and refuses the delegated class a reply
 	// to a message of another project (delegatedTargetRefusal), which every other class meets as a
@@ -472,6 +480,10 @@ var _ = capabilityMatrixStates{
 	"api.loadMessageReplyParent": {cases: []string{"dispatch_message/reply-to-another-issues-message", "dispatch_send_to_agent/reply-outside-its-conversation"}},
 	"api.bearerCallerRefusal":    {cases: []string{"dispatch_message/delivery-reply"}},
 	"api.deliveryReplyRefusal":   {cases: []string{"dispatch_message/delivery-reply"}},
+	"api.scanMessageDelivery":    {cases: []string{"dispatch_send_to_agent/send", "dispatch_message/persons-reply-in-a-targeted-thread"}},
+	"api.scanMessage": {noFixture: "the path's message is read first, on the pool before the correction's transaction opens " +
+		"(requireReadMessageV2), which refuses one no row holds (404 MESSAGE_NOT_FOUND, or 403 PROJECT_SCOPE to a credential that " +
+		"names a project), and no statement of this server deletes a message, so the message it reads exists"},
 
 	// The rules a delivery reply runs past deliveryReplyRefusal.
 	"api.server.deliveredMessage": {noInput: "dispatch_message declares no attempt, so its binding of " +
@@ -483,6 +495,10 @@ var _ = capabilityMatrixStates{
 	"api.followUpBlockRefusal": {noInput: "dispatch_message declares no attempt and no in_reply_to_block, so its binding of " +
 		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 	"api.commandOutcomeFollowUpRefusal": {noInput: "dispatch_message declares no attempt and no command_outcome, so its binding of " +
+		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+	"POST /api/v2/messages/{id}/replies api.scanMessage": {noInput: "dispatch_message declares no attempt, so its binding of " +
+		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
+	"POST /api/v2/messages/{id}/replies api.scanMessageDelivery": {noInput: "dispatch_message declares no attempt, so its binding of " +
 		"POST /api/v2/messages/{id}/replies is refused 403 REPLY_FORBIDDEN (deliveryReplyRefusal) before it"},
 
 	// The rules of a reply that names a block of the item it answers, which no tool spec declares

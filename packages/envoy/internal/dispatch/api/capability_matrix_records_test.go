@@ -451,6 +451,11 @@ var _ = capabilityMatrixStates{
 	"api.server.resolveCheckRows":   {cases: []string{"dispatch_result/unknown-check", "dispatch_result/a-check-its-private-parent-shares"}},
 	"api.refuseUncoveredCheck": {noFixture: "resolveCheckRows leaves out a check of a private project the credential does not name before " +
 		"it counts, and the check reads both on one snapshot, so only a project made private between the write's two reads makes it refuse"},
+	"api.claimingSession": {noFixture: "it reads the claim of the issue a stored result names, which the result's foreign key holds " +
+		"and no route of this server deletes, so its read always finds the row"},
+	"api.standingRetraction": {noFixture: "it reads the retraction of a result that resultIsRetracted found standing under the check " +
+		"issue's owner lock, or, past the write, the one the route found standing or wrote and committed, and no route of this server " +
+		"deletes a retraction"},
 	"api.projectDefaultAssigneeOf": {cases: []string{"dispatch_project/no-default-assignee"}},
 	"api.allowedActingPerson": {noFixture: "every credential class that acts for a person acts for brokerTestPerson, who has signed in, " +
 		"and no class's credential names a person who has not"},
@@ -467,10 +472,13 @@ var _ = capabilityMatrixStates{
 	"api.artifactDeletedError": {cases: []string{"dispatch_lens/on-a-deleted-document"}},
 	"api.blockIndexOwed": {noFixture: "a version's block index is owed only until the index pass after its write runs, " +
 		"which has run for every version of the filled template before any case"},
+	"refs.OwedBlockNode": {noFixture: "it answers pgx.ErrNoRows, a block of a document whose block index is not owed, as owed " +
+		"false with no error, so it returns no not-found, and its other errors are stored authors that do not decode"},
 	"api.findWrittenNode": {cases: []string{"dispatch_lens/gone-on"}},
 	"api.lensKindNamed":   {cases: []string{"dispatch_lens/unknown-kind"}},
 	"api.refuseGoneNode": {noFixture: "it reads again, under the issue's owner lock, the parent of a lens that findWrittenNode found live, " +
 		"and the check reads both on one snapshot, so only another writer taking it gone between the write's two reads makes it refuse"},
+	"api.refuseDeletedStandingDocument": {cases: []string{"dispatch_lens/on-a-deleted-document"}},
 	"api.refuseGoneFarEnds": {noFixture: "it reads again, under the issue's owner lock, the trigger that readLensInvocation found live, " +
 		"and the check reads both on one snapshot, so only another writer taking it gone between the write's two reads makes it refuse"},
 	"graphstore.VisibilityFor": {cases: []string{"dispatch_lens/author-only"}},

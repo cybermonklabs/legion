@@ -448,6 +448,11 @@ var _ = capabilityMatrixStates{
 	"PUT /api/v2/asks/{id}/state api.SpecForm.approvedSpecTexts": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormMarkdown":           {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormResult.refusal":     {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
+	"refs.IssueDescendants": {noFixture: "its statement aggregates with no group by (select coalesce(array_agg(key order by key), '{}') " +
+		"from descendants), which answers one row whatever the issues hold, so its Scan never answers pgx.ErrNoRows"},
+	"api.server.loadAskOwnerAndScope": {noFixture: "the path's ask is read first, on the pool before the follow's transaction opens " +
+		"(requireAskV2), which answers one no row holds 404 ASK_NOT_FOUND, and no statement of this server deletes an ask, so the " +
+		"ask it reads exists"},
 	"api.followerRefusal": {noInput: "dispatch_follow and dispatch_unfollow fill {session_id} with the caller's own session (@session), " +
 		"which a credential acting as that session follows itself"},
 	"api.unfollowRefusal": {cases: []string{"dispatch_unfollow/not-followed"}},
