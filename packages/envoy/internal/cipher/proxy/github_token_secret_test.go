@@ -135,7 +135,10 @@ func TestAStoredTokenReadsAsRoutedAndWritesOnlyToAPathOfARepositoryItServes(t *t
 // serves every repository of the account the body names (an "OWNER/*" entry): into upstream it
 // goes out, and into acme it is refused 403 GITHUB_REPOSITORY_NOT_SERVED naming acme before GitHub
 // sees it, as is a write whose body is larger than the broker reads, which it cannot read for an
-// account. The named revert: proxy-token-secret-body-accounts-unread.
+// account, and one whose body is no JSON object the broker reads: GitHub's parser takes a /* */
+// comment, which Go's does not, so a fork or a transfer into acme with a comment before the name
+// would otherwise pass unread. The named reverts: proxy-token-secret-body-accounts-unread and
+// proxy-token-secret-unparsed-body-passed.
 func TestAStoredTokensWriteNamingAnAccountInItsBodyIsHeldToItsServes(t *testing.T) {
 	rr := tokenGrantRig(t)
 	held := rr.holder(routedPublic, "")
@@ -153,6 +156,8 @@ func TestAStoredTokensWriteNamingAnAccountInItsBodyIsHeldToItsServes(t *testing.
 		{"a repository generated under acme", "/repos/upstream/u/generate", `{"owner":"acme","name":"x"}`, "acme"},
 		{"a transfer to acme", "/repos/upstream/u/transfer", `{"new_owner":"acme"}`, "acme"},
 		{"a fork into upstream past the body the broker reads", "/repos/upstream/u/forks", `{"organization":"upstream","pad":"` + strings.Repeat("x", 1<<20) + `"}`, "larger"},
+		{"a fork into acme, a comment before its organization", "/repos/upstream/u/forks", `{"organization": /*c*/ "acme"}`, "JSON"},
+		{"a transfer to acme, a comment before its new_owner", "/repos/upstream/u/transfer", `{"new_owner": /*c*/ "acme"}`, "JSON"},
 	} {
 		calls, seen := len(rr.logs.calls()), len(rr.standCalls(0))
 		answer, body := rr.call(http.MethodPost, row.path, row.body, held)
@@ -169,11 +174,13 @@ func TestAStoredTokensWriteNamingAnAccountInItsBodyIsHeldToItsServes(t *testing.
 // the token serves: a comment on upstream/u's pull request by its id, by gh's input object, and
 // under an alias, and an issue created in upstream/u by its id, each go out. A mutation the broker
 // does not send a token on, named by the header alone; one of a listed field beside an unlisted
-// one; one holding a project's node id; one beside a query in its document; one of no root field;
-// and a body the broker does not read are each refused 403 GITHUB_REPOSITORY_NOT_SERVED, naming
-// the part refused, before GitHub sees it. The named reverts: proxy-token-secret-root-fields-unlisted,
+// one; one holding a project's node id, or a user's legacy id written with dots, which GitHub reads
+// as the id written plainly; one beside a query in its document; one of no root field; and a body
+// the broker does not read are each refused 403 GITHUB_REPOSITORY_NOT_SERVED, naming the part
+// refused, before GitHub sees it. The named reverts: proxy-token-secret-root-fields-unlisted,
 // proxy-token-secret-operations, proxy-token-secret-unread-node-ids,
-// proxy-token-secret-unread-body and proxy-token-secret-queries-held.
+// proxy-token-secret-legacy-ids-strict, proxy-token-secret-unread-body and
+// proxy-token-secret-queries-held.
 func TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes(t *testing.T) {
 	rr := tokenGrantRig(t)
 	held := rr.holder(routedPublic, "")
@@ -208,6 +215,7 @@ func TestAStoredTokenSendsAGraphQLMutationOnlyInsideItsServes(t *testing.T) {
 		{"a status set beside a comment on upstream/u's pull request, a second root field", graphQL(`mutation($id:ID!){a:`+comment+` b:changeUserStatus(input:{message:"x"}){clientMutationId}}`, pull), "changeUserStatus", nil},
 		{"upstream/u's pull request added to a project by the project's node id", graphQL(`mutation($p:ID!,$id:ID!){addProjectV2ItemById(input:{projectId:$p,contentId:$id}){item{id}}}`, `{"p":"`+project+`","id":"`+pullID+`"}`), "addProjectV2ItemById", nil},
 		{"an issue of upstream/u put in a project by the project's node id", graphQL(`mutation($r:ID!,$p:ID!){createIssue(input:{repositoryId:$r,title:"x",projectIds:[$p]}){issue{url}}}`, `{"r":"`+proxyrulestest.GitHubRepositoryNodeID(303)+`","p":"`+project+`"}`), "node id", nil},
+		{"an issue of upstream/u assigned to a user by a legacy id written with dots", graphQL(`mutation($r:ID!,$a:ID!){createIssue(input:{repositoryId:$r,title:"x",assigneeIds:[$a]}){issue{url}}}`, `{"r":"`+proxyrulestest.GitHubRepositoryNodeID(303)+`","a":"MDQ6.VXNl.cjEyMw=="}`), "node id", nil},
 		{"a comment beside a query in one document", graphQL(`query A{viewer{login}} mutation B($id:ID!){`+comment+`}`, pull), "operations", nil},
 		{"a mutation of no root field, the header naming upstream/u", graphQL(`mutation{}`, `{}`), "no root field", header},
 		{"a batch of a comment the broker does not read, the header naming upstream/u", `[` + graphQL(`mutation($id:ID!){`+comment+`}`, pull) + `]`, "cannot tell", header},
@@ -392,24 +400,32 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 //   - a branch update writes the pull request's head repository: upstream/u's pull request whose
 //     head is upstream/u goes out, and one whose head is on beta/b, a fork the token does not
 //     serve, is refused naming beta/b, by updatePullRequestBranch and by REST's PUT
-//     /repos/OWNER/REPO/pulls/N/update-branch alike;
+//     /repos/OWNER/REPO/pulls/N/update-branch alike. GitHub reads a REST number by its leading
+//     digits (pulls/2abc and pulls/2;x are pull request 2), so a number that is not digits alone,
+//     or past GraphQL's Int, which the read cannot ask about, is refused;
 //   - every node id the mutation's input holds, not only its target, must be an object of a
 //     repository the token serves: an issue of upstream/u under a parent issue of upstream/u goes
 //     out, and under a parent issue GitHub reads as beta/b's (its id written with upstream/u's
-//     repository id, so the chooser reads upstream/u) is refused naming beta/b;
+//     repository id, so the chooser reads upstream/u) is refused naming beta/b. A parent named by
+//     a legacy id, whose repository the broker does not read, is refused as such, also where the
+//     id is written with dots or with no padding, which GitHub reads as it reads the id written
+//     plainly;
 //   - REST's sub-issue routes write the issue their body's sub_issue_id names, which may be in
-//     another repository: adding a sub-issue of upstream/u goes out, and adding or removing one
-//     GitHub reads as beta/b's is refused naming beta/b, as is a sub_issue_id GitHub shows the
-//     token none of, or one that is no number;
+//     another repository: adding a sub-issue of upstream/u goes out, its parent kept or not
+//     named, and adding or removing one GitHub reads as beta/b's is refused naming beta/b, as is
+//     a sub_issue_id GitHub shows the token none of, or one that is no number; a replace_parent
+//     moves the sub-issue from a parent the broker does not read, and is refused;
 //   - a fork or a repository generated from upstream/u whose body names no account lands in the
 //     token owner's own account, upstream: it goes out where the token serves upstream/*, and is
 //     refused naming upstream where it serves upstream/u alone, with a body and with none, and
-//     by a path naming forks or generate in any letter case, as GitHub matches a path.
+//     by a path naming forks or generate in any letter case, which the broker folds.
 //
 // Nothing of a refused write reaches GitHub but the lookups. The named reverts:
 // proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-rest-update-branch-unchecked,
-// proxy-token-secret-input-ids-unread, proxy-token-secret-sub-issue-unchecked,
-// proxy-token-secret-own-account-unchecked and proxy-token-secret-own-account-case.
+// proxy-token-secret-rest-update-branch-number-unread, proxy-token-secret-input-ids-unread,
+// proxy-token-secret-legacy-ids-strict, proxy-token-secret-sub-issue-unchecked,
+// proxy-token-secret-replace-parent-unread, proxy-token-secret-own-account-unchecked and
+// proxy-token-secret-own-account-case.
 func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 	options := routedStand()
 	options.PublicRepositories = append(options.PublicRepositories, "beta/b")
@@ -429,6 +445,11 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 	under := func(parent int64) string {
 		return `{"r":"` + proxyrulestest.GitHubRepositoryNodeID(303) + `","p":"` + proxyrulestest.GitHubNodeID("I", 303, parent) + `"}`
 	}
+	// underID is a parent named by an id as written: the legacy id of issue 9 is the base64 of
+	// "05:Issue9" (MDU6SXNzdWU5), and of issue 19 that of "05:Issue19" (MDU6SXNzdWUxOQ==).
+	underID := func(id string) string {
+		return `{"r":"` + proxyrulestest.GitHubRepositoryNodeID(303) + `","p":"` + id + `"}`
+	}
 	for _, row := range []struct {
 		rig                              *routedRig
 		what, method, path, body, source string
@@ -437,6 +458,7 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		{whole, "a REST branch update of upstream/u's pull request whose head is upstream/u", http.MethodPut, "/repos/upstream/u/pulls/1/update-branch", `{}`, "path"},
 		{whole, "an issue of upstream/u under a parent issue of upstream/u", http.MethodPost, "/graphql", graphQL(create, under(3)), "node-id"},
 		{whole, "a sub-issue of upstream/u added to an issue of upstream/u", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":11}`, "path"},
+		{whole, "a sub-issue of upstream/u added to an issue of upstream/u, its parent kept", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":11,"replace_parent":false}`, "path"},
 		{whole, "a fork of upstream/u into its token owner's own account, upstream", http.MethodPost, "/repos/upstream/u/forks", `{}`, "path"},
 		{whole, "a repository generated from upstream/u under its token owner's own account", http.MethodPost, "/repos/upstream/u/generate", `{"name":"x"}`, "path"},
 	} {
@@ -456,10 +478,17 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		{whole, "a sub-issue GitHub reads as beta/b's removed from an issue of upstream/u", http.MethodDelete, "/repos/upstream/u/issues/3/sub_issue", `{"sub_issue_id":9}`, "beta/b"},
 		{whole, "a sub-issue GitHub shows the token none of", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":12}`, "no node"},
 		{whole, "a sub_issue_id that is no number", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":"9"}`, "sub_issue_id"},
+		{whole, "a sub-issue of upstream/u moved from its current parent", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":11,"replace_parent":true}`, "replace_parent"},
+		{whole, "a REST branch update by a number GitHub reads as 2 and the broker does not", http.MethodPut, "/repos/upstream/u/pulls/2abc/update-branch", `{}`, "number"},
+		{whole, "a REST branch update by a number with a parameter after it", http.MethodPut, "/repos/upstream/u/pulls/2;x/update-branch", `{}`, "number"},
+		{whole, "a REST branch update by a number past GraphQL's Int", http.MethodPut, "/repos/upstream/u/pulls/3000000000/update-branch", `{}`, "number"},
+		{whole, "an issue of upstream/u under a parent of beta/b by its legacy id", http.MethodPost, "/graphql", graphQL(create, underID("MDU6SXNzdWU5")), "does not read"},
+		{whole, "an issue of upstream/u under a parent of beta/b by a legacy id written with dots", http.MethodPost, "/graphql", graphQL(create, underID("MDU6.SXNz.dWU5")), "does not read"},
+		{whole, "an issue of upstream/u under a parent by a legacy id with no padding", http.MethodPost, "/graphql", graphQL(create, underID("MDU6SXNzdWUxOQ")), "does not read"},
 		{one, "a fork of upstream/u into its token owner's own account, which it does not serve whole", http.MethodPost, "/repos/upstream/u/forks", `{}`, "upstream"},
 		{one, "a fork of upstream/u of no body", http.MethodPost, "/repos/upstream/u/forks", "", "upstream"},
 		{one, "a repository generated from upstream/u under its token owner's own account", http.MethodPost, "/repos/upstream/u/generate", `{"name":"x"}`, "upstream"},
-		{one, "a fork of upstream/u by a path in another letter case, which GitHub routes alike", http.MethodPost, "/repos/upstream/u/Forks", `{}`, "upstream"},
+		{one, "a fork of upstream/u by a path in another letter case, which the broker folds", http.MethodPost, "/repos/upstream/u/Forks", `{}`, "upstream"},
 		{one, "a repository generated from upstream/u by a path in capitals", http.MethodPost, "/repos/upstream/u/GENERATE", `{"name":"x"}`, "upstream"},
 	} {
 		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
