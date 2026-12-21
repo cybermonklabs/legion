@@ -471,7 +471,7 @@ After changing the parser, configuration or dictionaries, rebuild the BM25 index
 Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of each long text, and the fill that wrote them: the read that was to score from them never shipped, so every write of a long item paid to tokenize its text for a table nobody read.
 
 **The bm25 indexes compact outside the writers.**
-Each of the nine bm25 indexes is built with `compaction = 'manual'` (`searchIndexes`), and migration 20261221050122 sets it on the indexes a database built before it.
+Each of the nine bm25 indexes is built with `compaction = 'manual'` (`searchIndexes`), and migration 20261221071117 sets it on the indexes a database built before it.
 With pg_textsearch's default, `inline`, the backend whose write spilled an index's memtable ran one compaction pass right after the spill, inside its own transaction, and every writer of `search_items` holds the search items lock until it commits (`lockSearchItemsQuery`).
 On a production-shaped copy, a refresh rewriting the issue rows 50 at a time for 22 minutes held that lock up to 43.3 s through an inline merge of `search_items_bm25`, and a worker write waited up to 42.8 s for its row; with the compactor instead, 2.6 s and 2.3 s.
 With `manual` a spill leaves its segment at level 0 and the writer compacts nothing.

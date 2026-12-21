@@ -101,7 +101,7 @@ type SearchIndex struct {
 // k1 and b are pg_textsearch's defaults, 1.2 and 0.75. Each is built with compaction = 'manual', so
 // a write that spills its memtable compacts nothing inside the search items lock, and the compactor
 // compacts it in a transaction of its own (search_index_compaction.go); a rebuild from these
-// statements keeps that, and migration 20261221050122 sets it on the indexes a database built
+// statements keeps that, and migration 20261221071117 sets it on the indexes a database built
 // before it.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches

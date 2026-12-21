@@ -13,7 +13,7 @@ import (
 )
 
 // The nine bm25 indexes of search_items (searchIndexes) are built with compaction = 'manual', and
-// migration 20261221050122 sets it on the ones a database already has. pg_textsearch 1.5.1's
+// migration 20261221071117 sets it on the ones a database already has. pg_textsearch 1.5.1's
 // default, 'inline', has the writing backend run one compaction pass after each memtable spill
 // (pg_textsearch's src/access/build.c, tp_apply_compaction_policy), inside the transaction that
 // spilled. Every writer of search_items holds the search items lock to its commit

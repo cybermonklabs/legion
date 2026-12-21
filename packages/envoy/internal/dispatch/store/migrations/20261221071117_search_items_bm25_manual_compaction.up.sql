@@ -1,4 +1,4 @@
--- 20261221050122_search_items_bm25_manual_compaction.up.sql
+-- 20261221071117_search_items_bm25_manual_compaction.up.sql
 --
 -- Sets compaction = 'manual' on the nine bm25 indexes of search_items, so a write that spills an
 -- index's memtable no longer runs a compaction pass inside its own transaction. The store's

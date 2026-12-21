@@ -6,7 +6,7 @@ body: |-
   lock every writer of `search_items` takes: on a production-shaped copy a refresh-like pass held it
   up to 43.3 s and a worker write waited up to 42.8 s for its row, where with the compactor the
   longest were 2.6 s and 2.3 s. The indexes are now built with
-  `compaction = 'manual'`, and migration 20261221050122 sets it on existing ones (SHARE UPDATE
+  `compaction = 'manual'`, and migration 20261221071117 sets it on existing ones (SHARE UPDATE
   EXCLUSIVE on each index, which blocks no read or write). Every process runs a compactor
   (`api.RunSearchIndexCompaction`) that polls every 5 s and runs `bm25_compact_step` on each index
   that owes a pass, each step in its own transaction under the advisory key

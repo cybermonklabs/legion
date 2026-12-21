@@ -36,7 +36,7 @@ type searchIndexCompactor interface {
 
 // RunSearchIndexCompaction compacts the bm25 indexes of search_items for as long as ctx lasts: a
 // pass (compactSearchIndexes), then SearchIndexCompactionInterval, then another. The indexes are
-// built with compaction = 'manual' (store/search_indexes.go, migration 20261221050122), so a write
+// built with compaction = 'manual' (store/search_indexes.go, migration 20261221071117), so a write
 // that spills compacts nothing, and this is what compacts them.
 //
 // Every process runs it, with no lease, as every process runs the search items worker: each step is

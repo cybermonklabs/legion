@@ -14,7 +14,7 @@ import (
 )
 
 // manualCompactionVersion sets compaction = 'manual' on the nine bm25 indexes of search_items.
-const manualCompactionVersion = 20261221050122
+const manualCompactionVersion = 20261221071117
 
 // manualCompactionFile is the text of manualCompactionVersion's file of the given direction, "up" or
 // "down".

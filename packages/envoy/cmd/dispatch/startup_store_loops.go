@@ -98,7 +98,7 @@ func (startup *startupState) startStoreLoops() {
 	// Timer that stays.
 	go api.RunSearchItemsWorker(ctx, database)
 	// The search index compactor: the nine bm25 indexes of search_items are built with compaction
-	// = 'manual' (store/search_indexes.go, migration 20261221050122), so a write that spills an
+	// = 'manual' (store/search_indexes.go, migration 20261221071117), so a write that spills an
 	// index's memtable compacts nothing inside the search items lock, and this compacts them, a
 	// step at a time, each in a transaction of its own (api.RunSearchIndexCompaction). It runs in
 	// every process with no lease, as the worker does: each step first tries an advisory key of its
