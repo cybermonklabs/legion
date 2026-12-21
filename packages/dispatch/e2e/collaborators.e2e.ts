@@ -429,7 +429,12 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
 
     // Choosing the reviewer addresses the comment to its role, not to a session that has ended.
     await submitPickedRoleMention(
-      page, issueKey, tokens.reviewer, "please review the fix", form, reviewer
+      page,
+      issueKey,
+      tokens.reviewer,
+      "please review the fix",
+      form,
+      reviewer
     );
     await expect
       .poll(

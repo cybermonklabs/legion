@@ -1,12 +1,11 @@
 # shellcheck shell=bash
-# The caller supplies the real daemon command and its private fixture configuration. Source rig.sh
-# first for process identity and reaping; this file does not read or source answer-loop.sh.
+# Source rig.sh first for process identity and reaping. The caller supplies the private daemon
+# command; the starter records its process in daemon_pid without sourcing answer-loop.sh.
 answer_daemon_start() {
-  local _answer_pid_var=$1 log=$2 health=$3 began=$SECONDS _answer_pid
-  start_grouped "$_answer_pid_var" "$log" "${@:4}"
-  _answer_pid=${!_answer_pid_var}
+  local log=$1 health=$2 began=$SECONDS
+  start_grouped daemon_pid "$log" "${@:3}"
   until curl -fsS --max-time 5 "$health" >/dev/null 2>&1; do
-    if [ "$(proc_start "$_answer_pid")" != "${started_at[$_answer_pid]:-}" ]; then
+    if [ "$(proc_start "$daemon_pid")" != "${started_at[$daemon_pid]:-}" ]; then
       printf 'the answer daemon exited at boot; see %s\n' "$log" >&2
       return 1
     fi
@@ -16,5 +15,5 @@ answer_daemon_start() {
     fi
     sleep 0.5
   done
-  [ "$(proc_start "$_answer_pid")" = "${started_at[$_answer_pid]:-}" ]
+  [ "$(proc_start "$daemon_pid")" = "${started_at[$daemon_pid]:-}" ]
 }

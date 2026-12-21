@@ -114,25 +114,40 @@ type StoredAnswer = {
 };
 
 function isAnswerFrom(reply: StoredAnswer, session: string): boolean {
-  return reply.author.kind === "session" && reply.author.id === session &&
-    /<!-- legion-answer:[^ ]+ -->/.test(reply.body);
+  return (
+    reply.author.kind === "session" &&
+    reply.author.id === session &&
+    /<!-- legion-answer:[^ ]+ -->/.test(reply.body)
+  );
 }
 
-async function conversationAnswerRecord(page: PageLike, base: string, session: string, body: string) {
-  const response = await page.request.get(`${base}/api/v1/agents/${encodeURIComponent(session)}/messages`);
-  if (!response.ok()) throw new Error(`Dispatch refused the conversation message read (${response.status()})`);
+async function conversationAnswerRecord(
+  page: PageLike,
+  base: string,
+  session: string,
+  body: string
+) {
+  const response = await page.request.get(
+    `${base}/api/v1/agents/${encodeURIComponent(session)}/messages`
+  );
+  if (!response.ok())
+    throw new Error(`Dispatch refused the conversation message read (${response.status()})`);
   const records = (await response.json()) as {
     message: { id: string; body: string; deliveries?: { state: string; session_id?: string }[] };
     replies: StoredAnswer[];
   }[];
-  const matches = records.filter(({ message }) => message.body === body &&
-    message.deliveries?.length === 1 && message.deliveries[0]?.state === "sent" &&
-    message.deliveries[0].session_id === session
+  const matches = records.filter(
+    ({ message }) =>
+      message.body === body &&
+      message.deliveries?.length === 1 &&
+      message.deliveries[0]?.state === "sent" &&
+      message.deliveries[0].session_id === session
   );
   if (matches.length > 1) throw new Error("Dispatch stored the browser's question more than once");
   const record = matches[0];
   const answers = record?.replies.filter((reply) => isAnswerFrom(reply, session));
-  if (answers && answers.length > 1) throw new Error("Dispatch stored more than one answer for the browser's question");
+  if (answers && answers.length > 1)
+    throw new Error("Dispatch stored more than one answer for the browser's question");
   if (record && answers?.[0]) return { id: record.message.id, answer: answers[0] };
 }
 
@@ -200,9 +215,12 @@ async function collaborator(): Promise<void> {
         await picker.waitFor({ timeout: 30_000 });
         await page.waitForTimeout(2_000);
         seen.mode = {
-          options: await picker.evaluate((select) =>
-            Array.from(select.options, (option) => option.textContent ?? "")
-          ),
+          options: await picker.evaluate((select) => {
+            if (!(select instanceof HTMLSelectElement)) {
+              throw new Error("the delivery mode control is not a select");
+            }
+            return Array.from(select.options, (option) => option.textContent ?? "");
+          }),
           picked: await picker.inputValue(),
         };
         // The thread already holds the replies to every message this agent was sent before, the
@@ -225,11 +243,16 @@ async function collaborator(): Promise<void> {
         let reloads = 0;
         for (;;) {
           const latest = await dispatchReplies(page);
-          const answer = latest.find((text) => text.length > 0 &&
-            latest.filter((reply) => reply === text).length >
-              before.filter((reply) => reply === text).length
+          const answer = latest.find(
+            (text) =>
+              text.length > 0 &&
+              latest.filter((reply) => reply === text).length >
+                before.filter((reply) => reply === text).length
           );
-          const record = answer === undefined ? undefined : await conversationAnswerRecord(page, base, session, body);
+          const record =
+            answer === undefined
+              ? undefined
+              : await conversationAnswerRecord(page, base, session, body);
           if (answer !== undefined && record) {
             seen.message = record.id;
             seen.storedAnswer = record.answer.body;
@@ -273,7 +296,9 @@ async function collaborator(): Promise<void> {
 async function mention(): Promise<void> {
   const [base, login, issue, session, token, body, seconds, shots] = args;
   if (!base || !login || !issue || !session || !token || !body || !seconds || !shots) {
-    refuse("usage: mention <dispatch-url> <login> <issue> <session> <role-token> <body> <seconds> <shots>");
+    refuse(
+      "usage: mention <dispatch-url> <login> <issue> <session> <role-token> <body> <seconds> <shots>"
+    );
   }
   const limit = Number(seconds);
   if (!Number.isFinite(limit) || limit <= 0) refuse("seconds must be positive");
@@ -288,19 +313,34 @@ async function mention(): Promise<void> {
         const readThread = `${base}/api/v1/comments/${encodeURIComponent(id)}`;
         for (;;) {
           const response = await page.request.get(readThread, { timeout: 5_000 });
-          if (!response.ok()) throw new Error(`Dispatch refused the stored thread read (${response.status()})`);
+          if (!response.ok())
+            throw new Error(`Dispatch refused the stored thread read (${response.status()})`);
           const thread = (await response.json()) as {
-            comment: { id: string; deliveries?: { target: string; session_id: string; state: string }[] };
-            replies: { id: string; author: { kind: string; id: string }; answers?: string; reply_to?: string; body: string }[];
+            comment: {
+              id: string;
+              deliveries?: { target: string; session_id: string; state: string }[];
+            };
+            replies: {
+              id: string;
+              author: { kind: string; id: string };
+              answers?: string;
+              reply_to?: string;
+              body: string;
+            }[];
           };
           const deliveries = thread.comment.deliveries ?? [];
-          const answers = thread.replies.filter((reply) =>
-            (reply.answers ?? reply.reply_to) === id &&
-              isAnswerFrom(reply, session)
+          const answers = thread.replies.filter(
+            (reply) => (reply.answers ?? reply.reply_to) === id && isAnswerFrom(reply, session)
           );
-          if (thread.comment.id === id && deliveries.length === 1 &&
-            deliveries[0]?.target === `role:${token}` && deliveries[0].state === "sent" &&
-            deliveries[0].session_id === session && answers.length === 1 && answers[0]) {
+          if (
+            thread.comment.id === id &&
+            deliveries.length === 1 &&
+            deliveries[0]?.target === `role:${token}` &&
+            deliveries[0].state === "sent" &&
+            deliveries[0].session_id === session &&
+            answers.length === 1 &&
+            answers[0]
+          ) {
             const answer = answers[0];
             seen.delivery = deliveries[0];
             seen.reply = answer.id;
@@ -316,11 +356,16 @@ async function mention(): Promise<void> {
             await page.screenshot({ path: `${shots}-answer.png`, fullPage: true });
             return;
           }
-          if (Date.now() > deadline) throw new Error(`no delivered mention and marked reply from session ${session} for comment ${id}`);
+          if (Date.now() > deadline)
+            throw new Error(
+              `no delivered mention and marked reply from session ${session} for comment ${id}`
+            );
           await page.waitForTimeout(1_000);
         }
       } catch (error) {
-        await page.screenshot({ path: `${shots}-failed.png`, fullPage: true }).catch(() => undefined);
+        await page
+          .screenshot({ path: `${shots}-failed.png`, fullPage: true })
+          .catch(() => undefined);
         throw error;
       }
     });
