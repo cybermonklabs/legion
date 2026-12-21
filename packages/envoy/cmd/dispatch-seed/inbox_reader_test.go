@@ -28,14 +28,18 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
-	// The seed writes no people row for the reader, whom access.Resolve would therefore read as a
-	// credential of no member, seeing no project; a signed-in person sees every project the seed
-	// writes, none of which is private, so the read is made as a viewer that sees every project.
-	// TestMeInboxNoSlowerOnSeededCorpus reads the same corpus through the route, which resolves
-	// the signed-in reader's own viewer.
+	// The seed writes no people row for the reader. Register the signed-in person so
+	// the Inbox read resolves access against the same snapshot as the seeded rows.
+	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
+		t.Fatalf("register the Inbox reader: %v", err)
+	}
+	actor := model.BrowserActor(reader)
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		t.Fatalf("bind the Inbox reader credential: %v", err)
+	}
 	page, err := inbox.Read(ctx, database.Pool, inbox.Request{
-		Reader: reader, Who: model.Actor{Kind: "user", ID: reader},
-		Viewer: access.VisibilityArgument(model.Viewer{Open: true, All: true}), State: inbox.StateInbox,
+		Reader: reader, Who: actor, Credential: credential, State: inbox.StateInbox,
 		WaitingOn: inbox.WaitingOnMe, RewriteBound: time.Minute,
 	})
 	if err != nil {
