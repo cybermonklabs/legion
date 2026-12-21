@@ -1,6 +1,7 @@
 import Cores.Workflow.ProgressStated
 import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressWrites
+set_option maxErrors 100000
 
 /-!
 # The SHARED stalls of #10082's core, each refuting progress by a fact (INFRA-6532)
@@ -86,7 +87,8 @@ instance (s : State) : Decidable (Close.MainGateWaits s) := by unfold Close.Main
 syntax "contract_dec " term : tactic
 macro_rules
   | `(tactic| contract_dec $r) =>
-    `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel))
+    `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;>
+      try unfold MemberContract <;> decide +kernel))
 
 /-- `Inv` of a concrete state, the needs ranked by `r`. -/
 syntax "inv_dec " term : tactic

@@ -1,4 +1,5 @@
 import Cores.Workflow.Proofs
+set_option maxErrors 100000
 
 /-!
 # B3, ported: the earlier acceptance's `RefusalWrites.lean` steps against today's `ValidReportAdvances`
@@ -34,7 +35,7 @@ theorem poison_facts : NoRun verifying refusedMerger ∧ ¬ RepeatsReceipt verif
 theorem poison_closed : ¬ ValidReportAdvances poisonReceipt := by
   intro h
   obtain ⟨hn, hr, hne⟩ := poison_facts
-  have hc := (h.at verifying 200 refusedMerger).2.2.2.2.1 hn hr
+  have hc := (h.at verifying 200 refusedMerger (by decide +kernel)).2.2.2.2.1 hn hr
   have h2 := congrArg State.receipts hc.1
   exact hne h2
 
@@ -47,7 +48,7 @@ theorem reset_facts : ¬ Numbered (at_ 1) (resetAllocator (at_ 1) (NewReport 200
 
 theorem reset_closed : ¬ ValidReportAdvances resetAllocator := by
   intro h
-  exact reset_facts (h.at (at_ 1) 200 planner).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  exact reset_facts (h.at (at_ 1) 200 planner (by decide +kernel)).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
 
 #print axioms poison_facts
 #print axioms poison_closed

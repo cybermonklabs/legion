@@ -1,6 +1,7 @@
 import Cores.Workflow.SettleAttest
 import Cores.Workflow.StartAgentRelease
 import Cores.Workflow.Rows.Inputs
+set_option maxErrors 100000
 
 /-!
 # The revoke rule over every state: a failed input goes back, the attester waits, an input on main is refused
@@ -947,7 +948,7 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
-    (n := ended s t r) (w := worked s t r) heq
+    (n := ended s t r) (w := worked s t r) heq (failBase_no_take hc ha)
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (returnWork (failBase s t r) (Case.index s r)
     (failRt s r) (carried s t r) (failReason s t r) (ended s t r) (worked s t r))
   have hpre : (afterTaken s t r).s =

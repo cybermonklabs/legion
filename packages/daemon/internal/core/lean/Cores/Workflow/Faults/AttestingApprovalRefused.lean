@@ -1,4 +1,5 @@
 import Cores.Workflow.Faults.AttestingMoves
+set_option maxErrors 100000
 
 /-!
 # Moving an input when a review's attestation does not hold
@@ -28,7 +29,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
   obtain ⟨hv, hnl, hr, hN, hat, hne, hst, hw⟩ := adjacent
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h26, _⟩ :=
-    h.at reviewHeadGap 200 reviewHeadGapReport
+    h.at reviewHeadGap 200 reviewHeadGapReport (by decide +kernel)
   obtain ⟨pre, _, _, _, _, _, hNT, _, hSF⟩ := h26 hv rfl hnl hr
   have hout : broken reviewHeadGap (NewReport 200 reviewHeadGapReport) = AttestingMoves.moved reviewHeadGap reviewHeadGapReport := by
     simp only [broken, and_self, ↓reduceIte]
@@ -54,7 +55,7 @@ theorem refutes_reject : ¬ ValidReportAdvances brokenReject := by
   intro h
   obtain ⟨hv, hnl, hr, hN, hat, hne, hst, hw⟩ := adjacent_reject
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h27, _⟩ :=
-    h.at rejectHeadGap 200 reviewHeadGapReport
+    h.at rejectHeadGap 200 reviewHeadGapReport (by decide +kernel)
   obtain ⟨pre, _, _, _, _, _, hNT, _, hSF⟩ := h27 hv rfl hnl hr
   have hout : brokenReject rejectHeadGap (NewReport 200 reviewHeadGapReport) =
       AttestingMoves.moved rejectHeadGap reviewHeadGapReport := by
