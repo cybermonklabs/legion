@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "sandbox",
     srcs = [
@@ -109,6 +111,7 @@ go_test(
         "cleanup_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
+        "controller_owner_upgrade_test.go",
         "controller_test.go",
         "deployment_roles_test.go",
         "dispatch_broker_test.go",
@@ -118,7 +121,6 @@ go_test(
         "drift_launch_env_test.go",
         "drift_launch_test.go",
         "drift_test.go",
-        "eviction_doc_test.go",
         "exchange_identity_test.go",
         "experiments_test.go",
         "fixture_env_test.go",
@@ -160,7 +162,6 @@ go_test(
         "live_app_test.go",
         "live_cache_pure_test.go",
         "live_cache_test.go",
-        "live_cache_unit_test.go",
         "live_displaced_test.go",
         "live_install_test.go",
         "live_lifecycle_test.go",
@@ -171,7 +172,6 @@ go_test(
         "live_previous_test.go",
         "live_secrets_pure_test.go",
         "live_secrets_test.go",
-        "live_secrets_unit_test.go",
         "live_sessions_test.go",
         "live_setup_pure_test.go",
         "live_setup_test.go",
@@ -209,7 +209,6 @@ go_test(
         "probe_test.go",
         "prober_test.go",
         "reap_guard_test.go",
-        "reclaim_doc_test.go",
         "refresh_overtaken_test.go",
         "relaunch_test.go",
         "repocache_test.go",
@@ -253,9 +252,12 @@ go_test(
         "LEGION_TEST_UV",
     ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # resources:memory: its processes held 1,859 MB at once (run 50601219288's test-x86_64 (10),
+    # its leg's `ci-leg: machine` line at 08:34:56Z), with a tenth more (INFRA-6469).
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2100",
         "x86_64",
     ],  # keep
     deps = [
@@ -278,6 +280,7 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
@@ -297,7 +300,6 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testdoc",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
