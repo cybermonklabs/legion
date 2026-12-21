@@ -7,10 +7,17 @@ It must fail TestAHeadKeyWhoseStreamListsItsDeleteOrPurgeMarkerIsAbsentWithNoAle
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -111,2 +111,6 @@
- 		msg, err = b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
-+		// Control head-key-marker-present: a marker the index lists is the key present and unread.
-+		if err == nil && nats.Header(msg.Header).Get(kvOperationHeader) != "" {
-+			err = bus.ErrNoMessage
+@@ -119,6 +119,13 @@
+ 		case !read.Read.Listed:
+ 			return nil, false, fmt.Errorf("store: %s answered no message for %s, and its information, at %d below the head's revision %d, does not show the key absent", ContextRecordsStream, key, read.LastSeq, revision)
+ 		}
++		if read.Read.Marker {
++			// Control head-key-marker-present: a marker the index lists is the key present and unread.
++			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message", ErrKeyUnavailable, ContextRecordsStream, key, revision)
++			cmp.Or(b.Log, slog.Default()).Error("a key of envoy_context_records that its stream lists answered no message twice; the head that needs it waits for a read that answers it",
++				"stream", ContextRecordsStream, "key", key, "revision", revision, "error", err)
++			return nil, false, err
 +		}
- 		if errors.Is(err, bus.ErrNoMessage) {
+ 		msg, err = read.Message, nil
+ 	}
+ 	switch {

@@ -1011,3 +1011,161 @@ func TestTheIndexListsAtMostItsBoundOfKeysAndAnAdditionPastItIsRefusedByName(t *
 		t.Errorf("the index's refusals are %v, want one under P02", got)
 	}
 }
+
+// Partition 0's authority writer's tip read before a validation record is a leader read whose "no
+// message" answer starts a write expecting the subject to hold nothing, so it follows the guard's
+// reader rule: after a "no message", the subject is read in ENVOY_NOTIFICATIONS' index and again
+// (bus.ReadSubjectMessage). On the pass subject and on an authority subject that an earlier pass
+// wrote, each a subject the rig's proxy keeps listed while it answers "no message" to every get of
+// its last message, a writer that holds no tip there answers its pass unavailable
+// (store.ErrKeyUnavailable) with no validation record published there, counted once under writer
+// fanout, and the owner goes on.
+func TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	cfg, registry := guarded(0, holderA)
+	conn, _, proxy := w.fanout(t, 0)
+	owner, err := store.Acquire(ctx, conn, cfg)
+	if err != nil {
+		t.Fatalf("acquire partition 0: %v", err)
+	}
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	pass(t, authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01"))
+	key, err := native.RepositoryAuthoritySubject("acme", "pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range []struct{ name, subject string }{
+		{"the pass subject", native.AuthorityPassSubject},
+		{"an authority subject", key},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), lastBySubject(row.subject), testnats.UntilReleased)
+			defer read.Release()
+			proxy.TakeSubjects(t)
+			// A writer of its own holds no tip, so its first record on each subject needs a validation
+			// record there.
+			err := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01").Pass(ctx)
+			requireUnavailable(t, "the validation record on "+row.subject, err, registry, bus.Stream, int64(i+1), proxy, row.subject)
+			if err := owner.Err(); err != nil {
+				t.Fatalf("the owner stopped at a subject its leader cannot read: %v", err)
+			}
+		})
+	}
+}
+
+// The authority writer's test hook (AuthorityConfig.AfterValidation) runs between the term's
+// validation record on the pass subject and its first pass record there, and holds the pass record
+// back while it blocks: the pass subject's last message is that validation record until the hook
+// returns, and then the pass record, naming it, is published.
+func TestTheAuthorityWritersTestHookHoldsTheTermsFirstPassRecordBack(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	validated := make(chan uint64, 1)
+	release := make(chan struct{})
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{AfterValidation: func(ctx context.Context, subject string, validation uint64) error {
+		if subject != native.AuthorityPassSubject {
+			return nil
+		}
+		validated <- validation
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}, "P01")
+	done := make(chan error, 1)
+	go func() { done <- a.Pass(ctx) }()
+	validation := testwait.Receive(t, "the hook after the pass subject's validation record", validated)
+	if last := decodeAuthority(t, fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.AuthorityPassSubject)); last.msg.Sequence != validation || !last.validation {
+		t.Fatalf("the pass subject's last message while the hook blocks is at %d (validation record %t), want the validation record at %d", last.msg.Sequence, last.validation, validation)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the pass ended while the hook held it: %v", err)
+	default:
+	}
+	close(release)
+	if err := testwait.Receive(t, "the pass once the hook returned", done); err != nil {
+		t.Fatalf("the pass once the hook returned: %v", err)
+	}
+	if last := decodeAuthority(t, fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.AuthorityPassSubject)); last.pass == nil || last.names != validation {
+		t.Fatalf("the pass subject's last message once the hook returned is %+v, want the pass record naming the validation record at %d", last, validation)
+	}
+}
+
+// A control record under the copy fence that the stream answers as a wrong last sequence, 10071
+// and then 10164, decides nothing by itself: the owner reads the copy fence at ENVOY_NOTIFICATIONS'
+// leader before it acts. While the fence holds the owner's version, the owner sends the record
+// again, five sends in all, each after its read, and then answers store.ErrWriteUnavailable: the
+// pass is discarded and the owner goes on, and its next pass stores. Once another term's version
+// holds the fence, the first refusal's read finds it and the owner stops (store.ErrFenceRefused).
+func TestAControlRecordRefusedAsAWrongLastSequenceReadsTheCopyFenceFirst(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+	fence := native.CopyFenceSubject(0)
+
+	t.Run("the copy fence still the owner's", func(t *testing.T) {
+		refused := refuseWrites(proxy, native.AuthorityIndexSubject, "")
+		reads := proxy.RecordAnswers(fanouttest.StreamInfo(bus.Stream), filterOf(fence))
+		err := a.Pass(ctx)
+		refused.release()
+		if !errors.Is(err, store.ErrWriteUnavailable) || owner.Err() != nil {
+			t.Fatalf("a pass whose index the stream answered as a wrong last sequence under the owner's fence answered %v with the owner's stop %v, want store.ErrWriteUnavailable and no stop", err, owner.Err())
+		}
+		if sent, read := refused.sent(), len(reads.Answers()); sent != 5 || read != 5 {
+			t.Fatalf("the owner sent the index %d times and read the copy fence %d times, want 5 sends, each answered by a read", sent, read)
+		}
+		pass(t, a)
+	})
+
+	t.Run("the copy fence moved", func(t *testing.T) {
+		b, _, _ := w.contender(t, 1, config(0, holderB))
+		defer b.Close()
+		takeKey(t, b)
+		if err := b.InstallCopyFence(ctx); err != nil {
+			t.Fatalf("B's copy fence: %v", err)
+		}
+		reads := proxy.RecordAnswers(fanouttest.StreamInfo(bus.Stream), filterOf(fence))
+		cipher.dispatch.answer("P01", "acme/pub", "acme/two")
+		requireStop(t, "a pass under the copy fence another term holds", a.Pass(ctx), store.ErrFenceRefused)
+		if read := len(reads.Answers()); read != 1 {
+			t.Fatalf("the owner read the copy fence %d times before it stopped, want 1", read)
+		}
+	})
+}
+
+// A validation record the stream answers as a wrong last sequence, 10164, may still be stored: the
+// writer reads the subject again, finds a validation record expecting the sequence it expected, and
+// takes it as the subject's tip, storing no second validation record. The proxy answers 10164 to
+// the pass subject's validation record while the stream stores it: the pass subject holds that one
+// validation record and then the pass record naming it.
+func TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord(t *testing.T) {
+	w := startWorld(t)
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "P01")
+	cipher.dispatch.answer("P01", "acme/pub")
+	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
+	refused := proxy.StaleAnswers(native.AuthorityPassSubject, listenerwire.CatchupAuthorityValidationHeader, 1, wrongLastSequence(10164))
+	after := w.lastSeq(t)
+	pass(t, a)
+	fanouttest.RequireReplaced(t, "the answer to the pass subject's validation record", refused)
+	var onPass []authorityRecord
+	for _, rec := range w.authorityRecords(t, after) {
+		if rec.msg.Subject == native.AuthorityPassSubject {
+			onPass = append(onPass, rec)
+		}
+	}
+	if len(onPass) != 2 || !onPass[0].validation || onPass[1].pass == nil || onPass[1].names != onPass[0].msg.Sequence {
+		t.Fatalf("the pass subject holds %+v, want one validation record and then the pass record naming it", onPass)
+	}
+}

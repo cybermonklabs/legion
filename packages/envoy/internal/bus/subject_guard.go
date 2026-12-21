@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -96,12 +97,29 @@ type SubjectRead struct {
 	Marker bool
 }
 
-// ReadSubject reads what stream's leader holds on subject, one literal subject. A subject the
-// leader's index does not list holds no message. A listed one is read for its last message, a
-// value or a KV delete or purge marker. A listed subject whose last message the leader cannot read
-// is an *UnreadableSubjectError, counted on api.Unreadable under stream and writer. Every other
-// failure is answered, named with the stream and the subject, and uncounted. A ctx with no deadline
-// is bounded by RequestTimeout.
+// SubjectMessageRead is what ReadSubjectMessage answers of one subject: what the stream's leader
+// holds there (Read), the subject's last message as the get that answered returned it, the zero
+// message where the subject is not listed, and LastSeq, the stream's last sequence in the filtered
+// STREAM.INFO that decided the answer, the second index read's where that read ran.
+type SubjectMessageRead struct {
+	Read    SubjectRead
+	Message SubjectMessage
+	LastSeq uint64
+}
+
+// ReadSubject reads what stream's leader holds on subject (ReadSubjectMessage), and answers what
+// that read answers of it, without the message.
+func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
+	read, err := ReadSubjectMessage(ctx, api, stream, subject, writer)
+	return read.Read, err
+}
+
+// ReadSubjectMessage reads what stream's leader holds on subject, one literal subject. A subject
+// the leader's index does not list holds no message. A listed one is read for its last message, a
+// value or a KV delete or purge marker, which it answers with the message. A listed subject whose
+// last message the leader cannot read is an *UnreadableSubjectError, counted on api.Unreadable
+// under stream and writer. Every other failure is answered, named with the stream and the subject,
+// and uncounted. A ctx with no deadline is bounded by RequestTimeout.
 //
 // Each read is a request the stream's leader answers: a direct get is answered by any copy, so
 // one of a damaged record answers the old value or nothing by which copy took it. The index read
@@ -111,7 +129,7 @@ type SubjectRead struct {
 // filtered purge, leaves the index too, and a write can land after the read, while a block the
 // leader cannot open keeps its subject listed and its message unread. So only a second "no message
 // found" for a subject still listed is unreadable, and the read sends four requests at most.
-func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
+func ReadSubjectMessage(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectMessageRead, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
@@ -124,94 +142,100 @@ func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	read, err = readSubjectOnce(ctx, api, stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
-		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
+		return SubjectMessageRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return read, err
 }
 
 // readSubjectOnce reads subject in the leader's index and, where it is listed, its last message.
-// A listed subject on which the leader finds no message is jetstream.ErrMsgNotFound; every other
-// error is named with the stream and the subject.
-func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
-	listed, err := subjectListed(ctx, api, stream, subject)
+// A listed subject on which the leader finds no message is jetstream.ErrMsgNotFound, with the
+// index read's last sequence; every other error is named with the stream and the subject.
+func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectMessageRead, error) {
+	listed, lastSeq, err := subjectListed(ctx, api, stream, subject)
 	if err != nil {
-		return SubjectRead{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, subject, err)
+		return SubjectMessageRead{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, subject, err)
 	}
 	if !listed {
-		return SubjectRead{}, nil
+		return SubjectMessageRead{LastSeq: lastSeq}, nil
 	}
-	read, err := lastOnSubject(ctx, api, stream, subject)
+	read, message, err := lastOnSubject(ctx, api, stream, subject)
 	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
-		return SubjectRead{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
+		return SubjectMessageRead{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
-	return read, err
+	return SubjectMessageRead{Read: read, Message: message, LastSeq: lastSeq}, err
 }
 
-// subjectListed reports whether stream's leader lists a message on subject, from a STREAM.INFO
-// filtered to it. An answer from a copy that is not the leader, which a group with no leader
-// gives (nats-server jetstream_api.go jsStreamInfoRequest), is refused: that copy can lack the
-// subject.
-func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, error) {
+// subjectListed reports whether stream's leader lists a message on subject, and the stream's last
+// sequence, from a STREAM.INFO filtered to it. An answer from a copy that is not the leader, which
+// a group with no leader gives (nats-server jetstream_api.go jsStreamInfoRequest), is refused: that
+// copy can lack the subject.
+func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, uint64, error) {
 	request, err := json.Marshal(struct {
 		SubjectsFilter string `json:"subjects_filter"`
 	}{subject})
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), request)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	cluster := page.Cluster
 	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
 		return peer != nil && peer.Name == cluster.Leader
 	}) {
-		return false, errors.New("the copy of the stream that answered is not its leader")
+		return false, 0, errors.New("the copy of the stream that answered is not its leader")
 	}
-	return page.State.Subjects[subject] > 0, nil
+	return page.State.Subjects[subject] > 0, page.State.LastSeq, nil
 }
 
 // lastOnSubject reads subject's last message in stream with STREAM.MSG.GET and last_by_subj, which
-// the stream's leader alone answers. A subject that holds no message the leader can read is
-// jetstream.ErrMsgNotFound.
-func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
+// the stream's leader alone answers, and answers it beside what it is. A subject that holds no
+// message the leader can read is jetstream.ErrMsgNotFound.
+func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, SubjectMessage, error) {
 	request, err := json.Marshal(lastStoredMessageRequest{LastFor: subject})
 	if err != nil {
-		return SubjectRead{}, err
+		return SubjectRead{}, SubjectMessage{}, err
 	}
 	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
 	if err != nil {
-		return SubjectRead{}, err
+		return SubjectRead{}, SubjectMessage{}, err
 	}
 	var got struct {
 		Error   *jetstream.APIError `json:"error,omitempty"`
 		Message *struct {
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs,omitempty"`
+			Subject  string    `json:"subject"`
+			Sequence uint64    `json:"seq"`
+			Header   []byte    `json:"hdrs,omitempty"`
+			Data     []byte    `json:"data,omitempty"`
+			Time     time.Time `json:"time"`
 		} `json:"message,omitempty"`
 	}
 	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		return SubjectRead{}, fmt.Errorf("decode the stream's answer: %w", err)
+		return SubjectRead{}, SubjectMessage{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if got.Error != nil {
-		return SubjectRead{}, got.Error
+		return SubjectRead{}, SubjectMessage{}, got.Error
 	}
 	if got.Message == nil {
-		return SubjectRead{}, errors.New("the stream's answer holds no message")
+		return SubjectRead{}, SubjectMessage{}, errors.New("the stream's answer holds no message")
 	}
-	read := SubjectRead{Listed: true, Seq: got.Message.Sequence}
-	if len(got.Message.Header) > 0 {
-		header, err := nats.DecodeHeadersMsg(got.Message.Header)
+	stored := got.Message
+	read := SubjectRead{Listed: true, Seq: stored.Sequence}
+	message := SubjectMessage{Subject: stored.Subject, Data: stored.Data, Sequence: stored.Sequence, Time: stored.Time}
+	if len(stored.Header) > 0 {
+		header, err := nats.DecodeHeadersMsg(stored.Header)
 		if err != nil {
-			return SubjectRead{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
+			return SubjectRead{}, SubjectMessage{}, fmt.Errorf("decode the headers of message %d: %w", stored.Sequence, err)
 		}
 		read.Marker = kvOperation(header) != nats.KeyValuePut
+		message.Header = header
 	}
-	return read, nil
+	return read, message, nil
 }
 
 // CreateIfAbsent makes write, a write to subject in stream that expects the subject's last

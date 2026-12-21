@@ -5,8 +5,8 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-ve
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -84,6 +84,11 @@
- 		if err != nil {
+@@ -100,6 +100,11 @@
+ 		case err != nil:
  			return 0, 0, err
  		}
 +		if current != nil {

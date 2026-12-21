@@ -1,0 +1,56 @@
+Control own-attempt-not-recognised of fanout-v-engine: a term marker or a validation record that the
+stream answers as a wrong last sequence (10071 or 10164) is taken as refused, with no read of whether
+the stream stored it, so after a store the stream made and answered 10164 the writer stores a second
+term marker or validation record, expecting the first, and the subject holds both.
+It must fail TestATermMarkerRefusedAsAWrongLastSequenceTakesItsOwnStoredMarker and
+TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATermMarkerRefusedAsAWrongLastSequenceTakesItsOwnStoredMarker|TestAValidationRecordRefusedAsAWrongLastSequenceTakesItsOwnStoredRecord)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -618,13 +618,8 @@
+ 	var refused *jetstream.APIError
+ 	switch {
+ 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
+-		again, found, readErr := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox, mw.mailbox)
+-		switch {
+-		case readErr != nil:
+-			return mailboxTip{}, fmt.Errorf("store: read %s again after its term marker's refusal (%w): %w", mw.mailbox, err, readErr)
+-		case found && nats.Header(again.Header).Get(jetstream.MsgIDHeader) == h.Get(jetstream.MsgIDHeader):
+-			return mailboxTip{seq: again.Sequence, unixMs: predecessorMillis(again.Time)}, nil
+-		}
++		// Control own-attempt-not-recognised: a wrong last sequence is a refusal, with no read of
++		// whether the stream stored this marker.
+ 		return mailboxTip{}, fmt.Errorf("%w: %s's last sequence is no longer %d: %w", errTermMarkerRefused, mw.mailbox, expected.seq, err)
+ 	case err != nil:
+ 		return mailboxTip{}, fmt.Errorf("store: store the term marker on %s: %w", mw.mailbox, bus.Reconnecting(err))
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -735,9 +735,6 @@
+ // tip was stale, and the writer stores again, maxAttempts times in all, then answers ErrUndecided,
+ // which discards the pass.
+ func (a *AuthorityWriter) validate(ctx context.Context, subject string) (*bus.SubjectMessage, error) {
+-	var refused bool
+-	var refusedLast *bus.SubjectMessage
+-	var refusedExpected uint64
+ 	for range maxAttempts {
+ 		var last *bus.SubjectMessage
+ 		var expected uint64
+@@ -745,15 +742,13 @@
+ 		switch {
+ 		case err != nil:
+ 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)
+-		case found && refused && validates(msg, refusedExpected):
+-			a.tips[subject] = msg.Sequence
+-			return refusedLast, nil
++		// Control own-attempt-not-recognised: a refused store is followed by another, with no check
++		// of whether the subject's last message is the validation record the refused store sent.
+ 		case found:
+ 			last, expected = &msg, msg.Sequence
+ 		}
+ 		seq, err := a.owner.storeValidation(ctx, subject, expected)
+ 		if errors.Is(err, errValidationRefused) {
+-			refused, refusedLast, refusedExpected = true, last, expected
+ 			continue
+ 		}
+ 		if err != nil {

@@ -494,8 +494,27 @@ export const CATCHUP_REPLAY_HEADER = "Envoy-Replay" as const;
  * read. The header's one value is Q as `formatSequence` writes it, with no sign and no leading
  * zero, and 0 where the subject held no message. A validation record holds no set and no
  * visibility and decides nothing: its store carries the subject's own condition, not the copy
- * fence. The next record on the subject names it as its `predecessor_seq`, and a reader or a walk
- * that reaches it reads the message at Q in its place, none where Q is 0 (`decodeCatchupChained`).
+ * fence. The next record on the subject names it as its `predecessor_seq`. A validation record at
+ * X that expects Q claims that the subject's last message before X is the one at Q, none where Q is
+ * 0. One that expects a Q above 0 stands as stored only where a STREAM.INFO reading shows the stream
+ * denying deletes and per-message TTLs: NATS then stores a write that expects a last sequence above
+ * 0 only where the subject's last message is the one at Q, and refuses it where that message cannot
+ * be read. On any other stream, where NATS can take an older sequence as a subject's last one once
+ * the subject's last message leaves while others stay, it is checked as one that expects 0 is. A
+ * write that expects 0 can pass through a read fault, so the claim of a record checked this way
+ * holds only where one scan of the subject at the stream's leader finds no message of the subject
+ * between Q and X and is complete. After the scan, a STREAM.INFO reading gives the subject's count
+ * and the stream's last sequence L; the scan goes on through L, and it is complete where the
+ * subject's count equals the scanned messages at or below L that are still stored. A reader counts
+ * those in one of two ways: from the oldest scanned message that a read by sequence at the leader
+ * still finds, only where that reading shows the stream denying deletes and per-message TTLs, so
+ * that a message leaves the subject only from its front; or by a second read by sequence of each
+ * scanned message. Any other difference reads again; two shortfalls in a row under an unchanged L,
+ * and a read that cannot be made, answer unavailable. A claim's result stands for the stream's
+ * identity and X. A reader or a walk that reaches a validation record whose claim holds reads the
+ * message at Q in its place, none where Q is 0 (`decodeCatchupChained`); one whose scan finds a
+ * message between Q and X is a race write, which proves nothing, and the reader or walk goes on
+ * from the subject's last message before X.
  * At the largest Q, one below the largest sequence, its header line is 50 bytes.
  */
 export const CATCHUP_AUTHORITY_VALIDATION_HEADER = "Envoy-Authority-Validation" as const;

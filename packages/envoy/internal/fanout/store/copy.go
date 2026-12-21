@@ -578,18 +578,21 @@ func (w *CopyWriter) tipOf(ctx context.Context, mw mailboxWrite) (mailboxTip, er
 }
 
 // storeTermMarker reads mw's mailbox subject's last message at the stream's leader, at Q (0 where
-// the leader answers none), and stores a term marker there expecting Q, under a fresh nonce,
+// the leader holds none), and stores a term marker there expecting Q, under a fresh nonce,
 // naming Q and its stored time, and answers the marker as the mailbox's tip, at the writer's clock
-// when its acknowledgement arrived. A refused expectation or a duplicate answer is
-// errTermMarkerRefused.
+// when its acknowledgement arrived. The read follows the guard's reader rule (readLast), so a
+// mailbox the leader lists and cannot read stores no marker and answers ErrKeyUnavailable. A
+// refused expectation, a wrong last sequence (JetStream 10071 or 10164), does not prove that
+// another write landed, so the mailbox is read again: where its last message is this marker, under
+// its own Nats-Msg-Id, the stream stored it and it is the tip, at its stored time; otherwise, and
+// for a duplicate answer, the store is errTermMarkerRefused.
 func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mailboxTip, error) {
 	var expected mailboxTip
-	last, err := w.client.LastBySubject(ctx, native.MailboxStream, mw.mailbox)
+	last, found, err := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox, mw.mailbox)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
 		return mailboxTip{}, fmt.Errorf("store: read the last message on %s for its term marker: %w", mw.mailbox, err)
-	default:
+	case found:
 		expected = mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}
 	}
 	header, err := native.BuildFanoutMarkerHeader(native.FanoutMarker{
@@ -615,6 +618,13 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
+		again, found, readErr := readLast(ctx, w.owner.h, w.owner.log, native.MailboxStream, mw.mailbox, mw.mailbox)
+		switch {
+		case readErr != nil:
+			return mailboxTip{}, fmt.Errorf("store: read %s again after its term marker's refusal (%w): %w", mw.mailbox, err, readErr)
+		case found && nats.Header(again.Header).Get(jetstream.MsgIDHeader) == h.Get(jetstream.MsgIDHeader):
+			return mailboxTip{seq: again.Sequence, unixMs: predecessorMillis(again.Time)}, nil
+		}
 		return mailboxTip{}, fmt.Errorf("%w: %s's last sequence is no longer %d: %w", errTermMarkerRefused, mw.mailbox, expected.seq, err)
 	case err != nil:
 		return mailboxTip{}, fmt.Errorf("store: store the term marker on %s: %w", mw.mailbox, bus.Reconnecting(err))

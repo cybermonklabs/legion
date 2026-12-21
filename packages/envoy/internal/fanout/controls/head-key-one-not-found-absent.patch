@@ -1,13 +1,20 @@
 Control head-key-one-not-found-absent of fanout-v-engine: the head-record adapter takes a key that
-the stream's information lists, and whose read answered no message once, as absent, with no read
-again and no alert, so the source before a lost head is counted context_lost.
+the stream's information lists, and whose gets through the guard's reads (bus.ReadSubjectMessage)
+each answered no message, as absent, with no alert, so the source before a lost head is counted
+context_lost.
 It must fail TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAnswersNoMessage:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAnswersNoMessage$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -110,2 +110,4 @@
- 		}
-+		// Control head-key-one-not-found-absent: one "no message" of a listed key is the key absent.
-+		return nil, false, nil
- 		msg, err = b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
+@@ -108,6 +108,10 @@
+ 		read, readErr := bus.ReadSubjectMessage(ctx, api, ContextRecordsStream, subject, guardWriter)
+ 		switch {
+ 		case errors.Is(readErr, bus.ErrUnreadableSubject):
++			// Control head-key-one-not-found-absent: a key the index lists whose reads answered no
++			// message is absent, with no alert.
++			return nil, false, nil
++		case errors.Is(readErr, bus.ErrUnreadableSubject):
+ 			err = fmt.Errorf("%w: %s's index lists %s, for the head at revision %d, and its reads answered no message: %w", ErrKeyUnavailable, ContextRecordsStream, key, revision, readErr)
+ 			cmp.Or(b.Log, slog.Default()).Error("a key of envoy_context_records that its stream lists answered no message twice; the head that needs it waits for a read that answers it",
+ 				"stream", ContextRecordsStream, "key", key, "revision", revision, "error", err)

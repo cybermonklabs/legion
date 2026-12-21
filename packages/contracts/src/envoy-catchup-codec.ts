@@ -1383,7 +1383,8 @@ export type CatchupChainLink<K extends CatchupChainedTypeName> =
  * reads from its body, and names its `predecessor_seq`. Throws for anything else, and for a message
  * at sequence 0 or naming a sequence not below its own. It reads no other message: a reader or a
  * walk that reaches a validation record reads the message at the sequence it names in its place,
- * none where it names 0. The Go twin is listenerwire.DecodeCatchupChained, and both run
+ * none where it names 0, once the record's claim holds as CATCHUP_AUTHORITY_VALIDATION_HEADER
+ * states. The Go twin is listenerwire.DecodeCatchupChained, and both run
  * testdata/catchup/CatchupAuthorityChain.json.
  */
 export function decodeCatchupChained<K extends CatchupChainedTypeName>(

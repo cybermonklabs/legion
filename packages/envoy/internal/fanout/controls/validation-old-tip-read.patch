@@ -1,0 +1,25 @@
+Control validation-old-tip-read of fanout-v-engine: partition 0's authority writer's tip read before
+a validation record takes the leader's "no message" answer as an empty subject, with no read of the
+subject in its stream leader's index, so over a record the leader lists and does not hand over the
+writer stores a validation record expecting 0, which the stream refuses at each attempt, and ends
+undecided.
+It must fail both rows of TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAValidationRecordOverAListedUnreadableTipAnswersUnavailable$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -741,7 +741,13 @@
+ 	for range maxAttempts {
+ 		var last *bus.SubjectMessage
+ 		var expected uint64
+-		msg, found, err := readLast(ctx, a.owner.h, a.owner.log, bus.Stream, subject, subject)
++		// Control validation-old-tip-read: a "no message" answer is an empty subject, with no read of
++		// the subject in its stream leader's index.
++		msg, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, subject)
++		found := err == nil
++		if errors.Is(err, bus.ErrNoMessage) {
++			err = nil
++		}
+ 		switch {
+ 		case err != nil:
+ 			return nil, fmt.Errorf("read the last message on %s for its validation record: %w", subject, err)

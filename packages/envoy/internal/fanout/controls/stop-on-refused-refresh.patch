@@ -6,16 +6,14 @@ It must fail TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -481,9 +481,9 @@
- 	alerted := false
+@@ -597,7 +597,9 @@
  	for {
- 		seq, replaced, err := install(ctx, o.h, f, o.mailboxes, version, budget)
--		if !refusedForRoom(err) {
--			return seq, replaced, err
--		}
+ 		seq, replaced, err := install(ctx, o.h, o.log, f, o.mailboxes, version, budget)
+ 		room := refusedForRoom(err)
+-		if !room && !errors.Is(err, ErrKeyUnavailable) {
 +		// Control stop-on-refused-refresh: a store refused for room fails the refresh, which stops
 +		// the owner as any other refused fence write does.
-+		return seq, replaced, err
++		if !errors.Is(err, ErrKeyUnavailable) {
+ 			return seq, replaced, err
+ 		}
  		now := o.clock.Now()
- 		if since.IsZero() {
- 			since = now

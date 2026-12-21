@@ -1,0 +1,26 @@
+Control decision-before-step: an owner hands the decision hook each source before its core has
+decided it, so the hook takes no recipient, no withholding and no hold.
+It must fail TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides and
+TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1299,7 +1299,8 @@
+ 	if changesState(cls.Class) && (p.held != nil || len(p.queue) > 0 || p.controlHeld || registration) {
+ 		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
+ 	}
++	p.report(src, protocol.Result{Class: cls.Class})
+ 	result, err := p.core.Step(src)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -1309,7 +1310,6 @@
+ 	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
+ 		p.refusedSenderNotices.Add(1)
+ 	}
+-	p.report(src, result)
+ 	if result.Pending != nil {
+ 		p.held = &heldSource{src: src, before: before}
+ 		return p.resolve(ctx)

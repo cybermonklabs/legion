@@ -54,9 +54,9 @@ const AnsweredDeleteLate = 600 * time.Millisecond
 const SlowDeleteAnswer = 750 * time.Millisecond
 
 // TakeoverRoundTrip is the round trip a replica-loss test's surviving replica has its proxy add
-// (testnats.Proxy.SetLatency) in a row that must resume within ReplicaLossBound: 45 ms, the round
-// trip the benchmark rig adds between fan-out and NATS, so the row weighs the takeover's round
-// trips as well as its delete waits.
+// (testnats.Proxy.SetLatency) in a row that must resume within ReplicaLossBound: 45 ms, near the
+// largest request round trip with which the takeover's sum of waits and round trips still fits 15
+// seconds (52 ms), so the row weighs the takeover's round trips as well as its delete waits.
 const TakeoverRoundTrip = 45 * time.Millisecond
 
 // AwaitRenewal waits, reading as the operator of the liveness bucket's account, for partition's

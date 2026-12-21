@@ -123,7 +123,17 @@
 // request refused by its copy fence, a refused activation and a restore read after a writer hold
 // each stop the owner: it makes no further write, acknowledges nothing, ends the context its pulls
 // run under, and answers a StopError from then on. A replica that is to own the partition again
-// acquires it at a new term.
+// acquires it at a new term. A state batch or a control record the stream answers as a wrong last
+// sequence stops the owner only once a read of its condition, the owner key or the copy fence, at
+// its stream's leader finds another writer's record there (ErrWriteUnavailable).
+//
+// # The expect-empty guard
+//
+// Each write that expects its subject to hold nothing, the owner key's create, a nonce key's
+// create and each fence's first install, goes through bus.CreateIfAbsent, and each leader read
+// whose "no message" answer starts such a write, the term marker's and the validation record's tip
+// reads, goes on to the guard's reads (readLast): a record the stream's leader lists and cannot
+// read writes nothing, answers ErrKeyUnavailable, and is counted on Config.Unreadable.
 package store
 
 import (
@@ -239,6 +249,16 @@ var ErrRecoverInPlace = errors.New("store: a stream was restored since the copy 
 // ErrSuperseded is wrapped by an error where a higher term holds the partition: the owner key moved
 // past the revision a write named, or a fence holds a version of a higher term.
 var ErrSuperseded = errors.New("store: a higher term holds the partition")
+
+// ErrWriteUnavailable is wrapped by the error of an owner's write conditioned on the owner key's
+// revision or on its copy fence, a checkpoint's state batch, a nonce purge or a control record,
+// that the stream answered as a wrong last sequence (JetStream 10071 or 10164) while a read of the
+// condition's subject at its stream's leader found the owner's own record there, maxAttempts
+// times, or that such a read could not decide: no server version tells that answer apart from a
+// fault, so it is no proof that another writer moved the condition. Nothing more is written, the
+// owner keeps its term and liveness, acknowledges nothing past its last committed checkpoint and
+// does not stop, and the write is made again at its next cycle.
+var ErrWriteUnavailable = errors.New("store: a conditional write was refused as a wrong last sequence while its condition held, or its condition could not be read")
 
 // StopError is why an owner stopped, or why a contender's activation was refused. Cause is
 // ErrStateWriteRefused, ErrFenceWriteFailed, ErrFenceRefused, ErrActivationRefused, ErrRestored,

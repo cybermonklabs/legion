@@ -8,22 +8,23 @@ TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver in both arms:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -329,7 +329,17 @@ func (c *Contender) createKey(ctx contex
- 			return 0, err
+@@ -362,7 +362,18 @@
  		}
  	}
--	return createOwnerKey(ctx, c.h.js, key, value, CheckpointKey(c.cfg.Partition), read.data, read.seq)
-+	// Control owner-key-and-checkpoint-apart: the owner key and the initial checkpoint are written
-+	// one after the other, so a crash between them leaves an owner key with no checkpoint.
-+	revision, err := c.h.state.Create(ctx, key, value)
-+	if err != nil {
-+		return 0, err
-+	}
-+	checkpoint := bus.SubjectWrite{Subject: stateSubject(CheckpointKey(c.cfg.Partition)), Data: read.data}
-+	if _, err := c.h.client.PublishIfLastSubjectSequence(ctx, stateStream, checkpoint, "", read.seq); err != nil {
-+		return 0, err
-+	}
-+	return revision, nil
+ 	return bus.CreateIfAbsent(ctx, c.h.api, stateStream, stateSubject(key), guardWriter, func(ctx context.Context, ownerLast uint64) (uint64, error) {
+-		return createOwnerKey(ctx, c.h.js, key, value, ownerLast, CheckpointKey(c.cfg.Partition), read.data, read.seq)
++		// Control owner-key-and-checkpoint-apart: the owner key and the initial checkpoint are
++		// written one after the other, so a crash between them leaves an owner key with no
++		// checkpoint.
++		revision, err := c.h.client.PublishIfLastSubjectSequence(ctx, stateStream, bus.SubjectWrite{Subject: stateSubject(key), Data: value}, "", ownerLast)
++		if err != nil {
++			return 0, err
++		}
++		checkpoint := bus.SubjectWrite{Subject: stateSubject(CheckpointKey(c.cfg.Partition)), Data: read.data}
++		if _, err := c.h.client.PublishIfLastSubjectSequence(ctx, stateStream, checkpoint, "", read.seq); err != nil {
++			return 0, err
++		}
++		return revision, nil
+ 	})
  }
  
- // InstallCopyFence is the first half of step 2: it installs this term's copy fence,

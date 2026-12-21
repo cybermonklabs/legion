@@ -9,7 +9,7 @@ registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterA
 
 --- a/packages/envoy/internal/fanout/router/route.go
 +++ b/packages/envoy/internal/fanout/router/route.go
-@@ -238,11 +238,14 @@
+@@ -221,11 +221,14 @@
  	if err != nil {
  		return err
  	}
@@ -22,15 +22,15 @@ registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterA
 +		if err != nil {
 +			return err
 +		}
-+		r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
++		r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
  	}
--	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
+-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
  	if r.identity != "" && chain.Identity != r.identity {
  		mapPosition := func(seq uint64) uint64 {
  			mapped, _ := chain.Map(r.identity, seq)
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -506,9 +506,7 @@
+@@ -482,9 +482,7 @@
  	if err != nil || !restored {
  		return false, err
  	}

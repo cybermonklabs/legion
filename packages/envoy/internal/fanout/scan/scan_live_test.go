@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -406,6 +409,101 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 	noMessage.Release()
 	copyStep(t, p)
 	w.requireCopies(t, "once the read reached the pass record, its index and acme/widget's record", sid, ctxN(1), event)
+}
+
+// decisions are the decisions Config.OnDecided took, from any owner's goroutine.
+type decisions struct {
+	mu  sync.Mutex
+	all []scan.Decision
+}
+
+func (d *decisions) take(decision scan.Decision) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.all = append(d.all, decision)
+}
+
+// of is each decision taken of the source at seq, in the order taken.
+func (d *decisions) of(seq uint64) []scan.Decision {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []scan.Decision
+	for _, decision := range d.all {
+		if decision.Seq == seq {
+			out = append(out, decision)
+		}
+	}
+	return out
+}
+
+// A partition owner hands Config.OnDecided each source its core decides once the decision is made,
+// with the source, its class, the decision, the core's reason and the contexts the core copies it
+// to or withholds it from. A context of a session of partition 1 follows acme/widgets' events and
+// acme/gadgets'. An event of acme/widgets stored before any pass record is held for the pass, and
+// decided by it. Partition 0's pass reads acme/widgets in the project, so the next event of
+// acme/widgets is copied, one of acme/gadgets, which no record lists, is withheld as not in the
+// project, and direct mail of the session is copied: one decision each, the held event's after its
+// hold.
+func TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides(t *testing.T) {
+	w := startWorld(t, 2, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_decided", 1)
+	w.register(t, sid, ctxN(1), contracts.GithubRepositoryPrefix("acme", "widgets")+".>", contracts.GithubRepositoryPrefix("acme", "gadgets")+".>")
+	var got decisions
+	cfg := w.config("replica-a")
+	cfg.OnDecided = got.take
+	activate := func(partition uint32) *scan.Partition {
+		conn, _ := w.rig.ConnectFanout(t, int(partition))
+		p, err := scan.Activate(testnats.Context(t), conn, cfg, partition)
+		if err != nil {
+			t.Fatalf("activate partition %d: %v", partition, err)
+		}
+		t.Cleanup(p.Close)
+		return p
+	}
+	p0, p1 := activate(0), activate(1)
+	event := func(repository string) (uint64, string) {
+		subject := contracts.GithubSubject("acme", repository, "pr")
+		return w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/"+repository))}), subject
+	}
+	step := func(what string, done func() bool) {
+		testwait.Until(t, what, func() (uint64, bool) {
+			if err := p1.CopyStep(testnats.Context(t)); err != nil {
+				t.Fatalf("partition 1's copy step: %v", err)
+			}
+			return p1.DecidedThrough(), done()
+		})
+	}
+
+	held, heldSubject := event("widgets")
+	step("partition 1 to take the event stored before any pass", func() bool { return p1.DecidedThrough() >= held })
+	w.requireCopies(t, "with no pass record stored", sid, ctxN(1))
+	w.cipher.answer(project, "acme/widgets")
+	if err := p0.Pass(testnats.Context(t)); err != nil {
+		t.Fatalf("partition 0's pass: %v", err)
+	}
+	authorised, authorisedSubject := event("widgets")
+	outside, outsideSubject := event("gadgets")
+	direct := w.directMail(t, sid)
+	step("partition 1 to copy the direct mail", func() bool { return slices.Contains(w.copiedSources(t, sid, ctxN(1)), direct) })
+	w.requireCopies(t, "once partition 1 copied the direct mail", sid, ctxN(1), held, authorised, direct)
+
+	ctx := contextOf(t, sid, ctxN(1))
+	copied := []protocol.ContextKey{{Session: sid, Context: ctx}}
+	want := map[uint64][]scan.Decision{
+		held: {
+			{Arm: "scan", Partition: 1, Seq: held, Subject: heldSubject, Family: "github", Decision: "held", Reason: "pass"},
+			{Arm: "scan", Partition: 1, Seq: held, Subject: heldSubject, Family: "github", Decision: "copied", Recipients: copied},
+		},
+		authorised: {{Arm: "scan", Partition: 1, Seq: authorised, Subject: authorisedSubject, Family: "github", Decision: "copied", Recipients: copied}},
+		outside: {{Arm: "scan", Partition: 1, Seq: outside, Subject: outsideSubject, Family: "github", Decision: "withheld", Reason: "not_in_project",
+			Withheld: []protocol.Withheld{{Source: protocol.Position{StreamID: w.notifications, Seq: outside}, Session: sid, Context: ctx, Reason: "not_in_project"}}}},
+		direct: {{Arm: "scan", Partition: 1, Seq: direct, Subject: contracts.AgentSubject(project, sid), Family: "direct", Decision: "copied", Recipients: copied}},
+	}
+	for _, seq := range []uint64{held, authorised, outside, direct} {
+		if taken := got.of(seq); !reflect.DeepEqual(taken, want[seq]) {
+			t.Errorf("the hook took the source at %d as\n%+v\nwant\n%+v", seq, taken, want[seq])
+		}
+	}
 }
 
 // A repository event stored while partition 0 had no owner for longer than the freshness window, so

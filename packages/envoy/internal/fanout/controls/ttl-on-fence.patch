@@ -5,17 +5,17 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -76,7 +76,12 @@
- 		if err != nil {
+@@ -83,7 +83,12 @@
  			return 0, 0, err
  		}
--		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
-+		msg := bus.SubjectWrite{Subject: f.Subject, Data: body}
-+		// Control ttl-on-fence: a mailbox-fence version carries the copies' Nats-TTL.
-+		if f.Stream == native.MailboxStream {
-+			msg.Header = map[string][]string{native.HeaderNatsTTL: {native.FanoutCopyTTL}}
-+		}
-+		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, msg, "", version.FenceSeq)
- 		if errors.Is(err, bus.ErrWrongLastSequence) {
- 			moved = err
- 			continue
+ 		store := func(ctx context.Context, last uint64) (uint64, error) {
+-			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
++			msg := bus.SubjectWrite{Subject: f.Subject, Data: body}
++			// Control ttl-on-fence: a mailbox-fence version carries the copies' Nats-TTL.
++			if f.Stream == native.MailboxStream {
++				msg.Header = map[string][]string{native.HeaderNatsTTL: {native.FanoutCopyTTL}}
++			}
++			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, msg, "", last)
+ 		}
+ 		var seq uint64
+ 		if current == nil {

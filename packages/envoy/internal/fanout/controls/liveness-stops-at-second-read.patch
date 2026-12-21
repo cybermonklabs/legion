@@ -1,0 +1,39 @@
+Control liveness-stops-at-second-read of fanout-v-engine: a contender that finds the liveness key
+gone reads the stream's index of the key and then one get of its last message, and a get that
+finds no message after the index listed the key is a key its leader does not hand over, with no
+read of the index again (the reader that stops at the second read, without the guard's third and
+fourth reads), so a drained owner's liveness marker that ages out between those two reads refuses
+the contender's step unavailable with an alert.
+It must fail TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -80,6 +80,27 @@
+ 		return fmt.Errorf("store: read %s's liveness again: %w", slotName(c.cfg.Partition), err)
+ 	}
+ 	stream := "KV_" + topology.FanoutLivenessBucket
++	// Control liveness-stops-at-second-read: the stream's index and one get of the key decide, with
++	// no read of the index again after that get finds no message, so a key that ages out between
++	// the reads is a key its leader does not hand over.
++	subject := "$KV." + topology.FanoutLivenessBucket + "." + key
++	status, err := c.h.client.StreamStatus(ctx, stream, subject)
++	if err != nil {
++		return err
++	}
++	if status.Subjects[subject] == 0 {
++		return nil
++	}
++	msg, err := c.h.client.LastBySubject(ctx, stream, subject)
++	switch {
++	case errors.Is(err, bus.ErrNoMessage):
++		return keyUnavailable(logger(c.cfg), stream, key, err)
++	case err != nil:
++		return err
++	case nats.Header(msg.Header).Get(kvOperationHeader) != "":
++		return nil
++	}
++	return c.liveOwner(msg.Data)
+ 	read, err := bus.ReadSubjectMessage(ctx, c.h.api, stream, "$KV."+topology.FanoutLivenessBucket+"."+key, guardWriter)
+ 	switch {
+ 	case errors.Is(err, bus.ErrUnreadableSubject):

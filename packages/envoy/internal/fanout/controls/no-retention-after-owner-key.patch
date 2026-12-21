@@ -2,13 +2,15 @@ Control no-retention-after-owner-key of fanout-v-engine: a takeover reads the re
 first sequence, with its opening reads before its write of the owner key, not at its recovery after it, so a
 source that leaves by age between that write and the recovery gets no retention marker, and the owner stops
 at it once a later delivery skips it (store.ErrLeftByAge).
-It must fail TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint in both arms:
+It must fail TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint in the
+scan arm. The router arm's run of that test passes under it: that arm's read-once owner stores a
+retention marker for a routed source gone from ENVOY_NOTIFICATIONS (scan.Partition.TakeGone), with
+no use of the recovery's floor, so no router-arm test holds this rule:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint$' ./internal/fanout/scan/
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTheCheckpoint$' ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
-@@ -439,6 +439,7 @@
+@@ -467,6 +467,7 @@
  	}
  	owner := newOwner(c.cfg, c.h, record, revision, nonces)
  	owner.stateRead, owner.mailboxes = c.stateRead, c.openingMailboxes.ID
@@ -18,7 +20,7 @@ It must fail TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTh
  	}
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -58,6 +58,9 @@
+@@ -65,6 +65,9 @@
  	// contender's opening read's, or the one its copy writer took at a recovery in place, after
  	// both fences were found the owner's (CopyWriter.RecoverInPlace).
  	mailboxes string
@@ -34,10 +36,10 @@ It must fail TestATakeoverAfterTheCopyFenceAgedOutCopiesOrMarksEachSourceAboveTh
  		}
  		tail = &status
  	}
--	floor := tail.FirstSequence
+-	floor := max(tail.FirstSequence, 1) - 1
 +	// Control no-retention-after-owner-key: the retention floor is the one read before the owner-key
 +	// write, so a source that left by age since gets no retention marker.
-+	floor := w.owner.openingFirst
- 	if floor > 0 {
- 		floor--
- 	}
++	floor := max(w.owner.openingFirst, 1) - 1
+ 	source := streams.notifications
+ 	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}}
+ 	restored := false

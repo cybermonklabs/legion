@@ -6,20 +6,28 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -134,6 +142,84 @@ func TestTheRouterCopiesEveryEligibleSourceOnceInOrderAcrossARouterCrash(t *test
 		}
 	}
 	w.awaitAckFloor(t, last)
+}
+
+// decisions are the decisions scan.Config.OnDecided took, from any owner's goroutine.
+type decisions struct {
+	mu  sync.Mutex
+	all []scan.Decision
+}
+
+func (d *decisions) take(decision scan.Decision) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.all = append(d.all, decision)
+}
+
+// of is each decision taken of the source at seq, in the order taken.
+func (d *decisions) of(seq uint64) []scan.Decision {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []scan.Decision
+	for _, decision := range d.all {
+		if decision.Seq == seq {
+			out = append(out, decision)
+		}
+	}
+	return out
+}
+
+// An owner the router hands its sources hands scan.Config.OnDecided each source its core decides,
+// as the scan arm's owner does, naming the router arm. A context of a session of partition 1
+// follows acme/widgets' events and acme/gadgets', and partition 0's passes read acme/widgets in
+// the project. An event of acme/widgets is copied, one of acme/gadgets, which no record lists, is
+// withheld as not in the project, and direct mail of the session is copied: one decision each.
+func TestARoutedOwnerHandsTheDecisionHookEachSourceItsCoreDecides(t *testing.T) {
+	w := startWorld(t, 2, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_decided", 1)
+	var got decisions
+	cfg := w.config("replica-a")
+	cfg.Authority.CipherURL = startCipher(t, "acme/widgets").url
+	cfg.OnDecided = got.take
+	w.startArm(t, 0, cfg)
+	w.register(t, sid, ctxN(1), contracts.GithubRepositoryPrefix("acme", "widgets")+".>", contracts.GithubRepositoryPrefix("acme", "gadgets")+".>")
+	w.awaitMarker(t, sid, ctxN(1))
+	testwait.Until(t, "a pass record after acme/widgets' record", func() ([2]uint64, bool) {
+		var record, pass uint64
+		for _, msg := range w.messagesOn(t, bus.Stream, "notifications.envoy.authority.>") {
+			switch {
+			case len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) > 0:
+			case msg.Subject == native.AuthorityRecordPrefix+"acme.widgets":
+				record = msg.Sequence
+			case msg.Subject == native.AuthorityPassSubject:
+				pass = msg.Sequence
+			}
+		}
+		return [2]uint64{record, pass}, record > 0 && pass > record
+	})
+	event := func(repository string) (uint64, string) {
+		subject := contracts.GithubSubject("acme", repository, "pr")
+		return w.publish(t, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/"+repository))}), subject
+	}
+	authorised, authorisedSubject := event("widgets")
+	outside, outsideSubject := event("gadgets")
+	direct := w.directMail(t, sid)
+	w.awaitCopies(t, "once the owner decided the direct mail", sid, ctxN(1), authorised, direct)
+	w.awaitCheckpoint(t, store.RouterSlot, direct)
+
+	ctx := contextOf(t, sid, ctxN(1))
+	copied := []protocol.ContextKey{{Session: sid, Context: ctx}}
+	want := map[uint64][]scan.Decision{
+		authorised: {{Arm: "router", Partition: 1, Seq: authorised, Subject: authorisedSubject, Family: "github", Decision: "copied", Recipients: copied}},
+		outside: {{Arm: "router", Partition: 1, Seq: outside, Subject: outsideSubject, Family: "github", Decision: "withheld", Reason: "not_in_project",
+			Withheld: []protocol.Withheld{{Source: protocol.Position{StreamID: w.notifications, Seq: outside}, Session: sid, Context: ctx, Reason: "not_in_project"}}}},
+		direct: {{Arm: "router", Partition: 1, Seq: direct, Subject: contracts.AgentSubject(project, sid), Family: "direct", Decision: "copied", Recipients: copied}},
+	}
+	for _, seq := range []uint64{authorised, outside, direct} {
+		if taken := got.of(seq); !reflect.DeepEqual(taken, want[seq]) {
+			t.Errorf("the hook took the source at %d as\n%+v\nwant\n%+v", seq, taken, want[seq])
+		}
+	}
 }
 
 // A source two partitions' contexts follow is not acknowledged until both owners have confirmed a
@@ -497,6 +583,73 @@ func TestAnOwnerRefusesARouteBelowTheRouterTermItLastRead(t *testing.T) {
 	}
 	time.Sleep(3 * store.CheckpointEvery)
 	w.requireCopies(t, "after the routes at the first router's term", sid, ctxN(1), first, second)
+}
+
+// An owner's read of the router's term is a leader read whose "no message" answer would be a
+// router that never had an owner, so it follows the guard's reader rule: after a "no message", the
+// router's owner key is read in envoy_fanout's index and again (bus.ReadSubjectMessage). A key the
+// stream's leader lists and does not hand over, which the owners' proxy stands in for by answering
+// "no message" to every get of the key's last message, is unavailable (store.ErrKeyUnavailable):
+// the owner alerts, an Error naming KV_envoy_fanout and the key, counts it under writer fanout, and
+// leaves the router's routes unanswered, neither refused nor copied, and the owner and the router
+// go on running. Once the key reads again, the owner takes the router's term and copies the
+// registration marker and the mail.
+func TestARouterTermReadOverAListedUnreadableOwnerKeyAnswersUnavailable(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_unreadable_term", 0)
+	var logs logtest.Recorder
+	registry := metrics.New()
+	cfg := w.config("owner")
+	cfg.Logger = slog.New(&logs)
+	cfg.Unreadable = bus.RegisterUnreadableSubjects(registry)
+	_, owners := w.startOwners(t, 0, cfg)
+	key := store.OwnerKey(store.RouterSlot)
+	unreadable := owners.proxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), fanouttest.LastRead(fanouttest.StateSubject(key)), testnats.UntilReleased)
+	_, routing := w.startRouter(t, 1, w.config("router"))
+	w.register(t, sid, ctxN(1))
+	mail := w.directMail(t, sid)
+
+	// The guard's reads get the key twice after a read's "no message", so a fourth get is the read
+	// of a route sent again after the owner left the first unanswered.
+	testwait.Until(t, "the owner to read the router's owner key for a route sent again", func() (int, bool) {
+		n := unreadable.Requests()
+		return n, n > 3
+	})
+	if !fanouttest.UnavailableKeyAlert(logs.Records(), fanouttest.StateStream, key) {
+		t.Fatalf("the owner got %s %d times while %s lists it and answers no message for it, and alerted on none",
+			key, unreadable.Requests(), fanouttest.StateStream)
+	}
+	if count := unreadableCount(t, registry, fanouttest.StateStream); count < 1 {
+		t.Fatalf("the owner counted %s's unreadable subjects at %d, want the router's owner key counted", fanouttest.StateStream, count)
+	}
+	owners.requireRunning(t)
+	routing.requireRunning(t)
+	if got := w.markers(t, sid, ctxN(1)); len(got) != 0 {
+		t.Fatalf("the mailbox holds the markers %v while the router's owner key reads as no message, want none", got)
+	}
+	w.requireCopies(t, "while the router's owner key reads as no message", sid, ctxN(1))
+
+	unreadable.Release()
+	w.awaitMarker(t, sid, ctxN(1))
+	w.awaitCopies(t, "once the router's owner key reads again", sid, ctxN(1), mail)
+}
+
+// unreadableCount is what registry's envoy_unreadable_subject_total holds for stream under
+// fan-out's writer label.
+func unreadableCount(t *testing.T, registry *metrics.Registry, stream string) int64 {
+	t.Helper()
+	const name = "envoy_unreadable_subject_total"
+	series := fmt.Sprintf("%s{stream=%q,writer=%q} ", name, stream, "fanout")
+	for line := range strings.SplitSeq(string(registry.Text(name)), "\n") {
+		if value, ok := strings.CutPrefix(line, series); ok {
+			count, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatalf("read %q: %v", line, err)
+			}
+			return count
+		}
+	}
+	return 0
 }
 
 // The router reads through one durable of ENVOY_NOTIFICATIONS and no other consumer of it, keeps

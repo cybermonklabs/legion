@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `DecodeCatchupChained` states that a reader or a walk reads the message a validation record names
+  in its place only once the record's claim holds, as `CatchupAuthorityValidationHeader`'s
+  TypeScript declaration states: a record that expects 0 is checked by one complete scan of its
+  subject at the stream's leader, and one that expects a sequence above 0 stands as stored.
+time: 2026-12-21T03:10:00Z
+custom:
+    Issue: INFRA-8633

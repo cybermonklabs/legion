@@ -161,7 +161,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	owner, err := acquire(ctx, conn, store.Config{
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew,
+		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, Unreadable: cfg.Unreadable,
 	})
 	if err != nil {
 		return nil, err
@@ -241,7 +241,7 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log}, epoch)
+	r.heads = store.NewHeadRecords(store.LeaderBucket{Client: r.client, Log: r.log, Unreadable: r.cfg.Unreadable}, epoch)
 	if r.identity != "" && chain.Identity != r.identity {
 		mapPosition := func(seq uint64) uint64 {
 			mapped, _ := chain.Map(r.identity, seq)

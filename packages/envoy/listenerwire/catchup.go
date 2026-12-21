@@ -245,7 +245,8 @@ type CatchupChainLink[T CatchupChainedRecord] struct {
 // reads from body, and names its PredecessorSeq. It refuses anything else, and a message at sequence
 // 0 or naming a sequence not below its own. It reads no other message: a reader or a walk that
 // reaches a validation record reads the message at the sequence it names in its place, none where it
-// names 0. The TypeScript twin is decodeCatchupChained in src/envoy-catchup-codec.ts, and both run
+// names 0, once the record's claim holds as CatchupAuthorityValidationHeader states. The TypeScript
+// twin is decodeCatchupChained in src/envoy-catchup-codec.ts, and both run
 // testdata/catchup/CatchupAuthorityChain.json.
 func DecodeCatchupChained[T CatchupChainedRecord](seq uint64, validation []string, body []byte) (CatchupChainLink[T], error) {
 	var link CatchupChainLink[T]

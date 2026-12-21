@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"reflect"
 	"testing"
 	"time"
@@ -13,7 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -432,4 +436,104 @@ func (w *world) awaitLiveness(t *testing.T, partition uint32, after uint64) uint
 		record, revision, ok := w.liveness(t, partition)
 		return revision, ok && revision > after && record.Holder == holderA && record.Term == 1
 	})
+}
+
+// A contender that finds the partition's liveness key gone reads it again, and where that read
+// answers not found too, through the guard's reads at the stream's leader. The drained owner's
+// liveness key, its delete marker, is listed at the guard's index read; the rig's proxy holds the
+// guard's get of the key until the marker has left the bucket by its age, so the get finds no
+// message, and the guard reads the index again, finds the key gone, and answers it absent: the
+// contender takes the owner key, with no unavailable answer and no alert. A reader that took that
+// get's "no message" for a record its leader cannot read would refuse the step unavailable.
+func TestALivenessKeyThatAgesOutBetweenTheReadsIsAbsent(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	const p = 0
+	w.acquire(t, 0, config(p, holderA))
+	key := store.LivenessKey(p)
+	subject := fanouttest.LivenessSubject(key)
+	bucket, err := w.ops.JetStream(fanouttest.LivenessStream).KeyValue(ctx, topology.FanoutLivenessBucket)
+	if err != nil {
+		t.Fatalf("open the liveness bucket: %v", err)
+	}
+	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: holderA, Term: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Put(ctx, key, value); err != nil {
+		t.Fatalf("renew A's liveness: %v", err)
+	}
+	if err := bucket.Delete(ctx, key); err != nil {
+		t.Fatalf("delete A's liveness key as its drain does: %v", err)
+	}
+	logs := &logtest.Recorder{}
+	cfg := config(p, holderB)
+	cfg.Logger = slog.New(logs)
+	b, _, proxy := w.contender(t, 1, cfg)
+	defer b.Close()
+	held := proxy.Withhold(fanouttest.MessageGet(fanouttest.LivenessStream), fanouttest.LastRead(subject))
+	done := make(chan error, 1)
+	go func() { done <- b.TakeOwnerKeyIfFree(ctx) }()
+	testwait.Receive(t, "the guard's get of the liveness key", held.Held())
+	testwait.Until(t, "the drained owner's liveness marker to leave the bucket by its age", func() (uint64, bool) {
+		status, err := w.ops.Leader(fanouttest.LivenessStream).StreamStatus(ctx, fanouttest.LivenessStream, subject)
+		if err != nil {
+			t.Fatalf("read the liveness bucket's index of %s: %v", key, err)
+		}
+		return status.Subjects[subject], status.Subjects[subject] == 0
+	})
+	held.Release()
+	if err := testwait.Receive(t, "B's step 1", done); err != nil {
+		t.Fatalf("B's step 1 over a liveness key that aged out between its reads: %v", err)
+	}
+	if fanouttest.UnavailableKeyAlert(logs.Records(), fanouttest.LivenessStream, key) {
+		t.Fatal("B alerted that the liveness key that aged out between its reads is unavailable")
+	}
+	w.requireOwner(t, p, b.Term(), holderB, listenerwire.FanoutPhaseAcquiring, nil)
+}
+
+// A nonce key whose purge marker lands between the guard's reads is absent: another activation's
+// key for a copy is listed at the guard's index read, the rig's proxy holds the guard's get of it
+// while the operator purges the key, and the get finds the purge marker. The owner creates its own
+// key over that marker and stores the copy under its own nonce.
+func TestANonceKeyWhosePurgeMarkerLandsBetweenTheReadsIsAbsent(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	const p = 0
+	owner, _, proxy := w.acquire(t, 0, config(p, holderA))
+	cw := writerOf(t, owner, 0)
+	src := w.storedSource(t, w.source(t, p))
+	write := copyTo(src, sid(p), ctxN(1))
+	copyID := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject), write.Mailbox)
+	w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
+	key := store.NonceKey(p, copyID)
+	other := id.New()
+	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: other, SettleSeq: src.Seq})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.ops.Leader(stateStream).PublishIfLastSubjectSequence(ctx, stateStream, bus.SubjectWrite{Subject: stateSubject(key), Data: value}, "", 0); err != nil {
+		t.Fatalf("store another activation's nonce key: %v", err)
+	}
+	held := proxy.Withhold(fanouttest.MessageGet(stateStream), fanouttest.LastRead(stateSubject(key)))
+	done := make(chan error, 1)
+	go func() {
+		_, err := cw.Store(ctx, write, src)
+		done <- err
+	}()
+	testwait.Receive(t, "the guard's get of the nonce key", held.Held())
+	bucket, err := w.ops.JetStream(stateStream).KeyValue(ctx, topology.FanoutStateBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutStateBucket, err)
+	}
+	if err := bucket.Purge(ctx, key); err != nil {
+		t.Fatalf("purge the other activation's nonce key: %v", err)
+	}
+	held.Release()
+	if err := testwait.Receive(t, "the copy's store", done); err != nil {
+		t.Fatalf("the copy's store over a nonce key purged between the guard's reads: %v", err)
+	}
+	if got, ok := w.nonceKeys(t, p)[copyID]; !ok || got.Nonce == other {
+		t.Fatalf("the copy's nonce key holds %+v (present %t), want the owner's own nonce, not the purged %s", got, ok, other)
+	}
 }

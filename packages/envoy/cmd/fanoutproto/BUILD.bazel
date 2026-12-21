@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/fanout/router",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsurl",
@@ -35,5 +36,11 @@ go_test(
     name = "fanoutproto_test",
     srcs = ["settings_live_test.go"],
     embed = [":fanoutproto_lib"],
-    deps = ["@com_github_nats_io_nkeys//:nkeys"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
 )

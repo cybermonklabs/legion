@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -23,9 +24,13 @@ type fenceVersion struct {
 // version at the stream's leader, and refuses where that version is a higher term's
 // (ErrSuperseded); then stores the new version, naming the current one in fence_seq and carrying
 // the fields of it that this release does not know, by compare-and-set on the subject's last
-// sequence being the current one's, or no version at all where the fence holds none. A store
-// refused because the subject moved since the read reads again and writes again, maxAttempts times
-// in all. It answers the sequence it stored. The store carries no Nats-Msg-Id and no TTL
+// sequence being the current one's. Where that read finds no version, the store goes through the
+// expect-empty guard (bus.CreateIfAbsent): it expects the last sequence the stream's leader holds
+// on the subject, 0 where its index lists none, and a version the guard finds there
+// (bus.ErrSubjectExists) is read again; over a record the leader lists and cannot read it stores
+// nothing and answers ErrKeyUnavailable, reported to log as an alert. A store refused because the
+// subject moved since the read reads again and writes again, maxAttempts times in all. It answers
+// the sequence it stored. The store carries no Nats-Msg-Id and no TTL
 // (bus.Client.PublishIfLastSubjectSequence): a fence version must never be dropped as a duplicate
 // of a message another writer stored under an id it could predict, nor expire out of
 // ENVOY_MAILBOXES, which keeps every message without a TTL for ever.
@@ -50,7 +55,7 @@ type fenceVersion struct {
 //
 // A Fence with no subject is one its holder does not hold, the router slot's mailbox fence:
 // install stores nothing for it and answers 0.
-func install(ctx context.Context, h handles, f Fence, identity string, version listenerwire.FanoutFence, budget *deleteBudget) (stored, replaced uint64, err error) {
+func install(ctx context.Context, h handles, log *slog.Logger, f Fence, identity string, version listenerwire.FanoutFence, budget *deleteBudget) (stored, replaced uint64, err error) {
 	if f.Subject == "" {
 		return 0, 0, nil
 	}
@@ -77,12 +82,22 @@ func install(ctx context.Context, h handles, f Fence, identity string, version l
 		if err != nil {
 			return 0, 0, err
 		}
-		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
-		if errors.Is(err, bus.ErrWrongLastSequence) {
+		store := func(ctx context.Context, last uint64) (uint64, error) {
+			return h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", last)
+		}
+		var seq uint64
+		if current == nil {
+			seq, err = bus.CreateIfAbsent(ctx, h.api, f.Stream, f.Subject, guardWriter, store)
+		} else {
+			seq, err = store(ctx, version.FenceSeq)
+		}
+		switch {
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return 0, 0, keyUnavailable(log, f.Stream, f.Subject, err)
+		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
 			moved = err
 			continue
-		}
-		if err != nil {
+		case err != nil:
 			return 0, 0, err
 		}
 		if deletes {
