@@ -2605,9 +2605,11 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 			err = errSendAnswered
 		}
 		if err == nil {
+			scratchOrderWait(prompt)
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			request, err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
+			scratchOrderSent(prompt, err)
 		}
 		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, Request: request, Started: started, send: send}
 		if err != nil {
