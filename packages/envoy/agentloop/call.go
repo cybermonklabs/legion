@@ -233,13 +233,15 @@ func (c *caller) callResult(result Result, stream *aisdk.StreamTextResult, req C
 	return out
 }
 
-// validate is whether the request is one Call can make at all: it has its output token and time
-// bounds, a model it can call (callable), tools that are each named once, a tool choice of a
-// known type that names, for ToolChoiceTool, a tool the call offers, and finds, for
-// ToolChoiceRequired, a tool to call, and tool changes that each follow a message the call holds,
-// in order, and allow only tools the call offers. With tool changes, a forced choice must fit the
-// newest of them: ToolChoiceRequired needs a tool it keeps, and ToolChoiceTool names the one tool
-// it keeps, or it keeps every tool.
+// validate checks the request's bounds and model (callable). It requires unique tool names
+// and a known tool choice: ToolChoiceTool names an offered tool, and ToolChoiceRequired needs
+// at least one offered tool. Tool changes follow messages in order and allow only offered tools.
+// A forced choice must fit the newest change: ToolChoiceRequired needs a tool it keeps, and
+// ToolChoiceTool names the one tool it keeps or the change keeps every tool.
+//
+// Compaction is accepted on openai-responses, anthropic-messages and azure-anthropic.
+// An openai-responses compaction may leave OutputTokens unset. If set, it must be at
+// least 20,000 (OpenAICompactionMinOutputTokens).
 func (req CallRequest) validate() error {
 	kind := req.Model.Endpoint.Kind
 	responsesCompact := req.Compact != nil && kind == OpenAIResponses
