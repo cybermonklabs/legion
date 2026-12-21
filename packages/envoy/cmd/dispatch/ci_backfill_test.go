@@ -134,7 +134,6 @@ func (r *backfillRig) recordSnapshot() string {
 // sees them by its User-Agent, and a second run stores nothing new.
 func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
 	rig.startIntake()
 	acme := rig.github.installation("acme", 7, 15000)
 	b1, b2, b3, b4, b5 := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5)
@@ -255,7 +254,6 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 // Mutant: --statuses-only lists the heads with no row (fails).
 func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	s1, s2, s3, former, unheld, group := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
@@ -383,7 +381,6 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 // creator's newest published (six; fails).
 func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
-	// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	stopped, whole := backfillSHA(31), backfillSHA(32)
@@ -472,7 +469,6 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 	for _, failing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("page 3 failing %v", failing), func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
-			// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
 			sha := backfillSHA(1)
@@ -531,7 +527,6 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
-			// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
 			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
 			sha := backfillSHA(1)

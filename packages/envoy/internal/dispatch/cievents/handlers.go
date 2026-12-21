@@ -38,6 +38,7 @@ type Message struct {
 	ID          string
 	Envelope    contracts.Envelope
 	Repair      *contracts.CIRepair
+	LaneControl *contracts.CILaneControl // the operator's lane control, for a lane control message
 	Replayed    bool
 	CanHold     func() bool               // false once MaxHeld messages are held
 	AfterCommit func(func(h HeldMessage)) // the work of a handler that returns Held, run after the batch commits

@@ -266,13 +266,13 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h
 // --statuses-only publishes none.
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
 	read := backfillRead{head: h}
-	cold, err := laneStartOwed(ctx, r.pool, h)
+	activation, err := laneStartOwed(ctx, r.pool, h)
 	if err != nil {
 		read.failed, r.failed = true, true
-		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane start's mark: %v\n", h.repo, h.sha, err)
+		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
 		return read
 	}
-	cold = cold && !r.statusesOnly
+	cold := activation > 0 && !r.statusesOnly
 	var components []string
 	fail := func(what string, err error) backfillRead {
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
@@ -379,7 +379,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return fail("read the status list", listErr)
 	}
 	if cold && end {
-		if err := r.publishCover(ctx, subject, h, seq, epoch, components); err != nil {
+		if err := r.publishCover(ctx, subject, h, seq, epoch, activation, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
 		read.covered = true
@@ -388,21 +388,30 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	return read
 }
 
-// laneStartOwed reports whether h is a head of the lane's start set that no backfill read has covered
-// (cievents.GapLaneStart).
-func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (bool, error) {
+// laneStartOwed answers the generation of the latest activation where an activation marked h and no
+// backfill read has covered it (cievents.GapLaneStart), and 0 otherwise: before any activation,
+// while the lane is suspended, or where h holds no uncovered mark. It reads the generation before
+// the head, so the activation is applied before the read's boundary is taken.
+func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, error) {
+	var activation int64
+	if err := pool.QueryRow(ctx, `select coalesce(max(generation), 0) from ci_lane_controls where op = 'activate'`).Scan(&activation); err != nil {
+		return 0, err
+	}
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	return slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool { return gap.Reason == cievents.GapLaneStart }), nil
+	if !slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool { return gap.Reason == cievents.GapBeforeActivation }) {
+		return 0, nil
+	}
+	return activation, nil
 }
 
 // publishCover publishes h's lane_start_cover answer (contracts.LaneStartCover) after every other
-// answer of its read: complete, naming components, the message ids of those answers, with the read's
-// boundary (seq, epoch) and the run's start as its read time.
-func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch int64, components []string) error {
-	body, err := json.Marshal(contracts.LaneStartCover{Complete: true, Components: slices.Clip(components)})
+// answer of its read: of activation, complete, naming components, the message ids of those answers,
+// with the read's boundary (seq, epoch) and the run's start as its read time.
+func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch, activation int64, components []string) error {
+	body, err := json.Marshal(contracts.LaneStartCover{Activation: activation, Complete: true, Components: slices.Clip(components)})
 	if err != nil {
 		return err
 	}

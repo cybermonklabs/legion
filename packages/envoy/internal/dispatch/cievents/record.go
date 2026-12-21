@@ -53,14 +53,21 @@ const (
 	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
 	// newer status of it may have been lost in the gap.
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
-	// GapLaneStart: the head is one the backfill may read when the lane first started
-	// (ci_lane_start_heads), and no backfill read made after that start has covered it (INFRA-7179
-	// spec v23). It touches every name of the head.
-	GapLaneStart = "lane_start"
-	// GapStatusBeforeLaneStart: at a merge-group head, a status context whose newest stored status
-	// GitHub created before the lane's first start (ci_lane_start): a newer status of it may have
-	// come before the lane started. A status GitHub created after the start clears it.
-	GapStatusBeforeLaneStart = "status_before_lane_start"
+	// GapLaneNotActive: no activation of the lane is recorded yet (ci_lane_controls; INFRA-7179
+	// spec v25), so the record reads no head whole. It touches every name of the head.
+	GapLaneNotActive = "lane_not_active"
+	// GapLaneSuspended: the lane's latest control is a suspension, recorded before copies went off,
+	// so the record reads no head whole until the next activation. It touches every name.
+	GapLaneSuspended = "lane_suspended"
+	// GapBeforeActivation: a stored fact whose GitHub source time is not more than 5 minutes after
+	// the latest activation's time, or unknown (INFRA-7179 spec v26): no proof that it is the newest
+	// of its name or context, since a newer one may have come while the lane did not carry every
+	// delivery. The source time is a status's created_at, a check run's suite's created_at (never
+	// the run's started_at, which its App may set), a suite's created_at, and a workflow run
+	// attempt's run_started_at, a job's that of its own attempt. A fact of the same name or context
+	// made after supersedes it, and a complete backfill read made after the activation clears every
+	// such gap of the head (ci_lane_covers).
+	GapBeforeActivation = "before_activation"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
@@ -228,16 +235,24 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //   - at an open pull request's current head or a merge-group head, a status context last stored
 //     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap);
 //   - an object whose repair gave up (GapRepairGaveUp, readGaveUp);
-//   - at a merge-group head, a status context whose newest stored status GitHub created before the
-//     lane's first start (GapStatusBeforeLaneStart);
-//   - a head of the lane's start set that no backfill read has covered (GapLaneStart, readLaneStart),
-//     added after every other gap, so a name's own gap is the one Touched answers.
+//   - while the lane is active and no backfill read made after its latest activation covered the
+//     head, each stored fact made before that activation by its GitHub source time, of a name or
+//     context no fact made after supersedes (GapBeforeActivation): a status context touches its
+//     context; a check run, and a job, its run's name; a suite, and a workflow run attempt, its
+//     suite's names;
+//   - the lane's gap, added after every other gap, so a name's own gap is the one Touched answers:
+//     before the first activation (GapLaneNotActive) or while suspended (GapLaneSuspended).
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head; a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
 // as a suite the record does not hold, and a gone stub of a run touches the names of the suite its
 // workflow job names, and every name where none does.
 func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) {
+	lane, err := laneOf(ctx, q, repo, sha)
+	if err != nil {
+		return Head{}, fmt.Errorf("cievents: read the lane's state at %s@%s: %w", repo, sha, err)
+	}
+	cutoff, ruled := lane.cutoff()
 	held, err := collect(ctx, q, headRows, func(r *runRow) []any { return r.scanTargets() }, repo, sha)
 	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the record of %s@%s: %w", repo, sha, err)
@@ -291,17 +306,23 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	}
 	slices.Sort(named)
 	named = slices.Compact(named)
-	if err := head.readSuites(ctx, q, repo, sha, named, runIDs, &newest); err != nil {
+	suiteCreated, err := head.readSuites(ctx, q, repo, sha, named, runIDs, &newest, cutoff, ruled)
+	if err != nil {
 		return Head{}, fmt.Errorf("cievents: read the suites of %s@%s: %w", repo, sha, err)
 	}
-	if err := head.readStatuses(ctx, q, repo, sha, &newest); err != nil {
+	if ruled {
+		if err := head.readRunSources(ctx, q, held, suiteCreated, cutoff); err != nil {
+			return Head{}, fmt.Errorf("cievents: read the source times of %s@%s: %w", repo, sha, err)
+		}
+	}
+	if err := head.readStatuses(ctx, q, repo, sha, &newest, cutoff, ruled); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the statuses of %s@%s: %w", repo, sha, err)
 	}
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
 	}
-	if err := head.readLaneStart(ctx, q, repo, sha); err != nil {
-		return Head{}, fmt.Errorf("cievents: read the lane start's mark of %s@%s: %w", repo, sha, err)
+	if gap, ok := lane.gap(); ok {
+		head.Missing = append(head.Missing, gap)
 	}
 	head.Generation = uint64(newest.seq)
 	return head, nil
@@ -340,12 +361,16 @@ func (h *Head) readGaveUp(ctx context.Context, q store.Queryer, repo, sha string
 }
 
 // readSuites reads the suites of the head, their attempts and its runs' placements, and adds the
-// suites' gaps (Read). named are the suite ids its named runs name, sorted.
-func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string, named, runIDs []int64, newest *position) error {
+// suites' gaps (Read). named are the suite ids its named runs name, sorted. Where ruled, a suite
+// whose GitHub created_at is not after cutoff, and a suite whose newest attempt of a run started at
+// no time after cutoff, gets a GapBeforeActivation gap. It answers each held suite's created_at.
+func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string, named, runIDs []int64, newest *position,
+	cutoff time.Time, ruled bool) (map[int64]*time.Time, error) {
 	suites, err := collect(ctx, q, headSuites, func(r *heldSuite) []any { return r.scanTargets() }, repo, sha, named)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	created := make(map[int64]*time.Time, len(suites))
 	ids := slices.Clone(named)
 	for i := range suites {
 		ids = append(ids, suites[i].ID)
@@ -353,10 +378,10 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 	slices.Sort(ids)
 	attempts, err := collect(ctx, q, suiteAttempts, func(r *attemptRow) []any { return r.scanTargets() }, slices.Compact(ids))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if h.Placed, err = placements(ctx, q, runIDs); err != nil {
-		return err
+		return nil, err
 	}
 	bySuite := map[int64][]attemptRow{}
 	for _, a := range attempts {
@@ -377,7 +402,11 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 		}
 		h.Known = true
 		stored[r.ID] = true
+		created[r.ID] = r.CreatedAt
 		newest.see(r.StreamEpoch, r.StreamSeq)
+		if ruled && (!madeAfter(r.CreatedAt, cutoff) || !newestAttemptsAfter(bySuite[r.ID], cutoff)) {
+			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapBeforeActivation})
+		}
 		if r.BodyOmitted {
 			marks = append(marks, Gap{SuiteID: r.ID, Reason: GapBodyOmitted})
 		}
@@ -406,7 +435,7 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 			if below > 0 {
 				held, err := heldBelow(ctx, q, s.Workflow.RunID, s.ID, below)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if held {
 					reason = ""
@@ -426,6 +455,92 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 		}
 	}
 	h.Missing = append(h.Missing, marks...)
+	return created, nil
+}
+
+// newestAttemptsAfter reports whether the newest attempt of each workflow run among attempts (a
+// suite's, oldest first) started after cutoff by its own run_started_at: an earlier attempt is
+// superseded by a later one of its run.
+func newestAttemptsAfter(attempts []attemptRow, cutoff time.Time) bool {
+	newest := map[int64]attemptRow{}
+	for _, a := range attempts {
+		if held, ok := newest[a.RunID]; !ok || a.Attempt > held.Attempt {
+			newest[a.RunID] = a
+		}
+	}
+	for _, a := range newest {
+		if !madeAfter(a.RunStartedAt, cutoff) {
+			return false
+		}
+	}
+	return true
+}
+
+// jobSources reads each workflow job of the runs $1 (ci_workflow_jobs, keyed by the check run's
+// id) with the run_started_at of its own attempt (ci_workflow_runs at its run_id and run_attempt;
+// null where the record holds no row of that attempt): a job never takes another attempt's start.
+const jobSources = `select j.job_id, w.run_started_at from ci_workflow_jobs j
+	left join ci_workflow_runs w on w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub
+	where j.job_id = any($1)`
+
+// readRunSources adds a GapBeforeActivation gap for each check-run name of the head no fact made
+// after cutoff supersedes: each named run whose suite's GitHub created_at (the run's own delivery's
+// check_suite.created_at, else the suite row's, suiteCreated) is not after cutoff, and each run
+// whose workflow job's own attempt started at no time after cutoff. A name with a run made after,
+// and whose job (if it has one) is too, is superseded.
+func (h *Head) readRunSources(ctx context.Context, q store.Queryer, held []runRow, suiteCreated map[int64]*time.Time, cutoff time.Time) error {
+	var ids []int64
+	for _, r := range held {
+		if !r.Stub && r.Status != "" {
+			ids = append(ids, r.ID)
+		}
+	}
+	jobStarted := map[int64]*time.Time{}
+	rows, err := q.Query(ctx, jobSources, ids)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id int64
+		var started *time.Time
+		if err := rows.Scan(&id, &started); err != nil {
+			rows.Close()
+			return err
+		}
+		jobStarted[id] = started
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	after := map[string]bool{}
+	before := map[string]Gap{}
+	var order []string
+	for _, r := range held {
+		if r.Stub || r.Status == "" {
+			continue
+		}
+		source := r.SuiteCreatedAt
+		if source == nil {
+			source = suiteCreated[r.CheckSuiteID]
+		}
+		made := madeAfter(source, cutoff)
+		if started, ok := jobStarted[r.ID]; ok && !madeAfter(started, cutoff) {
+			made = false
+		}
+		switch {
+		case made:
+			after[r.Name] = true
+		case before[r.Name] == (Gap{}):
+			before[r.Name] = Gap{SuiteID: r.CheckSuiteID, Name: r.Name, Reason: GapBeforeActivation}
+			order = append(order, r.Name)
+		}
+	}
+	for _, name := range order {
+		if !after[name] {
+			h.Missing = append(h.Missing, before[name])
+		}
+	}
 	return nil
 }
 

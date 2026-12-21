@@ -164,6 +164,9 @@ func Decode(raw Raw) (Message, error) {
 		if kind := payloadKind(msg.Envelope.Payload); kind != "" {
 			msg.Kind = kind
 		}
+		if msg.Kind == contracts.GithubLaneControlKind {
+			return decodeLaneControl(msg)
+		}
 		repair, err := contracts.DecodeCIRepair([]byte(msg.Envelope.Payload))
 		if err != nil {
 			return msg, err
@@ -187,6 +190,25 @@ func Decode(raw Raw) (Message, error) {
 	if msg.ID == "" {
 		return msg, errors.New("cievents: the message names no message id to claim its apply by")
 	}
+	return msg, nil
+}
+
+// decodeLaneControl decodes a lane control message (contracts.CILaneControl): only on the lane
+// control subject (contracts.CILaneControlSubject), from the lane control source, with its message
+// id its source event id. Any other is an error, which parks it as undecodable.
+func decodeLaneControl(msg Message) (Message, error) {
+	if msg.Subject != contracts.CILaneControlSubject() || msg.Envelope.Source != contracts.CILaneControlSource {
+		return msg, fmt.Errorf("cievents: a lane control on %s from %q, not on %s from %s",
+			msg.Subject, msg.Envelope.Source, contracts.CILaneControlSubject(), contracts.CILaneControlSource)
+	}
+	control, err := contracts.DecodeCILaneControl([]byte(msg.Envelope.Payload))
+	if err != nil {
+		return msg, err
+	}
+	if msg.ID != control.MessageID() {
+		return msg, fmt.Errorf("cievents: a lane control's message id %q is not %q", msg.ID, control.MessageID())
+	}
+	msg.LaneControl = &control
 	return msg, nil
 }
 

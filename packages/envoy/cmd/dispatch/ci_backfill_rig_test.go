@@ -297,10 +297,12 @@ type backfillRig struct {
 	network http.RoundTripper
 }
 
-// newBackfillRig makes the rig, its fake clock at start, moving to each wait as it is armed.
+// newBackfillRig makes the rig, its fake clock at start, moving to each wait as it is armed, on a
+// lane activated long ago (activateLongAgo).
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
 	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
+	r.activateLongAgo()
 	r.clock.MoveAtEachArm(t)
 	_, r.natsURL = testnats.Start(t)
 	conn := testnats.Connect(t, r.natsURL)
@@ -325,7 +327,7 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 }
 
 // startIntake runs the CI intake until the test ends, and waits for it to make its durable, so
-// what the backfill publishes reaches it, and to record the lane's start, with the heads open then.
+// what the backfill publishes reaches it.
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -342,12 +344,18 @@ func (r *backfillRig) startIntake() {
 		_, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
 	})
-	// The lane's first start (cievents.RecordLaneStart): the heads open now are its start set.
-	testwait.Until(r.t, "the CI intake to record the lane's start", func() (string, bool) {
-		var started bool
-		err := r.db.Pool.QueryRow(context.Background(), `select exists (select 1 from ci_lane_start)`).Scan(&started)
-		return fmt.Sprint(started, err), started
-	})
+}
+
+// activateLongAgo records an activation of the lane, generation 1, long before every GitHub time a
+// test writes, as the intake writes one (cievents.LaneControlHandler) but for its time: a test of
+// the backfill's other rules reads its facts as made after the activation.
+func (r *backfillRig) activateLongAgo() {
+	r.t.Helper()
+	if _, err := r.db.Pool.Exec(context.Background(), `insert into ci_lane_controls
+		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+		values (1, 'activate', 'rig-long-ago', 'rig', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:rig-long-ago', '{}')`); err != nil {
+		r.t.Fatalf("record the lane's activation: %v", err)
+	}
 }
 
 // exec runs a statement on the rig's database.

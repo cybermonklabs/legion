@@ -32,10 +32,36 @@ var (
 )
 
 // testPool is the pool of a database of the test's own, carrying every migration (storetest.Open),
-// with the test's context; it skips the test where DISPATCH_TEST_DATABASE_URL is unset.
+// with the test's context, on a lane activated long before any GitHub time a test writes
+// (activatedLongAgo): a test of the record's other rules reads its facts as made after the
+// activation. It skips the test where DISPATCH_TEST_DATABASE_URL is unset. The lane's own tests
+// start from bareTestPool.
 func testPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
+	pool, ctx := bareTestPool(t)
+	activatedLongAgo(t, pool)
+	return pool, ctx
+}
+
+// bareTestPool is testPool with no lane control applied: the record reads no head whole.
+func bareTestPool(t *testing.T) (*store.Pool, context.Context) {
+	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
+}
+
+// laneActivatedAt is the time of the activation activatedLongAgo records: before every GitHub time
+// the tests write.
+var laneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// activatedLongAgo records an activation of the lane, generation 1, at laneActivatedAt, as the
+// intake writes one (LaneControlHandler) but for its time, which a test cannot set through the
+// handler.
+func activatedLongAgo(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+		values (1, 'activate', 'test-long-ago', 'test', $1, $2, 0, 'lane-control:1:test-long-ago', '{}')`, laneActivatedAt, testEpoch); err != nil {
+		t.Fatalf("record the lane's activation: %v", err)
+	}
 }
 
 // testRun names the check run of one test: its id, its suite and its head.
