@@ -28,6 +28,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-6a-amendment", wtobV3TestWB6a)
 	t.Run("WB-9d", wtobV3TestWB9d)
 	t.Run("WB-10a-amendment", wtobV3TestWB10a)
+	t.Run("WB-13-amendment", wtobV3TestWB13)
 	t.Run("WB-17-amendment", wtobV3TestWB17)
 	t.Run("WB-16-17-amendment", wtobV3TestWB16WB17Stored)
 	t.Run("WB-18-amendment", wtobV3TestWB18)
@@ -1420,36 +1421,6 @@ func wtobV3TestWB39(t *testing.T) {
 	wtobFxExpect(t, "the member on another route", false, wtobFxAnswers(compareWToB, build("/api/v1/me", w, withStreams(w, "[]")), wtobWB39Answer))
 	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-	t.Run("published envelope", func(t *testing.T) {
-		// The headers of the published envelopes of the 19 r4/architecture-failure cases, as
-		// PreparedSubsets' runs recorded them: W absent, B ["ENVOY_NOTIFICATIONS"].
-		base := map[string]any{"Nats-Msg-Id": []any{"dispatch-7"}}
-		with := func(extra map[string]any) map[string]any {
-			headers := maps.Clone(base)
-			maps.Copy(headers, extra)
-			return headers
-		}
-		stream := map[string]any{"Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}}
-		observe := func(table string, wHeaders, bHeaders map[string]any) identifierWToBObservationCase {
-			row := func(headers map[string]any) r4TableRow {
-				return r4TableRow{Key: "event_id=7", Columns: map[string]any{"subject": "notifications.dispatch.project.R4AF.architecture.sync_failed", "headers": headers}}
-			}
-			return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/architecture-failure/other-source-event",
-				W: r4Observation{Tables: map[string][]r4TableRow{table: {row(wHeaders)}}}, B: r4Observation{Tables: map[string][]r4TableRow{table: {row(bHeaders)}}}}
-		}
-		recorded := observe("published", base, with(stream))
-		wtobFxExpect(t, "the recorded envelope", true, wtobFxR4(compareWToB, recorded, wtobWB39Observation))
-		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB39Observation))
-		wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
-		wtobV3ExpectNamed(t, "another value", `Nats-Expected-Stream is ["OTHER"]`,
-			wtobFxR4(compareWToB, observe("published", base, with(map[string]any{"Nats-Expected-Stream": []any{"OTHER"}})), wtobWB39Observation))
-		wtobV3ExpectNamed(t, "absent on B", "B's published envelope carries no Nats-Expected-Stream", wtobFxR4(compareWToB, observe("published", base, base), wtobWB39Observation))
-		wtobV3ExpectNamed(t, "present on W", "W's published envelope carries Nats-Expected-Stream", wtobFxR4(compareWToB, observe("published", with(stream), with(stream)), wtobWB39Observation))
-		wtobFxExpect(t, "another header", false,
-			wtobFxR4(compareWToB, observe("published", base, with(map[string]any{"Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}, "Nats-Expected-Last-Sequence": []any{"5"}})), wtobWB39Observation))
-		wtobFxExpect(t, "another table", false, wtobFxR4(compareWToB, observe("events", base, with(stream)), wtobWB39Observation))
-	})
-
 	t.Run("metric gauge", func(t *testing.T) {
 		// The series of the 13 r4/outputs cases OutputsHarness's collect run at f553142d compared,
 		// beside one both builds serve.
@@ -1474,6 +1445,47 @@ func wtobV3TestWB39(t *testing.T) {
 		wtobV3ExpectNamed(t, "present on W", "W's scrape holds", wtobFxR4(compareWToB, observe(with(gauge, "0"), with(gauge, "0")), wtobWB39Observation))
 		wtobFxExpect(t, "another series", false, wtobFxR4(compareWToB, observe(common, with(`envoy_dispatch_other_total`, "0")), wtobWB39Observation))
 	})
+}
+
+func wtobV3TestWB13(t *testing.T) {
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	base := map[string]any{"Nats-Msg-Id": []any{"dispatch-7"}}
+	with := func(extra map[string]any) map[string]any {
+		headers := maps.Clone(base)
+		maps.Copy(headers, extra)
+		return headers
+	}
+	stream := map[string]any{"Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}}
+	for _, surface := range []struct{ name, table, caseID, key string }{
+		// The headers of the published envelopes of the 19 r4/architecture-failure cases, as
+		// PreparedSubsets' runs recorded them: W absent, B ["ENVOY_NOTIFICATIONS"].
+		{"published envelope", "published", "r4/architecture-failure/other-source-event", "event_id=7"},
+		// The key-only envelope of r4/outputs/outbox-holder's comment event the stream stored, as
+		// run 20261221T075957Z-eeb922d96daf-21a1 at B afce0e52 recorded it in every form.
+		{"stored envelope", wtobFxStoredEnvelopes, "r4/outputs/outbox-holder/lone-cr", "envelope=0"},
+	} {
+		t.Run(surface.name, func(t *testing.T) {
+			observe := func(table string, wHeaders, bHeaders map[string]any) identifierWToBObservationCase {
+				row := func(headers map[string]any) r4TableRow {
+					return r4TableRow{Key: surface.key, Columns: map[string]any{"subject": "notifications.dispatch.issue.K-1.comment.created", "headers": headers}}
+				}
+				return identifierWToBObservationCase{Mode: compareWToB, CaseID: surface.caseID,
+					W: r4Observation{Tables: map[string][]r4TableRow{table: {row(wHeaders)}}}, B: r4Observation{Tables: map[string][]r4TableRow{table: {row(bHeaders)}}}}
+			}
+			recorded := observe(surface.table, base, with(stream))
+			wtobFxExpect(t, "the recorded envelope", true, wtobFxR4(compareWToB, recorded, wtobWB13Observation))
+			wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB13Observation))
+			wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+			wtobFxExpect(t, "WB-39 alone", false, wtobFxR4(compareWToB, recorded, wtobWB39Observation))
+			wtobV3ExpectNamed(t, "another header value", `Nats-Expected-Stream is ["OTHER"]`,
+				wtobFxR4(compareWToB, observe(surface.table, base, with(map[string]any{"Nats-Expected-Stream": []any{"OTHER"}})), wtobWB13Observation))
+			wtobV3ExpectNamed(t, "absent on B", "B's envelope carries no Nats-Expected-Stream", wtobFxR4(compareWToB, observe(surface.table, base, base), wtobWB13Observation))
+			wtobV3ExpectNamed(t, "the header on W", "W's envelope carries Nats-Expected-Stream", wtobFxR4(compareWToB, observe(surface.table, with(stream), with(stream)), wtobWB13Observation))
+			wtobFxExpect(t, "another header beside it", false,
+				wtobFxR4(compareWToB, observe(surface.table, base, with(map[string]any{"Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}, "Nats-Expected-Last-Sequence": []any{"5"}})), wtobWB13Observation))
+			wtobFxExpect(t, "the header on another table", false, wtobFxR4(compareWToB, observe("events", base, with(stream)), wtobWB13Observation))
+		})
+	}
 }
 
 // wtobV3ScrapeCommon is a series both builds serve, which every scrape below holds on each side.
