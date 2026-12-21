@@ -594,7 +594,7 @@ func TestLoadReadsTheNewestCheckpointAndTheTailOnly(t *testing.T) {
 		Provider:    &event.ProviderRef{Provider: "openai", API: "openai-responses", ModelID: "m", ServedModel: "m-2026"},
 		Turn:        &event.CheckpointTurn{Turn: 1, Model: "m-2026", Usage: event.Usage{Input: 7}},
 		Totals:      event.CheckpointTotals{Tokens: 1234, CostUSD: 0.5, ChangedFiles: []string{"a.go"}},
-		Usage:       event.Usage{Output: 9},
+		Usage:       &event.Usage{Output: 9},
 	})
 	cpSeqs, err := l.Write(ctx, sid, epoch, cp, reply(), reply())
 	if err != nil {

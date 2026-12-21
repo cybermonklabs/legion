@@ -48,6 +48,9 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 			if r.ServedModel != "" {
 				f.turn.Model = r.ServedModel
 			}
+			if r.Fault == nil {
+				f.turn.Provider, f.turn.API, f.turn.ModelID = r.Provider, r.API, r.Model
+			}
 			f.turn.Usage = addUsage(f.turn.Usage, r.Usage)
 		}
 		f = f.spend(r.Usage, false)
@@ -56,9 +59,14 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
 		if err != nil {
 			break
 		}
-		spent := cp.Usage
+		var spent event.Usage
+		if cp.Usage != nil {
+			spent = *cp.Usage
+		}
 		for _, a := range cp.Attempts {
-			spent = addUsage(spent, a.Usage)
+			if a.Outcome == "" && a.Usage != nil {
+				spent = addUsage(spent, *a.Usage)
+			}
 		}
 		f = f.spend(spent, true)
 	case event.KindCompactionFailed:

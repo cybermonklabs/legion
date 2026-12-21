@@ -46,7 +46,33 @@ func (s *session) callModel(e core.CallModel) error {
 	if s.setupErr != nil {
 		return s.failReply(e, s.setupErr)
 	}
-	if err := s.compactIfFull(); err != nil {
+	firstRoute := s.routes[0]
+	var first modelcall.Request
+	var current event.WindowHead
+	firstSeq := int64(-1)
+	buildFirst := func() (modelcall.Request, error) {
+		if firstSeq == s.fed {
+			return first, nil
+		}
+		current = reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+		req, err := reqctx.Build(current, s.window, s.target(firstRoute))
+		if err == nil {
+			first, firstSeq = req, s.fed
+		}
+		return req, err
+	}
+	var estimated int
+	estimatedSeq := int64(-1)
+	estimateFirst := func() int {
+		if estimatedSeq != s.fed {
+			estimated, estimatedSeq = s.requestTokens(first), s.fed
+		}
+		return estimated
+	}
+	if _, err := buildFirst(); err != nil {
+		return s.failReply(e, fmt.Errorf("build the request: %w", err))
+	}
+	if err := s.compactIfFull(estimateFirst); err != nil {
 		return err
 	}
 	if !s.stillCalling(e) {
@@ -57,14 +83,9 @@ func (s *session) callModel(e core.CallModel) error {
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.
 	window, requestSeq := s.window, s.fed
-	current := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
-	build := func(route modelcall.Route) (modelcall.Request, error) {
-		req, err := reqctx.Build(current, window, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
-		if err != nil {
-			return req, err
-		}
+	finishRequest := func(req modelcall.Request) modelcall.Request {
 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
 		req.OnText = func(text string) error {
 			live.Delta(sid, turn, step, false, text)
@@ -73,25 +94,30 @@ func (s *session) callModel(e core.CallModel) error {
 		req.OnWait = func(until time.Time) {
 			live.Wait(sid, turn, until, "the provider's rate limit")
 		}
-		return req, nil
+		return req
 	}
-	firstRoute := s.routes[0]
-	firstReq, err := build(firstRoute)
+	firstReq, err := buildFirst()
 	if err != nil {
 		return s.failReply(e, fmt.Errorf("build the request: %w", err))
 	}
+	size := estimateFirst()
+	firstReq = finishRequest(firstReq)
 	ctx, cancel := context.WithCancel(s.ctx())
 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
 	s.model = run
 	client := s.client()
 	// A route whose known context window cannot hold the request is skipped with no call.
-	routes, done, size := s.routes, s.modelDone, s.requestTokens()
+	routes, done := s.routes, s.modelDone
 	go func() {
 		request := func(route modelcall.Route) (modelcall.Request, error) {
 			if route.Route == firstRoute.Route {
 				return firstReq, nil
 			}
-			return build(route)
+			req, err := reqctx.Build(current, window, s.target(route))
+			if err != nil {
+				return modelcall.Request{}, err
+			}
+			return finishRequest(req), nil
 		}
 		defer cancel()
 		var written []int64
@@ -117,6 +143,12 @@ func (s *session) callModel(e core.CallModel) error {
 		done <- modelResult{run: run, seqs: written, out: out, err: err}
 	}()
 	return nil
+}
+
+func (s *session) target(route modelcall.Route) reqctx.Target {
+	return reqctx.Target{
+		Provider: route.Provider, API: route.Model.Endpoint.Kind, Model: route.Model.ID, Vision: route.Entry.Vision,
+	}
 }
 
 // stillCalling says whether the core still wants e: an event fed after it was queued, such as a
@@ -200,10 +232,10 @@ func (s *session) client() modelcall.Client {
 }
 
 // compactIfFull tells Step the context is full when the next request would pass the compaction
-// size, and carries out the compaction it asks for before the request is built.
-func (s *session) compactIfFull() error {
+// size, and carries out the compaction it asks for before the request is sent.
+func (s *session) compactIfFull(estimate func() int) error {
 	at := s.compactAt()
-	if at <= 0 || s.state.Compacting || s.requestTokens() <= at {
+	if at <= 0 || s.state.Compacting || estimate() <= at {
 		return nil
 	}
 	effects := s.apply(core.ContextFull{})
@@ -246,7 +278,7 @@ func (s *session) compact(e core.Compact) error {
 				return err
 			}
 			s.d.cfg.Logger.Warn("driver: compaction method fell through", "session", s.id, "method", method, "error", err)
-			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
+			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: &usage})
 			continue
 		}
 		state, f := s.at(e.CoversTo)
@@ -258,7 +290,7 @@ func (s *session) compact(e core.Compact) error {
 		if err != nil {
 			return err
 		}
-		cp.Attempts, cp.Usage, cp.Totals = attempts, usage, f.totals
+		cp.Attempts, cp.Usage, cp.Totals = attempts, &usage, f.totals
 		if cp.Totals.ChangedFiles == nil {
 			cp.Totals.ChangedFiles = []string{}
 		}

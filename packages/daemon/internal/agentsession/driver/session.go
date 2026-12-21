@@ -234,6 +234,9 @@ func (s *session) resume() error {
 	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
 	}
+	if err := s.window.LoadFrames(s.ctx(), s.log()); err != nil {
+		return err
+	}
 	for i := range s.window.Events {
 		s.window.Events[i].Raw = nil
 	}
@@ -491,13 +494,18 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
 	}
-	ev.Raw = nil
+	if ev.Kind != event.KindCheckpoint {
+		ev.Raw = nil
+	}
 	if !inWindow {
 		switch ev.Kind {
 		case event.KindCheckpoint:
 			w, err := reqctx.WindowOf(ev, s.window.Events)
 			if err != nil {
 				return fmt.Errorf("checkpoint seq %d: %w", ev.Seq, err)
+			}
+			if err := w.LoadFrames(s.ctx(), s.log()); err != nil {
+				return err
 			}
 			s.window = w
 			s.refreshAllowed()

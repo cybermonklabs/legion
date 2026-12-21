@@ -162,6 +162,24 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		t.Fatalf("the reader read the chunks %q, %v", out, err)
 	}
 
+	framed := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodSnapcompact, CoversToSeq: 7, Frames: 1,
+	})
+	frame := []byte{0, 0xff, 1}
+	frameSeq, err := drv.WriteFramed(ctx, sid, epoch, framed, [][]byte{frame})
+	if err != nil || frameSeq != 8 {
+		t.Fatalf("the driver wrote a framed checkpoint at %d: %v", frameSeq, err)
+	}
+	for _, role := range []string{"driver", "gateway", "reader"} {
+		frames, err := logins[role].Frames(ctx, sid, frameSeq)
+		if err != nil || len(frames) != 1 || !bytes.Equal(frames[0], frame) {
+			t.Fatalf("the %s read frames %v, %v; want one frame %v", role, frames, err, frame)
+		}
+	}
+	if _, err := exe.Frames(ctx, sid, frameSeq); !isPermissionDenied(err) {
+		t.Fatalf("the executor's read of checkpoint frames: %v, want permission denied", err)
+	}
+
 	if _, _, err := rd.AppendInput(ctx, sid, testOwner, input(t, "d2", true, "x"), AppendOpts{}); !isPermissionDenied(err) {
 		t.Fatalf("the reader's append: %v, want permission denied", err)
 	}
