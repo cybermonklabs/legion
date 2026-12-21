@@ -1,4 +1,4 @@
--- Rollback of 20261217203930_text_trees_legacy_validate (dispatch://INFRA-9244): it restores the
+-- Rollback of 20261221015121_text_trees_legacy_validate (dispatch://INFRA-9244): it restores the
 -- schema that stood before the validation, M1's CHECK text_trees_legacy_versions on the plain
 -- text_trees NOT VALID again. Postgres cannot take back a validation, so it drops the CHECK and adds
 -- it again NOT VALID, with its name and the expression pg_get_constraintdef reads, in the one
@@ -6,8 +6,8 @@
 -- holds for every new row, as M1 left it.
 --
 -- It is the second of the three partitioning migrations' down files; a rollback runs
--- 20261217203931_text_trees_partitioned.down.sql before it and
--- 20261217203929_text_trees_legacy_check.down.sql after it. That header gives the by-hand command
+-- 20261221015122_text_trees_partitioned.down.sql before it and
+-- 20261221015120_text_trees_legacy_check.down.sql after it. That header gives the by-hand command
 -- and says why no down file deletes a row of schema_migrations.
 --
 -- Where text_trees holds no validated CHECK of that name - partitioned, its CHECK on the legacy

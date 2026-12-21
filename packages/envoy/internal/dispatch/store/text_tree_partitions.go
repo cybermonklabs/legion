@@ -22,7 +22,7 @@ import (
 )
 
 // text_trees, the stored display trees (texttrees), is partitioned by range of display-tree version
-// (migration 20261217203931, dispatch://INFRA-9244): text_trees_legacy holds every version below the
+// (migration 20261221015122, dispatch://INFRA-9244): text_trees_legacy holds every version below the
 // bound the table held when the migration ran, and each later version N has a partition of its own,
 // text_trees_v<N>, for N to N+1, which EnsureTextTreePartition makes. Retention retires a version by
 // detaching its partition concurrently and dropping it (DropTextTreePartitionsBelow), which reads
@@ -141,7 +141,7 @@ func parseTextTreePartitionBound(bound string) (from, to int, err error) {
 }
 
 // TextTreePartitions reads the partitions of text_trees and their bounds from the catalog, the
-// legacy partition first and then by version. Before migration 20261217203931 text_trees has none.
+// legacy partition first and then by version. Before migration 20261221015122 text_trees has none.
 // It writes each bound with pg_get_expr(relpartbound, 0): a bound refers to no column, so its text is
 // the same as with the partition's oid, and pg_get_expr opens no relation for it. With the oid it
 // opens each partition in ACCESS SHARE, and so waited behind a repair's FINALIZE, which holds ACCESS
@@ -184,10 +184,10 @@ func isNoTextTreePartition(err error) bool {
 }
 
 // textTreesPartitioningVersionList is the versions of the three migrations that partition
-// text_trees (20261217203929_text_trees_legacy_check, 20261217203930_text_trees_legacy_validate and
-// 20261217203931_text_trees_partitioned), written out as SQL lists them: the delete, the boot
+// text_trees (20261221015120_text_trees_legacy_check, 20261221015121_text_trees_legacy_validate and
+// 20261221015122_text_trees_partitioned), written out as SQL lists them: the delete, the boot
 // check's query and its refusal are built from it.
-const textTreesPartitioningVersionList = "20261217203929, 20261217203930, 20261217203931"
+const textTreesPartitioningVersionList = "20261221015120, 20261221015121, 20261221015122"
 
 // textTreesRollbackVersionsDelete deletes the versions of the three migrations that partition
 // text_trees, so that the next boot of a build that holds them runs them again.
@@ -199,7 +199,7 @@ const textTreesRollbackVersionsDelete = "delete from public.schema_migrations wh
 const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/migrations"
 
 // TextTreesRecoveryCommand runs, in one transaction, the three partitioning migrations' down files
-// in a rollback's order (20261217203931's, 20261217203930's, then 20261217203929's) and then
+// in a rollback's order (20261221015122's, 20261221015121's, then 20261221015120's) and then
 // deletes their versions, under a 5 s lock_timeout, so that the next boot of this build partitions
 // text_trees again. It serves every state a rollback leaves: all three files run, M3's alone, M3's
 // and M2's, or any of them in another order, since each file changes nothing that the ones before
@@ -209,8 +209,8 @@ const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/mig
 // revert keeps the three up files, so after the delete a revert build's next boot runs them again
 // and partitions text_trees under a build that cannot make a partition for a new version. Run it
 // from textTreesMigrationsDirectory. CheckTextTreesPartitioned prints it, and
-// 20261217203931_text_trees_partitioned.down.sql's header gives the same command.
-const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261217203931_text_trees_partitioned.down.sql -f 20261217203930_text_trees_legacy_validate.down.sql -f 20261217203929_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
+// 20261221015122_text_trees_partitioned.down.sql's header gives the same command.
+const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221015122_text_trees_partitioned.down.sql -f 20261221015121_text_trees_legacy_validate.down.sql -f 20261221015120_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
 
 // CheckTextTreesPartitioned refuses the state a rollback of INFRA-9244 leaves: text_trees a plain
 // table while schema_migrations records the migrations that partition it. A revert's forward

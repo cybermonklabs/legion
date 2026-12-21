@@ -1,8 +1,8 @@
--- 20261217203930_text_trees_legacy_validate.up.sql
+-- 20261221015121_text_trees_legacy_validate.up.sql
 --
 -- The second of three migrations that partition text_trees by display-tree version
 -- (dispatch://INFRA-9244): validates text_trees_legacy_versions, the `check (version < H)` that
--- 20261217203929 added NOT VALID, so the next migration's ATTACH of the table for the versions below
+-- 20261221015120 added NOT VALID, so the next migration's ATTACH of the table for the versions below
 -- H reads no row.
 --
 -- It reads the heap once, sequentially, and no TOAST: the check reads version alone. On production
@@ -19,7 +19,7 @@
 --
 -- The release before this one keeps serving: it names only text_trees and its columns. Rollback:
 -- an image rollback alone; this file's .down.sql makes the constraint NOT VALID again, second of
--- the three partitioning migrations' down files (20261217203931_text_trees_partitioned.down.sql
+-- the three partitioning migrations' down files (20261221015122_text_trees_partitioned.down.sql
 -- gives their order).
 set local statement_timeout = '120s';
 alter table public.text_trees validate constraint text_trees_legacy_versions;

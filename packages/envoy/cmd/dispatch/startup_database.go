@@ -80,7 +80,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: record the display tree build", "error", err)
 		os.Exit(1)
 	}
-	// text_trees is partitioned by display-tree version (migration 20261217203931): make this
+	// text_trees is partitioned by display-tree version (migration 20261221015122): make this
 	// version's partition before serving, so no store has to, and repair it where a newer build's
 	// retention left it detach-pending. A lock timeout, or another process's repair, is tried again
 	// for textTreePartitionBootWindow; past that, or on any other error, the boot logs it and
