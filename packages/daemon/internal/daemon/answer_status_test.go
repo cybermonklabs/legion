@@ -78,7 +78,8 @@ func TestStandaloneAnswerProbeDoesNotSpendTheBootRecordBudget(t *testing.T) {
 	probe, _ := fakeAnswerSystemdRun(t, "echo max; exit")
 	omp := writeAnswerExecutable(t, t.TempDir(), "omp", "/bin/sleep 9\nprintf '%s\\n' "+shellprefix.Literal(fixtureOMPVersion)+"\n")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.environ = append(answersEnvironment(t, cfg.StateDir), "PATH="+filepath.Dir(probe), "LEGION_OMP_PATH="+omp)
+	o.environ = append(answersEnvironment(t, cfg.StateDir),
+		launcherPath(t, cfg.StateDir, filepath.Dir(probe), os.Getenv("PATH")), "LEGION_OMP_PATH="+omp)
 
 	var logs testlog.Buffer
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))

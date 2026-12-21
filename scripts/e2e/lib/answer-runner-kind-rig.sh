@@ -37,7 +37,7 @@ rig_ip=$(hostname -i)
 broker_url=http://$rig_ip:13380
 printf '%s\n' '{"secrets":[]}' >/tmp/broker-secrets.json
 BROKER_LISTEN_ADDR=0.0.0.0:13380 BROKER_PUBLIC_URL="$broker_url" BROKER_DRAIN_SECONDS=0 \
-  BROKER_SECRETS_STORE=memory BROKER_SECRETS_PREFIX=answer-kind/ \
+  BROKER_SIGNIN=off BROKER_SECRETS_STORE=memory BROKER_SECRETS_PREFIX=answer-kind/ \
   BROKER_MEMORY_SECRETS_FILE=/tmp/broker-secrets.json \
   BROKER_K8S_OIDC_ISSUER="$issuer" BROKER_K8S_OIDC_AUDIENCE=answer-kind-broker \
   BROKER_EXCHANGE_K8S_AUDIENCE=answer-kind-exchange \

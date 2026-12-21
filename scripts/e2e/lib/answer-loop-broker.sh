@@ -33,9 +33,9 @@ answer_broker_overlay() {
 answer_broker_ready() {
   jq -Rse --argjson pairs "$2" '
     (split("\n") | map(fromjson?)) as $lines
-    | any($lines[]; .msg == "token exchange" and .state == "on" and .kubernetes == true)
-      and any($lines[]; .msg == "pod-session registrars" and .entries == $pairs)
-      and all($lines[]; .msg != "pod-session registrar cannot log in")
+    | any($lines[]; .message == "token exchange" and .state == "on" and .kubernetes == true)
+      and any($lines[]; .message == "pod-session registrars" and .entries == $pairs and .registration_audience == true)
+      and all($lines[]; .message != "pod-session registrar cannot log in")
   ' "$1" >/dev/null
 }
 
@@ -70,7 +70,7 @@ answer_broker_start() {
   start_with_settings answer_broker \
     "BROKER_DATABASE_URL=postgres://postgres@127.0.0.1:$port_pg/answer_broker?sslmode=disable" \
     BROKER_LISTEN_ADDR=127.0.0.1:0 BROKER_PUBLIC_URL=http://127.0.0.1:0 BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0 \
-    BROKER_DRAIN_SECONDS=0 BROKER_SECRETS_STORE=memory BROKER_SECRETS_PREFIX=answer-proof/ \
+    BROKER_DRAIN_SECONDS=0 BROKER_SIGNIN=off BROKER_SECRETS_STORE=memory BROKER_SECRETS_PREFIX=answer-proof/ \
     "BROKER_MEMORY_SECRETS_FILE=$work/broker-secrets.json" \
     "BROKER_K8S_OIDC_ISSUER=$issuer" BROKER_K8S_OIDC_AUDIENCE=answer-proof-broker \
     BROKER_EXCHANGE_K8S_AUDIENCE=answer-proof-exchange "BROKER_API_ACCOUNTS=dispatch=$account" \
