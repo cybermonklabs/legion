@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -83,32 +82,26 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 // loaders main 2847aebb64af ran, each sending its frozen statement with the arguments that build
 // bound and scanning its rows as that build did.
 func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[string]nodeKind {
-	registry := maps.Clone(nodeRegistry)
-	replace := func(kind string, load nodeLoader) {
-		entry := registry[kind]
-		entry.load = load
-		registry[kind] = entry
-	}
-	issues := func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
-		return main2847aebbIssues(ctx, q, frozen.Issue, who, keys, nodes)
-	}
-	replace("issue", issues)
-	replace("artifact", func(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
-		return main2847aebbArtifacts(ctx, q, frozen, who, byRefKey, ids, nodes)
+	return withLoaders(map[string]nodeLoader{
+		"issue": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, keys []string, nodes map[[2]string]resolvedNode) error {
+			return main2847aebbIssues(ctx, q, frozen.Issue, who, keys, nodes)
+		},
+		"artifact": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
+			return main2847aebbArtifacts(ctx, q, frozen, who, byRefKey, ids, nodes)
+		},
+		"comment": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+			return main2847aebbComments(ctx, q, frozen.Comment, who, ids, nodes)
+		},
+		"message": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+			return main2847aebbMessages(ctx, q, frozen.Message, who, ids, nodes)
+		},
+		"ask": func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+			return main2847aebbAsks(ctx, q, frozen.Ask, who, ids, nodes)
+		},
+		BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+			return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
+		},
 	})
-	replace("comment", func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-		return main2847aebbComments(ctx, q, frozen.Comment, who, ids, nodes)
-	})
-	replace("message", func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-		return main2847aebbMessages(ctx, q, frozen.Message, who, ids, nodes)
-	})
-	replace("ask", func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-		return main2847aebbAsks(ctx, q, frozen.Ask, who, ids, nodes)
-	})
-	replace(BlockNodeKind, func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-		return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
-	})
-	return registry
 }
 
 // main2847aebbIssues is loadIssueNodes at main 2847aebb64af.

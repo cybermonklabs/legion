@@ -500,12 +500,10 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	}
 	registry := nodeRegistry
 	if query.blocks != nil {
-		registry = maps.Clone(nodeRegistry)
-		scope, block := *query.blocks, registry[BlockNodeKind]
-		block.load = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+		scope := *query.blocks
+		registry = withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 			return loadBlockNodesIn(ctx, q, who, ids, scope, nodes)
-		}
-		registry[BlockNodeKind] = block
+		}})
 	}
 	nodes, err := resolveNodesWith(ctx, q, who, query.Direction == "out", lookups, registry)
 	if err != nil {
@@ -1235,9 +1233,9 @@ func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKe
 	return resolveNodesWith(ctx, q, who, byRefKey, rows, nodeRegistry)
 }
 
-// resolveNodesWith is resolveNodes resolving each kind through registry in place of nodeRegistry,
-// as a build whose registry is registry would: a test reads an older build's answer through it
-// without writing the package's registry under every other test of the process.
+// resolveNodesWith is resolveNodes resolving each kind through registry in place of nodeRegistry
+// (withLoaders): a read whose blocks are answered in the scope of a list (Query.blocks), and a test
+// that reads an older build's answer, each without writing the package's registry.
 func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow, registry map[string]nodeKind) (map[[2]string]resolvedNode, error) {
 	byKind := make(map[string][]string)
 	seen := make(map[[2]string]struct{})
@@ -1263,6 +1261,18 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 		}
 	}
 	return nodes, nil
+}
+
+// withLoaders is nodeRegistry with each kind loaders names read by its loader there in place of
+// its own.
+func withLoaders(loaders map[string]nodeLoader) map[string]nodeKind {
+	registry := maps.Clone(nodeRegistry)
+	for kind, load := range loaders {
+		entry := registry[kind]
+		entry.load = load
+		registry[kind] = entry
+	}
+	return registry
 }
 
 // itemIDs is each of ids that is a uuid in its canonical spelling (canonicalUUID), the one an
@@ -1588,9 +1598,9 @@ func loadBlockNodesIn(ctx context.Context, q store.Queryer, who model.Actor, ids
 
 // blockNodesAddressed is how loadBlockNodesIn names the blocks it reads, and the arguments that
 // go with it: the node ids bound as $1, the acting credential as $2 and, for a read of two or more
-// blocks, the documents of its scope as $3 (blockScope); and, for such a read, owned, the test of
-// each block's document row that keeps a block to those documents. A read of some of a list's
-// blocks is of two or more where the list is, and kept to the list's documents.
+// blocks, the documents its ids name and its scope adds as $3 (blockDocuments, blockScope); and,
+// for such a read, owned, the test of each block's document row that keeps a block to those
+// documents. A read of some of a list's blocks is of two or more where the list is.
 //
 // One block is bound as itself. That is what every read of one node asks for - the node a
 // `dispatch://...#b-...` address names, and the far end of a chain step's one edge - and a
@@ -1646,7 +1656,12 @@ func blockNodesAddressed(ids []string, scope blockScope, who model.Actor) (held,
 	if scope.alone {
 		return `d.node_id = $1`, "", []any{ids[0], VisibilityArg(who)}
 	}
-	documents := scope.documents
+	documents := blockDocuments(ids)
+	for _, document := range scope.documents {
+		if !slices.Contains(documents, document) {
+			documents = append(documents, document)
+		}
+	}
 	byDocument := len(documents) > 0 && len(ids) >= blockNodesPerDocument*len(documents)
 	kept := len(ids) <= blockNodesKeptPlan
 	idsExpr, documentsExpr := `$1::text[]`, `$3::text[]`
@@ -1681,22 +1696,6 @@ const blockNodesPerDocument = 8
 // read-cost corpus, the kept plan read 2, 20 and 50 blocks in 0.3, 0.7 and 2.4 ms against 1.7, 4.6
 // and 6.0 ms planned each time, and the two met at 100: 5.9 ms against 5.6.
 const blockNodesKeptPlan = 100
-
-// blockScope is the blocks of a list as loadBlockNodesIn keeps each block it reads to them: alone
-// where the list holds one block, read by its node id alone, and else documents, the ref_key of
-// the document each block of the list names (blockDocuments).
-type blockScope struct {
-	alone     bool
-	documents []string
-}
-
-// blockScopeOf is the scope of a read of ids alone, which loadBlockNodes reads them in.
-func blockScopeOf(ids []string) blockScope {
-	if len(ids) == 1 {
-		return blockScope{alone: true}
-	}
-	return blockScope{documents: blockDocuments(ids)}
-}
 
 // blockDocuments is the ref_key of the document each block node id of ids names, each once: the
 // part of the id before its first '#', since a ref_key holds none.

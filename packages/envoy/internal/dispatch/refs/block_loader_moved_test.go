@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -130,12 +129,9 @@ func TestTheEdgeReadResolvesBlocksAsMain2847aebb(t *testing.T) {
 	database := storetest.Open(t)
 	seedMovedDocument(t, database.Pool)
 	frozen := refstest.Main2847aebbClosure(t)
-	mainsRegistry := maps.Clone(nodeRegistry)
-	blocks := mainsRegistry[BlockNodeKind]
-	blocks.load = func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	mainsRegistry := withLoaders(map[string]nodeLoader{BlockNodeKind: func(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 		return main2847aebbBlocks(ctx, q, frozen, who, ids, nodes)
-	}
-	mainsRegistry[BlockNodeKind] = blocks
+	}})
 	for _, who := range edgeReaders {
 		rows, err := readEdgeRows(ctx, database.Pool, who, Query{Direction: "in", Kind: "issue", ID: "MOV-1"})
 		if err != nil {

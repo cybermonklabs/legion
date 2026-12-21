@@ -163,7 +163,9 @@ func storeSourceReadable(kind string) sourceAccessRule {
 // (authorOnlyGate, loaderVisible): the statement binds the rest over the same row of graph_nodes
 // (gatedEnd). own answers "" on today's page and on the new page the placeholder of the issue's
 // key, and the test of an ask, a comment or a message, or of a block of one, then also requires
-// that item to belong to no issue or to another (listedEdges). A kind whose entry carries no test
+// that item to belong to no issue or to another (listedEdges). The test of a document's block also
+// reads block_scope, the whole read's scope of its blocks, which only the count's statement
+// defines (referencedByCountStatement, referencedByBlockTest). A kind whose entry carries no test
 // is no row of the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry
 // resolves whose entry carries none, and writes a source of each kind that names no node.
 //
