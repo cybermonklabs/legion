@@ -4791,8 +4791,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"issue", issue.Key, "role", payload.Role, "error", brought)
 			return nil
 		}
-		var unavailable *runtime.RoleUnavailable
-		if errors.As(brought, &unavailable) && machine.Claim().State == supervise.StateFailed {
+		if roleUnavailableEnds(brought, machine.Claim()) {
 			// A new plan can owe a new start; re-running this row cannot supply the role or model.
 			return nil
 		}
@@ -5078,6 +5077,44 @@ func keepsStartTask(held supervise.Claim, start *supervise.RequestDeliver) bool 
 // removal of the issue's workspace waits on.
 func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
 	return r.claimsOfIssueWhere(issue, func(supervise.Claim) bool { return true })
+}
+
+// roleUnavailableEnds says whether a start row finishes on brought, the error its bring-back of a
+// claim answered, with held, the claim as its machine holds it after: the launch was refused for a
+// role or a model the deployment no longer defines (runtime.RoleUnavailable) and for nothing else,
+// and the claim failed for that refusal (supervise.CauseRoleUnavailable). Running the row again
+// cannot supply the role or model, and a later plan owes a start of its own. A refusal joined with
+// another failure — the stop of the process the launch replaced, or the write of the claim's
+// failure (supervise's launchTries) — leaves the row to retry as that failure asks.
+func roleUnavailableEnds(brought error, held supervise.Claim) bool {
+	return held.State == supervise.StateFailed && held.FailureCause == supervise.CauseRoleUnavailable && onlyRoleUnavailable(brought)
+}
+
+// onlyRoleUnavailable says whether every failure err holds, read through its wrappers and its
+// joins, is a runtime.RoleUnavailable. A nil error holds none.
+func onlyRoleUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, refused := err.(*runtime.RoleUnavailable); refused {
+		return true
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		joined := wrapped.Unwrap()
+		if len(joined) == 0 {
+			return false
+		}
+		for _, each := range joined {
+			if !onlyRoleUnavailable(each) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return onlyRoleUnavailable(wrapped.Unwrap())
+	}
+	return false
 }
 
 // claimsOfIssueWhere is the machine of each claim of issue the daemon supervises for which keeps
