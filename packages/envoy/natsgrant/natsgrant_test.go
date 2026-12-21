@@ -161,6 +161,11 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
+			if name == "Dispatch" {
+				after := slices.Index(pair.want.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events")
+				require.GreaterOrEqual(t, after, 0, "the fixture has no Dispatch durable calls")
+				pair.want.Publish = slices.Insert(slices.Clone(pair.want.Publish), after, "envoy.private.direct_send.origin.*.*.*")
+			}
 			name := name + "(" + strconv.Quote(id) + ")"
 			requireSet(t, sinceMergeBase(t, pair.want, name), pair.got, name)
 		}
@@ -258,6 +263,8 @@ func withHandOver(t *testing.T, s set) set {
 		"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
 		"$KV.envoy_consumer_repairs.>",
+		"envoy.private.direct_send.origin.*.*.*",
+		"envoy.private.direct_send.handled.*.*.*.*.*.*",
 	)
 	return s
 }
@@ -1037,9 +1044,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge
+				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge || entry == bus.DirectSendOriginSubject
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-2, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the merge-state purge and the repairs bucket's create", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-3, "edge drops broad notifications, stream configuration, direct-get, state writes, and Send origination")
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
@@ -1145,6 +1152,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.github.acme.pub.pr.1.opened",
 		"notifications.envoy.exceptions.notifications.role.INFRA.x",
 		"notifications.envoy.exceptions.notifications.team.deploy-squad",
+		"envoy.private.direct_send.origin.ses_a.msg.1",
 		"notifications.envoy.relayreply",
 		"$JS.API.STREAM.CREATE.KV_envoy_interests",
 		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
@@ -1172,6 +1180,7 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.resume.ses_a",
 		"notifications.envoy.exceptions.notifications.agent.ses_a",
 		"notifications.envoy.exceptions.notifications.role.PRIV.reviewer",
+		"envoy.private.direct_send.handled.ses_a.msg.1.stream.15.event",
 	} {
 		require.True(t, admits(edge.Publish, subject), "Edge does not publish %s", subject)
 	}

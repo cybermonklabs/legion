@@ -21,6 +21,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "direct_send_receipt.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",

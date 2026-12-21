@@ -1311,16 +1311,49 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		var original bus.StoredAck
+		var epoch, streamID string
+		send := request.DirectSend
+		if send != nil && item.Source == "dispatch" && item.Role == "" && !request.ConnectedOnly &&
+			body.IdempotencyKey != "" && hasEntry && sessionIsLive(recipientState) &&
+			target.Delivery == session.DeliveryConsumer && len(target.Capabilities) != 0 &&
+			bus.FirstHandlingEpoch(target.Epoch) && bus.FirstHandlingKey(send.MessageID) && send.Attempt > 0 {
+			// A probe can time out while the registered receiver's relay is paused.
+			enrollCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+			current, found, readErr := d.sessions.StoredByWriter(enrollCtx, targetSession)
+			if readErr == nil && found && current.Epoch == target.Epoch &&
+				current.Delivery == session.DeliveryConsumer && len(current.Capabilities) != 0 {
+				if id, err := d.client.StreamID(enrollCtx); err == nil {
+					epoch, streamID = current.Epoch, id
+				}
+			}
+			cancel()
+		}
 		// A send that names its idempotency_key is stored once under it whatever the key's form, so
 		// a caller answered 503 maybe_stored that sends again under that key is answered the copy
 		// the first send stored (listenerwire.CodeMaybeStored).
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if epoch != "" {
+				var err error
+				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
+				return original, err
+			}
 			if body.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
 			}
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		if err == nil && !original.Duplicate && original.Sequence != 0 {
+			originCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+			err := d.client.RecordDirectSendOrigin(originCtx,
+				bus.DirectSendAttempt{Session: targetSession, Message: send.MessageID, Attempt: send.Attempt},
+				bus.DirectSendPublication{StreamID: streamID, Sequence: original.Sequence, EventID: item.EventID, Epoch: epoch})
+			cancel()
+			if err != nil {
+				logger.Warn("listener could not record a direct Send's origin", slog.String("session_id", targetSession), slog.String("event_id", item.EventID))
+			}
+		}
 		if err != nil {
 			// A publish that failed leaves no copy this send read, whether it stored nothing or
 			// its duplicate verdict named a copy that could not be read. The wake names the message

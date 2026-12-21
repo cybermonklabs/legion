@@ -44,6 +44,9 @@ const (
 	relayHeaderDelivered = "Envoy-Delivered"
 	// relayHeaderStoredAt is when the stream stored the message, RFC 3339 with nanoseconds, UTC.
 	relayHeaderStoredAt = "Envoy-Stored-At"
+	relayHeaderFirstHandling  = bus.FirstHandlingHeader
+	relayFirstHandlingPrefix  = "first:v1:"
+	directSendProofWriteBudget = 500 * time.Millisecond
 	// relayHeaderGap is "true" on the first frame after a restart of the consumer that started below
 	// the stream's first sequence: messages the session had not taken are gone. An edge listener
 	// sets it too on the first frame after GitHub events it withheld while it could read no fresh
@@ -1332,6 +1335,8 @@ type relayFrame struct {
 	// (sessionRelays.refusals).
 	streamID  string
 	streamSeq uint64
+	directSend  bus.DirectSendAttempt
+	publication bus.DirectSendPublication
 	// summaryHeard is set, under framesMu, once onReply has logged a refusal summary sent on the
 	// frame's reply subject, so a frame has one summary logged whatever is sent after it.
 	summaryHeard bool
@@ -3119,6 +3124,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
+	frame.directSend, frame.publication = bus.DirectSendOnFrame(run.sessionID, streamID, msg)
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq
@@ -3148,6 +3154,9 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	header.Set(relayHeaderStreamID, streamID)
 	header.Set(relayHeaderDelivered, strconv.FormatUint(msg.Delivered, 10))
 	header.Set(relayHeaderStoredAt, msg.StoredAt.UTC().Format(time.RFC3339Nano))
+	if _, publication := bus.DirectSendOnFrame(run.sessionID, streamID, msg); publication.Epoch != "" {
+		header.Set(relayHeaderFirstHandling, publication.Epoch)
+	}
 	if gap {
 		header.Set(relayHeaderGap, "true")
 		if gapReason != "" {
@@ -3340,6 +3349,10 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	requestKey, firstHandling := relayFirstHandling(msg.Data)
+	if firstHandling {
+		reply = relayReplyReceived
+	}
 	var (
 		summary   relayRefusalSummary
 		isSummary bool
@@ -3400,6 +3413,22 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			}()
 		}
 		return
+	}
+	if firstHandling && !frame.answered && frame.publication.Epoch != "" {
+		// Capture receipt before the received transition can wake a paused relay and retire
+		// this token. The shared NATS callback must not wait for JetStream.
+		at := time.Now()
+		key, publication := frame.directSend, frame.publication
+		m.lines.Add()
+		go func() {
+			defer m.lines.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
+			defer cancel()
+			if err := m.cfg.client.RecordDirectSendHandling(ctx, key, publication, requestKey, token, at); err != nil &&
+				!errors.Is(err, bus.ErrCursorMoved) {
+				m.logger.Warn("session relay could not record first handling", slog.String("session_id", sessionID), slog.String("event_id", publication.EventID))
+			}
+		}()
 	}
 	frame.answered = true
 	// takenLine is set when the done takes a message the session naked, whose line is then written.
@@ -3479,6 +3508,14 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, relayReplyDone, takenAt)
 		}()
 	}
+}
+
+func relayFirstHandling(data []byte) (string, bool) {
+	if len(data) != len(relayFirstHandlingPrefix)+36 {
+		return "", false
+	}
+	key, ok := strings.CutPrefix(string(data), relayFirstHandlingPrefix)
+	return key, ok && bus.FirstHandlingKey(key)
 }
 
 // relayEvictedLine is the line owed to a refused message a refusal past the cap dropped

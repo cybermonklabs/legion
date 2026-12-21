@@ -61,7 +61,10 @@ export interface AcceptedUserTurnDelivery {
   readonly turn: AcceptedUserTurn;
 }
 
-export type UserTurnAcceptFrame = Pick<ConsumerFrame, "storedAt" | "receivedAtMonotonicMs">;
+export type UserTurnAcceptFrame = Pick<
+  ConsumerFrame,
+  "storedAt" | "receivedAtMonotonicMs" | "claimFirstHandling"
+>;
 
 /** What a host supplies to the accept step; everything about it that differs between hosts. */
 export interface UserTurnAcceptOptions {
@@ -159,10 +162,14 @@ export async function acceptUserTurn(
       frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
         ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
         : undefined;
+    const firstHandling = frame?.claimFirstHandling?.();
     const accepted = await dispatch.acceptMessageDelivery(
       delivery.id,
       delivery.attempt,
-      { actor: { id: options.actorId, kind: "session" } },
+      {
+        actor: { id: options.actorId, kind: "session" },
+        ...(firstHandling === undefined ? {} : { firstHandling }),
+      },
       options.checkRecipient,
       timing
     );

@@ -685,6 +685,9 @@ func (socket *relaySocket) publish(frame relayClientFrame) {
 // read as onReply reads it: a reply word, or a refusal summary or a refusal's class by the same
 // parse.
 func relayReceiptBody(data []byte) bool {
+	if _, first := relayFirstHandling(data); first {
+		return true
+	}
 	switch string(bytes.TrimSpace(data)) {
 	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
 		return true

@@ -34,6 +34,7 @@ type StoredMessage struct {
 	Data     []byte
 	MsgID    string
 	Keep     Keep
+	serverWritten bool
 }
 
 // NextStoredMessage reads the first message the notification stream holds at or after sequence seq
@@ -321,6 +322,9 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
 			stored.Keep = KeepOf(header)
+			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
+				stored.serverWritten = serverWroteHeaders(header)
+			}
 		}
 	}
 	return stored, nil
