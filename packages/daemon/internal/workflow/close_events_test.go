@@ -66,6 +66,19 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
+	t.Run("a foreign descendant's close is a cue without a tick", func(t *testing.T) {
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Merging, "retro")
+		rig.mergeRoot()
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "OTHR-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
+		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.ranOut(waitRoot, "close_read")
+		rig.fact(intake.ForeignIssue{Key: "OTHR-300", Seq: 2, Status: "done", CloseAncestors: []string{waitRoot}})
+		readsQueued(t, rig, 1)
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "OTHR-300", Status: "done"}}, passing("c-after", waitRootMerge)))
+		closedOnChecks(t, rig, waitRoot)
+	})
+
 	t.Run("an overdue child status event still cues a fresh read", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")

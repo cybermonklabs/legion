@@ -87,7 +87,8 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 	})
 
 	// The term of the issues beneath: a read of passing checks while a child runs, the child's leave
-	// (a person's icebox), whose loop over the ancestors judges the root, then a read after it.
+	// (a person's icebox), whose loop over the ancestors judges the root, a read that still holds it
+	// on the iceboxed child, then a read after the child's close.
 	t.Run("a/an issue beneath, its leave, then all pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -99,6 +100,8 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "icebox", Title: waitChild, Parent: waitRoot, Rank: "V"})
 		holdsItsWait(t, rig, waitRoot)
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
+		holdsItsWait(t, rig, waitRoot)
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
 

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -135,29 +134,6 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		rig.stands(waitRoot, phase.Verifying, "testing")
 	})
-}
-
-// A child the architect filed in Dispatch and never released, standing in backlog with no record
-// of its own, holds its root's close: the read answers it under the issue, and the children-first
-// rule reads it as open. Its move to icebox frees the close at the next read.
-func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	filed := []dispatch.IssueChild{{Key: "LEGION-290", Status: "backlog"}}
-
-	rig.read(waitRoot, answerOf(waitRoot, filed, passing("c-after", waitRootMerge)))
-
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	stored := rig.stored(waitRoot)
-	if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != "LEGION-290" {
-		t.Fatalf("the stored wait's open children = %+v, want the filed child in backlog", stored.OpenChildren)
-	}
-
-	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "icebox"}}, passing("c-after", waitRootMerge)))
-
-	closedOnChecks(t, rig, waitRoot)
 }
 
 // A child's next change waits at admitted in a tree whose root is done and no longer lingers.
