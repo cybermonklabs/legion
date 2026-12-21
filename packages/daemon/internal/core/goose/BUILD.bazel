@@ -46,6 +46,7 @@ deadline_test(
         "Legion/Statements/**/*.lean",
     ]) + [
         "GooseCheck.lean",
+        "archive.bzl",
         "archive.lock",
         "archive-inputs.sh",
         "archive-publish.sh",
