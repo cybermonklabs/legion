@@ -191,8 +191,17 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		// The binding is of the effective review approval of the task's head: GitHub's approval
 		// where GitHub decides the step, and where it does not (githubDecides false: the task's own
 		// work, or every input it attests, is on main) the report's, at the head the report decides
-		// at (reportedReviewHead), never a request for changes or an approval GitHub holds beside it.
+		// at (reportedReviewHead), and only where the report is a pass (joinedStep.passed over its
+		// named failures): a fail of work on main moves on as after a pass (settleByReport) but
+		// approves nothing, and a request for changes or an approval GitHub holds beside the report
+		// never binds.
 		decides, err := e.githubDecides(ctx, tx, s, pr)
+		if err != nil {
+			return err
+		}
+		// The entry the approval was of is the one the reviewer's run stands on where the task
+		// stands (entryRunOn): the reviewer's entry is its run's.
+		reviewed, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleReviewer)
 		if err != nil {
 			return err
 		}
@@ -200,17 +209,17 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		switch {
 		case !decides:
 			task, _ := s.plan.TaskOf(w.Task)
-			head = cmp.Or(reportedReviewHead(s, pr, task, handoff, ""), pr.HeadSHA)
+			report := joinedStep{row: handoff, byReport: true}
+			if report.named, err = e.reportNamed(ctx, tx, s, task, reviewPosition(s), reviewed); err != nil {
+				return err
+			}
+			if report.passed() {
+				head = cmp.Or(reportedReviewHead(s, pr, task, handoff, ""), pr.HeadSHA)
+			}
 		case handoff.Decision != nil:
 			head = handoff.Decision.Head
 		}
 		if head != "" {
-			// The entry the approval was of is the one the reviewer's run stands on where the task
-			// stands (entryRunOn): the reviewer's entry is its run's.
-			reviewed, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleReviewer)
-			if err != nil {
-				return err
-			}
 			binding := record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: w.Task,
 				PullRequest: pr.Number, ReviewEntry: reviewed.Entry.Entry, Head: head, ApprovedAt: e.now()}
 			if err := e.oweSlot(ctx, tx, &s.issue, binding); err != nil {

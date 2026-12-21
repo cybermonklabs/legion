@@ -17,20 +17,27 @@ import (
 // (githubDecides). A maintainer requests changes at headTwo: the request is told and decides
 // nothing, and the report passes the step. The admission binding the pass writes is of the effective
 // review approval, the report's, at the head the report decides at (reportedReviewHead): headOne,
-// never the head of the request beside it. The control keeps the work off main: GitHub decides, and
-// the review App's approval of headTwo passes the step and binds headTwo.
+// never the head of the request beside it. Where the report is a fail, the fail of work on main
+// stands and the step moves on as after a pass (settleByReport), but nothing approved it: no
+// binding is written. The control keeps the work off main: GitHub decides, and the review App's
+// approval of headTwo passes the step and binds headTwo.
 //
-// The fault it catches is a report-decided pass whose binding is derived from GitHub's decision on
-// the row, here a request for changes.
+// The fault it catches is a report-decided move whose binding is derived from GitHub's decision on
+// the row, here a request for changes, or from the move's trigger, here a failed report's.
 func TestAReportDecidedPassBindsTheSlotAtTheReportsHead(t *testing.T) {
 	t.Parallel()
-	for _, onBase := range []bool{true, false} {
-		name := "its passed head on the base"
-		if !onBase {
-			name = "control: no answer of the read of the base"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		onBase  bool
+		verdict string
+	}{
+		{name: "its passed head on the base", onBase: true, verdict: "pass"},
+		{name: "a failed report on the base moves on unbound", onBase: true, verdict: "fail"},
+		{name: "control: no answer of the read of the base", verdict: "pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			onBase := tc.onBase
 			pool := migratedPool(t)
 			engine := workBackEngine()
 			seedWorkBackIssue(t, pool, headOne)
@@ -39,7 +46,7 @@ func TestAReportDecidedPassBindsTheSlotAtTheReportsHead(t *testing.T) {
 				Branch: "legion/LEGION-208", Base: "main", HeadSHA: headTwo, CheckedHead: headTwo, Failing: []string{}, Cancelled: []string{},
 				CheckRuns: []record.AttemptRun{}, Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffCommit: headOne,
-				HandoffRecord: "review-1", HandoffVersion: 1, Verdict: "pass", Summary: "reviewed", CompletedAt: stepClock})
+				HandoffRecord: "review-1", HandoffVersion: 1, Verdict: tc.verdict, Summary: "reviewed", CompletedAt: stepClock})
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				ctx, records := t.Context(), record.NewStore()
@@ -69,6 +76,12 @@ func TestAReportDecidedPassBindsTheSlotAtTheReportsHead(t *testing.T) {
 				t.Fatalf("after the review the issue is in %s, want accepting", got)
 			}
 			binding := issueOf(t, pool, engine, "LEGION-208").LiveSlotBinding()
+			if tc.verdict == "fail" {
+				if binding != nil {
+					t.Fatalf("after the failed report moved the step on, the admission binding = %+v, want none: nothing approved it", binding)
+				}
+				return
+			}
 			if binding == nil || binding.Head != want {
 				t.Fatalf("the admission binding = %+v, want one at %s: the effective review approval's head", binding, want)
 			}
