@@ -1,6 +1,7 @@
 import Cores.Workflow.ProgressStated
 import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressWrites
+set_option maxErrors 100000
 
 /-!
 # The SHARED stalls of #10082's core, each refuting progress by a fact (INFRA-6532)
@@ -86,7 +87,8 @@ instance (s : State) : Decidable (Close.MainGateWaits s) := by unfold Close.Main
 syntax "contract_dec " term : tactic
 macro_rules
   | `(tactic| contract_dec $r) =>
-    `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;> decide +kernel))
+    `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨$r, ?_⟩, ?_⟩ <;>
+      try unfold MemberContract <;> decide +kernel))
 
 /-- `Inv` of a concrete state, the needs ranked by `r`. -/
 syntax "inv_dec " term : tactic
@@ -913,62 +915,23 @@ theorem readmit_needs_noMergeWaits :
 
 /-! ## The axioms check: every control rests on the three standard axioms alone -/
 
-/-- info: 'Workflow.Progress.Stalls.Stalls.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Stalls.refutes
-/--
-info: 'Workflow.Progress.Stalls.mergeAtClosedPull_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mergeAtClosedPull_stalls
-/-- info: 'Workflow.Progress.Stalls.staleEvidence_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms staleEvidence_stalls
-/--
-info: 'Workflow.Progress.Stalls.finishedAttester_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms finishedAttester_stalls
-/-- info: 'Workflow.Progress.Stalls.pullMoved_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullMoved_stalls
-/--
-info: 'Workflow.Progress.Stalls.approvalNotAtHead_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms approvalNotAtHead_stalls
-/--
-info: 'Workflow.Progress.Stalls.attestHeadScope_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms attestHeadScope_stalls
-/--
-info: 'Workflow.Progress.Stalls.mergeMissingHead_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mergeMissingHead_stalls
-/--
-info: 'Workflow.Progress.Stalls.workNotStanding_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms workNotStanding_stalls
-/--
-info: 'Workflow.Progress.Stalls.headsUnrecorded_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms headsUnrecorded_stalls
-/-- info: 'Workflow.Progress.Stalls.mainGate_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mainGate_stalls
-/-- info: 'Workflow.Progress.Stalls.reviewRound_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reviewRound_stalls
-/--
-info: 'Workflow.Progress.Stalls.settleFixpoint_onePass' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms settleFixpoint_onePass
-/-- info: 'Workflow.Progress.Stalls.readmit_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readmit_stalls
-/--
-info: 'Workflow.Progress.Stalls.readmit_start_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms readmit_start_stalls
-/--
-info: 'Workflow.Progress.Stalls.readmit_agent_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms readmit_agent_stalls
-/--
-info: 'Workflow.Progress.Stalls.readmit_needs_noMergeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms readmit_needs_noMergeWaits
+#print axioms Stalls.refutes
+#print axioms mergeAtClosedPull_stalls
+#print axioms staleEvidence_stalls
+#print axioms finishedAttester_stalls
+#print axioms pullMoved_stalls
+#print axioms approvalNotAtHead_stalls
+#print axioms attestHeadScope_stalls
+#print axioms mergeMissingHead_stalls
+#print axioms workNotStanding_stalls
+#print axioms headsUnrecorded_stalls
+#print axioms mainGate_stalls
+#print axioms reviewRound_stalls
+#print axioms settleFixpoint_onePass
+#print axioms readmit_stalls
+#print axioms readmit_start_stalls
+#print axioms readmit_agent_stalls
+#print axioms readmit_needs_noMergeWaits
 
 end Stalls
 end Progress

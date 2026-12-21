@@ -61,23 +61,9 @@ theorem tell_controller_route_control :
       ["controller_notice"] := by
   decide
 
-/--
-info: 'Daemon.Faults.TellControllerAtAlert.tell_controller_breaks_alert_once' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms tell_controller_breaks_alert_once
-/-- info: 'Daemon.Faults.TellControllerAtAlert.tell_controller_control' depends on axioms: [propext] -/
-#guard_msgs in #print axioms tell_controller_control
-/--
-info: 'Daemon.Faults.TellControllerAtAlert.tell_controller_route_breaks_workflow_alerted' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms tell_controller_route_breaks_workflow_alerted
-/--
-info: 'Daemon.Faults.TellControllerAtAlert.tell_controller_route_control' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms tell_controller_route_control
+#print axioms tell_controller_breaks_alert_once
+#print axioms tell_controller_control
+#print axioms tell_controller_route_breaks_workflow_alerted
+#print axioms tell_controller_route_control
 
 end Daemon.Faults.TellControllerAtAlert

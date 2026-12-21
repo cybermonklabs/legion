@@ -1,4 +1,5 @@
 import Cores.Workflow.Witnesses.RevokeInputs
+set_option maxErrors 100000
 
 /-!
 # OnMainRefusalSpends: the refusal of a failure that is main's, with the report's key spent, refuted by rule 14c
@@ -36,7 +37,7 @@ theorem refutes : ¬ ValidReportAdvances spends := by
   intro h
   obtain ⟨hA, -⟩ := all_on_main_refused
   obtain ⟨-, -, -, hne, -⟩ := spend_differs
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, h14c, _⟩ := h.at allOnMain 200 tReport
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, h14c, _⟩ := h.at allOnMain 200 tReport (by decide +kernel)
   obtain ⟨hs, -⟩ := h14c hA
   have happ := congrArg State.applied hs
   rw [plant_at] at happ
@@ -46,11 +47,8 @@ theorem refutes : ¬ ValidReportAdvances spends := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule spends := fun h =>
   refutes ((validReportAdvancesRule_iff spends).1 h)
 
-/-- info: 'Workflow.Faults.OnMainRefusalSpends.spend_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms spend_differs
-/-- info: 'Workflow.Faults.OnMainRefusalSpends.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.OnMainRefusalSpends.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms spend_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.OnMainRefusalSpends

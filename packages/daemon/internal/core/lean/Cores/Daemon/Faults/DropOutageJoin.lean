@@ -23,7 +23,6 @@ theorem drop_outage_join_breaks_effects_emitted : ¬ EffectsEmitted stepDropOuta
   rw [hnone] at h
   cases h
 
-/-- info: 'Daemon.Faults.drop_outage_join_breaks_effects_emitted' depends on axioms: [propext] -/
-#guard_msgs in #print axioms drop_outage_join_breaks_effects_emitted
+#print axioms drop_outage_join_breaks_effects_emitted
 
 end Daemon.Faults

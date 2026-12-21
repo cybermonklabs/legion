@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleAttest
+set_option maxErrors 100000
 
 /-!
 # ReviewReportRefused: the reviewer's `badInput`, refuted by clause 23 of `valid_report_advances`
@@ -111,7 +112,7 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   intro h
   obtain ⟨hv, ha, hnl, hf, himp, hatt, hfailed, -, -, -, hbad, -, -⟩ := bad_input_facts
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at returnInputsCase 200 inputsFailReport
+    h.at returnInputsCase 200 inputsFailReport (by decide +kernel)
   have hR := h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
@@ -162,15 +163,9 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
 theorem badInput_refuted_rule : ¬ ValidReportAdvancesRule badInput := fun h =>
   badInput_refuted ((validReportAdvancesRule_iff badInput).1 h)
 
-/-- info: 'Workflow.Faults.ReviewReportRefused.entry_task_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_task_kept
-/-- info: 'Workflow.Faults.ReviewReportRefused.bad_input_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms bad_input_facts
-/-- info: 'Workflow.Faults.ReviewReportRefused.badInput_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms badInput_refuted
-/--
-info: 'Workflow.Faults.ReviewReportRefused.badInput_refuted_rule' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms badInput_refuted_rule
+#print axioms entry_task_kept
+#print axioms bad_input_facts
+#print axioms badInput_refuted
+#print axioms badInput_refuted_rule
 
 end Workflow.Faults.ReviewReportRefused

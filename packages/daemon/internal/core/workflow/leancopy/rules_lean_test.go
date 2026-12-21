@@ -732,6 +732,23 @@ var mergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedGate",
 	"Workflow.MergedGate.revocable_false_of_standsOnMain",
 	"Workflow.MergedGate.revoke_skips_merged")
 
+var mergedGateCore = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergedGateCore",
+	"Workflow.MergedGate.merged_never_waits_serial",
+	"Workflow.MergedGate.merged_gate_takes_merge_serial",
+	"Workflow.MergedGate.settlePass_takes_loaded_gate")
+
+func TestLean_MergedGate_merged_never_waits_serial(t *testing.T) {
+	mergedGateCore.Check(t, "Workflow.MergedGate.merged_never_waits_serial")
+}
+
+func TestLean_MergedGate_merged_gate_takes_merge_serial(t *testing.T) {
+	mergedGateCore.Check(t, "Workflow.MergedGate.merged_gate_takes_merge_serial")
+}
+
+func TestLean_MergedGate_settlePass_takes_loaded_gate(t *testing.T) {
+	mergedGateCore.Check(t, "Workflow.MergedGate.settlePass_takes_loaded_gate")
+}
+
 func TestLean_MergedGate_mergeAttested_stands(t *testing.T) {
 	mergedGate.Check(t, "Workflow.MergedGate.mergeAttested_stands")
 }
@@ -802,7 +819,14 @@ func TestLean_Faults_MergedGateWaits_refutes(t *testing.T) {
 
 var witnessesMergedGateUnloaded = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedGateUnloaded",
 	"Workflow.Witnesses.MergedGateUnloaded.unloaded_takes_merge",
-	"Workflow.Witnesses.MergedGateUnloaded.control")
+	"Workflow.Witnesses.MergedGateUnloaded.control",
+	"Workflow.Witnesses.MergedGateUnloaded.grouped_does_not_take")
+
+var witnessesMergedGateEvents = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedGateEvents",
+	"Workflow.Witnesses.MergedGateUnloaded.RealEvents.report_joined",
+	"Workflow.Witnesses.MergedGateUnloaded.RealEvents.report_serial",
+	"Workflow.Witnesses.MergedGateUnloaded.RealEvents.pull_request_joined",
+	"Workflow.Witnesses.MergedGateUnloaded.RealEvents.pull_request_serial")
 
 func TestLean_Witnesses_MergedGateUnloaded_unloaded_takes_merge(t *testing.T) {
 	witnessesMergedGateUnloaded.Check(t, "Workflow.Witnesses.MergedGateUnloaded.unloaded_takes_merge")
@@ -810,6 +834,26 @@ func TestLean_Witnesses_MergedGateUnloaded_unloaded_takes_merge(t *testing.T) {
 
 func TestLean_Witnesses_MergedGateUnloaded_control(t *testing.T) {
 	witnessesMergedGateUnloaded.Check(t, "Workflow.Witnesses.MergedGateUnloaded.control")
+}
+
+func TestLean_Witnesses_MergedGateUnloaded_grouped_does_not_take(t *testing.T) {
+	witnessesMergedGateUnloaded.Check(t, "Workflow.Witnesses.MergedGateUnloaded.grouped_does_not_take")
+}
+
+func TestLean_Witnesses_MergedGateUnloaded_report_joined(t *testing.T) {
+	witnessesMergedGateEvents.Check(t, "Workflow.Witnesses.MergedGateUnloaded.RealEvents.report_joined")
+}
+
+func TestLean_Witnesses_MergedGateUnloaded_report_serial(t *testing.T) {
+	witnessesMergedGateEvents.Check(t, "Workflow.Witnesses.MergedGateUnloaded.RealEvents.report_serial")
+}
+
+func TestLean_Witnesses_MergedGateUnloaded_pull_request_joined(t *testing.T) {
+	witnessesMergedGateEvents.Check(t, "Workflow.Witnesses.MergedGateUnloaded.RealEvents.pull_request_joined")
+}
+
+func TestLean_Witnesses_MergedGateUnloaded_pull_request_serial(t *testing.T) {
+	witnessesMergedGateEvents.Check(t, "Workflow.Witnesses.MergedGateUnloaded.RealEvents.pull_request_serial")
 }
 
 var unreadRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.UnreadRules",
@@ -2129,6 +2173,16 @@ var heldCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldComp
 	"Workflow.HeldCompletion.merged_head_passing",
 	"Workflow.HeldCompletion.applies_at_own_head",
 	"Workflow.HeldCompletion.settled_refused_rule",
+	"Workflow.HeldCompletion.Cases.LateImplementer.held_witness",
+	"Workflow.HeldCompletion.Cases.LateImplementer.held_control",
+	"Workflow.HeldCompletion.Cases.LateImplementer.held_refutes",
+	"Workflow.HeldCompletion.Cases.LateImplementer.settled_witness",
+	"Workflow.HeldCompletion.Cases.LateImplementer.settled_control",
+	"Workflow.HeldCompletion.Cases.LateImplementer.settled_refutes",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_witness",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_control",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_witness",
+	"Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_control",
 	"Workflow.HeldCompletion.Cases.held_then_applied",
 	"Workflow.HeldCompletion.Cases.another_head_held_and_told",
 	"Workflow.HeldCompletion.Cases.closed_refused",
@@ -2167,6 +2221,46 @@ func TestLean_HeldCompletion_applies_at_own_head(t *testing.T) {
 
 func TestLean_HeldCompletion_settled_refused_rule(t *testing.T) {
 	heldCompletion.Check(t, "Workflow.HeldCompletion.settled_refused_rule")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_held_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.held_witness")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_held_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.held_control")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_held_refutes(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.held_refutes")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_settled_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.settled_witness")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_settled_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.settled_control")
+}
+
+func TestLean_HeldCompletion_Cases_LateImplementer_settled_refutes(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.LateImplementer.settled_refutes")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_same_head_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_witness")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_same_head_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_control")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_waiting_close_witness(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_witness")
+}
+
+func TestLean_HeldCompletion_Cases_JoinedPullRequest_waiting_close_control(t *testing.T) {
+	heldCompletion.Check(t, "Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_control")
 }
 
 func TestLean_HeldCompletion_Cases_held_then_applied(t *testing.T) {

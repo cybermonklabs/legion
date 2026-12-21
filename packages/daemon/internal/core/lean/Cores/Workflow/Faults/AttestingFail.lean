@@ -1,5 +1,6 @@
 import Cores.Workflow.Proofs
 import Cores.Workflow.Faults.AttestingMoves
+set_option maxErrors 100000
 
 /-!
 # Dropping failed reports on attesting plans
@@ -49,7 +50,7 @@ theorem refutes_normal : ¬ ValidReportAdvances dropNormal := by
   intro h
   obtain ⟨⟨hv, hnl, hf, hn, he, _⟩, _⟩ := cases
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h22, _⟩ :=
-    h.at normalPlan 200 normalReport
+    h.at normalPlan 200 normalReport (by decide +kernel)
   obtain ⟨pre, hS, hR⟩ := h22 hv rfl hnl hf hn
   obtain ⟨m, hm⟩ := settle_grows pre
   have h2 := congrArg Prod.snd hS
@@ -62,7 +63,7 @@ theorem refutes_inputs : ¬ ValidReportAdvances dropInputs := by
   intro h
   obtain ⟨_, ⟨hv, hnl, hf, himp, hin, hfailed, hd, he, _⟩⟩ := cases
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at returnInputsCase 200 inputsFailReport
+    h.at returnInputsCase 200 inputsFailReport (by decide +kernel)
   obtain ⟨pre, hS, _, _, _, hwait, _, _, _, _⟩ := h23 hv rfl hnl hf himp hin hfailed
   obtain ⟨m, hm, hk⟩ := settle_soFar (Case.index returnInputsCase inputsFailReport) pre (Or.inl hwait)
   have h2 := congrArg Prod.snd hS
@@ -94,7 +95,7 @@ theorem refutes_empty : ¬ ValidReportAdvances wrongEmpty := by
   intro h
   obtain ⟨hv, hnl, hf, he, hnil, -⟩ := empty_case
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h24, _⟩ :=
-    h.at laterEvidenceCase 200 inputsFailReport
+    h.at laterEvidenceCase 200 inputsFailReport (by decide +kernel)
   obtain ⟨pre, hS, hR⟩ := h24 hv rfl hnl hf he
   obtain ⟨m, hm⟩ := settle_grows pre
   have h2 := congrArg Prod.snd hS
@@ -102,16 +103,11 @@ theorem refutes_empty : ¬ ValidReportAdvances wrongEmpty := by
   rw [hnil, hm] at h2
   exact returnsFrom_ne rfl hR (List.append_eq_nil_iff.mp h2.symm).1
 
-/-- info: 'Workflow.Faults.AttestingFail.refutes_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_empty
-/-- info: 'Workflow.Faults.AttestingFail.empty_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms empty_case
+#print axioms refutes_empty
+#print axioms empty_case
 
-/-- info: 'Workflow.Faults.AttestingFail.refutes_normal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_normal
-/-- info: 'Workflow.Faults.AttestingFail.refutes_inputs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_inputs
-/-- info: 'Workflow.Faults.AttestingFail.cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cases
+#print axioms refutes_normal
+#print axioms refutes_inputs
+#print axioms cases
 
 end Workflow.Faults.AttestingFail

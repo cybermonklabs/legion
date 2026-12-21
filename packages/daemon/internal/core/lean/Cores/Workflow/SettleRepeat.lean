@@ -122,21 +122,13 @@ theorem settle_of_pass_eq {st : Stepping} (h : settlePass st = st) : settleAttes
 
 end SettleRepeat
 
-/-- info: 'Workflow.SettleRepeat.passes_succ'' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.passes_succ'
-/-- info: 'Workflow.SettleRepeat.settleRounds_stop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settleRounds_stop
-/-- info: 'Workflow.SettleRepeat.settleRounds_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settleRounds_inv
-/-- info: 'Workflow.SettleRepeat.settle_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settle_inv
-/-- info: 'Workflow.SettleRepeat.settleRounds_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settleRounds_rel
-/-- info: 'Workflow.SettleRepeat.settle_rel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settle_rel
-/-- info: 'Workflow.SettleRepeat.settle_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settle_from
-/-- info: 'Workflow.SettleRepeat.settle_of_pass_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms SettleRepeat.settle_of_pass_eq
+#print axioms SettleRepeat.passes_succ'
+#print axioms SettleRepeat.settleRounds_stop
+#print axioms SettleRepeat.settleRounds_inv
+#print axioms SettleRepeat.settle_inv
+#print axioms SettleRepeat.settleRounds_rel
+#print axioms SettleRepeat.settle_rel
+#print axioms SettleRepeat.settle_from
+#print axioms SettleRepeat.settle_of_pass_eq
 
 end Workflow

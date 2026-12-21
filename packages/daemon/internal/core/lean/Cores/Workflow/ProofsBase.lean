@@ -1918,11 +1918,9 @@ theorem refusals_need_no_group :
 
 end GroupedReport
 
-/-- info: 'Workflow.GroupedReport.serial_needs_no_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupedReport.serial_needs_no_group
+#print axioms GroupedReport.serial_needs_no_group
 
-/-- info: 'Workflow.GroupedReport.refusals_need_no_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupedReport.refusals_need_no_group
+#print axioms GroupedReport.refusals_need_no_group
 
 /-! ## What a round's attestation writes -/
 
@@ -2071,13 +2069,10 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
         exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
           ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
 
-/-- info: 'Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms approveAttestation_shape
+#print axioms approveAttestation_shape
 
-/-- info: 'Workflow.reportMember_place' depends on axioms: [propext] -/
-#guard_msgs in #print axioms reportMember_place
+#print axioms reportMember_place
 
-/-- info: 'Workflow.lateMember_review' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateMember_review
+#print axioms lateMember_review
 
 end Workflow

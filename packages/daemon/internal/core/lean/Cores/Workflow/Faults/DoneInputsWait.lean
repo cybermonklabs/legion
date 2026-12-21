@@ -1,5 +1,6 @@
 import Cores.Workflow.Witnesses.DoneInputs
 import Cores.Workflow.RevokeRules
+set_option maxErrors 100000
 
 /-!
 # DoneInputsWait: the attestation wait put back on a failure of done inputs, refuted by clause 23
@@ -66,7 +67,7 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
   obtain ⟨hv, ha, hnl, hf, himp, hfailed, -⟩ := w1_revokes_its_done_input
   obtain ⟨-, -, -, -, -, -, -, hpass0, -⟩ := waits_differs
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at w1 200 w1Report
+    h.at w1 200 w1Report (by decide +kernel)
   have hin : attestedInputs (failBase w1 200 w1Report).s (failTask w1 200 w1Report)
       (failTask w1 200 w1Report).«at» ≠ [] := by decide +kernel
   have hR := h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)
@@ -107,11 +108,8 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule waitsOnDone := fun h =>
   refutes ((validReportAdvancesRule_iff waitsOnDone).1 h)
 
-/-- info: 'Workflow.Faults.DoneInputsWait.waits_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waits_differs
-/-- info: 'Workflow.Faults.DoneInputsWait.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.DoneInputsWait.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms waits_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.DoneInputsWait

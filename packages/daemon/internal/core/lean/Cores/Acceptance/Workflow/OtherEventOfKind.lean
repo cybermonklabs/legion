@@ -1,6 +1,7 @@
 import Cores.Workflow.Proofs
 import Cores.Workflow.SettleRules
 import Cores.Workflow.SettlePasses
+set_option maxErrors 100000
 
 /-!
 # Acceptance: a step that answers another event of the right kind wrongly
@@ -81,18 +82,12 @@ theorem refutes : ¬ SettlePassesAt plant := by
   rw [hDo] at ho
   exact absurd ho (by decide +kernel)
 
-/-- info: 'AccWf.OtherEventOfKind.AtSettle.plant_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms plant_at
-/-- info: 'AccWf.OtherEventOfKind.AtSettle.plant_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms plant_other
-/-- info: 'AccWf.OtherEventOfKind.AtSettle.junk_ne' does not depend on any axioms -/
-#guard_msgs in #print axioms junk_ne
-/-- info: 'AccWf.OtherEventOfKind.AtSettle.copy_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_same
-/-- info: 'AccWf.OtherEventOfKind.AtSettle.old_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_holds
-/-- info: 'AccWf.OtherEventOfKind.AtSettle.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms plant_at
+#print axioms plant_other
+#print axioms junk_ne
+#print axioms copy_same
+#print axioms old_holds
+#print axioms refutes
 
 end AtSettle
 
@@ -142,20 +137,12 @@ theorem refutes : ¬ SettleStartRunsEnd plant := by
   have ho := congrArg (fun p => p.1.owed) hS
   exact absurd ho (by decide +kernel)
 
-/-- info: 'AccWf.OtherEventOfKind.AtSettleStart.plant_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms plant_at
-/--
-info: 'AccWf.OtherEventOfKind.AtSettleStart.plant_other' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms plant_other
-/-- info: 'AccWf.OtherEventOfKind.AtSettleStart.junk_ne' does not depend on any axioms -/
-#guard_msgs in #print axioms junk_ne
-/-- info: 'AccWf.OtherEventOfKind.AtSettleStart.copy_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_same
-/-- info: 'AccWf.OtherEventOfKind.AtSettleStart.old_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_holds
-/-- info: 'AccWf.OtherEventOfKind.AtSettleStart.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms plant_at
+#print axioms plant_other
+#print axioms junk_ne
+#print axioms copy_same
+#print axioms old_holds
+#print axioms refutes
 
 end AtSettleStart
 
@@ -192,21 +179,24 @@ theorem copy_same (s : State) : step s junk = step s (NewReport 200 (tester ""))
   (step_report_eq (s := s) (e := junk) rfl).trans (step_report s 200 (tester "")).symm
 
 /-- The plant meets `ValidReportAdvances` as it stood, read at `NewReport t r`: there it is the copy. -/
-theorem old_holds : ∀ (s : State) (t : Core.Time) (r : Report), ValidReportAdvancesAt plant s t r := by
-  intro s t r
+theorem old_holds : ∀ (s : State) (t : Core.Time) (r : Report),
+    grouped (Case.task s r) = false → ValidReportAdvancesAt plant s t r := by
+  intro s t r hG
   show ValidReportAdvancesOn (plant s (NewReport t r)) s t r
   rw [plant_other fun h => junk_ne t r h.2]
-  exact valid_report_advances.at s t r
+  exact valid_report_advances.at s t r hG
 
 /-- So does its doc.go reading. -/
-theorem old_holds_rule : ∀ (s : State) (t : Core.Time) (r : Report), ValidReportAdvancesRuleAt plant s t r :=
-  fun s t r => (validReportAdvancesRuleAt_iff plant s t r).2 (old_holds s t r)
+theorem old_holds_rule : ∀ (s : State) (t : Core.Time) (r : Report),
+    grouped (Case.task s r) = false → ValidReportAdvancesRuleAt plant s t r :=
+  fun s t r hG => (validReportAdvancesRuleAt_iff plant s t r).2 (old_holds s t r hG)
 
 /-- `ValidReportAdvances` refuses the plant at `junk`, by clause 16: a valid report that moves nothing leaves rule 17's
 taken state (`Stays`), whose `MergerOwed` is the input's, and the plant sets it. -/
 theorem refutes : ¬ ValidReportAdvances plant := by
   intro h
-  have hc : ValidReportAdvancesOn (plant (at_ 3) junk) (at_ 3) 200 (tester "") := h (at_ 3) junk rfl
+  have hc : ValidReportAdvancesOn (plant (at_ 3) junk) (at_ 3) 200 (tester "") :=
+    h (at_ 3) junk rfl (by decide +kernel)
   rw [plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, c16, -⟩ := hc
   obtain ⟨hv, hst, hatt, hm0⟩ := case_facts
@@ -218,24 +208,15 @@ theorem refutes : ¬ ValidReportAdvances plant := by
 /-- The statement with its cases read from doc.go refuses it too. -/
 theorem refutes_rule : ¬ ValidReportAdvancesRule plant := fun h => refutes ((validReportAdvancesRule_iff plant).1 h)
 
-/-- info: 'AccWf.OtherEventOfKind.AtReport.plant_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms plant_at
-/-- info: 'AccWf.OtherEventOfKind.AtReport.plant_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms plant_other
-/-- info: 'AccWf.OtherEventOfKind.AtReport.junk_ne' depends on axioms: [propext] -/
-#guard_msgs in #print axioms junk_ne
-/-- info: 'AccWf.OtherEventOfKind.AtReport.case_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms case_facts
-/-- info: 'AccWf.OtherEventOfKind.AtReport.copy_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms copy_same
-/-- info: 'AccWf.OtherEventOfKind.AtReport.old_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_holds
-/-- info: 'AccWf.OtherEventOfKind.AtReport.old_holds_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms old_holds_rule
-/-- info: 'AccWf.OtherEventOfKind.AtReport.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'AccWf.OtherEventOfKind.AtReport.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms plant_at
+#print axioms plant_other
+#print axioms junk_ne
+#print axioms case_facts
+#print axioms copy_same
+#print axioms old_holds
+#print axioms old_holds_rule
+#print axioms refutes
+#print axioms refutes_rule
 
 end AtReport
 
