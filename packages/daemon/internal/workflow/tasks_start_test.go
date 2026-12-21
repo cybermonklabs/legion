@@ -595,9 +595,11 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 }
 
 // The gate's opening writes its rows in one order for every plan: the branch row, the status of
-// the phase the first task's step puts the issue in, the plan node, the start of that step, and the
-// notice of the gate's opening. A root whose Dispatch status is todo opens its gate on a plan of one
-// task, and on a plan of two whose second task needs the first, so one task starts in each.
+// the phase the first task's step puts the issue in, the plan node, the notice of the gate's
+// opening, and the start of that step, which the engine hands to the workflow core and the core
+// decides at the fact's settle, after the move's own rows. A root whose Dispatch status is todo
+// opens its gate on a plan of one task, and on a plan of two whose second task needs the first, so
+// one task starts in each.
 //
 // The fault it catches is a plan of several that writes its node before the first task's status
 // (its control: the node written before the ready tasks start, which puts plan_record before
@@ -625,7 +627,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 
 			firstStep(t, pool, engine, root.Key)
 
-			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "supervise", "notice"})
+			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "notice", "supervise"})
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Status != "in_progress" {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)

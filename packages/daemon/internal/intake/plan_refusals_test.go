@@ -23,8 +23,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		return record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}, Starts: starts}
 	}
 	running := plan.RunningTaskChanged("a")
-	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
-		"Stop it with stop_task before you change any other part of it."}); running != want {
+	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text."}); running != want {
 		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
 	}
 	reasons := []plan.Refusal{
@@ -38,8 +37,7 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	}{
 		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
-				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text. " +
-				"Stop it with stop_task before you change any other part of it.",
+				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text.",
 			Reasons: reasons}},
 		{"a version that removes a task with implementation work", PlanRefused([]plan.Refusal{TaskWorkRemoved("b",
 			[]string{"the branch legion/LEGION-208.b", "pull request #2", "a run of step 1"})}), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",

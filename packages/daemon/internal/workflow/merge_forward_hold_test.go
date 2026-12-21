@@ -116,7 +116,7 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	if got := mergeForwardMessages(t, pool)[len(asked):]; len(got) != 0 {
 		t.Errorf("the landing in testing queued %v, want no landing message or new review", toldWho(got))
 	}
-	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the tester's pass at the replaced head", intake.HandoffComplete{Generation: 1,
+	result := complete(t, pool, readsAfter(4*time.Minute), "the tester's pass at the replaced head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleTester)), Summary: "tested", Verdict: "pass", Commit: conflictHead,
 		HandoffRecord: "test-1", HandoffVersion: 1})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
@@ -224,7 +224,7 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RolePlanner)), Summary: "planned",
 			Commit: commit, HandoffRecord: "plan-" + commit, HandoffVersion: 1}
 	}
-	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the planner at the replaced head", planned(conflictHead))
+	result := complete(t, pool, readsAfter(4*time.Minute), "the planner at the replaced head", planned(conflictHead))
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Fatalf("the planner's completion at %s, the head the merge replaced, was answered %q, want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code)
 	}
@@ -237,13 +237,10 @@ func TestAPlannerAfterTheImplementerIsHeldAndFenced(t *testing.T) {
 	}
 }
 
-// On the default steps a worker starts while the implementer's ask of the head is open in three
-// ways. The tester's completion at that head starts the reviewer, and the reviewer's own move back
-// starts the tester: each move enters a round of the tester or the reviewer, which withdraws the
-// ask, tells the implementer so once, and holds nobody. The tester's move back into planning, which
-// on the default steps stands before the implementer, starts the planner, which is held while the
-// ask stays owed. These cases start with an earlier ask already on record.
-// An active round does not make a new ask before its handoff.
+// On the default steps a worker starts while the implementer's ask of the head is open in two
+// ways. The tester's completion starts the reviewer, and the reviewer's move back starts the
+// tester: each enters a round, withdraws the ask, tells the implementer once, and holds nobody.
+// These cases start with an earlier ask already on record.
 func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *testing.T) {
 	t.Parallel()
 	why := record.ConflictRequiresCurrent
@@ -262,9 +259,6 @@ func TestADefaultStepThatStartsWhileTheMergeIsOpenIsHeldOnlyOutsideARound(t *tes
 		{name: "the reviewer's move back into testing withdraws the ask", from: phase.Reviewing,
 			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "the work needs another look"},
 			to:    phase.Testing, started: withdrawnIn(phase.Testing, why)},
-		{name: "the tester's move back into planning holds the planner", from: phase.Testing,
-			start: intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Planning, Reason: "the work needs another look"},
-			to:    phase.Planning, started: heldIn(claim.RolePlanner, phase.Planning, why)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.from, PhaseStatus(tc.from), settledGreen("lint"))
@@ -440,41 +434,23 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 // reviewing; a daemon before this one made both asks (legacyRoundAsk). The reviewer's approval of
 // that head starts the planner while the second merge is open, so the planner is held, and its
 // hold tells it not to complete at the head the pull request stands at. A completion of planning
-// at the head the first merge replaced is refused, and the refusal the route answers is the fence
-// whose values say what it tells (mergedForwardFence): it answers the planner, names the head the
-// first merge replaced and the head it left, and tells the planner to wait for the open merge of
-// main onto the head the pull request stands at (Wait), rather than to work at that head now,
-// which words of its own say apart. A tester started there is held by nothing: its round withdraws
-// the ask (TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk).
-func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) {
+// at the head the first merge replaced is refused HANDOFF_HEAD_MERGED_FORWARD; what the refusal
+// tells is the workflow core's (internal/core/workflow's merged-forward fence). A tester started
+// there is held by nothing: its round withdraws the ask
+// (TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk).
+func TestAPlannerHeldAtItsStartIsRefusedAtTheReplacedHead(t *testing.T) {
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
-	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	fence, fenced := mergedForwardRefusal(issue, nil, claim.RolePlanner, phase.Planning, conflictHead, &pr)
-	if !fenced || fence.Role != claim.RolePlanner || !fence.Wait || fence.Head != forwardHead || fence.Base != "main" ||
-		fence.Replaced != conflictHead || fence.Landed != forwardHead {
-		t.Errorf("the fence of the planner's completion at %s is %+v (fenced %t), want the planner told to wait for the open merge of main onto %s, the head that replaced %s",
-			conflictHead, fence, fenced, forwardHead, conflictHead)
-	}
-	work := fence
-	work.Wait = false
-	if work.Message() == fence.Message() {
-		t.Errorf("the refusal tells waiting for the merge and working at once in the same words: %q", fence.Message())
-	}
-
-	result := applyFacts(t, pool, readsAfter(7*time.Minute))("the planner at the first replaced head", intake.HandoffComplete{Generation: 1,
+	result := complete(t, pool, readsAfter(7*time.Minute), "the planner at the first replaced head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, "LEGION-208", claim.RolePlanner)), Summary: "planned", Commit: conflictHead,
 		HandoffRecord: "plan-1", HandoffVersion: 1})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Fatalf("the planner's completion at %s was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code, result.Refusal)
 	}
-	if result.Refusal.Message != fence.Message() {
-		t.Errorf("the planner's completion at %s was answered %q, want the refusal of that fence, %q", conflictHead, result.Refusal.Message, fence.Message())
-	}
 }
 
 // plannerStartedWhileTheSecondMergeIsAsked is the issue of
-// TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge on the steps implementer, reviewer,
+// TestAPlannerHeldAtItsStartIsRefusedAtTheReplacedHead on the steps implementer, reviewer,
 // planner: a first merge forward asked in reviewing landed, the head it left conflicts in its turn
 // and a second merge forward of that head is asked in reviewing, both by a daemon before this one
 // (legacyRoundAsk), and the reviewer's approval of that head started the planner, in planning,
@@ -508,7 +484,7 @@ func plannerStartedWhileTheSecondMergeIsAsked(t *testing.T) *pgxpool.Pool {
 // push and no landing, so nothing owes the merge and no worker waits for it: the held rule names
 // nobody, and the planner's completion at the head the first merge replaced is still refused, with
 // the refusal that tells it to work at the head the pull request stands at rather than to wait for
-// a landed message that cannot come (mergedForwardFence.Wait).
+// a landed message that cannot come (the workflow core's mergedForwardRefusal).
 func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
@@ -520,59 +496,6 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 	}
 	if worker, held := heldWorker(issue, nil, pr, record.StandsAt(issue)); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
-	}
-	fence, fenced := mergedForwardRefusal(issue, nil, claim.RolePlanner, phase.Planning, conflictHead, &pr)
-	if !fenced || fence.Wait || fence.Replaced != conflictHead || fence.Landed != forwardHead {
-		t.Errorf("the fence of the planner's completion at %s on the closed pull request is %+v (fenced %t), want it refused and told to work at %s, not to wait",
-			conflictHead, fence, fenced, forwardHead)
-	}
-}
-
-// The completion route's fence takes review policy from the engine's deployment, including its
-// review roles, rather than inferring it from the built-in role name.
-func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		role    claim.Role
-		typ     string
-		reviews bool
-	}{
-		{role: "critic", typ: "review", reviews: true},
-		{role: "checker", typ: "testing"},
-	} {
-		t.Run(string(tc.role), func(t *testing.T) {
-			t.Parallel()
-			pool := seedConflictIssueOn(t, phase.Step, "in_progress", record.PullRequest{MergeForward: &record.MergeForward{
-				Head: conflictHead, Base: "main", Phase: phase.Step, Landed: forwardHead,
-			}}, func(pool *pgxpool.Pool) {
-				seedStepsAt(t, pool, "LEGION-208", 1, 2, map[string]string{string(tc.role): tc.typ}, "implementer", string(tc.role))
-			})
-			issue := storedIssue(t, pool, "LEGION-208")
-			pr := recordedPR(t, pool, issue.Key)
-			pr.HeadSHA = forwardHead
-			engine := withDeployment(readsAfter(7 * time.Minute))
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				s, err := firstScope(ctx, tx, engine, issue)
-				if err != nil {
-					return err
-				}
-				fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, s, tc.role, phase.Step, conflictHead, &pr)
-				if err != nil {
-					return err
-				}
-				if !refused || fence.Reviews != tc.reviews || fence.Role != tc.role || fence.Reported != phase.Step ||
-					fence.Replaced != conflictHead || fence.Landed != forwardHead || fence.Head != forwardHead || fence.Wait || fence.Own != "" {
-					t.Errorf("%s's completion fence = %+v, refused %t; want a refusal of %s at %s with Reviews=%t and no open-merge wait",
-						tc.role, fence, refused, conflictHead, forwardHead, tc.reviews)
-				}
-				if fence, refused, err := engine.mergedForwardRefusalOf(ctx, tx, s, tc.role, phase.Step, forwardHead, &pr); err != nil {
-					return err
-				} else if refused || fence != (mergedForwardFence{}) {
-					t.Errorf("%s's completion at the new head = %+v, refused %t; want no refusal", tc.role, fence, refused)
-				}
-				return nil
-			})
-		})
 	}
 }
 
@@ -605,7 +528,7 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 		if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
 			t.Fatalf("after %s the merge-forward messages are %+v, want %+v", after, got, want)
 		}
-		if told := capNotices(t, pool, "checks-red"); told != 1 {
+		if told := noticeCount(t, pool, "checks-red"); told != 1 {
 			t.Fatalf("after %s the architect has %d checks-red notices, want 1", after, told)
 		}
 		if moves := backwardMoves(t, pool); len(moves) != 0 {
@@ -627,7 +550,7 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	if got, held := mergeForwardMessages(t, pool), append(slices.Clone(want), heldIn(claim.RoleMerger, phase.Merging, why)); !reflect.DeepEqual(got, held) {
 		t.Errorf("after the ready of the merger's launch 2 the merge-forward messages are %+v, want %+v: the ready holds the merger again", got, held)
 	}
-	if told := capNotices(t, pool, "checks-red"); told != 1 {
+	if told := noticeCount(t, pool, "checks-red"); told != 1 {
 		t.Errorf("after the ready of the merger's launch 2 the architect has %d checks-red notices, want 1", told)
 	}
 	if moves := backwardMoves(t, pool); len(moves) != 0 {

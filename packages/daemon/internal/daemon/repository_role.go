@@ -400,7 +400,7 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch, commit string, role claim.Role) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	served := r.repos.serving(repo)
-	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
 	if err != nil {
 		return roleFile{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
 	}

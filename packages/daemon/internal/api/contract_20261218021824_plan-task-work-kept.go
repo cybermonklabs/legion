@@ -10,9 +10,8 @@ package api
 // state, or a run of the task, and what an earlier run of the issue left under the task's id and did
 // not merge: a run of a step (`a run of step <n> in generation <g>`), the branch it ran on and an
 // open pull request there. It also refuses a task that names more than 64 steps (plan.MostSteps).
-// The reason for a change of a running task ends `Stop it with stop_task before you change any
-// other part of it.`, with no `or remove it`. No route, request field, answer key or code moves,
-// and no value table widens.
+// The refusal also applies when the plan waits for a new run after a release or a re-entry.
+// No route, request field, answer key, code or value table changes.
 const planTaskWorkKeptContract = 20261218021824
 
 func init() {

@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  The schema of `GET /legion/v1/state` and the issue record types no `rounds`, on a worker's phase
+  view or a task's counts, and no `settings.review_round_cap`: daemon API entry `no-round-count`
+  removes both, since the daemon counts no review rounds. A body that still carries them parses
+  as before. An entry fixture's answer row can end a typed setting with
+  `{"key": "<settings key>", "until": true}`, which composes the key's typing to end below the
+  entry.
+time: 2026-12-16T14:32:38Z
+custom:
+  Issue: INFRA-3570

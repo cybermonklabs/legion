@@ -65,20 +65,304 @@
 # and on a dispatch of any branch: that job is the one copy path. The package mode of
 # .github/scripts/check-ci-images.sh, the Bazel test //.github/scripts:check_ci_images_package,
 # reads the package after it. Its tests are the Bazel test //.github/scripts:mirror_ci_images_test.
+#
+# PIN-BUILT. `mirror-ci-images.sh pin-built <dockerfile> <digest>` moves the built row of a
+# Dockerfile .github/scripts/ci_images.py registers onto a digest a run of image-publish.yaml
+# pushed, and copies nothing. It first reads, with `crane config`, every platform
+# BUILT_IMAGES registers for that Dockerfile: each must be at that digest and carry, in the
+# Dockerfile's recipe label, the recipe hash of this tree. It then runs
+# `gh attestation verify` with ci_images.attestation_verify_args: the digest must carry an
+# attestation that the registered signer workflow of this repository made on a GitHub-hosted
+# runner, at the row's source ref when BUILT_IMAGES names one. Only then does it write the row's
+# new `digest:` and `tag:`, and every tracked text file of the repository that pulls or pins the
+# image by the old digest or the old tag, such as bazel/images/tags.bzl, MODULE.bazel and the tar
+# stage of packages/daemon/docker/worker.Dockerfile, onto the new ones. A record keeps its
+# bytes: a file under a testdata directory, which a test compares as it was recorded, the history
+# under docs/plans and docs/solutions, and a CHANGELOG.md, which only a release writes. It writes
+# every file or none: a refusal or a write that fails leaves the tree as it was, and where putting
+# back a replaced file fails too, the refusal names each file left holding the new digest or tag.
+# It adds no row: a Dockerfile's first row is written by hand. gh 2.98 refuses a certificate
+# identity or a self-hosted runner with only `verifying with issuer`, which names no field, so a
+# refusal of the attestation adds the signer workflow, source ref and runner of each attestation gh
+# finds for the digest with --repo alone, a read that decides nothing.
+# A person runs it at the root of a checkout, with crane, gh and git on PATH, after the
+# dispatch of image-publish.yaml, or for the tar-build row the push to main, prints the digest.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+
+case "$#:${1:-}" in
+  0:) ;;
+  3:pin-built) ;;
+  *)
+    echo "usage: .github/scripts/mirror-ci-images.sh [pin-built <registered Dockerfile> <sha256 digest>]" >&2
+    exit 2
+    ;;
+esac
 
 if ! command -v crane >/dev/null 2>&1; then
   echo "::error file=.github/scripts/mirror-ci-images.sh::crane is not on PATH, and this script copies with it. Run .github/actions/install-crane first." >&2
   exit 1
 fi
 
+pin_built() {
+  DOCKERFILE="$1" DIGEST="$2" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - <<'PY'
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+import yaml
+
+from ci_images import (
+    BUILT, BUILT_IMAGES, BUILT_WORKFLOW, DIGEST, REPOSITORY, attestation_verify_args,
+    built_image, publisher_identity, recipe_sha256, row_kind, row_tag, split_reference,
+)
+
+IMAGES = Path(".github/ci-images.yaml")
+
+
+def refuse(message):
+    message = message.rstrip()
+    ending = "" if message.endswith(".") else "."
+    raise SystemExit(f"::error file={IMAGES}::pin-built: {message}{ending} No file was written.")
+
+
+def run(*args):
+    done = subprocess.run(args, capture_output=True, text=True, check=False)
+    if done.returncode:
+        refuse(f"`{' '.join(args)}` exited {done.returncode}: {done.stderr.strip()}")
+    return done.stdout
+
+
+for tool in ("crane", "gh", "git"):
+    if shutil.which(tool) is None:
+        refuse(f"{tool} is not on PATH.")
+if run("git", "rev-parse", "--is-inside-work-tree").strip() != "true":
+    refuse("it runs in a Git checkout, and this directory is not one.")
+if Path(run("git", "rev-parse", "--show-toplevel").strip()).resolve() != Path.cwd().resolve():
+    refuse("it runs at the root of the checkout that holds this script.")
+if run("git", "ls-files", "--unmerged"):
+    refuse("the Git index holds unmerged paths; resolve them first.")
+
+dockerfile = Path(os.environ["DOCKERFILE"]).as_posix()
+digest = os.environ["DIGEST"]
+image = built_image(dockerfile)
+if image is None:
+    refuse(f"{dockerfile} is none of the Dockerfiles BUILT_IMAGES registers ({', '.join(BUILT_IMAGES)}).")
+if not DIGEST.fullmatch(digest):
+    refuse(f"{digest} is not a sha256 manifest digest.")
+
+original = IMAGES.read_text()
+document = yaml.safe_load(original)
+registry = document.get("registry") if isinstance(document, dict) else None
+parts = split_reference(registry) if isinstance(registry, str) else None
+if parts is None or parts[2] or parts[3] or not isinstance(document.get("images"), list):
+    refuse(f"{IMAGES} holds no `registry:` repository and `images:` list.")
+selected = [
+    index for index, row in enumerate(document["images"])
+    if (kind := row_kind(row)) and kind[0] == BUILT and Path(kind[1]).as_posix() == dockerfile
+]
+if not selected:
+    refuse(f"{IMAGES} has no row built from {dockerfile}; it moves a row and adds none.")
+if len(selected) > 1:
+    refuse(f"{IMAGES} has {len(selected)} rows built from {dockerfile}; it moves exactly one.")
+row = document["images"][selected[0]]
+old_digest, old_tag = row.get("digest"), row.get("tag")
+if not isinstance(old_digest, str) or not isinstance(old_tag, str):
+    refuse(f"the row built from {dockerfile} holds no `digest:` or no `tag:`.")
+
+# Every registered platform must be at the digest and carry this tree's recipe: a digest of
+# another image carries another label, and one of another recipe another hash.
+recipe = recipe_sha256(dockerfile, BUILT_WORKFLOW)
+for platform in image.platforms:
+    reference = f"{registry}@{digest}"
+    try:
+        config = json.loads(run("crane", "config", "--platform", platform, reference))
+    except json.JSONDecodeError as error:
+        refuse(f"the {platform} config of {reference} is not JSON: {error}.")
+    actual = f"{config.get('os')}/{config.get('architecture')}"
+    if actual != platform:
+        refuse(f"{reference} has no {platform} image: `crane config --platform {platform}` answered {actual}.")
+    labels = (config.get("config") or {}).get("Labels") or {}
+    carried = labels.get(image.label)
+    if carried != recipe:
+        others = [path for path, other in BUILT_IMAGES.items() if other.label in labels and path != dockerfile]
+        why = (
+            f"carries no {image.label} label but the label of {', '.join(others)}, another image"
+            if carried is None and others
+            else f"carries no {image.label} label" if carried is None
+            else f"carries recipe {carried} in its {image.label} label"
+        )
+        remedy = (
+            f"Pin the digest the push to {image.source_ref} printed for this recipe"
+            if image.source_ref else "Dispatch image-publish.yaml on this branch and pin the digest it prints"
+        )
+        refuse(
+            f"{reference} on {platform} {why}, and this tree's recipe of {dockerfile} hashes to "
+            f"{recipe}. {remedy}."
+        )
+    print(f"label  {reference} {platform} carries recipe {recipe}")
+
+
+def signers(reference):
+    """What the certificate of each attestation gh finds for `reference` in REPOSITORY states:
+    its signer workflow and ref, its source ref and its runner. gh's refusal of a certificate
+    identity or a runner names none of them, so a refusal names them from this read; it verifies
+    with --repo alone, and decides nothing."""
+    done = subprocess.run(
+        ("gh", "attestation", "verify", f"oci://{reference}", "--repo", REPOSITORY, "--format", "json"),
+        capture_output=True, text=True, check=False,
+    )
+    try:
+        found = json.loads(done.stdout) if done.returncode == 0 else []
+    except json.JSONDecodeError:
+        found = []
+    certificates = [
+        ((record.get("verificationResult") or {}).get("signature") or {}).get("certificate") or {}
+        for record in found if isinstance(record, dict)
+    ]
+    named = "; ".join(
+        f"signer workflow {certificate.get('subjectAlternativeName')}, source ref "
+        f"{certificate.get('sourceRepositoryRef')}, runner {certificate.get('runnerEnvironment')}"
+        for certificate in certificates
+    )
+    return (
+        f" The attestation gh finds for it in {REPOSITORY} names {named}, read with --repo alone "
+        f"for this message." if named else ""
+    )
+
+
+args = attestation_verify_args(dockerfile, registry, digest, REPOSITORY)
+verified = subprocess.run(("gh", *args), capture_output=True, text=True, check=False)
+if verified.returncode:
+    refuse(
+        f"`gh {' '.join(args)}` exited {verified.returncode}: {verified.stderr.strip().rstrip('.')}."
+        f"{signers(f'{registry}@{digest}')}"
+    )
+print(
+    f"attest {registry}@{digest} carries an attestation whose identity matches "
+    f"{publisher_identity(dockerfile, REPOSITORY)} on a GitHub-hosted runner"
+)
+
+new_tag = row_tag(BUILT, dockerfile, digest)
+if (old_digest, old_tag) == (digest, new_tag):
+    print(f"pinned {dockerfile} already pins {registry}@{digest}; no file changed")
+    raise SystemExit(0)
+
+# The row's own two scalars, found by their YAML node offsets, so a comment or another row that
+# names the same text keeps it.
+node = next(value for key, value in yaml.compose(original).value if key.value == "images")
+edits = []
+for key, new in (("tag", new_tag), ("digest", digest)):
+    values = [value for name, value in node.value[selected[0]].value if name.value == key]
+    if len(values) != 1:
+        refuse(f"the row built from {dockerfile} holds {len(values)} `{key}:` keys.")
+    edits.append((values[0].start_mark.index, values[0].end_mark.index, new))
+text = original
+for start, end, new in sorted(edits, reverse=True):
+    text = text[:start] + new + text[end:]
+originals = {IMAGES: original.encode()}
+changed = {IMAGES: text.encode()}
+
+# Every other tracked file that names the old digest or the old tag, whole, as a word of
+# reference text: the same characters inside a longer digest or tag are another image.
+old_names = re.compile(
+    rf"(?<![A-Za-z0-9_]){re.escape(old_digest)}(?![A-Za-z0-9_])"
+    rf"|(?<![A-Za-z0-9_.-]){re.escape(old_tag)}(?![A-Za-z0-9_.-])"
+)
+replacements = {old_digest: digest, old_tag: new_tag}
+found = subprocess.run(
+    ["git", "grep", "-z", "-l", "-I", "-F", "-e", old_digest, "-e", old_tag],
+    capture_output=True, check=False,
+)
+if found.returncode not in (0, 1):
+    refuse(f"`git grep` exited {found.returncode}: {found.stderr.decode(errors='replace').strip()}")
+for name in sorted(filter(None, found.stdout.split(b"\0"))):
+    path = Path(os.fsdecode(name))
+    # A tracked path reached through a symlink in the checkout is a file outside the tree.
+    if path == IMAGES or any(part.is_symlink() for part in (path, *path.parents)):
+        continue
+    if "testdata" in path.parts or path.parts[:2] in (("docs", "plans"), ("docs", "solutions")) \
+            or path.name == "CHANGELOG.md":
+        print(f"record {path.as_posix()} keeps the old name")
+        continue
+    content = path.read_bytes()
+    try:
+        before = content.decode()
+    except UnicodeDecodeError:
+        continue
+    after = old_names.sub(lambda match: replacements[match.group(0)], before)
+    if after != before:
+        originals[path] = content
+        changed[path] = after.encode()
+
+
+def discard(staged):
+    """Removes each staged file, and names the ones it could not remove."""
+    left = []
+    for _, temporary in staged:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as error:
+            left.append(f"{temporary} ({error})")
+    return f" These staged files could not be removed: {', '.join(left)}." if left else ""
+
+
+# Write every new file beside its target first, then replace the targets, so a write that
+# fails stops before any target changes; a replace that fails puts back the ones before it.
+staged = []
+try:
+    for path, content in changed.items():
+        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.pin-built-")
+        staged.append((path, Path(temporary)))
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(content)
+        os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+except OSError as error:
+    refuse(f"the write of {path} failed: {error}.{discard(staged)}")
+replaced = []
+try:
+    for path, temporary in staged:
+        os.replace(temporary, path)
+        replaced.append(path)
+except OSError as error:
+    failed = path
+    unrestored = []
+    for path in replaced:
+        try:
+            path.write_bytes(originals[path])
+        except OSError as restore_error:
+            unrestored.append(f"{path} ({restore_error})")
+    leftovers = discard(staged)
+    if unrestored:
+        raise SystemExit(
+            f"::error file={IMAGES}::pin-built: the replace of {failed} failed: {error}, and "
+            f"putting back {', '.join(unrestored)} failed too, so those files hold the new digest "
+            f"or tag: restore them with `git checkout -- <path>`.{leftovers}"
+        )
+    refuse(f"the replace of {failed} failed: {error}; the files replaced before it were put back.{leftovers}")
+for path in sorted(changed, key=lambda path: path.as_posix()):
+    print(f"changed {path.as_posix()}")
+print(f"pinned {dockerfile} {old_digest} -> {digest}, tag {old_tag} -> {new_tag}")
+PY
+}
+
+if [ "${1:-}" = pin-built ]; then
+  pin_built "$2" "$3"
+  exit
+fi
+
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
 # it copies for, which PYTHONPATH names: the gate reads a row's upstream with the same two
 # functions, so a row it counts as the library/golang row is a row this script checks.
-# PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree.
-rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 - <<'PY'
+# PYTHONDONTWRITEBYTECODE keeps the imports from leaving a __pycache__ in the tree. The caller's
+# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
+rows=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 - <<'PY'
 import yaml
 
 from ci_images import BUILT, row_kind, upstream_parts

@@ -21,9 +21,9 @@
 # the base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
-#   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
-#     checked out. That is the base of a pull request's merge commit, and of main's tip on a
-#     scheduled run, which checks the tip's own change.
+#   * a pull request, a scheduled run, or any other event than those below: the first parent of
+#     the commit the run checked out. That is the base of a pull request's merge commit, and of
+#     main's tip on a scheduled run, which checks the tip's own change.
 #   * a merge group: the merge base of HEAD with main, the commit of main's first-parent line
 #     under the group. The queue builds each group on the head of the group ahead of it, so the
 #     first parent would check the group's own entry alone; from main a group checks every entry
@@ -32,11 +32,10 @@
 #     failed, and this is what makes that safe
 #     (.github/ci-notes/ci-job-targets.md#the-comparison-base). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
-#   * a workflow_dispatch on a merge-group ref: the merge base of HEAD with main, as for a
-#     merge_group event. A supplied migration-base must be that base or an ancestor of it: one
-#     that is not would skip entries the group lands, so the script exits 2. An older one is what
-#     the bot read before main moved onto an entry ahead, and the run still checks from the merge
-#     base.
+#   * a push of the merge bot's refs/heads/automation/merge-bot/ branch (a staging): the merge
+#     base of HEAD with main, as for a merge_group event. A staging is built on main or on the
+#     staged commit of the group chained ahead of it, so from main it checks that group's entries
+#     too, as a merge group checks every entry ahead of it.
 #   * another workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
@@ -63,7 +62,7 @@
 #                      --require-ancestor reads.
 #   HEAD               of the repository it runs in: that same commit, whose parents and merge
 #                      base with main it reads, as a checkout's HEAD is.
-#   GITHUB_REF         workflow_dispatch only: the ref the run was started on.
+#   GITHUB_REF         workflow_dispatch and push: the ref the run was started on.
 #   MIGRATION_BASE     workflow_dispatch only: ci.yaml's migration-base input; may be empty.
 #
 # Stdout holds the base's sha, or the no-base fact CI_COMPARISON_KIND=none, and nothing else.
@@ -117,7 +116,11 @@ is_ancestor() {
   exit 2
 }
 
-if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
+staging_push=false
+if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then
+  staging_push=true
+fi
+if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ] && [ "$staging_push" = false ]; then
   if ! base=$(git rev-parse --verify --quiet 'HEAD^1^{commit}'); then
     echo "::error::HEAD $sha, the commit this $event run checked out, has no first parent this repository holds, so it has no base" >&2
     exit 2
@@ -127,32 +130,28 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   exit 0
 fi
 
-# Merge groups, dispatches of merge-group refs, and branch dispatches without migration-base take
+# Merge groups, the merge bot's staging pushes, and branch dispatches without migration-base take
 # the merge base of HEAD with main below; run, why and remedy name the run in its messages.
-queue_dispatch=false
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
   why="a merge group lands onto main, and from there it checks every entry ahead of it in the queue too"
+  remedy=
+elif [ "$staging_push" = true ]; then
+  run="this push of the merge bot's $GITHUB_REF"
+  why="a staging is a merge group of the bot's: it lands onto main, and from there it checks every group chained ahead of it too"
   remedy=
 else
   ref=${GITHUB_REF:?GITHUB_REF must name the ref the run was started on}
   run="this workflow_dispatch run on $ref"
   why="$run names no migration-base, and a branch lands onto main"
   remedy="; name one with -f migration-base=<commit>"
-  case "$ref" in
-    refs/heads/gh-readonly-queue/*)
-      queue_dispatch=true
-      why="a merge-group dispatch checks every entry it can land"
-      remedy=
-      ;;
-  esac
 fi
 if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ] &&
   ! git rev-parse --verify --quiet --end-of-options "$MIGRATION_BASE^{commit}" > /dev/null; then
   echo "::error::migration-base $MIGRATION_BASE names no commit this repository holds, so $run cannot check from it" >&2
   exit 2
 fi
-if [ "$event" = workflow_dispatch ] && [ "$queue_dispatch" = false ] && [ -n "${MIGRATION_BASE:-}" ]; then
+if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
   if [ "${1:-}" = --require-ancestor ] && ! is_ancestor "$MIGRATION_BASE" "$sha" migration-base; then
     echo "::error::migration-base $MIGRATION_BASE is not an ancestor of $sha" >&2
     exit 2
@@ -186,14 +185,6 @@ if [ "$found" -gt 1 ]; then
 fi
 if [ "$found" -eq 1 ]; then
   echo "::error::HEAD $sha and main $main_sha share no commit, so $run has no base to compare its migrations with$remedy" >&2
-  exit 2
-fi
-# On a merge-group dispatch, a supplied base newer than the merge base, or off main's line under
-# it, would let a caller skip entries the group lands; one at or under the merge base checks no
-# fewer.
-if [ "$queue_dispatch" = true ] && [ -n "${MIGRATION_BASE:-}" ] && [ "$MIGRATION_BASE" != "$base" ] &&
-  ! is_ancestor "$MIGRATION_BASE" "$base" migration-base; then
-  echo "::error::migration-base $MIGRATION_BASE is not an ancestor of the merge-group base $base, so the run would skip entries the group lands" >&2
   exit 2
 fi
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: $why" >&2

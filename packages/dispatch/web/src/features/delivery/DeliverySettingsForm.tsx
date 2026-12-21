@@ -230,9 +230,10 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
  * in this order: Fields - Deploy repository, Deploy workflow, Production jobs, Production apply
  * step, the three Pipeline job names, PR checks workflow, Population authors and Excluded
  * repositories, each one item - then Save, and under them the refusal of a save, or why the
- * timeline a save brings is not drawn. Fields are two columns from `sm` and one below it; Save
- * stays on its own line under them. A one-line value longer than its field ends in an ellipsis
- * with the whole value as its title; a list wraps inside its own box.
+ * timeline a save brings is not drawn. Fields are two columns from `sm` and one below it, each as
+ * tall as itself beside a taller one; Save stays on its own line under them. A one-line value
+ * longer than its field ends in an ellipsis with the whole value as its title; a list wraps
+ * inside its own box.
  *
  * Save and the fields are held while the save is out - and, where the caller holds the record
  * (`replacedByCaller`), as the Delivery page's live view does, drawing the timeline in the form's
@@ -389,7 +390,7 @@ function DeliverySettingsFields({
   return (
     <>
       <form className={`mt-6 grid gap-4 rounded-xl border p-4 ${borderDefault}`} onSubmit={submit}>
-        <fieldset className="grid min-w-0 gap-4 sm:grid-cols-2">
+        <fieldset className="grid min-w-0 items-start gap-4 sm:grid-cols-2">
           <label className={settingsFieldLabel} htmlFor={`${id}-deploy-repo`}>
             Deploy repository
             <input
