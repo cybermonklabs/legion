@@ -17,7 +17,7 @@ At each boot this release queues the attestations of each open run that no queue
 
 At the rollback, with the project's daemon stopped and before the earlier image is pinned, run [attestation_record_way_back.sql](../../../packages/daemon/internal/store/attestation_record_way_back.sql) once, with `<PROJECT>` the key of the project whose daemon rolls back.
 It deletes each queued `attestation_record` row of that project, and takes `attesters` off each task of each queued `plan_record` row of that project, leaving the rest of the row as it was.
-The outbox is shared by every project's daemon on the database, so the statements take the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen).
+The outbox is shared by every project's daemon on the database, so both statements filter on `project`, the stored column that derives the project key from the issue key.
 A second run changes nothing.
 
 From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):

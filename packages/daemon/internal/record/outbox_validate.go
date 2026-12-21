@@ -686,8 +686,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",
 				value.Generation, value.Task, value.Attester, value.Place)
 		}
-		if _, err := uuid.Parse(value.Step); value.Step != "" && err != nil {
-			return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
+		if value.Step != "" {
+			if _, err := uuid.Parse(value.Step); err != nil {
+				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
+			}
 		}
 		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
 			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",

@@ -684,13 +684,6 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite
 	}, nil)
 }
 
-// PutAttestation writes one attestation of the issue onto Dispatch under its key, through PUT
-// /api/v1/issues/{issue}/attestations/{generation}/{task}/{attester}/{place}, as the daemon's own
-// session: the route takes an attestation from the issue's Legion daemon alone. The write appends
-// no event and notifies nobody. Dispatch answers 400 STEP_INPUT for a value it will not take, 403
-// STEP_WRITER for any other writer and 404 ISSUE_NOT_FOUND for an issue it does not know; a
-// Dispatch older than the route answers its router's 404 (NoRoute), which the outbox's row waits on
-// until the server release that has it.
 func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error {
 	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
 		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)

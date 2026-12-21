@@ -116,9 +116,7 @@ const (
 	OutboxKindMergeForward    OutboxKind = "merge_forward"
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
-	OutboxKindPlanRecord OutboxKind = "plan_record"
-	// OutboxKindAttestationRecord writes one attestation of the issue onto Dispatch
-	// (AttestationRecord).
+	OutboxKindPlanRecord        OutboxKind = "plan_record"
 	OutboxKindAttestationRecord OutboxKind = "attestation_record"
 	// OutboxKindCloseRead reads Dispatch's states of an issue's checks, and its children, for the
 	// judge of its close (CloseRead), and OutboxKindCloseWaitPublish writes the issue's stored wait

@@ -195,7 +195,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		if opening {
-			if err := e.writePlanOn(ctx, tx, s.issue, walksOf(s.issue.Key, stored), stored); err != nil {
+			if err := e.writePlanOn(ctx, tx, s.issue, stored); err != nil {
 				return err
 			}
 		}

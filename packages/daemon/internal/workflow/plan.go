@@ -384,13 +384,14 @@ func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	if err != nil {
 		return err
 	}
-	return e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored), stored)
+	return e.writePlanOn(ctx, tx, issue, stored)
 }
 
-// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them,
-// with each task's attesters from stored, the run's plan as the caller read it after the run's
-// start wrote its mode (withAttesters).
-func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk, stored *record.StoredPlan) error {
+func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, finalStoredPlan *record.StoredPlan) error {
+	return e.writePlanOnWalks(ctx, tx, issue, walksOf(issue.Key, finalStoredPlan), finalStoredPlan)
+}
+
+func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk, stored *record.StoredPlan) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
@@ -411,12 +412,13 @@ func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.Pla
 	}
 	attesters := stored.PlanAttesters()
 	node.Tasks = slices.Clone(node.Tasks)
+	lists := make([][]record.PlanAttester, len(node.Tasks))
 	for i := range node.Tasks {
-		list := attesters[node.Tasks[i].ID]
-		if list == nil {
-			list = []record.PlanAttester{}
+		lists[i] = attesters[node.Tasks[i].ID]
+		if lists[i] == nil {
+			lists[i] = []record.PlanAttester{}
 		}
-		node.Tasks[i].Attesters = &list
+		node.Tasks[i].Attesters = &lists[i]
 	}
 	return node
 }

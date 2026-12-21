@@ -395,19 +395,16 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 // a record of history.
 func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	var due time.Time
-	var step *string
-	err := tx.QueryRow(ctx, `select now(), (select nullif(record->>'id', '') from step_starts
+	var step string
+	err := tx.QueryRow(ctx, `select now(), coalesce((select record->>'id' from step_starts
 		where issue = $1 and task = $2 and kind = $3 and place = $4 and entry = $5 and generation <= $6
-		order by generation desc, starts desc limit 1)`, a.Issue, a.Attester, PlaceStep, a.Position, a.Entry, int64(a.Generation)).Scan(&due, &step)
+		order by generation desc, starts desc limit 1), '')`, a.Issue, a.Attester, PlaceStep, a.Position, a.Entry, int64(a.Generation)).Scan(&due, &step)
 	if err != nil {
 		return fmt.Errorf("read the run of the attestation of task %s by %s step %d of %s: %w", a.Task, a.Attester, a.Position, a.Issue, err)
 	}
 	payload := AttestationRecord{
-		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Entry: a.Entry,
+		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Step: step, Entry: a.Entry,
 		Attempt: a.Attempt, SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report,
-	}
-	if step != nil {
-		payload.Step = *step
 	}
 	row, err := NewOutboxRow(a.Issue, payload, due.UTC())
 	if err != nil {

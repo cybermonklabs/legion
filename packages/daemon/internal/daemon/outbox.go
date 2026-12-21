@@ -917,10 +917,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// on without it, and the line is what says Dispatch does not hold it.
 		told = r.recordDropped(row, "plan", value.ID, cause)
 	case record.AttestationRecord:
-		// Nobody is told, for the step record's reasons: the attestation is history the daemon's
-		// own fence already read, and the line is what says Dispatch does not hold it. A row that
-		// names no step record (errAttestationNoStep) ended with no write, so it carries no refusal
-		// of Dispatch's for recordDropped to name, and has a line of its own.
 		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
 		if errors.Is(cause, errAttestationNoStep) {
 			told = func() {
@@ -2725,30 +2721,20 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	return nil
 }
 
-// errAttestationNoStep is an attestation row that names no step record: the store found no run of
-// its attester's step that raised its entry (record's queueAttestationRecord). No retry finds one,
-// so the row ends with the line that says Dispatch does not hold the attestation.
 var errAttestationNoStep = errors.New("the attestation names no step record: no run of its step raised its entry")
 
-// publishAttestationRecord writes one attestation of an issue onto Dispatch, under the row's issue
-// and the attestation's key. Dispatch replaces the attestation's fact with a write whose attempt and
-// entry are not below the ones it holds and changes nothing for one below them. An equal pair
-// replaces, so the outbox sends one attestation's rows in the order they were made (outboxInOrder),
-// and a write that runs again after a lost answer sends the same fact again. A row that names
-// no step record ends without a write (errAttestationNoStep). A Dispatch that has not got the route
-// yet answers its router's 404, which execute makes a wait; every other answer is decided by
-// recordRefused, as a step record's is.
 func (r *outbox) publishAttestationRecord(ctx context.Context, row record.OutboxRow, payload record.AttestationRecord) error {
 	if r.dispatch == nil {
 		return errors.New("attestation record executor has no Dispatch client")
 	}
-	if payload.Step == "" {
-		return fmt.Errorf("write the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, row.Issue, errAttestationNoStep)
+	err := errAttestationNoStep
+	if payload.Step != "" {
+		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
+		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
+		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}
-	key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
-	write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
-		SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
-	if err := r.dispatch.PutAttestation(ctx, row.Issue, key, write); err != nil {
+	if err != nil {
 		return fmt.Errorf("write the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, row.Issue, err)
 	}
 	return nil
