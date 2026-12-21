@@ -226,6 +226,16 @@
       "test": "TestLean_workflow_obligation_created"
     },
     {
+      "name": "Daemon.workflow_technical_open",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_technical_open"
+    },
+    {
+      "name": "Daemon.technical_point_routed_then_retried",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_technical_point_routed_then_retried"
+    },
+    {
       "name": "Daemon.workflow_obligation_kept",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_obligation_kept"
@@ -399,6 +409,11 @@
       "name": "Daemon.workflow_deadline_met",
       "module": "Cores.Daemon.WorkflowRun",
       "test": "TestLean_workflow_deadline_met"
+    },
+    {
+      "name": "Daemon.wf_normal_owner_told_at_original_point",
+      "module": "Cores.Daemon.WorkflowRun",
+      "test": "TestLean_wf_normal_owner_told_at_original_point"
     },
     {
       "name": "Daemon.WorkflowWitness.latest_delays_reach_outage_by_deadline",

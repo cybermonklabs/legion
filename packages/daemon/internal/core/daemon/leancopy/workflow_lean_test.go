@@ -18,7 +18,16 @@ var workflowProofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowPr
 	"Daemon.workflow_obligation_created_points_coverage", "Daemon.workflow_alerted_coverage",
 	"Daemon.workflow_outage_item_holds_effects_coverage", "Daemon.workflow_forwards_coverage",
 	"Daemon.workflow_obligation_kept_untaken_coverage",
+	"Daemon.workflow_technical_open", "Daemon.technical_point_routed_then_retried",
 )
+
+func TestLean_workflow_technical_open(t *testing.T) {
+	workflowProofs.Check(t, "Daemon.workflow_technical_open")
+}
+
+func TestLean_technical_point_routed_then_retried(t *testing.T) {
+	workflowProofs.Check(t, "Daemon.technical_point_routed_then_retried")
+}
 
 func TestLean_workflow_obligation_created(t *testing.T) {
 	workflowProofs.Check(t, "Daemon.workflow_obligation_created")
@@ -100,7 +109,12 @@ var workflowRun = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowRun",
 	"Daemon.workflow_deadline_met", "Daemon.WorkflowWitness.latest_delays_reach_outage_by_deadline",
 	"Daemon.WorkflowWitness.past_allowance_breaks_deadline", "Daemon.workflow_deadline_met_int64",
 	"Daemon.WorkflowWitness.wrapped_outage_ask_outside_bound",
+	"Daemon.wf_normal_owner_told_at_original_point",
 )
+
+func TestLean_wf_normal_owner_told_at_original_point(t *testing.T) {
+	workflowRun.Check(t, "Daemon.wf_normal_owner_told_at_original_point")
+}
 
 func TestLean_workflow_deadline_met(t *testing.T) {
 	workflowRun.Check(t, "Daemon.workflow_deadline_met")
