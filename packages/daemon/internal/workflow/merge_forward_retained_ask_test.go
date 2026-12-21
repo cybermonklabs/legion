@@ -2,144 +2,238 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A stopped task keeps its pull request and ask when a later version removes its implementation
-// step. Restarting a at its new reviewer step must withdraw a's ask from its previous implementer,
-// even though b has the implementer's newer row. A child-held restart tells that same worker the
-// ask was dropped. The new line still cannot make a fresh ask.
-// The child-held case starts from the state the owner migration leaves, because no register_plan
-// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
+// The new plan replaces a revoked implementation step with review. Its retained ask
+// belongs to the previous implementer, not the sibling still implementing.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		child bool
-	}{
-		{name: "the reviewer starts"},
-		{name: "an open child holds the reviewer start", child: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	const key = "LEGION-208"
+	for _, pair := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		task, sibling := pair[0], pair[1]
+		t.Run(task+" replaced beside "+sibling, func(t *testing.T) {
 			pool := migratedPool(t)
-			const key = "LEGION-208"
 			engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
-
-			onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
-				if err != nil {
-					return err
-				}
-				return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
+			owner := agentClaim(t, key, claim.Agent("impl-"+task))
+			before := noticeIdentityPullRequest(t, pool, task)
+			other := noticeIdentityPullRequest(t, pool, sibling)
+			onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				return engine.mergeForward(ctx, tx, s, &before, record.ConflictCheckNotGreen, nil)
 			})
-			wantAsk := record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: agentClaim(t, key, "impl-a"),
-				Step: record.MergeForwardAsk, Head: ownTaskHeadA, Base: "main", Phase: phase.Implementing,
-				PullRequest: 42, Why: record.ConflictCheckNotGreen}
-			if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardAsk), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk}, repo)) {
-				t.Fatalf("a's merge-forward asks = %+v, want %+v", got, wantAsk)
+			wantAsk := record.MergeForwardMessage{Role: claim.RoleImplementer, Claim: owner, Step: record.MergeForwardAsk,
+				Repo: before.Repo, PullRequest: before.Number, Head: before.HeadSHA, Base: "main",
+				Phase: phase.Implementing, Why: record.ConflictCheckNotGreen}
+			repo := storedIssue(t, pool, key).GitHubRepo
+			asks := mergeForwardMessages(t, pool)
+			if !reflect.DeepEqual(effectiveRepos(asks, repo), []record.MergeForwardMessage{wantAsk}) {
+				t.Fatalf("live task %s queued %+v, want only %+v", task, asks, wantAsk)
 			}
-			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
-				agentClaim(t, key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(time.Minute), true)
-			b := ownTaskPullRequest(t, pool, "b")
-			applyRefusingNothing(t, pool, engine, ownersStop(t, storedIssue(t, pool, key), "a"))
-			before := ownTaskPullRequest(t, pool, "a")
+			assertRetainedMergeDelivery(t, pool, engine, asks[0], true)
+			before = ownTaskPullRequest(t, pool, task)
 			if asked, open := record.OpenMergeForward(before); !open || asked.Withdrawn {
-				t.Fatalf("a's stopped pull request holds %+v, want its open, unwithdrawn ask", before.MergeForward)
-			}
-			if tc.child {
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.store.DeletePlan(t.Context(), tx, key, 1)
-				})
-				seedTasks(t, pool, key, 1,
-					planTask{id: "a", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-a"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "b", steps: []string{"implementer", "tester", "reviewer"}, agents: []claim.Agent{"impl-b", "test-b", "rev-b"}, state: record.TaskRunning, place: stepPlace(1)},
-					planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-				seedTaskBranch(t, pool, key, "b", claim.TaskBranch(key, "b"))
-				mirrorChild(t, pool, cwChild, key, "todo", 1)
-				wait := cwOwnedWait(t, pool, key, "a", phase.Reviewing, phase.Implementing, "in_progress")
-				// Apply the held-start entry's effects to the migrated owned wait. The old
-				// implementer's ended run still identifies the recipient of the dropped ask.
-				onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-					return engine.awaitChildren(ctx, tx, s, phase.Held, childrenHold{Start: phase.Reviewing,
-						Task: wait.Task, Cause: "the owner restarted the task", Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}})
-				})
-				migrated := issueOf(t, pool, engine, key)
-				if migrated.Phase != phase.Implementing || !sameOwnedWait(migrated.ChildrenWait, &wait) {
-					t.Fatalf("the held entry left %s in %s under %+v, want b's implementing phase beside a's unchanged wait %+v",
-						key, migrated.Phase, migrated.ChildrenWait, wait)
-				}
-				assertRuns(t, tasksOf(t, pool, engine, key), "b", stepPlace(1))
-				assertTask(t, tasksOf(t, pool, engine, key), "c", record.TaskWaiting, record.TaskPlace{})
-			} else {
-				applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
-					keyed(t, "a", "", []string{"reviewer"}),
-					keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
-					keyed(t, "c", "", []string{"implementer"}, "a", "b")))
+				t.Fatalf("task %s has no open ask to withdraw: %+v", task, before.MergeForward)
 			}
 
-			tasks := tasksOf(t, pool, engine, key)
-			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
-			if got := ownTaskPullRequest(t, pool, "b"); !reflect.DeepEqual(got, b) {
-				t.Fatalf("b's pull request changed from %+v to %+v while a restarted", b, got)
+			peer := seedRunAt(t, pool, key, 1, stepPlace(1).StepPlace(sibling),
+				agentClaim(t, key, claim.Agent("impl-"+sibling)), record.RunEntry{Entry: 3}, stepClock.Add(time.Minute), true)
+			reviseAfterNoticeAttemptEnds(t, pool, engine, task, sibling, false)
+			assertTask(t, tasksOf(t, pool, engine, key), task, record.TaskRunning, stepPlace(1))
+			assertImplementerStillRuns(t, pool, engine, peer)
+			applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: key, Role: claim.RoleImplementer, Claim: peer.Claim, Launch: 2})
+
+			wantWithdrawal := wantAsk
+			wantWithdrawal.Step, wantWithdrawal.Phase = record.MergeForwardWithdrawn, phase.Reviewing
+			messages := mergeForwardMessages(t, pool)
+			if !reflect.DeepEqual(effectiveRepos(messages, repo), []record.MergeForwardMessage{wantAsk, wantWithdrawal}) {
+				t.Fatalf("replacing task %s queued %+v, want its original ask and its withdrawal to %s, not to task %s",
+					task, messages, owner, sibling)
 			}
-			if tc.child {
-				dropped := record.DroppedMergeForward{Head: ownTaskHeadA, Base: "main", Role: claim.RoleImplementer}
-				want := []record.RoleMessage{{Role: string(agentClaim(t, key, "impl-a")), Body: dropped.RoleMessageBody(key)}}
-				if got := childrenRoleMessageRecords(t, pool); !reflect.DeepEqual(got, want) {
-					t.Fatalf("the child-held restart told %+v, want %+v: a's previous worker alone", got, want)
-				}
-				onTask(t, pool, engine, key, "a", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
-					if !record.StartHeldByChildren(s.issue, s.plan, "a", phase.Reviewing) {
-						t.Fatalf("a's reviewer start is not held by its issue's child wait: %+v", s.issue.ChildrenWait)
-					}
-					return nil
-				})
-				if got := ownTaskPullRequest(t, pool, "a").MergeForward; got != nil {
-					t.Fatalf("a's child-held restart kept %+v, want its old ask dropped", got)
-				}
-				if got := cwPhaseEnded(t, pool, key); len(got) != 0 {
-					t.Fatalf("the child-held restart ended phases %+v, want none: the stop already ended a's step", got)
-				}
-				if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk}, repo)) {
-					t.Fatalf("the child-held restart sent merge-forward messages %+v, want only a's original ask", got)
-				}
-				return
-			}
-			wantWithdrawn := wantAsk
-			wantWithdrawn.Step, wantWithdrawn.Phase = record.MergeForwardWithdrawn, phase.Reviewing
-			if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantWithdrawn}, repo)) {
-				t.Fatalf("a's restart sent the withdrawals %+v, want %+v: b's newer implementer must not receive a's withdrawal", got, wantWithdrawn)
-			}
+			assertRetainedMergeDelivery(t, pool, engine, messages[0], false)
+			assertRetainedMergeDelivery(t, pool, engine, messages[1], true)
 			want := *before.MergeForward
 			want.Withdrawn = true
-			if got := ownTaskPullRequest(t, pool, "a").MergeForward; !reflect.DeepEqual(got, &want) {
-				t.Fatalf("a's restarted pull request holds %+v, want its retained ask marked withdrawn: %+v", got, want)
+			if got := ownTaskPullRequest(t, pool, task).MergeForward; !reflect.DeepEqual(got, &want) {
+				t.Fatalf("task %s's retained ask = %+v, want %+v", task, got, want)
 			}
-
-			onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				if err := engine.mergeForwardOnEntry(ctx, tx, s); err != nil {
-					return err
-				}
-				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
-				if err != nil {
-					return err
-				}
-				return engine.mergeForward(ctx, tx, s, pr, record.ConflictCheckNotGreen, nil)
-			})
-			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantAsk, wantWithdrawn}, repo)) {
-				t.Fatalf("after another entry and a fresh-ask attempt the messages are %+v, want only a's original ask and its one withdrawal", got)
+			if got := ownTaskPullRequest(t, pool, sibling); !reflect.DeepEqual(got, other) {
+				t.Fatalf("task %s's pull request changed from %+v to %+v", sibling, other, got)
 			}
 		})
 	}
+}
+
+// Leave the first notice queued across the plan change. Its exact pull request, head,
+// and recorded addressee still exist, but its task no longer implements. The issue
+// still displays implementing because the sibling's original run is open.
+func TestARevokedTasksConflictNoticeDoesNotReachItsSibling(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	for _, pair := range [][2]string{{"a", "b"}, {"b", "a"}} {
+		task, sibling := pair[0], pair[1]
+		t.Run(task+" revoked beside "+sibling, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+			var want []record.RoleMessage
+			for _, id := range pair {
+				pr := noticeIdentityPullRequest(t, pool, id)
+				want = append(want, record.RoleMessage{
+					Role: string(agentClaim(t, key, claim.Agent("impl-"+id))),
+					Body: fmt.Sprintf("Pull request https://github.com/%s/pull/%d at %s conflicts with main. No merge forward request is open.",
+						pr.Repo, pr.Number, pr.HeadSHA),
+					Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Implementing, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA},
+				})
+				onTask(t, pool, engine, key, id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+					return engine.tellConfirmedConflict(ctx, tx, s, &pr)
+				})
+			}
+			readQueued := func() []record.RoleMessage {
+				t.Helper()
+				var messages []record.RoleMessage
+				for _, row := range queuedRows(t, pool) {
+					if msg, ok := row.payload.(record.RoleMessage); ok && msg.Conflict != nil {
+						if row.issue != key {
+							t.Fatalf("conflict notice %+v queued on %s, want %s", msg, row.issue, key)
+						}
+						messages = append(messages, msg)
+					}
+				}
+				if !reflect.DeepEqual(messages, want) {
+					t.Fatalf("queued conflict notices = %+v, want the two task-local notices %+v", messages, want)
+				}
+				return messages
+			}
+			rows := readQueued()
+			assertConflictRecipient(t, pool, engine, rows[0], claim.Token(rows[0].Role), true)
+			assertConflictRecipient(t, pool, engine, rows[0], claim.Token(rows[1].Role), false)
+			assertConflictRecipient(t, pool, engine, rows[1], claim.Token(rows[1].Role), true)
+
+			peer := openRunOfScope(t, pool, engine, key, sibling, stepPlace(1))
+			reviseAfterNoticeAttemptEnds(t, pool, engine, task, sibling, true)
+			assertTask(t, tasksOf(t, pool, engine, key), task, record.TaskWaiting, record.TaskPlace{})
+			if got := openRunOfScope(t, pool, engine, key, sibling, stepPlace(1)); got != peer {
+				t.Fatalf("task %s's open run changed from %+v to %+v", sibling, peer, got)
+			}
+			if got := storedIssue(t, pool, key).Phase; got != phase.Implementing {
+				t.Fatalf("issue phase = %s, want implementing while task %s runs", got, sibling)
+			}
+			if pr := ownTaskPullRequest(t, pool, task); pr.Number != rows[0].Conflict.Number ||
+				pr.HeadSHA != rows[0].Conflict.Head || pr.ConflictNotice == nil || pr.ConflictNotice.Owner != claim.Token(rows[0].Role) {
+				t.Fatalf("task %s no longer records the original notice on its own pull request: %+v", task, pr)
+			}
+			rows = readQueued()
+			assertConflictRecipient(t, pool, engine, rows[0], claim.Token(rows[0].Role), false)
+			assertConflictRecipient(t, pool, engine, rows[0], claim.Token(rows[1].Role), false)
+			assertConflictRecipient(t, pool, engine, rows[1], claim.Token(rows[1].Role), true)
+		})
+	}
+}
+
+// Seed the records that the plan revision reads after cancellation. The old plan
+// cannot replace a running task. End only the exact run and leave its pull request,
+// branch and queued messages intact. Then register the new plan through intake.
+func reviseAfterNoticeAttemptEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, task, sibling string, wait bool) {
+	t.Helper()
+	const key = "LEGION-208"
+	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		ended, ok, err := engine.store.EndRun(ctx, tx, s.run, "")
+		if err != nil {
+			return err
+		}
+		if !ok || ended.Ref.Task() != s.taskID || ended.Role != claim.RoleImplementer {
+			t.Fatalf("ended run %+v (found %t), want only task %s's implementer", ended, ok, task)
+		}
+		return engine.store.MoveTask(ctx, tx, s.taskID, record.TaskPlace{}, record.TaskWaiting)
+	})
+	needs, mergeNeeds := []string(nil), []string{"a", "b"}
+	if wait {
+		needs, mergeNeeds = []string{sibling}, []string{task}
+	}
+	applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
+		keyed(t, task, "", []string{"reviewer"}, needs...),
+		keyed(t, sibling, "", []string{"implementer", "tester", "reviewer"}),
+		keyed(t, "c", "", []string{"implementer"}, mergeNeeds...)))
+	stored := planStandingOf(t, pool, engine, key, 1).plan
+	if stored.Version.Version != 2 || len(stored.Steps[task]) != 1 || stored.Steps[task][0].Role != "reviewer" {
+		t.Fatalf("task %s's plan is version %d with steps %+v, want version 2 with only its reviewer", task, stored.Version.Version, stored.Steps[task])
+	}
+}
+
+func assertImplementerStillRuns(t *testing.T, pool *pgxpool.Pool, engine *Engine, want record.Run) {
+	t.Helper()
+	onTask(t, pool, engine, want.Ref.Issue(), want.Ref.Place().Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		run, found, err := engine.store.Run(ctx, tx, want.Ref)
+		if err != nil {
+			return err
+		}
+		if !found || s.run != want.Ref || run.Mark != record.RunOpen || run.Claim != want.Claim ||
+			run.Role != claim.RoleImplementer || s.standsAt() != phase.Implementing {
+			t.Fatalf("sibling's implementer is no longer running at its original entry: %+v", run)
+		}
+		return nil
+	})
+}
+
+func assertRetainedMergeDelivery(t *testing.T, pool *pgxpool.Pool, engine *Engine, msg record.MergeForwardMessage, deliver bool) {
+	t.Helper()
+	const key = "LEGION-208"
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		issue, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, engine.Deployment(), key, msg)
+		if err != nil {
+			return err
+		}
+		if issue == nil || pr == nil || pr.Number != msg.PullRequest || pr.HeadSHA != msg.Head || pr.Repo != msg.RepoOf(issue.GitHubRepo) ||
+			(left == "") != deliver {
+			t.Fatalf("merge-forward fence for %+v returned pull request %+v and reason %q, want delivery=%t on the named pull request", msg, pr, left, deliver)
+		}
+		return nil
+	})
+}
+
+func assertConflictRecipient(t *testing.T, pool *pgxpool.Pool, engine *Engine, msg record.RoleMessage, to claim.Token, deliver bool) {
+	t.Helper()
+	const key = "LEGION-208"
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		issue, pr, err := ConflictNoticeAt(t.Context(), engine.store, tx, key, *msg.Conflict, to)
+		if err != nil {
+			return err
+		}
+		if !deliver {
+			if issue != nil || pr != nil {
+				t.Fatalf("conflict notice %+v became deliverable to %s, want no delivery", *msg.Conflict, to)
+			}
+			return nil
+		}
+		if issue == nil || issue.Key != key || pr == nil || pr.Repo != msg.Conflict.Repo ||
+			pr.Number != msg.Conflict.Number || pr.HeadSHA != msg.Conflict.Head || record.ConflictNotice(pr) != msg.Body {
+			t.Fatalf("live claim %s received the wrong conflict notice: issue %+v, pull request %+v, want %q", to, issue, pr, msg.Body)
+		}
+		return nil
+	})
+}
+
+func noticeIdentityPullRequest(t *testing.T, pool *pgxpool.Pool, task string) record.PullRequest {
+	t.Helper()
+	pr := ownTaskPullRequest(t, pool, task)
+	wantNumber, wantHead := 42, ownTaskHeadA
+	if task == "b" {
+		wantNumber, wantHead = 45, ownTaskHeadB
+	}
+	if pr.Task != task || pr.Repo != "sjawhar/legion" || pr.Number != wantNumber || pr.HeadSHA != wantHead {
+		t.Fatalf("task %s's pull request = %+v, want sjawhar/legion#%d at %s", task, pr, wantNumber, wantHead)
+	}
+	return pr
 }
 
 // The hold and completion fence must compare the held worker with the same retained ask's
