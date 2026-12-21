@@ -43,7 +43,7 @@ trap 'rm -f -- "$route"; rm -rf -- "$work"' EXIT
 
 if (($# == 0)); then
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-  printf 'github.com:\n    oauth_token: offline-fixture\n' >"$GH_CONFIG_DIR/hosts.yml"
+  printf 'github.com:\n    oauth_token: offline-fixture\n    user: fixture\n' >"$GH_CONFIG_DIR/hosts.yml"
   git init --quiet
   git remote add origin https://github.com/cli/cli.git
   "$stock" alias set route-config --shell \
