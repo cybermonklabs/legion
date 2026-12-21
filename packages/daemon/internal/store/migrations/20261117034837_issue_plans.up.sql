@@ -44,7 +44,7 @@
 -- escalated and refuses the whole state for another, so the update clears the reasons this release
 -- writes, task-stopped and children: each issue held for either is a plain hold after it, which a
 -- retry of either release releases, the stopped step started again and a parent's next phase
--- started while the issues beneath it may still run (docs/kubernetes.md says what to do of each).
+-- started while the issues beneath it may still run (docs/rollbacks/20261117034837_issue_plans.md says what to do of each).
 -- The outbox and the issue records are shared by every project's daemon on the database, so each
 -- delete and the update take the rows of the project that rolls back alone. The tables and the
 -- columns are the database's, so every project's daemon on it rolls back too, and the block runs

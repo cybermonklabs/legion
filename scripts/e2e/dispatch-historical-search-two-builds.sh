@@ -25,9 +25,9 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/two-builds.sh
 . "$root/scripts/e2e/lib/two-builds.sh"
 
-base_port=${HISTORICAL_TWO_BUILDS_BASE_PORT:-19101}
-head_port=${HISTORICAL_TWO_BUILDS_HEAD_PORT:-19102}
-envoy_port=${HISTORICAL_TWO_BUILDS_ENVOY_PORT:-19103}
+base_port=${HISTORICAL_TWO_BUILDS_BASE_PORT:-}
+head_port=${HISTORICAL_TWO_BUILDS_HEAD_PORT:-}
+envoy_port=${HISTORICAL_TWO_BUILDS_ENVOY_PORT:-}
 control=${HISTORICAL_TWO_BUILDS_CONTROL:-}
 call_seconds=30
 two_builds_setup 'dispatch historical search two builds e2e' "$@"
@@ -340,7 +340,9 @@ begin fake-envoy
 two_builds_fake_envoy
 pass
 
+begin identity
 two_builds_identity
+pass
 
 begin base-build
 start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_DEV_EMBEDDER=1

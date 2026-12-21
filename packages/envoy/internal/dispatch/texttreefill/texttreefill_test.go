@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -75,15 +73,6 @@ func withFillBatch(t *testing.T, size int) {
 	was := fillBatch
 	fillBatch = size
 	t.Cleanup(func() { fillBatch = was })
-}
-
-// withRetainBatch stands the retention at a batch size of its own for one test, so a handful of
-// seeded trees takes the several batches a table of them takes.
-func withRetainBatch(t *testing.T, size int) {
-	t.Helper()
-	was := retainBatch
-	retainBatch = size
-	t.Cleanup(func() { retainBatch = was })
 }
 
 // The stored texts of one of every kind of row that holds one, each distinct so that each has a
@@ -658,9 +647,13 @@ func versionCounts(t *testing.T, database *store.Store) map[int]int {
 }
 
 // seedTrees writes count rows of text_trees at version, each with a sum of its own, and the
-// version's finished cursor. The tree bytes are no reading of any text: the retention reads none.
+// version's finished cursor, after making the version's partition, as a store at it would. The
+// tree bytes are no reading of any text: the retention reads none.
 func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	t.Helper()
+	if err := store.EnsureTextTreePartition(context.Background(), database.Pool, version); err != nil {
+		t.Fatalf("make the partition of version %d: %v", version, err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into text_trees (sum, mode, version, tree)
 		select sha256(convert_to($1::integer || '/' || n, 'UTF8')), 0, $1::integer, '\x7b7d'::bytea
@@ -674,9 +667,60 @@ func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	}
 }
 
-// The retention deletes older versions in batches of at most retainBatch rows, one statement each
-// and a rest after each as long as it ran, and then the cursor of every version it dropped.
-func TestTheRetentionDeletesInBatchesAndKeepsTheBuildVersions(t *testing.T) {
+// The retention bound's fallback reads the two newest versions through text_trees, the parent,
+// and its copy of text_trees_by_version: every read of a partition in the bound's plan is an Index
+// Only Scan, and no Seq Scan or Sort reads one, so a partition of millions of rows costs the bound a
+// few index entries. The control is the same plan with index scans off, which the check refuses.
+func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	for _, version := range []int{now - 2, now - 1, now} {
+		seedTrees(t, database, version, 3000)
+	}
+	seed(t, database, `analyze public.text_trees`)
+	plan := func(settings ...string) json.RawMessage {
+		return explaintest.AnalyzedPlanUnder(t, ctx, fill, retainBoundQuery, settings, now, "current", store.OwnerLockLegacyWindow.Seconds())
+	}
+	control := plan(`set local enable_indexonlyscan = off`, `set local enable_indexscan = off`, `set local enable_bitmapscan = off`)
+	explaintest.RequireControlFails(t, "the retention bound planned with index scans off", "the control",
+		"a bound that reads each partition through its version index from one that reads its heap", control,
+		func(tb testing.TB) { requireBoundReadsPartitionsByIndex(tb, control) })
+	requireBoundReadsPartitionsByIndex(t, plan())
+}
+
+// requireBoundReadsPartitionsByIndex fails tb unless plan reads at least one partition of
+// text_trees and reads each with an Index Only Scan, under no Seq Scan or Sort.
+func requireBoundReadsPartitionsByIndex(tb testing.TB, plan json.RawMessage) {
+	tb.Helper()
+	nodes := explaintest.Nodes(tb, plan)
+	partition := func(node explaintest.Node) bool { return strings.HasPrefix(node.Relation, "text_trees_") }
+	reads := 0
+	for index, node := range nodes {
+		if partition(node) {
+			if node.Type != "Index Only Scan" {
+				tb.Errorf("the retention bound's plan reads %s with a %s:\n%s", node.Relation, node.Type, explaintest.Outline(tb, plan))
+			}
+			reads++
+		}
+		if node.Type == "Sort" || node.Type == "Seq Scan" {
+			for _, under := range explaintest.Subtree(nodes, index) {
+				if partition(nodes[under]) {
+					tb.Errorf("a %s of the retention bound's plan reads %s:\n%s", node.Type, nodes[under].Relation, explaintest.Outline(tb, plan))
+				}
+			}
+		}
+	}
+	if reads == 0 {
+		tb.Errorf("the retention bound's plan reads no partition of text_trees:\n%s", explaintest.Outline(tb, plan))
+	}
+}
+
+// The retention drops the partitions of the versions below its bound - the empty legacy partition
+// a database migrated from empty holds, and those of now-3 and now-2 - and keeps the build
+// versions' partitions, deleting no row of text_trees, and then deletes the cursors of the versions
+// it dropped. A second pass finds nothing to drop.
+func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -685,57 +729,38 @@ func TestTheRetentionDeletesInBatchesAndKeepsTheBuildVersions(t *testing.T) {
 	seedTrees(t, database, now-1, 4)
 	seedTrees(t, database, now, 3)
 	seed(t, database, fmt.Sprintf(`insert into text_tree_builds (build_commit, version) values ('previous', %d)`, now-1))
-	withRetainBatch(t, 10)
-	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
-	fill, tracer := tracedFill(t, database, fake, 100*time.Millisecond)
-	rests := newRestRecorder(fake)
+	fill, tracer := tracedFill(t, database, nil, 0)
 
-	done, err := retain(ctx, fill, now, "current", rests.pace(discard))
+	done, err := retain(ctx, fill, now, "current")
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
-	if done.trees != 25 || done.cursors != 2 {
-		t.Errorf("the retention deleted %d trees and %d cursors, want 25 and 2", done.trees, done.cursors)
+	if want := []string{"text_trees_legacy", fmt.Sprintf("text_trees_v%d", now-3), fmt.Sprintf("text_trees_v%d", now-2)}; done.keptFrom != now-1 || !slices.Equal(done.dropped, want) || len(done.skipped) != 0 || done.cursors != 2 {
+		t.Errorf("the retention kept from %d, dropped %v, skipped %v and deleted %d cursors; want %d, %v, none and 2",
+			done.keptFrom, done.dropped, done.skipped, done.cursors, now-1, want)
 	}
-	if want := []int64{10, 10, 5}; !slices.Equal(tracer.deletes, want) {
-		t.Errorf("the retention deleted %v rows a statement, want %v: batches of at most %d", tracer.deletes, want, retainBatch)
-	}
-	if len(rests.rests) != 2 {
-		t.Errorf("the retention rested %d times, want once after each of its two full batches: %+v", len(rests.rests), rests.rests)
-	}
-	for index, rest := range rests.rests {
-		if rest.worked <= 0 || rest.rested < rest.worked {
-			t.Errorf("rest %d was %s after %s of work, want at least as long as the work", index, rest.rested, rest.worked)
-		}
+	if len(tracer.deletes) != 0 {
+		t.Errorf("the retention deleted rows of text_trees, %v a statement, want none: it drops partitions", tracer.deletes)
 	}
 	counts := versionCounts(t, database)
 	if len(counts) != 2 || counts[now] != 3 || counts[now-1] != 4 {
 		t.Errorf("the table holds %v, want 4 rows at version %d and 3 at %d", counts, now-1, now)
 	}
-	var cursors []int
-	rows, err := database.Pool.Query(ctx, `select version from text_tree_rebuild order by version`)
-	if err != nil {
-		t.Fatalf("read the cursors: %v", err)
-	}
-	if cursors, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
-		t.Fatalf("read the cursors: %v", err)
-	}
-	if want := []int{now - 1, now}; !slices.Equal(cursors, want) {
-		t.Errorf("the cursors left are those of versions %v, want %v", cursors, want)
+	if got, want := cursorVersions(t, database), []int{now - 1, now}; !slices.Equal(got, want) {
+		t.Errorf("the cursors left are those of versions %v, want %v", got, want)
 	}
 
-	// Nothing is deleted twice, and a second pass of the retention finds nothing to do.
-	again, err := retain(ctx, fill, now, "current", rests.pace(discard))
+	again, err := retain(ctx, fill, now, "current")
 	if err != nil {
 		t.Fatalf("run the retention again: %v", err)
 	}
-	if again.trees != 0 || again.cursors != 0 {
-		t.Errorf("the second retention deleted %d trees and %d cursors, want none", again.trees, again.cursors)
+	if len(again.dropped) != 0 || again.cursors != 0 {
+		t.Errorf("the second retention dropped %v and %d cursors, want none", again.dropped, again.cursors)
 	}
 }
 
 // The bound never rises above the version this build runs at, even when newer trees exist.
-func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
+func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -748,15 +773,15 @@ func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
 		restore()
 	}
 
-	done, err := retain(ctx, fill, now, "current", unpaced())
+	done, err := retain(ctx, fill, now, "current")
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
-	if done.trees != 0 {
-		t.Errorf("the retention deleted %d rows, want none: the two newest versions are above this build's", done.trees)
+	if done.keptFrom != now || !slices.Equal(done.dropped, []string{"text_trees_legacy"}) {
+		t.Errorf("the retention kept from %d and dropped %v, want %d and the empty legacy partition alone: the two newest versions are above this build's", done.keptFrom, done.dropped, now)
 	}
-	if counts := versionCounts(t, database); counts[now] != 1 {
-		t.Errorf("the table holds %v, want the row at this build's version %d", counts, now)
+	if counts := versionCounts(t, database); counts[now] != 1 || counts[now+1] != 1 || counts[now+2] != 1 {
+		t.Errorf("the table holds %v, want a row at each of %d, %d and %d", counts, now, now+1, now+2)
 	}
 }
 
@@ -828,6 +853,9 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	rows, trees, total, relation := tableSize(t, database)
 	if rows != texts {
 		t.Errorf("the table holds %d trees, want one for each of the %d texts", rows, texts)
+	}
+	if total == 0 || relation == 0 {
+		t.Errorf("text_trees holds %d rows on %d bytes in all and %d bytes of table, want a size above 0: its rows live in its partitions", rows, total, relation)
 	}
 	t.Logf("seeded %d texts, %d bytes of markdown; the pass stored them in %s with %d workers in %d batches",
 		texts, bytes, elapsed.Round(time.Millisecond), fillWorkers, done.batches)
@@ -944,13 +972,15 @@ func markdownOfSize(random *rand.Rand, size int) string {
 }
 
 // tableSize is what text_trees holds and what it costs: its rows, the bytes of tree in them
-// before Postgres compresses any of it, everything the table owns on disk with its TOAST and its
-// index, and the table's own heap.
+// before Postgres compresses any of it, everything its partitions own on disk with their TOAST and
+// their indexes, and their own heaps. The partitioned parent holds no rows and has no storage of its
+// own, so the sizes are summed over pg_partition_tree.
 func tableSize(t *testing.T, database *store.Store) (rows int, trees, total, relation int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*)::int, coalesce(sum(octet_length(tree)), 0),
-		       pg_total_relation_size('text_trees'), pg_table_size('text_trees')
+		       (select coalesce(sum(pg_total_relation_size(relid)), 0)::bigint from pg_partition_tree('text_trees')),
+		       (select coalesce(sum(pg_table_size(relid)), 0)::bigint from pg_partition_tree('text_trees'))
 		  from text_trees
 	`).Scan(&rows, &trees, &total, &relation); err != nil {
 		t.Fatalf("read the table's size: %v", err)

@@ -33,7 +33,6 @@ go_library(
         "//packages/envoy/internal/cipher/awssdk",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/enroll",
-        "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups",
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
@@ -100,7 +99,6 @@ go_binary(
     srcs = ["test_time_unit.go"],
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
-    visibility = ["//packages/envoy:__pkg__"],
 )
 
 # The broker whose BROKER_UPPERCASE_NAMES default is off, set at link time in config's

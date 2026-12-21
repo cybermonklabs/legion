@@ -270,6 +270,23 @@ instance (ids : List String) (X : Task) : Decidable (Goes ids X) := by unfold Go
 theorem getD_mem {l : List Task} {j : Nat} (h : j < l.length) : l.getD j default ∈ l := by
   simp [List.getD_eq_getElem?_getD, h]
 
+/-- No task of `b` verifies where no task of `a` does and each task of `b` is the task of `a` at its index or one that
+does not verify (`aTaskVerifies`). -/
+theorem aTaskVerifies_of_each {a b : List Task} (hl : b.length = a.length) (ha : aTaskVerifies a = false)
+    (h : ∀ j < a.length, b.getD j default = a.getD j default ∨ (b.getD j default).state ≠ TaskVerifying) :
+    aTaskVerifies b = false := by
+  rw [aTaskVerifies_eq_false] at ha ⊢
+  intro t ht
+  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht
+  have hj' : j < a.length := by omega
+  have hb : b.getD j default = b[j] := by
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]
+  rw [← hb]
+  rcases h j hj' with e | e
+  · rw [e]
+    exact ha _ (getD_mem hj')
+  · exact e
+
 /-- An id of a task of `l` is found by `taskIndex`, at an index of a task with that id. -/
 theorem taskIndex_mem {l : List Task} {id : String} (h : id ∈ l.map (·.id)) :
     (taskIndex l id).1 < l.length ∧ (l.getD (taskIndex l id).1 default).id = id := by

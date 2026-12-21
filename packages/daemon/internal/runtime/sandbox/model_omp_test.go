@@ -511,7 +511,7 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 // operator/configured, as an operator's apply.sh does to a route. The same argv with the flag taken
 // out is the control: in `--mode rpc` Oh My Pi refuses it, `Could not restore model
 // operator/saved`, with a non-zero exit. So a route that drops a model a session last used fails
-// none of a pod's resumes (docs/kubernetes.md, "Resume"). The control runs first, for the reason
+// none of a pod's resumes (docs/kubernetes/selecting-the-store.md). The control runs first, for the reason
 // TestTheResumedAgentRunsTheConfiguredModel gives: the flagged resume writes a `model_change` of
 // its own into the session.
 func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {

@@ -1,4 +1,4 @@
-import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import { DISPATCH_KEY_PATTERN, isLegionProjectToken } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,

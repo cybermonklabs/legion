@@ -716,8 +716,8 @@ func TestTwoIssuesProvisionedAtOnceOverlapOnlyInTheirCheckouts(t *testing.T) {
 		if !strings.Contains(listed, strings.ToLower(issue)+":") {
 			t.Errorf("the clone's workspaces %q do not list %s", listed, issue)
 		}
-		if bookmark, at := commitOf(t, working.Clone, working.Bookmark), commitOf(t, working.Dir, "@"); bookmark != at {
-			t.Errorf("%s's bookmark is on %s, want its working copy %s", issue, bookmark, at)
+		if bookmark := commitOf(t, working.Clone, "present("+jjString(working.Bookmark)+")"); bookmark != "" {
+			t.Errorf("%s's bookmark is on %s, want no bookmark while origin has no issue branch", issue, bookmark)
 		}
 		runSetup(t, working.Dir, "jj", "status", "-R", working.Dir)
 	}

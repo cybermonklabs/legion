@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
@@ -77,9 +78,11 @@ harness_test(
 # the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
 # pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
 # bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
-# what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
-# Bun install. It stays external on the host go: it builds pmdoc at the change's base, which differs
-# in every merge group, and that base's modules need not be in the declared module proxy.
+# what it reads: this package's scripts, pmdoc's test sources and those of every package of this
+# repository they import (pmdoc_go_srcs), pmdoc's corpus and block schema (its test_files), the
+# workspace and module files the host go reads, the proof editor's sources and the Bun install. It
+# stays external on the host go: it builds pmdoc at the change's base, which differs in every merge
+# group, and that base's modules need not be in the declared module proxy.
 step_test(
     name = "differential",
     command = [
@@ -92,8 +95,11 @@ step_test(
         "--rendering-reported",
     ],
     data = [
+        ":all_files",
+        ":pmdoc_go_srcs",
         "//:bun_install_inputs",
-        "//packages/envoy:tree",
+        "//:go_work",
+        "//packages/envoy/internal/dispatch/pmdoc:test_files",
         "//packages/proof-editor:srcs",
     ],
     deadline = 180,
@@ -106,5 +112,14 @@ step_test(
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# What differential.sh's `go test -c` of pmdoc compiles at the head: pmdoc_test's sources and those
+# of every package of this repository they import (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "pmdoc_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/dispatch/pmdoc:pmdoc_test"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

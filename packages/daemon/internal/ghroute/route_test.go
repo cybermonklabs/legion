@@ -795,7 +795,9 @@ func TestGhTargetOfRefusalsSayHowToNameTheRepository(t *testing.T) {
 
 // TargetOf names the leaf a command runs as gh's own help names it, a cobra alias read as its
 // command, and, for a leaf's --help, the leaf whose help gh prints; none for a command that runs
-// no leaf: gh's own help, its version, a group alone. The rows are ghroutetest.LeafCommandCalls.
+// no leaf: `gh help` of a leaf here, and gh's version and a group alone in
+// TestAHelpCallNamesItsLeafAndNoOtherPrintOnlyCallNamesOne. The rows are
+// ghroutetest.LeafCommandCalls.
 func TestTargetOfNamesTheLeafCommand(t *testing.T) {
 	t.Parallel()
 	for _, tc := range ghroutetest.LeafCommandCalls {

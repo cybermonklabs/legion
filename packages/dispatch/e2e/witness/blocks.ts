@@ -18,8 +18,7 @@
  *  block of another type, the smallest such block, as a body row a repair promoted into the header
  *  is held in a header row. None of this is a loss: the judge (`judge.ts`) counts words, marks and
  *  box states, never blocks. Words are read as the judge reads them (`holdsWord`), so a word typed
- *  against another reads as both. Everything here is pure over its arguments, so
- *  `e2e/__tests__/witness-blocks.test.ts` reads it with no browser. */
+ *  against another reads as both. Everything here is pure over its arguments. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
@@ -28,7 +27,7 @@ import { holdsWord, type SurfaceRead } from "./judge";
 /** A block of the fixture that a surface lacks. `at` is the block's place in the fixture: the
  *  index of each node on the way to it among its parent's children, from the document's, joined
  *  with dots. */
-export interface MissingBlock {
+interface MissingBlock {
   readonly block: string;
   readonly at: string;
   readonly words: readonly string[];
@@ -161,7 +160,7 @@ function aligned<T, U>(
 
 /** Each block of `fixture` that `surface` lacks, as the module's header says. `deleted` holds the
  *  words the steps delete on purpose. */
-export function missingBlocks(
+function missingBlocks(
   fixture: DocumentJSON,
   surface: DocumentJSON,
   deleted: readonly string[]

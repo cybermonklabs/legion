@@ -30,13 +30,18 @@ go_test(
         "drain_test.go",
         "settings_test.go",
     ],
-    data = ["//packages/envoy:tree"],  # keep
+    data = [":intake-receiver"],  # keep
     embed = [":intake-receiver_lib"],
-    # These tests build the actual command with the host Go tool in the checkout.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    # Its tests start the receiver Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build,
+    # against NATS servers they start in the process, so they run in the sandbox and Bazel can
+    # reuse their result.
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-intake-receiver",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :intake-receiver)",
+        }],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

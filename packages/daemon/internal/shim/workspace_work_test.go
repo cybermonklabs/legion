@@ -22,15 +22,10 @@ import (
 // legion/<workIssue>, which the pod's clone tracks.
 const workIssue = "INFRA-945"
 
-// The read answers whether the issue workspace holds work that no branch or tag on origin holds,
-// read by the real shim with real jj in an issue pod's layout: a bare remote, the pod's colocated
-// clone with Legion's git.abandon-unreachable-commits = false, and the issue workspace added to
-// that clone. Each subtest makes one state of the workspace with the command a role runs and
-// checks that the shim counts work: a commit under a working copy or a local bookmark that
-// origin does not hold, or a change in the working copy, where a commit with
-// no change and no description is no work, and a commit a fetch left visible or a side head no
-// working copy and no bookmark reaches is not counted. The read is the shim's own: Oh My Pi reads
-// nothing of it.
+// The real shim reads an issue workspace with real jj. Legion's clone keeps unreachable commits,
+// so the read must distinguish locally made side heads from heads that a fetch left visible.
+// A local tag alone does not prove that origin holds its target: the pod can import a fetched
+// Git tag without jj recording the remote that supplied it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	useCommandBudget(t)
 	for _, fixture := range []struct {
@@ -66,10 +61,10 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			f.jj(f.ws, "git", "push", "-R", f.ws, "--bookmark", "legion/"+workIssue)
 			return nil
 		}},
-		{name: "7 a side head with no bookmark beside a new working copy is no work", make: func(f *workFixture) []string {
+		{name: "7 a side head with no bookmark beside a new working copy is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
 			f.requireVisibleHead(head, "the side head jj new left")
-			return nil
+			return []string{head}
 		}},
 		{name: "8 the same side head under a local bookmark is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
@@ -109,6 +104,72 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 				f.t.Fatalf("the fetch did not bring tag t1 on %s: tags() & it is %q", tagged, got)
 			}
 			return nil
+		}},
+		{name: "11 a described empty side head jj new -m left is work", make: func(f *workFixture) []string {
+			f.jj(f.ws, "new", "-R", f.ws, "main", "-m", "planned work")
+			planned := f.commit("@")
+			f.jj(f.ws, "new", "-R", f.ws, "main")
+			f.requireVisibleHead(planned, "the described empty commit jj new left")
+			return []string{planned}
+		}},
+		{name: "12 a side head over the role's own unpushed commit lists both", make: func(f *workFixture) []string {
+			f.write("first.txt")
+			f.jj(f.ws, "commit", "-R", f.ws, "-m", "first unpushed work")
+			first := f.commit("@-")
+			head := f.sideHead()
+			f.requireVisibleHead(head, "the side head jj new left")
+			return []string{head, first}
+		}},
+		{name: "13 a side head held only by a local tag is work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "tag", "local-only", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the local tag does not reach %s: tags() & it is %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only tag %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "14 a side head held by a tag jj fetched from origin is no work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "push", "--quiet", "origin", head+":refs/tags/remote-only")
+			f.jj(f.clone, "git", "fetch", "-R", f.clone)
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != head {
+				f.t.Fatalf("the origin tag does not reach %s: %q", head, got)
+			}
+			return nil
+		}},
+		{name: "15 an imported local tag later deleted leaves its side head as work", make: func(f *workFixture) []string {
+			tree := f.git(f.clone, "rev-parse", "main^{tree}")
+			head := f.git(f.clone, "commit-tree", tree, "-p", "main", "-m", "local imported work")
+			f.git(f.clone, "tag", "local-temporary", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.git(f.clone, "tag", "-d", "local-temporary")
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.requireVisibleHead(head, "the commit the local tag left")
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only commit %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "16 a Git tag fetched under the pod's no-tag policy is still work to the shim", make: func(f *workFixture) []string {
+			f.jj(f.clone, "config", "set", "-R", f.clone, "--repo", "remotes.origin.fetch-tags", "~*")
+			f.git(f.clone, "config", "remote.origin.tagOpt", "--no-tags")
+			tree := f.git(f.remote, "rev-parse", "main^{tree}")
+			head := f.git(f.remote, "commit-tree", tree, "-p", "main", "-m", "archived work")
+			const tag = "refs/tags/archive/fetched-with-git"
+			f.git(f.remote, "update-ref", tag, head)
+			f.git(f.clone, "fetch", "--quiet", "origin", tag+":"+tag)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the fetched tag does not reach %s: %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("jj unexpectedly recorded the Git-fetched tag as origin's: %q", got)
+			}
+			return []string{head}
 		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
@@ -289,7 +350,7 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // shim reads its issue's own branch from the workspace's name (startsAtBranch, workspace.TaskDir),
 // and the read the clone's Git directory from the layout. Every command is real git or jj under
 // the fixture's isolated home, which the shim under test is given too (workspaceCommand,
-// docs/testing.md).
+// docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string

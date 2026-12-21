@@ -10,6 +10,10 @@ ignore_directories([
     # Version control: no package lives there, and a walk of //... would read every object.
     ".git",
     ".jj",
+    # The linked worktrees some setups keep at the repository's root (.gitignore's /.worktrees/):
+    # each is a whole checkout, whose BUILD files would otherwise be packages of this one, and so
+    # subpackages of the root's tree aggregates (bazel/go/defs.bzl).
+    ".worktrees",
     # bun install's output, on a developer's machine; the Bun targets read the install that
     # bazel/bun/repositories.bzl makes.
     "**/node_modules",

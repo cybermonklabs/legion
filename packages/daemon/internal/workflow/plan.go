@@ -415,11 +415,18 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if err != nil {
 		return err
 	}
+	return e.rateRunOf(ctx, tx, issue, step, latest, rating)
+}
+
+// rateRunOf writes rating onto the record of run, a run of step of issue's run: a step record row
+// whose id is the run's (StepID, from its count of starts), carrying the identity fields rateRetro
+// names and the rating, and no moment and no result.
+func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, run record.Run, rating record.PlanRating) error {
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
+	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(run.Claim), run.Ref.Starts())
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }

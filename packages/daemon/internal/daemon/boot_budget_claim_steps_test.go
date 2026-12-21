@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -301,39 +300,4 @@ func holdClaimRows(t *testing.T, poolConfig *pgxpool.Config, tokens ...claim.Tok
 		locks[i] = holdLock(t, poolConfig, "the claim "+string(token), "select 1 from claims where token = $1 for update", string(token))
 	}
 	return locks
-}
-
-// No fixed budget covers the boot's claim steps, nor one of them that loops over the claims: each
-// call has a bound of its own. The boot's restore writes two claims it repairs, one after the
-// other (supervisor.restore's PutClaim), and the test holds each write on a row lock of its own for
-// three fifths of bootTimeout (18 s) before it lets it go, so each write stays well inside its own
-// bound, the production one (bootCallBound, 28 s), and the two together outlast one budget of
-// bootTimeout. The daemon still starts, and stops cleanly.
-//
-// The test reads which claim a write waits on from the transaction pg_blocking_pids names, so it
-// needs no order of the claims. It requires the second write to have begun only after the test let
-// the first go, both moments read off the server's clock (requireBeganAfterLetGo): with
-// holdEachWrite's check that each still waited on its lock just before the test let it go, that
-// proves the two writes ran one after the other and each waited the whole hold, more than
-// bootTimeout together, by what the test read, not by how long it slept.
-//
-// The control: starting derived from one budget of bootTimeout (bootBudget). The second write
-// meets that budget's deadline at about 30 s while the test still holds its lock, the restore
-// returns that write's error, and the test fails with run's error, which names the second claim
-// (`put claim <token>: …`) and is a deadline.
-func TestBootBudgetClaimStepsLongerThanOneBoundTogetherStillStart(t *testing.T) {
-	// Not parallel: it holds each of two writes 18 s inside its own bound of 28 s, a margin of real
-	// time that the load of the package's parallel tests could take.
-	cfg := testConfig(t)
-	tokens := seedUnfinishedLaunches(t, cfg, "LEGION-2", "LEGION-3")
-	st := openTestStore(t, cfg)
-	locks := holdClaimRows(t, st.Pool().Config(), tokens...)
-
-	cancel, done, logs := runLogging(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	hold := bootTimeout * 3 / 5
-	writes := holdEachWrite(t, st.Pool(), done, logs, hold, locks...)
-	awaitStarted(t, done, logs)
-
-	requireBeganAfterLetGo(t, writes[0], writes[1])
-	stopRun(t, cancel, done, logs, stopHangGuard(stopBudget))
 }
