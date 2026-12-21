@@ -980,6 +980,7 @@ two servers never count one issue at once, since each count takes that issue's o
   read its record, the server retries after one minute and doubles the wait up to one hour,
   capped at the UTC day's end.
   After an attempt finds the day served, its next attempt is scheduled 24 hours after that attempt began.
+  The sweep starts only once its definition's fill has ended: an attempt before that records no start, ranks nothing, leaves the day unserved and logs `dispatch: backlink count sweep held: the fill has not ended`, and the fill's end starts the day's sweep at once, without waiting for the retry.
   The sweep finds a mark that was lost after its write committed.
   It compares every stored count of every issue,
   the issues with the most links first, with the count made now under that issue's claim, each
@@ -987,8 +988,8 @@ two servers never count one issue at once, since each count takes that issue's o
   again; it stores nothing itself. Each part that differs is
   logged, at WARN, as
   `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`,
-  `none` for a part that is not there. It leaves an issue the server already owes a count, and,
-  while the fill runs, an issue the fill has not reached. `issue_backlink_count_definitions` records when
+  `none` for a part that is not there. It leaves an issue the server already owes a count.
+  `issue_backlink_count_definitions` records when
   the last sweep started and ended, and when the first one that ended started and ended; each
   sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`,
   the second with its `length`.

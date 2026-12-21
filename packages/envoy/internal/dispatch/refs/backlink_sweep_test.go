@@ -62,7 +62,7 @@ func backlinkSweepLines(t *testing.T, logs *logtest.Buffer, msg string) []map[st
 }
 
 // TestSweep holds the sweep to finding each kind of lost mark on an existing count, each over the
-// correctness seed with every count stored, on a database of its own:
+// correctness seed with every count stored and the fill ended, on a database of its own:
 //
 //   - lost-public-mark: a comment's mention of ACME-4, which every reader sees, so ACME-4's first
 //     part is stored one below the count;
@@ -127,6 +127,7 @@ func TestSweep(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			database, seed, worker := backlinkSettledSeed(t, "definition")
+			fillToTheEnd(t, worker)
 			logs := &logtest.Buffer{}
 			worker.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 			part := c.part(t, database.Pool)
@@ -441,6 +442,77 @@ func backlinkSweepServedDays(t *testing.T, q store.Queryer) []time.Time {
 		t.Fatalf("read the days the sweep's lease served: %v", err)
 	}
 	return days
+}
+
+// TestTheSweepWaitsForTheFillsEnd holds the sweep to the definition's fill. Over the correctness
+// seed, its raw marks dropped so that the fill alone counts it, a process registers its definition
+// and starts its sweep loop on a fake clock before any fill has run:
+//
+//   - unfilled: the loop's first attempt records no start, opens no transaction, so it ranks
+//     nothing, logs that the fill holds it, serves no day, and waits backlinkSweepRetry to try
+//     again;
+//   - woken: the process's fill loop then fills the definition, and the fill's end wakes the sweep
+//     loop with its clock not moved: its sweep starts after the fill ended, ends and serves the
+//     day, and the loop waits out the day;
+//   - every-issue: that sweep compared every issue, each of which the fill stored, and marked none.
+func TestTheSweepWaitsForTheFillsEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	newBacklinkSeed(t, database)
+	dropBacklinkMarks(t, database)
+	var armed atomic.Bool
+	var begins atomic.Int32
+	logs := &logtest.Buffer{}
+	pool := &backlinkSweepPool{BacklinkPool: database.Pool, begin: func() error {
+		if armed.Load() {
+			begins.Add(1)
+		}
+		return nil
+	}}
+	process := &backlinkProcess{identity: newBacklinkIdentity(pool, "backlink-sweeper", slog.New(slog.NewJSONHandler(logs, nil)), thisBacklinkBuild()), logs: logs}
+	process.tick(t)
+	definition := process.current(t)
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatalf("count the seed's issues: %v", err)
+	}
+
+	armed.Store(true)
+	fake := startBacklinkSweep(t, database, process.identity, backlinkSweepStart)
+	retryAt := backlinkSweepStart.Add(backlinkSweepRetry)
+	if waits := fake.AwaitArmed(t, "the sweep loop to wait after its first attempt", 1); !waits[0].Equal(retryAt) {
+		t.Errorf("after its first attempt, before any fill ran, the sweep loop waits until %v, want %s: backlinkSweepRetry, to try again in the day it did not serve", waits, retryAt)
+	}
+	armed.Store(false)
+	if record := readBacklinkSweepRecord(t, database.Pool, definition.ID); !record.equal(backlinkSweepRecord{}) {
+		t.Errorf("the attempt before any fill ran left the sweep record %+v, want no start", record)
+	}
+	if n := begins.Load(); n != 0 {
+		t.Errorf("the attempt before any fill ran opened %d transactions, want none: it ranks nothing", n)
+	}
+	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 0 {
+		t.Errorf("the attempt before any fill ran served the days %v, want none", days)
+	}
+	if lines := backlinkSweepLines(t, logs, "dispatch: backlink count sweep held: the fill has not ended"); len(lines) != 1 || lines[0]["definition"] != definition.ID {
+		t.Errorf("the attempt before any fill ran logged %v, want one line that the fill holds the sweep of definition %s", lines, definition.ID)
+	}
+
+	startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, process.identity, 1) })
+	filled := testwait.Until(t, "the definition's fill to end", func() (time.Time, bool) {
+		_, ended := fillTimes(t, database, definition.ID)
+		return ended, !ended.IsZero()
+	})
+	fake.AwaitArmedAt(t, "the sweep loop, woken by the fill's end with its clock not moved, to wait out the day its sweep served", backlinkSweepStart.Add(BacklinkSweepPeriod))
+	if record := readBacklinkSweepRecord(t, database.Pool, definition.ID); record.lastEnded.IsZero() || !record.lastStarted.After(filled) {
+		t.Errorf("after the fill's end the sweep record is %+v, want a sweep that started after the fill ended at %s, and ended", record, filled)
+	}
+	if days := backlinkSweepServedDays(t, database.Pool); len(days) != 1 || !days[0].Equal(time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("after the fill's end duty_passes records the days %v served, want 2026-12-08 alone", days)
+	}
+	if ended := backlinkSweepLines(t, logs, "dispatch: backlink count sweep ended"); len(ended) != 1 || ended[0]["issues"] != float64(issues) || ended[0]["marked"] != float64(0) {
+		t.Errorf("the sweeps logged the ends %v, want one, after the fill, that compared all %d issues and marked none", ended, issues)
+	}
 }
 
 // TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds holds the sweep's daily period
