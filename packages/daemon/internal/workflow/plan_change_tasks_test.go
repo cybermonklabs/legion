@@ -243,16 +243,17 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 
 // A later version adds, changes and removes tasks by the state of each. Of tasks a (`implementer
 // reviewer`, running at its implementer's step), g (`implementer`, needing a), k (`tester`,
-// needing a) and z (`implementer`, needing g and k, the task that merges), each step its own
-// agent's, version 2 adds f (`implementer tester`, needing nothing, which z now needs in place of
-// k), changes g's steps to `implementer reviewer` and removes k, neither of which has started:
-// Legion takes it, f runs in the same transaction, g waits with its two steps, and k is gone,
-// never started. Version 3 changes the steps of the running a and is refused with the one reason
-// that names a, and a keeps the steps it started with: its implementation passes, on stepRoot's
-// #42 on the issue's branch, which a holds, and its review approved, a is done at step 2, its
-// last. g, whose need is done, starts on a branch of its own and runs its changed steps, its
-// implementation, on g's own pull request, moving it to its new review under its own reviewer; no
-// tester ever starts.
+// needing a) and z (`implementer tester`, needing g and k, the task that merges), each step its own
+// agent's but z's two, version 2 adds f (`implementer tester`, needing nothing, which z now needs in
+// place of k), changes g's steps to `implementer reviewer` and removes k, neither of which has
+// started: z's own tester attests it, so the change of z's needs is no change of a task no step
+// attests (plan.UnattestedSince), and Legion takes it, f runs in the same transaction, g waits
+// with its two steps, and k is gone, never started. Version 3 changes the steps of the running a
+// and is refused with the one reason that names a, and a keeps the steps it started with: its
+// implementation passes, on stepRoot's #42 on the issue's branch, which a holds, and its review
+// approved, a is done at step 2, its last. g, whose need is done, starts on a branch of its own and
+// runs its changed steps, its implementation, on g's own pull request, moving it to its new review
+// under its own reviewer; no tester ever starts.
 //
 // The fault it catches is a version that changes what runs, or that loses a task it adds or
 // changes (its control: version 3 changing only the waiting g again, which Legion takes, so the
@@ -266,12 +267,12 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "g", steps: []string{"implementer:g"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-c"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+		planTask{id: "z", steps: []string{"implementer:z", "tester:z"}, agents: []claim.Agent{"impl-c", "impl-c"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
 	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"})
 	gChanged := keyed(t, "g", "", []string{"implementer:g", "reviewer:gr"}, "a")
-	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f", "g")
+	zBlock := keyed(t, "z", "", []string{"implementer:z", "tester:z"}, "f", "g")
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
 
