@@ -2144,7 +2144,19 @@ func decodeStrictJSON(raw []byte) (any, error) {
 func compareJSONValues(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
 	// A path rule sees the value as its side holds it, before any binding below reads it: a
 	// Derived binding of a nested JSON text would otherwise judge the text whole and the rule never
-	// run. Several rules at one location run in the list's order, each on the one before's output.
+	// run.
+	left, right, done := identifierApplyPathRules(path, left, right, cfg, res)
+	if done {
+		return
+	}
+	compareJSONValuesAfterPathRules(path, left, right, lObs, rObs, cfg, r4ByPath, res)
+}
+
+// identifierApplyPathRules runs each path rule of cfg whose pattern matches path on left and right,
+// in the list's order, each on the one before's output, and reports whether a rule judged the rest
+// of the pair (done). A rule that fails is a difference and leaves the values as they were, so the
+// rules after it, and the comparison after them, still see every other difference.
+func identifierApplyPathRules(path string, left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool) {
 	for i := range cfg.scopedCompat {
 		sc := &cfg.scopedCompat[i]
 		if sc.Rule.UnwrapBody == nil || !identifierPathMatches(sc.Path, path) {
@@ -2156,13 +2168,18 @@ func compareJSONValues(path string, left, right any, lObs, rObs identifierObserv
 		newL, newR, done, err := identifierScopedUnwrap(sc.Rule, left, right, cfg, res)
 		if err != nil {
 			res.Differences = append(res.Differences, fmt.Sprintf("%s compat rule %s body unwrap failed: %v", path, sc.Rule.ID, err))
-			return
+			continue
+		}
+		if done {
+			return newL, newR, true
 		}
 		left, right = newL, newR
-		if done {
-			return
-		}
 	}
+	return left, right, false
+}
+
+// compareJSONValuesAfterPathRules is compareJSONValues once the path rules at path ran.
+func compareJSONValuesAfterPathRules(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
 	// A stored answer that is a JSON text takes the nested-JSON binding (nestedJSON) unless a
 	// permission names one of its members, whose comparison binds the rest of it the same way.
 	if perm, ok := r4ByPath[path]; ok && perm.Member != "" {
@@ -2387,9 +2404,15 @@ func identifierLoneCRCount(values []string, v any) int {
 // comparison and the unwrap would let a lone-CR identifier value through, by judging the rest of a
 // pair of values that holds one (done) or by removing or changing one, the rule does not apply:
 // the values stay as they were and their difference stays, while every other rule still applies.
+// A rule that fails applies nothing, so it leaves no binding either.
 func identifierScopedUnwrap(rule identifierCompatibilityRule, left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
 	if !identifierLoneCRScoped(cfg) {
-		return rule.UnwrapBody(left, right, cfg, res)
+		bound := len(res.Bindings)
+		newLeft, newRight, done, err := rule.UnwrapBody(left, right, cfg, res)
+		if err != nil {
+			res.Bindings = res.Bindings[:bound]
+		}
+		return newLeft, newRight, done, err
 	}
 	var scratch identifierComparisonResult
 	newLeft, newRight, done, err := rule.UnwrapBody(left, right, cfg, &scratch)
@@ -2402,7 +2425,9 @@ func identifierScopedUnwrap(rule identifierCompatibilityRule, left, right any, c
 	if err == nil && letThrough {
 		return left, right, false, nil
 	}
-	res.Bindings = append(res.Bindings, scratch.Bindings...)
+	if err == nil {
+		res.Bindings = append(res.Bindings, scratch.Bindings...)
+	}
 	res.absorb(scratch, "", "")
 	return newLeft, newRight, done, err
 }
@@ -8703,6 +8728,7 @@ func expandR4TablePaths[T any](table, rowRoot string, src map[string]T) map[stri
 }
 
 func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms map[string]map[int]map[string]int, used []bool, scoped []scopedCompatRule, res *identifierComparisonResult) {
+	attrCfg := identifierComparisonConfig{Mode: cfg.Mode, IDBinder: cfg.IDBinder, LoneCRValues: cfg.LoneCRValues, scopedCompat: scoped}
 	streams := sortedMapKeys(left.Logs, right.Logs)
 	for _, stream := range streams {
 		lEntries, lOK := left.Logs[stream]
@@ -8767,6 +8793,12 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 					})
 					continue
 				}
+				// A path rule sees the attribute as its side logged it, before any check below reads it,
+				// and takes out only the difference it names: the check still judges the rest.
+				lVal, rVal, done := identifierApplyPathRules(path, lVal, rVal, attrCfg, res)
+				if done {
+					continue
+				}
 				if cfg.LogLeftLineFeeds[path] {
 					ls, ok := lVal.(string)
 					if !ok {
@@ -8800,8 +8832,7 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 					}
 					continue
 				}
-				compareJSONValues(path, lVal, rVal, identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin},
-					identifierComparisonConfig{Mode: cfg.Mode, IDBinder: cfg.IDBinder, LoneCRValues: cfg.LoneCRValues, scopedCompat: scoped}, nil, res)
+				compareJSONValuesAfterPathRules(path, lVal, rVal, identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, attrCfg, nil, res)
 			}
 		}
 	}
