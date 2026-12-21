@@ -21,6 +21,7 @@ import { RowDismissContext } from "./DismissControl";
 import { cardIssue, installInboxApiMocks } from "./inbox-fixture";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
+import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
 
 /**
@@ -317,6 +318,51 @@ test("an issue message uses its own page and message kind in the card head", asy
   }
 });
 
+test.each([
+  ["comment", "comment-1", "/issues/CORE-1/comments/comment-1", "dispatch://CORE-1/comment/comment-1"],
+  [
+    "message",
+    "message-1",
+    "/issues/CORE-1/messages/message-1",
+    "dispatch://CORE-1/message/message-1",
+  ],
+] as const)(
+  "the opened %s copies its root from More in the pane and drawer",
+  async (kind, id, ref, reference) => {
+    const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
+    const thread: MyReplyThreadRow = {
+      ...threadNamingNoBlock(false),
+      anchor: undefined,
+      issue_status: "in_progress",
+      kind,
+      ref,
+      thread_id: id,
+    };
+    try {
+      for (const item of [<ThreadPane thread={thread} />, <ThreadRowCard thread={thread} />]) {
+        const user = userEvent.setup();
+        mocks.getIssue.mockClear();
+        const { view } = renderThread(item);
+        const write = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+        try {
+          // Both bodies already read their issue. Opening More and copying adds no read.
+          await waitFor(() => expect(mocks.getIssue).toHaveBeenCalledTimes(1));
+          const opened = within(view.container);
+          await user.click(opened.getByRole("button", { name: "More", exact: true }));
+          await user.click(opened.getByRole("menuitem", { name: `Copy reference ${reference}` }));
+          await waitFor(() => expect(write.mock.calls).toEqual([[reference]]));
+          expect(mocks.getIssue).toHaveBeenCalledTimes(1);
+        } finally {
+          write.mockRestore();
+          view.unmount();
+        }
+      }
+    } finally {
+      messages.mockRestore();
+    }
+  }
+);
+
 test("the thread head dismisses the exact row and version the reader saw", async () => {
   const thread = threadNamingNoBlock(false);
   const dismiss = jest.fn();
@@ -353,6 +399,7 @@ test("an agent thread keeps its session name and live page in the card head", as
       "href",
       "/agents/planner/live"
     );
+    expect(within(head).queryByRole("menuitem", { name: /^Copy reference/ })).toBeNull();
   } finally {
     view.unmount();
     messages.mockRestore();
