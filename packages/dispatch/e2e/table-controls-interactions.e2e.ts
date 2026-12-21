@@ -52,7 +52,7 @@ import {
   askCard,
   askControls,
   backToList,
-  headControls,
+  cardHead,
   inboxList,
   inboxPane,
   inboxRow,
@@ -2651,11 +2651,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const [personWord, person] = step === 0 ? ["bo", "bob"] : ["car", "carol"];
   const [repositoryWord, repositoryLeft, repositoryPicked] =
     step === 0 ? ["acme/gadgets", [], /^acme\/gadgets$/] : ["inh", ["Inherit"], /^acme\/widgets$/];
-  // The head of the pane a row opens, for the row picked: the reading column's, or below its
-  // width the reading view's (INFRA-5200), whose head's controls a phone draws under the view's
-  // More (#6159's `PhoneReadingView`), outside the pane, which each list's reach opens there
-  // (`headControls`).
-  const paneHead = inboxPane(page).or(readingView(page).locator("[data-inbox-more-menu]"));
+  // The selected row's card head is inside the pane at every width.
+  const paneHead = cardHead(page);
   // The Inbox's two Snoozes. A row's Snooze is in the head of the pane its row opens.
   const snoozed = seed.snoozes[step] ?? { after: "", bulk: "", row: "" };
   const rowSnooze = listTrigger(paneHead, /^Snooze /);
@@ -2820,7 +2817,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await navigateInApp(page, "/");
         await expect(inboxRow(page, snoozed.row)).toBeVisible();
         await selectRow(page, snoozed.row);
-        await headControls(page);
       },
       trigger: rowSnooze,
       value: later,
@@ -2863,7 +2859,6 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await navigateInApp(page, "/");
         await expect(inboxRow(page, prioritized.ask)).toBeVisible();
         await selectRow(page, prioritized.ask);
-        await headControls(page);
       },
       trigger: inboxPriority,
       value: shown(inboxPriority),

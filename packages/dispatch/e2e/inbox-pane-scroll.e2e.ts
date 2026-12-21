@@ -7,7 +7,14 @@ import { type Browser, expect, test } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import {
+  cardHead,
+  inboxList,
+  inboxPane,
+  openCardHeadMore,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
@@ -235,10 +242,9 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       // The section's own block is read for the life of the column too: Open page now names
       // the heading the edit put immediately above the anchored block.
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      await expect(pane.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        new RegExp(`#b-${heading}$`)
-      );
+      await expect(
+        cardHead(page).locator("[data-ask-more-menu] a[data-inbox-owner]")
+      ).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
     // Two: a row added above the open one in the Inbox list.
@@ -534,7 +540,9 @@ test("Next change moves the column to the next changed block", async ({ browser 
     await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
     // The first marked block stands far down the document, so the step is a real move.
-    await pane.locator("header").getByRole("button", { exact: true, name: "Next change" }).click();
+    await (await openCardHeadMore(page))
+      .getByRole("button", { exact: true, name: "Next change" })
+      .click();
     await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
     expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
@@ -565,7 +573,7 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    await (await openCardHeadMore(page)).getByRole("button", { name: "Skip to the answer" }).click();
 
     // A drawing pass inside the placement's bound that moves no block: another session rewords a
     // line far below the question and leaves it as long as it was. A placement still holding the
@@ -642,7 +650,7 @@ test("an approval whose answers carry no reading still marks what changed @pr", 
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Next change" })
+      (await openCardHeadMore(page)).getByRole("button", { exact: true, name: "Next change" })
     ).toBeEnabled();
     await expect(pane.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {

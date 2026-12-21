@@ -725,12 +725,10 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
       if (!wide) {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
-      // The head holds the priority control: the pane's own header, or on a phone the reading
-      // view's More panel.
+      // The card head holds the priority control at both widths.
       await expectPriorityControl(await headControls(page), seeded, side);
       await expect(listForm(inboxPane(page), "urgency", "badge")).toHaveCount(0);
       if (isPhone(page)) {
-        await page.keyboard.press("Escape");
         await backToList(page);
       }
     }

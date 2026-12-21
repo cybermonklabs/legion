@@ -868,9 +868,10 @@ test("the reading pane keeps its approval view and the block draws the body with
   await expect(
     pane.getByRole("region", { name: `Document version ${data.asks.approval.version}` })
   ).toBeVisible();
-  await expect(button(pane.locator("header"), "Approve")).toBeVisible();
-  await expect(pane.getByTestId(`ask-${data.asks.approval.id}`)).toHaveCount(0);
-  await expect(pane.locator(BODY)).toHaveCount(0);
+  const approval = pane.getByTestId(`ask-${data.asks.approval.id}`);
+  await expect(button(approval, "Approve")).toBeVisible();
+  await expect(approval.locator(BODY)).toBeVisible();
+  await expect(approval.getByRole("radio", { exact: true, name: "Approve" })).toHaveCount(0);
 
   for (const id of [data.asks.byOption.id, data.records.anchored, data.records.questionShaped]) {
     await selectRow(page, id);

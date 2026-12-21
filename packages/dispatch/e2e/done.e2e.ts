@@ -45,11 +45,12 @@ import {
 } from "./inbox-filter";
 import {
   backToList,
+  cardHead,
   centreRow,
-  headControls,
   inboxList,
   inboxPane,
   listScrollTop,
+  openCardHeadMore,
   paneScroller,
   readingView,
   selectRow,
@@ -927,12 +928,6 @@ async function expectBackInInbox(threadId: string): Promise<void> {
     .toBe(true);
 }
 
-/** Where the open row's head stands: in the reading pane or view, and on a phone under the
- *  reading view's More, which this opens (`headControls`). */
-function headOf(page: Page): Promise<Locator> {
-  return isPhone(page) ? headControls(page) : Promise.resolve(inboxPane(page));
-}
-
 /** The row the Inbox's keys act on, by its id: the focused row, else the row the reading column
  *  shows (`aria-current`); null when there is none. */
 function rowInHand(page: Page): Promise<string | null> {
@@ -1321,7 +1316,9 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       reach: async () => {
         await done();
         await selectRow(page, thread(0).id);
-        await (await headOf(page)).getByRole("link", { exact: true, name: "Open page" }).click();
+        await (await openCardHeadMore(page))
+          .getByRole("link", { exact: true, name: "Open page" })
+          .click();
         await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/issues\/CEN-/u);
       },
     },
@@ -1334,7 +1331,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         const { id, threadId } = thread(0);
         await selectRow(page, id);
         await page.evaluate(() => navigator.clipboard.writeText(""));
-        await (await headOf(page)).locator("[data-copy-ref] button").first().click();
+        await (await openCardHeadMore(page)).locator("[data-copy-ref] button").first().click();
         await expect
           .poll(() => page.evaluate(() => navigator.clipboard.readText()))
           .toContain(threadId);
@@ -1350,7 +1347,10 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         const ref = (rows ?? []).find((answer) => answer.ask_id === seed.opened)?.ref;
         if (ref === undefined) throw new Error("the answers read names no page of the opened ask");
         await selectRow(page, seed.opened);
-        const open = (await headOf(page)).getByRole("link", { exact: true, name: "Open page" });
+        const open = (await openCardHeadMore(page)).getByRole("link", {
+          exact: true,
+          name: "Open page",
+        });
         await expect(open).toBeVisible();
         await open.click();
         await expect
@@ -1507,7 +1507,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
         await done();
         const { id, threadId } = thread(2);
         await selectRow(page, id);
-        await (await headOf(page)).locator(`[data-inbox-dismiss="${id}"]`).click();
+        await cardHead(page).locator(`[data-inbox-dismiss="${id}"]`).click();
         await expectBackInInbox(threadId);
       },
     },

@@ -36,7 +36,7 @@ import {
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askControls, inboxPane, inboxRow, openCardHeadMore, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -1027,13 +1027,11 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
   try {
     const page = await alice.newPage();
 
-    // The Inbox row's own link for the request lands on the spec, approve control in view — not
-    // the Conversation turn `useItemLanding` fell through to before this fix. From 1280 px the
-    // reading column's head carries the selected question's owner link too (INFRA-575), and it
-    // names the same address; following the row's link is the row's click, not the list's
-    // selection, so the issue it opens stays open.
+    // The row's owner link and the card head's Open page name the same spec. Following the row's
+    // link is the row's click, not the list's selection, so the issue it opens stays open.
     await page.goto("/");
-    const head = (await askControls(page, requested.ask.id)).locator("[data-inbox-owner]");
+    await askControls(page, requested.ask.id);
+    const head = (await openCardHeadMore(page)).locator("[data-inbox-owner]");
     const owner = inboxRow(page, requested.ask.id).locator("[data-inbox-owner]");
     await expect(owner).toHaveAttribute("href", (await head.getAttribute("href")) ?? "");
     await owner.click();
@@ -1192,9 +1190,9 @@ function markOf(scope: Page | Locator, rowId: string): Locator {
   return scope.locator(`[data-inbox-row="${rowId}"] [data-inbox-approval]`);
 }
 
-/** The reading column's head. */
+/** The reading column holds the card and its approval lines. */
 function paneHead(page: Page): Locator {
-  return inboxPane(page).locator("header").first();
+  return inboxPane(page);
 }
 
 /** The head's gate lines, in their order. */

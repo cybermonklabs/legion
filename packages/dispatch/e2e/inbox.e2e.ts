@@ -45,9 +45,11 @@ import {
   askCard,
   askControls,
   backToList,
+  cardHead,
   inboxList,
   inboxPane,
   inboxRow,
+  openCardHeadMore,
   readingView,
   selectRow,
 } from "./inbox-pane";
@@ -121,33 +123,17 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
-    const blockingCard = await askCard(page, blocking.id);
-    // The ask's own reference is on the provenance line; the session's own handles - its ID,
-    // its title, its tmux target - are in the popover the chevron beside the asker's name opens,
-    // so the line fits a phone and a 280 px margin without pushing the reference out of reach
-    // (LEGION-67).
+    await askCard(page, blocking.id);
+    // The card head's More holds the reference and the session's three copy handles.
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
-    await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
-    await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
-    const handles = page
-      .getByRole("dialog")
-      .filter({ has: page.getByRole("button", { name: "Copy session ID e2e-session" }) });
-    const copyButtons = handles.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(3);
-    expect(
-      await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
-    ).toEqual([
-      "Copy session ID e2e-session",
-      "Copy session title e2e-session-title",
-      "Copy tmux target dev:4.7",
-    ]);
-    await handles.getByRole("button", { name: "Copy session ID e2e-session" }).click();
-    await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
-    await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
-    await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
-    await page.keyboard.press("Escape");
-    await expect(handles).toHaveCount(0);
-    await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
+    const menu = await openCardHeadMore(page);
+    const copyButtons = menu.getByRole("button", { name: /^Copy / });
+    await expect(copyButtons).toHaveCount(4);
+    await menu.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await expect(menu.getByText("Copied", { exact: true })).toBeVisible();
+    await menu.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
+    await menu.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await menu.getByRole("button", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
   } finally {
@@ -1609,9 +1595,9 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await navigateInApp(page, "/?assignee=everyone");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {
-      await expect(
-        (await askControls(page, ask.id)).getByRole("button", { name: /^Assign / })
-      ).toHaveCount(0);
+      await askControls(page, ask.id);
+      await openCardHeadMore(page);
+      await expect(cardHead(page).getByRole("button", { name: /^Assign / })).toHaveCount(0);
     }
   } finally {
     await alice.close();
@@ -1878,7 +1864,11 @@ for (const refusal of [
         // The refusal never draws over the issue key. Where it lands is that box's own business:
         // beside the key when it is wide enough and on the line below when it is not. Asserting
         // "below" pinned one of those two layouts and went red on the other.
-        const key = await controls.locator("[data-inbox-owner]").first().boundingBox();
+        const key = await readingView(page)
+          .locator(`[data-inbox-reading-title] [data-issue-unit="${issue.key}"]`)
+          .or(controls.locator(`[data-issue-unit="${issue.key}"], [data-inbox-owner]`))
+          .first()
+          .boundingBox();
         // The refusal itself, not its Retry: the alert is the wide thing, and measuring the
         // narrow control inside it checked something the assertion does not claim.
         const alert = await controls.getByRole("alert").boundingBox();
@@ -1983,9 +1973,9 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
-    // More lies over the top of the item, where the card's first line and its asker stand: the
-    // reader shuts it before reaching for who the question reaches, in the asker's popover.
-    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+    // The card head's menu can be shut before opening the asker's popover.
+    const more = cardHead(page).locator("[data-ask-more]");
+    await openCardHeadMore(page);
     await more.click();
     await expect(more).toHaveAttribute("aria-expanded", "false");
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
