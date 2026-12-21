@@ -70,7 +70,7 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 		"review_id": "7012", "submitted_at": "2026-11-19T09:00:00Z", "commit_id": nulHead, "head_sha": nulHead,
 		"body": "looks good\x00 ship it",
 	})
-	sent, err := js.Publish(requestContext(t), review.subject, review.data)
+	sent, err := js.Publish(testwait.Context(t), review.subject, review.data)
 	if err != nil {
 		t.Fatalf("publish %s: %v", review.subject, err)
 	}
@@ -111,7 +111,7 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 		},
 	})
 	feed.Store(nulIssue, 4012, event)
-	sent, err := js.Publish(requestContext(t), subject, drainJSON(map[string]any{
+	sent, err := js.Publish(testwait.Context(t), subject, drainJSON(map[string]any{
 		"event_id": "dispatch-4012", "source": "dispatch", "source_event_id": "4012", "topic": subject,
 		"dedupe_key": "dispatch-4012", "issued_at": int64(1_795_510_800_000), "payload_summary": nulIssue + " issue updated",
 		"payload": string(event), "trace_id": "dispatch-4012",
@@ -150,7 +150,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
 	// message delivered a second time, which these rows count. It is what is left of the test
 	// binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out.
-	consumers, err := intake.OpenConsumers(t.Context(), js, store.NewPool(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(testwait.Context(t), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
@@ -178,10 +178,10 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 // consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait
 // has no bound of its own but what is left of the test binary's deadline less 30 s
 // (testwait.Remaining): a fixed one let a slow store read fail the row. Its reads of the consumer
-// end there too (requestContext).
+// end there too (testwait.Context).
 func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *testlog.Buffer) {
 	t.Helper()
-	requests := requestContext(t)
+	requests := testwait.Context(t)
 	item, err := stream.Consumer(requests, consumer)
 	if err != nil {
 		t.Fatalf("read the %s consumer: %v", consumer, err)
@@ -199,17 +199,6 @@ func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, se
 		t.Errorf("after %s the %s consumer delivered %d messages and acknowledged through stream sequence %d, want the event at %d delivered once and acknowledged; the consumer logged:\n%s",
 			time.Since(started).Round(time.Millisecond), consumer, info.Delivered.Consumer, info.AckFloor.Stream, seq, logs.String())
 	}
-}
-
-// requestContext is the context of a row's own JetStream requests: it ends where the row's hang
-// guards end, the test binary's deadline less 30 s (testwait.Remaining), in place of the five
-// seconds nats.go gives a request whose context has no deadline (its defaultAPITimeout), so a NATS
-// server the machine holds is waited out and one that never answers fails the row by name.
-func requestContext(t *testing.T) context.Context {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	t.Cleanup(cancel)
-	return ctx
 }
 
 // seedNULIssue records nulIssue as a root standing in at with the status given, as its walk leaves

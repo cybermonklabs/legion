@@ -271,12 +271,11 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 	}
 }
 
-// requireAdviceCountThroughItsIndexes holds plan, an analyzed plan of a count of the session's
-// writes since the issue's last person's event, to reading events only through its two indexes,
-// each by an index condition that names issue_key, the first key column of each
-// (IndexKeys.RequireIndexKeyed), and to reading no more than the cap's number of rows and the
-// one row of the person's last event, every row its scans answered and every row a Filter or a
-// recheck removed counted (explaintest.ScanReads). Each failure names subject and prints the plan
+// requireAdviceCountThroughItsIndexes holds plan, an analyzed plan of the test corpus without
+// record comments, to reading events only through its two indexes, each by an index condition that
+// names issue_key (IndexKeys.RequireIndexKeyed), and to reading no more than the cap's number of
+// rows and the one row of the person's last event, including rows a Filter or a recheck removed
+// (explaintest.ScanReads). Each failure names subject and prints the plan
 // through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func requireAdviceCountThroughItsIndexes(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string) {
 	t.Helper()

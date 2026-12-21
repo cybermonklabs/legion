@@ -37,20 +37,6 @@ func keepTheDefaults(t *testing.T) {
 	})
 }
 
-// TestSlogsOwnHandlerWritesThroughTheLogPackage: slogsOwnHandler is slog's own handler, the one
-// that writes each record through the log package, which is what SetDefault must leave the log
-// package alone for.
-func TestSlogsOwnHandlerWritesThroughTheLogPackage(t *testing.T) {
-	keepTheDefaults(t)
-	var out logtest.Buffer
-	log.SetOutput(&out)
-	log.SetFlags(0)
-	slog.New(slogsOwnHandler).Info("a line of slog's own handler")
-	if !strings.Contains(out.String(), "INFO a line of slog's own handler") {
-		t.Fatalf("slogsOwnHandler wrote %q to the log package; want its line there, as slog's own handler writes it", out.String())
-	}
-}
-
 // TestSetDefaultLeavesTheLogPackageAloneForSlogsOwnHandler: given slog's own handler, which writes
 // through the log package, or a copy of it from WithAttrs or WithGroup, SetDefault leaves the log
 // package's output as it is, as slog.SetDefault does. Pointed at that handler, the log package

@@ -743,14 +743,18 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 ## The two Dispatch builds
 
-The release-comparison targets in the `test-x86_64` legs of ci.yaml use earlier Dispatch builds
-beside this tree. The fill resolves `previous`, `first-rollout`, `base`, `retry-rollback` and
-`rank-first` through `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest
-legion-envoy-v* release in main's history, and the `FIRST_ROLLOUT_COMMIT`, `BASE_COMMIT`,
-`RETRY_ROLLBACK_COMMIT` and `RANK_FIRST_COMMIT` lines of `dispatch-build-pins.txt`.
+The two-build targets that build an earlier Dispatch build from git history use it beside this
+tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
+cross-build and multiprocess targets of //packages/dispatch, and the two builders of
+//packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
+`packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
+main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
-merge group and train reads.
+merge group and train reads. The cacheable two-build targets hold their releases as Bazel
+outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
+release, the keyed-write rollback build and the rank-first build, which only those targets read,
+have no entry here.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on
@@ -764,10 +768,8 @@ The dispatch-builds job runs on each push to main and again once release-envoy-l
 tagged a release ([When the workflow runs, and why it has no paths](#when-the-workflow-runs-and-why-it-has-no-paths)).
 It runs on ubuntu-24.04, the runner of the `test-x86_64` legs.
 
-The keyed-write rollback build (`retry-rollback`) uses the previous-build cache family and path, because the cache version includes the path, so the `test-x86_64` legs restore it with the previous-build key of its commit and move it aside, as the fill does after a miss saves it, so the previous build's own restore and build start from an empty path.
-Where the previous release is that commit, the previous build's entry serves both.
-One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
-At most five builds miss in one run.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22.
+At most two builds miss in one run.
 
 ## What dispatch-builds-superseded deletes
 
@@ -788,7 +790,10 @@ among main's entries and has the shape dispatch-builds gives it (the build, the 
 architecture, the script's 64-hex hash, the 40-hex commit), from which the job's delete step takes
 the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
 of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
-same reasons (cache-superseded.sh).
+same reasons (cache-superseded.sh). The two builds are `previous` and `first-rollout`, the shape's
+only builds: the keyed-write rollback build's last entry is a previous-build entry of an older
+release, which the previous build's cleanup deletes, and the base release's entries, which nothing
+saves or reads now, leave the cache as GitHub evicts an entry no run has read for 7 days.
 
 ## The elan home
 
@@ -1151,10 +1156,13 @@ A nonempty native `BuildStarted` command must match `--command`, which defaults 
 A confirmed failed test attempt or target build remains `FAIL` after a passing retry, a missing requested target or a truncated suffix.
 Native failed/timed-out/flaky test statuses and nonzero check-action exits are failure evidence; an invocation's nonzero `BuildFinished` alone is not.
 Missing or aborted payloads, unknown statuses without other failure evidence, missing configurations, test runs/shards/attempts or invocation end leave evidence incomplete.
+A `BuildFinished` exit other than 0, 1 and 3 leaves the invocation incomplete, also beside a confirmed failure: Bazel ends with 1 (`BUILD_FAILURE`) or 3 (`TESTS_FAILED`) only where every target it asked for ran to a result, and an exit such as 34 (remote), 36 (local environment), 37 (internal) or 39 (remote cache eviction) says one did not. The report names that exit as `infrastructure_exit`, absent for any other run, so `merge-bot-check failed-targets` marks the leg's file infrastructure.
 In `test` mode, a test target needs its summary and all native attempt identities, not just a successful build or shard.
 In `build` mode, a compile-only test target with one successful own build completion and no announced test execution needs no test events, but still needs complete build and invocation evidence.
 Where test execution is present, either mode judges all its native results.
 A failed native build of a test target is its terminal `FAIL` when no test result or summary was announced: Bazel posts neither for a test that failed to build.
+Each target whose own build failed carries `failure`: its `class`, the category and code of the failure detail of its `TargetCompleted` (`spawn.NON_ZERO_EXIT`, or the category alone where it names no code), and its `log`, the first line that holds text of the stderr of the failed action the event names as its root cause, cut to 500 bytes, empty where that stderr cannot be read.
+Bazel writes that stderr under `bazel-out/_tmp/actions`, which the next command of the output base empties, so `--action-logs DIR` reads each from `DIR` by its base name, where `leg-evidence.sh` keeps them; without it, and with `--follow`, each is read where the BEP names it.
 A summary's attempt count must equal Bazel's: each shard's attempts summed across runs, the largest of those totals.
 An empty requested file does not prove that selection completed.
 Reasons use native statuses and identities, not diagnostic matching.
@@ -1276,7 +1284,7 @@ With `--rewind_lost_inputs`, one of the `build:ci` lines of `.bazelrc`, Bazel ru
 Run 49183301731 failed that way in five of its seven legs, on the GoLink of infra's host, render and pulumilive tests, which read the Pulumi AWS and GCP SDKs' archives (`ec2.a`, 721,691,088 bytes, and `compute.a`, 315,842,090 bytes), and on daemon_group1_test's link.
 A command Bazel restarts after a lost input (`--experimental_remote_cache_eviction_retries`, 5 by default) opens `--build_event_json_file` anew on each attempt, truncating it (Bazel 8.9.0's `BuildEventServiceModule`, `Files.newOutputStream`, and the retry loop of `BlazeCommandDispatcher.exec`), so a test that failed before the restart would leave no trace in the BEP the verdict reads.
 So a test leg's ordinary run sets that to 0: rewinding recovers the input inside the one command, and the BEP holds every result of the run.
-A loss that rewinding cannot recover (`--experimental_max_repeated_lost_inputs`, 20 by default) still fails the action, and the verdict reads each target it reaches as FAILED TO BUILD.
+A loss that rewinding cannot recover (`--experimental_max_repeated_lost_inputs`, 20 by default) still fails the action, and the verdict reads each target it reaches as FAILED TO BUILD, of the class `actionRewinding.LOST_INPUT_TOO_MANY_TIMES`, which `merge-bot-check failed-targets` lists as infrastructure, so it names no member of a group.
 
 bazel-remote runs until the runner ends the job's processes after its last step: no step stops it, and an upload still queued then is lost.
 So every job that uses the remote cache drains it at its end, whatever Bazel commands it ran and whether they passed: once setup-bazel decides that the job uses the cache, it runs `.github/actions/remote-cache-drain`, a JavaScript action whose `post:` runs `.github/actions/setup-bazel/remote-cache.sh drain`.

@@ -117,7 +117,8 @@ printf 'name = "airlock"\ndefaultTargets = ["Airlock", "airlock-model"]\n\n[[lea
 # leaves every *.log out. A case may break the copy.
 record() {
   rm -rf "${work:?}/$1"
-  cp -r "$data/${2:-run}" "$work/$1"
+  cp -r "$data/${2:-run}" "$work/$1" &&
+    chmod -R u+w "$work/$1" || return 1
   local log
   for log in "$work/$1"/*.log.txt; do
     mv "$log" "${log%.txt}"
@@ -404,7 +405,8 @@ check "names the line" "$(contains "$(cat "$work/err")" "bad.list:1: a list line
 
 echo "case: each job a merge group runs that runs no unit holds the tests its own steps run"
 root="$work/root-native"
-cp -R "$script_dir/testdata/coverage-list-native" "$root"
+cp -R "$script_dir/testdata/coverage-list-native" "$root" &&
+  chmod -R u+w "$root" || exit 1
 mkdir -p "$root/scripts" "$work/native-bin"
 touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh" \
   "$root/scripts/pr-only.test.sh" "$root/scripts/helper.py"

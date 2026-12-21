@@ -3,6 +3,7 @@ package topology_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,4 +117,136 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			t.Fatalf("Apply with the create never answered ended after %s, want its context's %s deadline", elapsed, deadline)
 		}
 	})
+}
+
+// leaderlessAnswers forwards every request to the hub through Requester, and answers a request
+// whose subject starts with prefix and whose body holds contains, when contains is set, with
+// nats-server's "temporarily unavailable" answer after the hub has taken it, as a member that knows
+// no leader answers a write that the leader chosen next then makes.
+type leaderlessAnswers struct {
+	reconcile.Requester
+	prefix, contains string
+}
+
+func (l *leaderlessAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	msg, err := l.Requester.RequestWithContext(ctx, subject, data)
+	if err != nil || !strings.HasPrefix(subject, l.prefix) || !strings.Contains(string(data), l.contains) {
+		return msg, err
+	}
+	return &nats.Msg{Subject: subject, Data: []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)}, nil
+}
+
+// A create or an update the hub answers "temporarily unavailable" ends Apply with an
+// UnansweredWrite that carries the changes the write would have made, the stream's, its durable's
+// or the update's own, which an Apply on a twin hub with no such answer reports, beside the changes
+// made before it.
+func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T) {
+	t.Parallel()
+	row := revisionsRow(t)
+	stores := []topology.Store{row}
+	stream, durable := reconcile.Change{Stream: row.Name()}, reconcile.Change{Stream: row.Name(), Consumer: topology.DispatchCIRevisionsDurable}
+	for _, tc := range []struct {
+		name, prefix, contains string
+		made, carried          []reconcile.Change
+		prepare                func(t *testing.T, h *hub)
+	}{
+		{name: "stream create", prefix: "$JS.API.STREAM.CREATE." + row.Name(), carried: []reconcile.Change{stream}},
+		{name: "durable create", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, made: []reconcile.Change{stream}, carried: []reconcile.Change{durable}},
+		{name: "stream update", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), prepare: func(t *testing.T, h *hub) {
+			h.applied(t, stores)
+			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
+		}},
+		{name: "durable create on a held stream", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, prepare: func(t *testing.T, h *hub) {
+			if _, err := h.applyIn(t, stores, reconcile.FreshNames); err != nil {
+				t.Fatalf("Apply in the fresh mode returned %v, want the stream without its durable", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			carried := tc.carried
+			if tc.prepare != nil {
+				twin := startHub(t)
+				tc.prepare(t, twin)
+				changes, err := twin.apply(t, stores)
+				if err != nil || len(changes) == 0 {
+					t.Fatalf("Apply on the twin hub returned %v and changes %v, want the update's changes", err, changes)
+				}
+				carried = changes
+			}
+			h := startHub(t)
+			if tc.prepare != nil {
+				tc.prepare(t, h)
+			}
+			h.api = &leaderlessAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains}
+			changes, err := h.apply(t, stores)
+			var write *reconcile.UnansweredWrite
+			if !errors.As(err, &write) || !reconcile.IsMomentary(err) {
+				t.Fatalf("Apply with the %s answered temporarily unavailable returned %v, want an UnansweredWrite", tc.name, err)
+			}
+			if !slices.Equal(write.Changes, carried) || !slices.Equal(changes, tc.made) {
+				t.Fatalf("Apply returned changes %v and an UnansweredWrite carrying %v, want %v and %v", changes, write.Changes, tc.made, carried)
+			}
+		})
+	}
+}
+
+// deadlineAnswers answers a request whose subject starts with prefix with context.DeadlineExceeded
+// at once, as a transport could, while no context has ended.
+type deadlineAnswers struct {
+	reconcile.Requester
+	prefix string
+}
+
+func (d *deadlineAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if strings.HasPrefix(subject, d.prefix) {
+		return nil, context.DeadlineExceeded
+	}
+	return d.Requester.RequestWithContext(ctx, subject, data)
+}
+
+// A read no member answers ends at its own bound (requestTimeout) as an UnansweredRead, which is
+// momentary, while the caller's context lasts; a read the caller's deadline ends first, and a
+// deadline error the read's bound did not cause, are neither.
+func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
+	t.Parallel()
+	row := revisionsRow(t)
+	info := "$JS.API.STREAM.INFO." + row.Name()
+	for _, tc := range []struct {
+		name       string
+		deadline   time.Duration
+		requester  func(h *hub) reconcile.Requester
+		unanswered bool
+	}{
+		{name: "the read's own bound", unanswered: true, requester: func(h *hub) reconcile.Requester {
+			return &lateAnswers{Requester: h.api, prefix: info, delay: time.Hour}
+		}},
+		{name: "the caller's deadline", deadline: time.Second, requester: func(h *hub) reconcile.Requester {
+			return &lateAnswers{Requester: h.api, prefix: info, delay: time.Hour}
+		}},
+		{name: "a deadline error the bound did not cause", requester: func(h *hub) reconcile.Requester {
+			return &deadlineAnswers{Requester: h.api, prefix: info}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			ctx := testwait.Context(t)
+			if tc.deadline > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+				defer cancel()
+			}
+			began := time.Now()
+			_, err := reconcile.Apply(ctx, tc.requester(h), []topology.Store{row}, reconcile.FixedNames)
+			elapsed := time.Since(began)
+			var read *reconcile.UnansweredRead
+			if errors.As(err, &read) != tc.unanswered || reconcile.IsMomentary(err) != tc.unanswered || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Apply whose read ended by %s returned %v, want an UnansweredRead and a momentary error: %t", tc.name, err, tc.unanswered)
+			}
+			if tc.unanswered && elapsed < reconcile.RequestTimeout {
+				t.Fatalf("Apply's unanswered read ended after %s, before its bound of %s", elapsed, reconcile.RequestTimeout)
+			}
+		})
+	}
 }

@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -166,13 +167,19 @@ func bytecodeProgram(who string, status int) string {
 const evilProgram = "import os, sys\nsys.stdin.buffer.read()\nWHO = \"evil\"\n" +
 	"open(os.environ[\"BYTECODE_EVIL_RAN\"], \"a\").write(\"evil ran\\n\")\nsys.exit(0)\n"
 
-// bytecodePython is the python3 these tests run the stand-in under and its cache tag, and skips
-// the test on a machine with neither.
+// bytecodePython is the python3 these tests run the stand-in under, as hosttool.Path names it,
+// and its cache tag: the stand-in launcher's first line names it, and the install and the guard
+// run that launcher under a HOME of their own (privateCheckCommand, fixtureenv.Isolated), where a
+// mise shim would refuse to start. A machine with no python3 on PATH, or whose python3 names no
+// cache tag, skips the test; one whose python3 hosttool.Path cannot name fails it.
 func bytecodePython(t *testing.T) (python, cacheTag string) {
 	t.Helper()
-	python, err := exec.LookPath("python3")
-	if err != nil {
+	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3 on PATH to run the stand-in check's bytecode")
+	}
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		t.Fatal(err)
 	}
 	printed, err := exec.Command(python, "-I", "-c", "import sys; print(sys.implementation.cache_tag or '')").Output()
 	cacheTag = strings.TrimSpace(string(printed))
