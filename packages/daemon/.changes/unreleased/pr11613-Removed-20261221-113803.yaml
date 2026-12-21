@@ -1,0 +1,5 @@
+kind: Removed
+body: Legion refuses `role_prompt_files` in `legion.yaml`. Remove the key before upgrading. Put a built-in role prompt in `.legion/roles/<role>.md`, or define a custom role in a `plan_role` block of the issue plan.
+time: 2026-12-21T11:38:03.099733968Z
+custom:
+    Issue: pr11613
