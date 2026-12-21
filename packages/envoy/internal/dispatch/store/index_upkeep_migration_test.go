@@ -10,7 +10,7 @@ import (
 )
 
 // indexUpkeepVersion is the migration that creates the index upkeep's record.
-const indexUpkeepVersion = 20261221014600
+const indexUpkeepVersion = 20261221080642
 
 // indexUpkeepTables are the tables indexUpkeepVersion creates.
 var indexUpkeepTables = []string{"index_upkeep", "index_upkeep_tables", "index_upkeep_wants", "index_upkeep_state"}
@@ -119,7 +119,7 @@ func TestTheIndexUpkeepMigrationCreatesItsTablesAndOneStateRow(t *testing.T) {
 		t.Errorf("a second default state row: %v, want SQLSTATE %s from the singleton key", err, pgerrcode.UniqueViolation)
 	}
 
-	down, err := migrationFiles.ReadFile("migrations/20261221014600_index_upkeep.down.sql")
+	down, err := migrationFiles.ReadFile("migrations/20261221080642_index_upkeep.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
