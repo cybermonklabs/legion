@@ -417,6 +417,14 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
 		return held, err
 	}
+	if s.walk.Wait == record.StepWaitJoin {
+		waiting, _ := s.plan.TaskOf(s.walk.Task)
+		begun := waiting.WaitedStart
+		if begun.Readmission == nil {
+			begun.Readmission = readmission
+		}
+		return false, e.waitForJoin(ctx, tx, s, role, begun)
+	}
 	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
 	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
 	if role == claim.RoleArchitect {

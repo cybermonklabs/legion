@@ -340,16 +340,14 @@ func agentWaitReady(s State, index int) bool {
 	return true
 }
 
-// awaitAgent takes start, the start of a step the engine's start found its agent busy for (the
-// engine's waitForAgent), onto the issue's one wait for that agent, so the engine writes no wait of
-// its own. It takes it where the task runs at start's place and its step there is start's Role,
-// Phase and Claim; a hand-off of a start the state no longer holds changes nothing. A wait the core
-// holds for that task, place and generation already, still valid (invalidAgentWait), stands as it
-// is: a start found busy again opens no second wait. Otherwise a task still owed at that place and
-// role, the start the busy agent kept from being made, is withdrawn, the task's reservation of its
-// agent is forgotten, and the start waits for its agent (waitAgent), carrying start's MovedBack,
-// Report, Reason and Failed, from the Since of a wait the engine kept for that task and place
-// (Episode 0), so it keeps its place in the queue, and from the hand-off's time where none is.
+// awaitAgent decides a start from the engine. It takes a start only at the place its task runs,
+// with the step's role, phase and claim, and only when the task does not wait for its join.
+// A valid wait the core already holds for that task, place and generation stays as it is
+// (invalidAgentWait): a start found busy again opens no second wait. If the agent is busy, the
+// core withdraws any start still owed at that place and role, forgets the task's reservation,
+// and opens an agent wait carrying start's MovedBack, Report, Reason and Failed. The wait keeps
+// the Since of a wait the engine kept for that task and place (Episode 0), or takes the hand-off's
+// time if there is none.
 //
 // Obligations (C5): it opens the start obligation of the start it holds, or none where that
 // start's obligation is open already; it withdraws, as entry superseded, the step obligation of a
@@ -364,7 +362,7 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	t := s.Tasks[ti]
 	step, ok := stepAt(t, start.Place)
 	if !ok || t.At != start.Place || t.State != TaskRunning || step.Role != start.Role || step.Phase != start.Phase ||
-		claimOf(s, t, start.Place) != start.Claim {
+		claimOf(s, t, start.Place) != start.Claim || t.Wait == WaitJoin {
 		return s, nil
 	}
 	since := at

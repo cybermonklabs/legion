@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -96,5 +97,54 @@ func TestPromotingBothJoinedStepsStartsEachOnItsOwnResume(t *testing.T) {
 			t.Fatalf("the %s's starts after the promotion = %+v, want a resume task of its own step (%q) at entry %d naming the re-admission %+v",
 				step.role, starts, step.phase, after.Entry.Entry, *readmission)
 		}
+	}
+}
+
+func TestPromotedWorkerWaitsForItsTaskJoin(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
+	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
+	joinWaits(t, pool, root.Key, root.Generation, "d")
+	const work = "Carry the task's existing start through the join."
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.KeepWaitedStart(t.Context(), tx, root.Key, root.Generation, "d", record.WaitedStart{StartTask: work})
+	})
+	readmission := &record.Readmission{Issue: root.Key, Seq: 7}
+
+	onTask(t, pool, engine, root.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		held, err := engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, readmission)
+		if held {
+			t.Fatal("the promotion held the issue for children, want only the task's join wait")
+		}
+		return err
+	})
+
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "d"); len(starts) != 0 {
+		t.Fatalf("promotion queued %d starts before the join ended, want none", len(starts))
+	}
+	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, tasks, "d", stepPlace(1), record.StepWaitJoin)
+	if rows := joinRowsOf(t, pool, root.Key); !slices.Equal(rows, []string{"d at 1"}) {
+		t.Fatalf("promotion queued join rows %v, want d's join in generation 1", rows)
+	}
+	if kept := tasks["d"].WaitedStart; kept.Readmission == nil || *kept.Readmission != *readmission || kept.StartTask != work {
+		t.Fatalf("promotion left waited start %+v, want the existing task and the re-admission", kept)
+	}
+
+	joinEnds(t, pool, engine, root.Key, "d")
+
+	assertWaits(t, tasksOf(t, pool, engine, root.Key), "d", stepPlace(1), record.StepWaitNone)
+	starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "d")
+	if len(starts) != 1 || starts[0].Readmission == nil || *starts[0].Readmission != *readmission ||
+		!strings.Contains(starts[0].Task, work) {
+		t.Fatalf("after the join ended, starts = %+v, want one start with the existing work and the re-admission", starts)
 	}
 }

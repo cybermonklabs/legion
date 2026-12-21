@@ -1704,8 +1704,8 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
   return (st.s, st.effects)
 
 /-- Go's `awaitAgent` (`agent_wait.go`), the core's answer to a start the engine hands it (its `Start`
-door), free or busy. Its guard is unchanged: the start's task runs at its place and the step there is
-the start's Role, Phase and Claim; where a valid core-owned wait of that task, place and Generation
+door), free or busy. The start's task runs at its place without waiting for its join, and the step there is
+the start's Role, Phase and Claim. Where a valid core-owned wait of that task, place and Generation
 stands, nothing changes. Where the core already owes a start of that task at that place and role on
 that claim, nothing changes either: that owe is the live start, and judging it again would send the
 same work twice. Otherwise the core decides as a move's entry decides (`enter`): where no claim of
@@ -1718,7 +1718,7 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   let t := s.tasks.getD ti default
   let (step, ok) := stepAt t start.place
   if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
-      claimOf s t start.place != start.claim then
+      claimOf s t start.place != start.claim || t.wait == WaitJoin then
     return (s, [])
   let mut since := at_
   for w in s.agentWaiters do
