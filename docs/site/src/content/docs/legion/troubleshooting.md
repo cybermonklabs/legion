@@ -937,9 +937,10 @@ or skipped resets nothing, since the session is as it was), and when the claim's
 is forgotten, by
 `legion claims retry --fresh-session`, the controller's `fresh_session` or
 `legion claims forget-session`.
-Only after one of those can another notice go. The notice is the claim's own — the issue and the
-role that names it — so two claims of one issue each get a notice of their own, and in a provider
-outage every claim that reaches six is told.
+Only after one of those can the same claim report another run. Each affected claim tells its
+architect separately. The controller's notice lists the agents whose runs reached six during the
+same reporting interval (one outbox sweep, normally 30 seconds). A report after that interval goes
+in another notice. If the daemon restarts before the notice goes out, the outbox keeps the list.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the

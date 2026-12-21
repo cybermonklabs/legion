@@ -4052,7 +4052,11 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
 		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 	}
-	err = r.publish(ctx, topic, noticeSummary(payload.Kind, row.Issue), marked, key)
+	summary := noticeSummary(payload.Kind, row.Issue)
+	if len(payload.ProviderErrors) > 1 {
+		summary = string(record.ProviderErrorsNotice) + " in " + r.dispatchProject
+	}
+	err = r.publish(ctx, topic, summary, marked, key)
 	switch {
 	case errors.Is(err, notify.ErrNoHolder), errors.Is(err, notify.ErrHolderUnresponsive):
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)

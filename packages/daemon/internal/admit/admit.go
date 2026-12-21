@@ -1068,21 +1068,9 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // issue Legion waits on another issue for, one it has still to start or one it started that gave
 // its slot back, every issue nothing starts at all, and every issue whose phase worker nothing
 // will prompt (silentWorkers). So a tick that wakes nobody has judged them all the same, and
-// nothing here judges anything a second time. Every other kind is queued as the caller built it,
-// so a kind that says something of its own — the role and the reason of TellController's —
-// carries it here.
-//
-// Which notices count as the same one is the kind's own rule (record.NoticePerClaim): a kind
-// that speaks for the project is one wake per project, which is what the slot wakes and the tick
-// want, and a kind that speaks for one claim is one wake per claim — its issue, its role and the
-// claim the notice names (record.Notice.Claim, none for the role's own claim). The second is the
-// provider-errors notice: in an outage every claim's turns fail, each claim owes a notice of its
-// own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
-// another claim's still waited would never be sent. Two claims of one issue, an architect and
-// its worker, or a role's second claim (a second agent of the role on its own numbered claim),
-// are two such claims, which is why the role and the claim are part of the key. The tree-stalled
-// notice is keyed the same way with no role and no claim at all, which keys it by its issue alone:
-// a role and a claim that are empty are terms the pending read leaves out.
+// nothing here judges anything a second time. Every other kind is queued as the caller built it.
+// Slot wakes and ticks stand one per project. A tree-stalled notice stands one per tree so a
+// pending notice of one tree does not prevent another stalled tree from being named.
 //
 // It answers whether it queued a row. Two of its own rules queue nothing and are no error: no
 // controller is registered, and the controller that registers next reads the project's state at
@@ -1097,11 +1085,11 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	if err != nil || session == "" {
 		return false, err
 	}
-	of, from, named := "", claim.Role(""), claim.Token("")
-	if record.NoticePerClaim(notice.Kind) {
-		of, from, named = issue, notice.Role, notice.Claim
+	of := ""
+	if notice.Kind == record.TreeStalledNotice {
+		of = issue
 	}
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, from, named)
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, of, "", "")
 	if err != nil || pending {
 		return false, err
 	}
@@ -1112,17 +1100,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 		return false, err
 	}
 	return true, nil
-}
-
-// TellController queues notice on issue in the caller's transaction, for a caller outside any
-// fact: the supervisor, whose machine decides inside its own lock (supervise's
-// Deps.ProviderErrorRunReached, wired in internal/daemon, which opens the transaction). It is
-// wakeController and nothing else: a controller that is not registered is told nothing, and a
-// notice the same wake already waits to send stops this one, so a run of the same cause on the
-// same claim is one wake and another claim's run is a wake of its own (record.NoticePerClaim).
-func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
-	return err
 }
 
 // queuePersonHandover queues the todo write of a person's handover of key: a root a person handed

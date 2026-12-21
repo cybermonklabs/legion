@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
+// ProviderErrorMember is one claim whose provider-error run reached the notice threshold.
+type ProviderErrorMember struct {
+	Claim  claim.Token `json:"claim"`
+	Reason string      `json:"reason"`
+}
+
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
 // worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
@@ -20,6 +26,8 @@ type Notice struct {
 	Role claim.Role `json:"role,omitempty"`
 	// Claim identifies the worker's stored run where it uses a claim other than the role's own.
 	Claim      claim.Token    `json:"claim,omitempty"`
+	// ProviderErrors lists the claims of one controller notice, collected until it is due.
+	ProviderErrors []ProviderErrorMember `json:"provider_errors,omitempty"`
 	Phase      phase.Phase    `json:"phase,omitempty"`
 	Summary    string         `json:"summary,omitempty"`
 	Verdict    string         `json:"verdict,omitempty"`

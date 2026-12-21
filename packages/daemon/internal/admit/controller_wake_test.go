@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -243,88 +242,6 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 		tick(t, pool, admission, "tick-1")
 
 		assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}}})
-	})
-}
-
-// tellOfProviderErrors is the supervisor telling the controller that one claim's turns keep
-// ending in a provider error, as internal/daemon's providerErrorRunReached does: outside any
-// fact, in a transaction of the caller's own (TellController).
-func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission, issue string, role claim.Role) {
-	t.Helper()
-	ctx := context.Background()
-	notice := record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: role,
-		Reason: "6 turns in a row ended in a provider error"}
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return admission.TellController(ctx, tx, notice, issue)
-	}); err != nil {
-		t.Fatalf("tell the controller of %s's %s provider errors: %v", issue, role, err)
-	}
-}
-
-// A provider-errors notice is one claim's, so one stands per claim: in an outage every claim's
-// turns fail, and the machine tells at exactly the sixth turn in a row and once for each run
-// (supervise.Claim's ProviderErrorRun says what ends a run), so a second claim's notice dropped
-// behind the first claim's would never be sent at all. Two claims of one issue — its architect and
-// its worker — are two such claims, so the issue alone is not the key. One claim that keeps
-// failing still tells once: a second notice for the same issue and role finds the first one
-// waiting.
-func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	registerController(t, pool)
-	notice := func(issue string, role claim.Role) effect {
-		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{
-			Kind: record.ProviderErrorsNotice, Role: role,
-			Reason: "6 turns in a row ended in a provider error"}}
-	}
-
-	tellOfProviderErrors(t, pool, admission, "LEGION-209", claim.RoleImplementer)
-	tellOfProviderErrors(t, pool, admission, "LEGION-210", claim.RoleImplementer)
-	tellOfProviderErrors(t, pool, admission, "LEGION-209", claim.RoleArchitect)
-	tellOfProviderErrors(t, pool, admission, "LEGION-209", claim.RoleImplementer)
-
-	assertControllerNotices(t, pool, []effect{
-		notice("LEGION-209", claim.RoleImplementer),
-		notice("LEGION-210", claim.RoleImplementer),
-		notice("LEGION-209", claim.RoleArchitect),
-	})
-}
-
-// Two claims can hold one role of an issue: a keyed agent on a step of another role, here the
-// agent `implementer` on the tester's step, beside the tester's own claim from an earlier version
-// of the plan. Each is a claim of its own whose turns can keep failing, so the keyed agent's notice
-// names its claim (record.Notice.Claim), the tester's own names none, as a row the release before
-// wrote names none, and the claim is the key: each of the two gets its notice, and the same claim
-// failing again finds its own notice waiting.
-func TestTwoClaimsOfOneRoleEachGetTheirProviderErrorsNotice(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	registerController(t, pool)
-	const keyed = claim.Token("legion-legion-legion-209-implementer")
-	notice := func(named claim.Token) record.ControllerNotice {
-		return record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: named,
-			Reason: "6 turns in a row ended in a provider error"}
-	}
-	tell := func(named claim.Token) {
-		t.Helper()
-		ctx := context.Background()
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return admission.TellController(ctx, tx, notice(named), "LEGION-209")
-		}); err != nil {
-			t.Fatalf("tell the controller of the provider errors of the claim named %q: %v", named, err)
-		}
-	}
-
-	tell(keyed)
-	tell("")
-	tell(keyed)
-	tell("")
-
-	assertControllerNotices(t, pool, []effect{
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice(keyed)},
-		{kind: record.OutboxKindControllerNotice, issue: "LEGION-209", payload: notice("")},
 	})
 }
 

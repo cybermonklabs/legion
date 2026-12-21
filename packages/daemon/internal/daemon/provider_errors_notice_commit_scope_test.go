@@ -163,7 +163,8 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
-			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			due := func() time.Time { return time.Now().Add(outboxLease) }
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: due, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
@@ -186,6 +187,10 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 					delivered, outboxRows(t, pool), topics)
 			}
 			for _, topic := range topics {
+				want := want
+				if topic == controller {
+					want.ProviderErrors = []record.ProviderErrorMember{{Claim: mustClaimToken(t, tc.issue, tc.role), Reason: reason}}
+				}
 				published, ok := byTopic[topic]
 				if !ok {
 					t.Fatalf("delivered %+v, want a publish on %s", delivered, topic)
@@ -203,12 +208,8 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 
 // A run of provider errors of a keyed agent's claim, which works a step of another role in the
 // claim it started on its first step, names that claim in the controller's notice
-// (record.Notice.Claim, intake.NamedClaim): two claims can hold one role of an issue, so the claim
-// is the key of admission's check for a notice that still waits (record.NoticePerClaim). The
-// architect's copy names none, since the walk to the architect and the notice's text read the
-// role. A run of the role's own claim names no claim in either row, which each reader takes as
-// the role's own token (record.ClaimOrOwn). Here the agent of key a, `…-implementer`, works the
-// tester's step of LEGION-1.
+// (record.Notice.Claim, intake.NamedClaim). The controller's batch also carries the actual token
+// for every member, including the role's own token. The architect's copy names only the role.
 func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
@@ -289,7 +290,8 @@ func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *test
 			}
 			want := []record.OutboxPayload{
 				record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Reason: reason},
-				record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: tc.named, Reason: reason},
+				record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Claim: tc.named, Reason: reason,
+					ProviderErrors: []record.ProviderErrorMember{{Claim: tc.token, Reason: reason}}},
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("the run of %s queued %+v, want %+v: the architect's notice naming no claim, and the controller's naming %q",
