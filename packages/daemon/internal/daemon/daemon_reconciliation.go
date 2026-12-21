@@ -447,22 +447,44 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		claims, err := s.sweepClaims(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("reconcile orphans: read the claims", "error", err)
-			}
-			continue
+		s.sweepOnce(ctx)
+	}
+}
+
+// sweepOnce is one pass of the sweep (reconcileOrphans). While the project release holds every
+// start, the pass skips each act of it that makes a pod or starts a role, or writes a record of a
+// pod replacement: the orphan reconciliation, which makes and repairs the repository caches as it
+// sweeps them, the pod replacement hold recovery, which writes the release of a replacement's
+// hold, the stale-plugin refresh, which relaunches, and the pod update sweep, which replaces pods.
+// It reads the mark and runs those acts holding the mark's sweep turn (projectRelease.sweep),
+// which the release takes once it has set the mark (projectRelease.awaitSweep), so the release
+// waits for a pass in flight that read the mark clear, and records, reads, asks and deletes
+// nothing until that pass has ended those acts: a pod update round of it writes no record of a
+// replacement after the release's settle read the records of its pod, and ends no round as a
+// replacement made over the pod the release deleted. A release whose request ends while it waits
+// clears the mark and records nothing, and every pass after runs those acts again. The stall
+// backstop and the silence report run outside that turn, and still run while the mark holds:
+// neither makes a pod itself, and what each starts is held where it starts — the launch check
+// refuses the backstop's relaunch, and the outbox holds the starts the silence report's facts
+// queue.
+func (s *supervision) sweepOnce(ctx context.Context) {
+	claims, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("reconcile orphans: read the claims", "error", err)
 		}
+		return
+	}
+	s.plan.release.sweep(func() {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
-		s.backstopStalledTurns(ctx, claims)
-		s.tellSilentPhaseWorkers(ctx, claims)
-	}
+	})
+	s.backstopStalledTurns(ctx, claims)
+	s.tellSilentPhaseWorkers(ctx, claims)
 }
 
 // sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every

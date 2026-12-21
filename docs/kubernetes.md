@@ -154,6 +154,10 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-the-release-that-guards-the-controllers-pods-memory.md`](rollbacks/sections/rolling-back-below-the-release-that-guards-the-controllers-pods-memory.md#rolling-back-below-the-release-that-guards-the-controllers-pods-memory).
 
+#### Rolling back below the release that adds the project release
+
+This section is a file of its own: [Rolling back below the project release](rollbacks/20261221094715_project_release.md#rolling-back-below-the-release-that-adds-the-project-release).
+
 #### Rolling back below the release that ends an issue pod's grown agent
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-the-release-that-ends-an-issue-pods-grown-agent.md`](rollbacks/sections/rolling-back-below-the-release-that-ends-an-issue-pods-grown-agent.md#rolling-back-below-the-release-that-ends-an-issue-pods-grown-agent).
@@ -495,6 +499,14 @@ This section is a file of its own: [`docs/rollbacks/20261120210000_issue_release
 #### Rolling back the release that keeps no saved workspace
 
 This section is a file of its own: [`docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md`](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace).
+
+### Releasing a project's pods
+
+Moved to [`docs/kubernetes/releasing-a-projects-pods.md`](kubernetes/releasing-a-projects-pods.md#releasing-a-projects-pods).
+
+### Moving a project's pods to another cluster
+
+Moved to [`docs/kubernetes/moving-a-projects-pods-to-another-cluster.md`](kubernetes/moving-a-projects-pods-to-another-cluster.md#moving-a-projects-pods-to-another-cluster).
 
 ### Pausing a project
 

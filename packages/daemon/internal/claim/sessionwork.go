@@ -33,10 +33,12 @@ const (
 //     of the claim's pending task delivery's send acknowledgement and the confirmation of the turn
 //     that send started. Each holds the pod on WorkUnreported as it holds it on WorkRunning, so a
 //     host that cannot report loses no work it was still doing.
-//   - The pod update round's early end (internal/daemon's backgroundClaims) passes
-//     supervise.Claim.LastTurnStart, which every turn moves, a turn started by an Envoy message or
-//     by a job's result included: such a turn moves no delivery, and it can start background
-//     work. It holds the round on WorkUnreported as on WorkRunning, until the round's own bound.
+//   - The pod update round's early end (internal/daemon's backgroundClaims) and the project
+//     release's ask and wait, which read a claim by one rule (internal/daemon's
+//     backgroundHold.weigh), pass supervise.Claim.LastTurnStart, which every turn moves, a turn
+//     started by an Envoy message or by a job's result included: such a turn moves no delivery,
+//     and it can start background work. Each holds its round or its pod on WorkUnreported as on
+//     WorkRunning, until its own bound.
 //   - Working-copy adoption checks report freshness near the end of a turn. See
 //     internal/daemon's claimBackgroundWork for the adoption-specific rules.
 func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
