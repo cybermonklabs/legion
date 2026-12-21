@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,8 +120,11 @@ func lastSeqSettled(t *testing.T, rig *lastseqfault.Rig) {
 const lastSeqServerLogsEnv = "LASTSEQFAULT_SERVER_LOGS"
 
 // lastSeqKeepServerLogs writes, where lastSeqServerLogsEnv names a directory, each of the rig's
-// servers' logs once the trial ends, before its servers stop, as <trial>.<server>.log.
-func lastSeqKeepServerLogs(t *testing.T, rig *lastseqfault.Rig) {
+// servers' logs once the trial ends, before its servers stop, as <trial>.<server>.log, and the
+// hook events that order what each server applied, checked and was sent, in the order the hooks
+// saw them, as <trial>.events.log: each committed entry of stream as a server applied it, each
+// read of a subject's last sequence, and each client publish.
+func lastSeqKeepServerLogs(t *testing.T, rig *lastseqfault.Rig, stream string) {
 	t.Helper()
 	dir := os.Getenv(lastSeqServerLogsEnv)
 	if dir == "" {
@@ -136,6 +140,18 @@ func lastSeqKeepServerLogs(t *testing.T, rig *lastseqfault.Rig) {
 			if err := os.WriteFile(filepath.Join(dir, trial+"."+srv.Name()+".log"), []byte(srv.Log()), 0o644); err != nil {
 				t.Errorf("keep %s's log: %v", srv.Name(), err)
 			}
+		}
+		events := rig.Hooks.Events(testnats.StreamApply, testnats.Stream(stream))
+		for _, point := range []testnats.Point{testnats.LastSeqCheck, testnats.LastSeqRead, testnats.ClientPublish} {
+			events = append(events, rig.Hooks.Events(point)...)
+		}
+		slices.SortFunc(events, func(a, b testnats.Event) int { return a.N - b.N })
+		var lines strings.Builder
+		for _, e := range events {
+			fmt.Fprintf(&lines, "%s seq=%d recovering=%t\n", e, e.Seq, e.Recovering)
+		}
+		if err := os.WriteFile(filepath.Join(dir, trial+".events.log"), []byte(lines.String()), 0o644); err != nil {
+			t.Errorf("keep the trial's hook events: %v", err)
 		}
 	})
 }
