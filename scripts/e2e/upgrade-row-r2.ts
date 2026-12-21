@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-// The R2 rows of scripts/e2e/upgrade-row.sh: a Send written before a restart (cases T, B0, B1 and
-// B2). Subcommand:
+// The R2 rows of scripts/e2e/upgrade-row.sh: a Send written before a restart (cases T, B0, B1, B2
+// and B3). Subcommand:
 //   dispatch-proxy  a proxy in front of Dispatch for one case (lib/served-rows-dispatch-proxy.ts),
 //                   which the case's claude-envoy reaches through DISPATCH_URL, with a control port
 //                   that holds a route's posts at the request and drops what it holds
@@ -9,9 +9,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DispatchProxy, type DispatchRule } from "./lib/served-rows-dispatch-proxy";
 
-/** The Send judged by the receipt gate, as `<case>/<label>`, whose restart came after its write was
- *  saved and before its receipt posted (T). */
-export const RECEIPT_SENDS: Record<string, true> = { "T/S1": true };
+/** The Sends judged by the receipt gate, as `<case>/<label>`, whose restart came after the write was
+ *  saved and before its receipt posted: in a terminal session (T), and in the upgrade from a
+ *  released bridge to this checkout's, which takes receipts (B3). */
+export const RECEIPT_SENDS: Record<string, true> = { "T/S1": true, "B3/S1": true };
 /** The Send judged by the receipt gate with no fault armed: written by a bridge that takes no
  *  receipts and answered by the model before a restart, so its row has landed and is taken by its
  *  words (B0). */
@@ -22,7 +23,7 @@ export const ONE_RUN_SENDS: Record<string, true> = { "T/S0": true, "B1/S2": true
  *  turn when the restart comes, so handed over with no row, its line dying with that bridge (B2). */
 export const UNTOLD_SENDS: Record<string, true> = { "B2/S3": true };
 /** The R2 cases, with the restarts each stages. */
-export const R2_RESTARTS: Record<string, number> = { T: 1, B0: 1, B1: 2, B2: 1 };
+export const R2_RESTARTS: Record<string, number> = { T: 1, B0: 1, B1: 2, B2: 1, B3: 1 };
 /** The reason claude-envoy's cannot-tell reply carries (`NATIVE_WRITE_UNKNOWN_REPLY`), which
  *  Dispatch's record of the attempt keeps as its `reply_reason`. */
 export const UNTOLD_REASON = "transcript_unread";
@@ -200,12 +201,16 @@ export function onceVerdict(facts: ReceiptFacts): string {
   return faults.length === 0 ? "PASS" : `RECEIPT GATE: ${faults.join("; ")}`;
 }
 
-/** The receipt gate (T/S1): the receipt claim and the one-run claim, staged by the proxy's hold of
- *  the receipt post before the restart. */
+/** The receipt gate (T/S1, B3/S1): the receipt claim, posted after the restart, as the post before
+ *  it was held and dropped, and the one-run claim, staged by the proxy's hold of the receipt post
+ *  before the restart. */
 export function receiptVerdict(facts: ReceiptFacts): string {
   const unstaged = staging(facts, "held");
   if (unstaged) return unstaged;
+  const killedAt = facts.restart?.restarts[0]?.killedAt ?? Number.POSITIVE_INFINITY;
+  const early = facts.receiptPosts.filter((post) => ok(post) && post.at < killedAt).length;
   const faults = [...receiptOnce(facts), ...oneRun(facts)];
+  if (early > 0) faults.push(`${early} receipt post(s) before the restart`);
   return faults.length === 0 ? "PASS" : `RECEIPT GATE: ${faults.join("; ")}`;
 }
 

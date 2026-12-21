@@ -60,14 +60,17 @@
 #      restart follows; S2 is judged by the one-run gate (run_case_B1).
 #   B2 as B1, with one restart and S3 queued at that bridge behind S2's held turn, so its line dies
 #      with the bridge; S3 is judged by the cannot-tell gate (run_case_B2).
+#   B3 as B0, upgraded: S1's row is taken by its words and its write saved, and
+#      the restart, while the case's Dispatch proxy holds S1's write receipt, starts this checkout's
+#      claude-bridge, which takes receipts; S1 is judged by the receipt gate (run_case_B3).
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
 # (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1); in T, B1 and B2, the
-# Send whose turn is held (S0, S2) is judged by the one-run gate, and B1 and B2 send no A0.
+# Send whose turn is held (S0, S2) is judged by the one-run gate, and B1, B2 and B3 send no A0.
 # The last line is `upgrade row: <case>/<Send> <verdict>, …`, and the exit is 1 where a gate fails;
 # table.md in the evidence holds the per-Send and per-case table.
 #
 # Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
-# of main's merge base with HEAD; for B0, B1 and B2, a checkout whose claude-bridge takes no
+# of main's merge base with HEAD; for B0, B1, B2 and B3, a checkout whose claude-bridge takes no
 # receipts and names no attempt rows; T needs none), UPGRADE_ROW_LEGACY_TGZ (a published
 # claude-envoy package held to its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F),
 # UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read only
@@ -190,7 +193,7 @@ IFS=, read -r -a wanted <<<"$cases"
 for name in "${wanted[@]}"; do
   case $name in
     A | C | D | E | F | M | N | O | P | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
-    B0 | B1 | B2)
+    B0 | B1 | B2 | B3)
       [ -d "$old_root/packages/daemon/internal/claudebridge" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the claude-bridge that runs the pane"
       # The plugin writes a line under its message's tag only to a bridge that takes no receipts and
       # names no attempt rows, as every released bridge does.
@@ -198,7 +201,7 @@ for name in "${wanted[@]}"; do
         fail "case $name needs a claude-bridge that takes no receipts and names no attempt rows; the one at UPGRADE_ROW_OLD_ROOT names LEGION_CLAUDE_INBOX_RECEIPTS or LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
       ;;
     T) ;;
-    *) fail "'$name' is no case; the cases are A, B0, B1, B2, C, D, E, F, M, N, O, P, R, T and W" ;;
+    *) fail "'$name' is no case; the cases are A, B0, B1, B2, B3, C, D, E, F, M, N, O, P, R, T and W" ;;
   esac
   package=
   case $name in A | M | P | R | W) package=7.3.0 ;; E) package=8.3.3 ;; F) package=9.0.2 ;; esac
@@ -537,7 +540,7 @@ accepted() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
     jq -e '.message.deliveries[-1].accepted_as == "user_turn"' >/dev/null
 }
-# A case with no claim (T, B0, B1, B2) has no claim to be at rest.
+# A case with no claim (T, B0, B1, B2, B3) has no claim to be at rest.
 at_rest() { [ -z "$token" ] || claim_is '(.state == "idle" or .state == "ready") and .pending == null'; }
 delay() { printf '{"token":"%s","ms":%s}' "$1" "$2" | curl -fsS -X POST -H 'content-type: application/json' --data @- "$provider_url/__ur/delay" >/dev/null; }
 spec() {
@@ -1121,12 +1124,13 @@ run_case_P() {
 }
 
 # ---- the R2 cases: a Send written before a restart ------------------------------------------------
-# T, B0, B1 and B2 run no daemon. Each case's claude-envoy reaches Dispatch through a proxy of the
-# case's own (upgrade-row-r2.ts dispatch-proxy, DISPATCH_URL); in T its receipt fault holds every
-# write-receipt post at the request until the restart, which drops them unanswered, so none reaches
-# Dispatch. A restart kills Claude Code (T) or the bridge (B0, B1, B2) and every process below it
-# (the claude-envoy server among them) and starts it again with --resume on the same configuration
-# directory, so on the same plugin data and turn file; restart.json records each with what the
+# T, B0, B1, B2 and B3 run no daemon. Each case's claude-envoy reaches Dispatch through a proxy of
+# the case's own (upgrade-row-r2.ts dispatch-proxy, DISPATCH_URL); in T and B3 its receipt fault
+# holds every write-receipt post at the request until the restart, which drops them unanswered, so
+# none reaches Dispatch. A restart kills Claude Code (T) or the bridge (B0 to B3) and every process
+# below it (the claude-envoy server among them) and starts it again with --resume on the same
+# configuration directory, so on the same plugin data and turn file; in B3 it starts this
+# checkout's claude-bridge in place of the old one. restart.json records each restart with what the
 # fault held.
 written() {
   curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
@@ -1306,7 +1310,7 @@ run_case_T() {
   term kill-server >/dev/null 2>&1 || true
 }
 
-# ---- cases B0, B1 and B2: a pane whose bridge takes no receipts, across a restart ------------------
+# ---- cases B0 to B3: a pane whose bridge takes no receipts, across a restart -----------------------
 # Main's claude-bridge, built at UPGRADE_ROW_OLD_ROOT, runs `claude -p` in stream-json with this
 # checkout's claude-envoy as packages/daemon/internal/runtime/tmux/claude.go configures it, with no
 # daemon: its stdin, which the shim holds in a pane, is a fifo the driver holds open. That bridge
@@ -1314,17 +1318,21 @@ run_case_T() {
 # (packages/claude-envoy/src/legion-inbox.ts, InboxRows `message`) and syncs rows itself, and the
 # bridge writes each line under an id of its own, so no row names the message. B0's A0 is written by
 # that bridge and answered before a restart, B1's and B2's S2 written with its turn still held at
-# the stand-in, and B2's S3 queued behind S2's turn and never written; B1 restarts twice, B0 and B2
-# once.
-bridge_start() {
+# the stand-in, B2's S3 queued behind S2's turn and never written, and B3's S1 written and answered
+# before a restart onto this checkout's claude-bridge; B1 restarts twice, B0, B2 and B3 once.
+bridge_start() { bridge_run "$work/old/legion" "main's" "$@"; }
+head_bridge_start() { bridge_run "$work/bin/legion" "this checkout's" "$@"; }
+bridge_run() {
+  local legion=$1 whose=$2
+  shift 2
   start_process case_bridge sh -c 'in=$1 out=$2 dir=$3; shift 3; cd "$dir" && exec "$@" <"$in" >>"$out" 2>&1' _ \
     "$cdir/shim" "$cev/bridge.log" "$cdir/cwd" \
     env -i "${case_env[@]}" LEGION_ROLE=implementer LEGION_ISSUE=UPG-R2 CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
-    "$work/old/legion" claude-bridge -- "$claude_bin" -p --input-format stream-json --output-format stream-json --verbose \
+    "$legion" claude-bridge -- "$claude_bin" -p --input-format stream-json --output-format stream-json --verbose \
     --replay-user-messages --thinking-display summarized --strict-mcp-config --mcp-config "$cdir/mcp.json" \
     --plugin-dir "$work/plugins/head" "$@"
   r2_live
-  note "main's claude-bridge $case_bridge_pid runs the session $session ($*)"
+  note "$whose claude-bridge $case_bridge_pid runs the session $session ($*)"
 }
 bridge_kill() {
   freeze_if "$case_bridge_pid" "${started_at[$case_bridge_pid]}" STOP || fail "the case's claude-bridge $case_bridge_pid is not the process the case started"
@@ -1398,6 +1406,34 @@ mid_turn_case() {
   exec {shim}>&-
   stop_pid "$case_proxy_pid"
 }
+# B3: the upgrade from a released bridge to this checkout's, which takes receipts.
+# S1 goes while the session is idle, so the old bridge writes it at once and the model answers it;
+# the plugin takes S1's row by its words, and its sync saves the write before the receipt posts,
+# which the case's Dispatch proxy holds. That hold is the stage: the restart comes only once the
+# proxy holds S1's post, so the write is saved and its receipt has not reached Dispatch. The restart
+# starts this checkout's claude-bridge on the same plugin data, where S1's receipt must post once,
+# with no reply and no second hand-over.
+run_case_B3() {
+  local s1 shim id
+  r2_setup B3
+  mkfifo "$cdir/shim"
+  exec {shim}<>"$cdir/shim"
+  bridge_start --session-id "$session"
+  hold_receipts
+  s1=$(token_of B3 S1)
+  send_now "$(spec S1 "$s1" "Upgrade row case B3, Send S1, written by the old bridge and restarted onto a bridge that takes receipts before its receipt posts: reply with $s1." "$session")" S1
+  id=$(jq -r .id "$cev/sends/S1.json")
+  until_true 180 "the stand-in to answer S1" answered "$s1"
+  until_true 90 "the case's Dispatch proxy to hold S1's write receipt" held_receipt_of "$id"
+  r2_restart 1 bridge_kill head_bridge_start
+  soft_wait 180 "Dispatch to hold S1's receipt after the restart" written "$id" || true
+  anchor A1
+  quiet 60 300
+  r2_collect
+  bridge_kill
+  exec {shim}>&-
+  stop_pid "$case_proxy_pid"
+}
 
 # The table is read after each case, so a later case's failure keeps the earlier cases' rows; a gate
 # that fails is judged once, at the end.
@@ -1411,5 +1447,5 @@ begin table
 status=0 judged=1
 helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" >"$evidence/table.txt" 2>&1 || status=$?
 cat "$evidence/table.txt"
-printf 'upgrade row: %s\n' "$(jq -r '[(.rows[] | "\(.case)/\(.label) \(.verdict)"), (.cases[] | "\(.case)/\(if .case == "O" then "refusal" elif (.case == "T" or .case == "B0" or .case == "B1" or .case == "B2") then "restart" else "session" end) \(.verdict)")] | join(", ")' "$evidence/table.json")"
+printf 'upgrade row: %s\n' "$(jq -r '[(.rows[] | "\(.case)/\(.label) \(.verdict)"), (.cases[] | "\(.case)/\(if .case == "O" then "refusal" elif (.case == "T" or .case == "B0" or .case == "B1" or .case == "B2" or .case == "B3") then "restart" else "session" end) \(.verdict)")] | join(", ")' "$evidence/table.json")"
 exit "$status"

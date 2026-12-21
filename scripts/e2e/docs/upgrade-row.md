@@ -32,7 +32,7 @@ The old daemon then stops, the plugin directory (`LEGION_CLAUDE_PLUGIN_DIR`) tak
 | N | as C | as C | as M |
 | P | as A | as A | as A, standing for a pod replacement: the head's claude-envoy starts once the old pane's has exited, on plugin data of its own |
 
-Cases T, B0, B1 and B2, the R2 cases, run no daemon: a Send written before a restart, its write receipt and whether it is handed over again, judged by gates of their own ([`upgrade-row-r2.md`](./upgrade-row-r2.md)).
+Cases T, B0, B1, B2 and B3, the R2 cases, run no daemon: a Send written before a restart, its write receipt and whether it is handed over again, judged by gates of their own ([`upgrade-row-r2.md`](./upgrade-row-r2.md)).
 
 Cases M and N stage the parts of the first-start rule after a bridge that kept no journal, M with 7.3.0 and N with `main`'s own claude-envoy:
 
@@ -133,7 +133,7 @@ It records the plugin once the wrapper has exec'd `bun`, so the record names `bu
 | :--- | :--- | :--- |
 | `UPGRADE_ROW_CASES` | `A,W,R` | the cases, comma-separated |
 | `UPGRADE_ROW_PIN` | required | Claude Code `2.1.310` or `2.1.311` |
-| `UPGRADE_ROW_OLD_ROOT` | required, but for T | a checkout of the old daemon's commit; for C, D, N and O, of `main`'s merge base with this checkout; for B0, B1 and B2, of a `claude-bridge` that takes no receipts and names no attempt rows |
+| `UPGRADE_ROW_OLD_ROOT` | required, but for T | a checkout of the old daemon's commit; for C, D, N and O, of `main`'s merge base with this checkout; for B0, B1, B2 and B3, of a `claude-bridge` that takes no receipts and names no attempt rows |
 | `UPGRADE_ROW_LEGACY_TGZ` | required for A, M, P, R, W, E and F | the published claude-envoy package: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F |
 | `UPGRADE_ROW_EVIDENCE` | a fresh directory under `TMPDIR` | where the evidence is kept |
 | `UPGRADE_ROW_TMUX_SRC` | unset | tmux sources for `lib/build-tmux.sh`, read only where no tmux is on `PATH` |
