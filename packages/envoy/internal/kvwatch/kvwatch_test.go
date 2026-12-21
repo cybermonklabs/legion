@@ -1410,6 +1410,24 @@ func TestWithRereadDelaySetsTheWaitBeforeATimedOutReadIsReadAgain(t *testing.T) 
 	}
 }
 
+// A watcher given neither WithScanIdleTimeout nor WithRereadDelay keeps the production waits: a
+// scan that delivers nothing for 10 s times out, and the bucket is read again 5 s later. The
+// listener's release build gives its session registry neither (cmd/listener,
+// sessionScanIdleBuild); only the refill rig's test build of it sets them.
+func TestAWatcherKeepsTheProductionReadWaitsUnlessATestSetsThem(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	idle, reread := kvwatch.New("test cache", kv, newSeen()).ReadWaits()
+	if idle != 10*time.Second || reread != 5*time.Second {
+		t.Fatalf("with no wait options: scan idle %v, re-read %v; want 10s and 5s", idle, reread)
+	}
+	idle, reread = kvwatch.New("test cache", kv, newSeen(), kvwatch.WithScanIdleTimeout(2*time.Second),
+		kvwatch.WithRereadDelay(500*time.Millisecond)).ReadWaits()
+	if idle != 2*time.Second || reread != 500*time.Millisecond {
+		t.Fatalf("with both wait options: scan idle %v, re-read %v; want 2s and 500ms", idle, reread)
+	}
+}
+
 // A read whose watcher ends before its scan's nil -- the subscription ended under it -- removes
 // nothing either: the copy keeps every key until a read completes.
 func TestAReadThatEndsEarlyCompletesNothing(t *testing.T) {
