@@ -833,15 +833,6 @@ theorem endRound_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv
       (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
   · exact h
 
-/-- The round's read of GitHub's merge state (`waitOnGitHub`, R3): the round obligation ended where the round no longer
-runs unanswered (`endRound_keeps`), then one effect. -/
-theorem waitOnGitHub_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (waitOnGitHub st ti).s := by
-  unfold waitOnGitHub
-  dsimp only
-  split
-  · exact keeps_emit _ (endRound_keeps st ti h)
-  · exact endRound_keeps st ti h
-
 /-- The round effect (`openRound`) and the task's `round` set to its id: the task is alike. -/
 theorem openRound_keeps (st : Stepping) (ti : Nat) (w : StepRecord) (h : AgentInv st.s) :
     AgentInv (openRound st ti w).s := by

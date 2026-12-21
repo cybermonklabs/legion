@@ -117,7 +117,8 @@ def Moves (s : State) (r : Report) : Prop :=
 /-- `C5Reach.ReachAt` with what each move needs: the task runs at a step of its line, and a return names a task not on
 main. Since S3 a report of a stale step that runs again at the merge passes it (`rerunPassed`) or, on work not on main,
 clears the task's reruns and returns it (`rerunReturn`); a reviewer's round settles once the completion has cleared the
-task's round obligation (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19) and ends with its wait on GitHub. -/
+task's round obligation (`clearRound`, INFRA-6532 spec R7 revised 2026-12-19) and ends with the end of its obligation
+(`endRound`, 4acf7572). -/
 inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → MReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : Moves s r → C5Reach.Pre s t r st →
@@ -133,7 +134,7 @@ inductive MReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
       onMain (Case.task s r) = false → C5Reach.Pre s t r st →
       MReach s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
-  | waitOnGitHub {st : Stepping} : MReach s t r st → MReach s t r (waitOnGitHub st (Case.index s r))
+  | endRound {st : Stepping} : MReach s t r st → MReach s t r (endRound st (Case.index s r))
   | plain {st : Stepping} (f : Effect) : Quiet f → MReach s t r st → MReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : MReach s t r a → MReach s t r b →
       MReach s t r (if p then a else b)
@@ -225,7 +226,7 @@ elab "mreach_step" : tactic => do
       else `(tactic| apply MReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply MReach.settleRound)
     | some ``Workflow.rerunPassed, false => `(tactic| apply MReach.rerunPassed)
-    | some ``Workflow.waitOnGitHub, false => `(tactic| apply MReach.waitOnGitHub)
+    | some ``Workflow.endRound, false => `(tactic| apply MReach.endRound)
     | _, false => `(tactic| apply MReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
@@ -452,7 +453,7 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
       (Bool.eq_false_iff.2 fun e => ?_)
     have := onMain_follows (hC.task _).1 e
     exact absurd (this.symm.trans hnm) (by decide)
-  | waitOnGitHub _ ih => exact KeepsMerged.waitOnGitHub ih
+  | endRound _ ih => exact KeepsMerged.endRound ih
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMerged.mk ih rfl

@@ -559,10 +559,6 @@ theorem Stays.endRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (en
   ok_unfold [Workflow.endRound]
   repeat' ms_step
 
-theorem Stays.waitOnGitHub {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' ms_step
-
 /-- The round's effect writes only the task's `round` (its episode). -/
 theorem Stays.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : Stays id x) :
     Stays id (openRound x ti w) := by

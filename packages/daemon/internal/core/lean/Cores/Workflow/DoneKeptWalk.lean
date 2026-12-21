@@ -705,10 +705,6 @@ theorem KeepsPast.endRound {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : Kee
   ok_unfold [Workflow.endRound]
   repeat' kp_step
 
-theorem KeepsPast.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsPast a x) : KeepsPast a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' kp_step
-
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsPast a x) (ht : EnterPast a t) :
     KeepsPast a (enter x t movedBack carried reason ended) := by

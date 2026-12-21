@@ -881,11 +881,6 @@ theorem KeepsMerged.endRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
   ok_unfold [Workflow.endRound]
   repeat' km_step
 
-theorem KeepsMerged.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
-    KeepsMerged a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' km_step
-
 /-- S3: telling the merger writes no task. -/
 theorem KeepsMerged.tellMerger {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (tellMerger x ti) := by
   ok_unfold [Workflow.tellMerger]

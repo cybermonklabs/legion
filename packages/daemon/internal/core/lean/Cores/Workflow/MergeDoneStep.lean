@@ -202,7 +202,7 @@ def StepMoves (s : State) (r : Report) : Prop :=
 S3 a reviewer's round settles once the completion has cleared the task's round obligation (`clearRound`, INFRA-6532
 spec R7 revised 2026-12-19), and moves the task on only where it stands at its review step (`KeepsMain.settleRound`); a
 report of a stale step that runs again at the merge passes it (`rerunPassed`) or clears the task's reruns and returns it
-(`rerunReturn`); the round ends with its wait on GitHub. -/
+(`rerunReturn`); the round ends with the end of its obligation (`endRound`, 4acf7572). -/
 inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → RReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
@@ -217,7 +217,7 @@ inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
       C5Reach.Pre s t r st →
       RReach s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
-  | waitOnGitHub {st : Stepping} : RReach s t r st → RReach s t r (waitOnGitHub st (Case.index s r))
+  | endRound {st : Stepping} : RReach s t r st → RReach s t r (endRound st (Case.index s r))
   | plain {st : Stepping} (f : Effect) : Quiet f → RReach s t r st → RReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : RReach s t r a → RReach s t r b →
       RReach s t r (if p then a else b)
@@ -277,7 +277,7 @@ elab "rreach_step" : tactic => do
       else `(tactic| apply RReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply RReach.settleRound)
     | some ``Workflow.rerunPassed, false => `(tactic| apply RReach.rerunPassed)
-    | some ``Workflow.waitOnGitHub, false => `(tactic| apply RReach.waitOnGitHub)
+    | some ``Workflow.endRound, false => `(tactic| apply RReach.endRound)
     | _, false => `(tactic| apply RReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
@@ -445,7 +445,7 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
     have hk := pre_main hc hm hp
     exact KeepsMain.returnWork (KeepsMain.clearReruns hk)
       (by simp only [Workflow.clearReruns, putTask, List.length_set]; rw [hk.2.2.1]; exact hlt)
-  | waitOnGitHub _ ih => exact KeepsMain.waitOnGitHub ih
+  | endRound _ ih => exact KeepsMain.endRound ih
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMain.mk ih rfl

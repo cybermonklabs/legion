@@ -100,7 +100,7 @@ theorem reachAt_keeps {s : State} {t : Core.Time} {r : Report} {X : Stepping} (h
     simp only [clearReruns, putTask, List.length_set]
     rw [SettleFrame.length_of_ids hp.kept.ids]
     exact hlt
-  | waitOnGitHub _ ih => exact waitOnGitHub_keeps _ _ ih
+  | endRound _ ih => exact endRound_keeps _ _ ih
   | plain f _ _ ih => exact keeps_emit f ih
   | ite _ _ iha ihb =>
     split

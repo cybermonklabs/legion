@@ -866,16 +866,11 @@ theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s
        fixed_fields)
 
 /-- The round after a pull request event keeps the invariant: a deferred technical read ended (rows), the round
-settled (`settleRound_keeps`), then its read of GitHub's merge state, the round obligation ended first
-(`waitOnGitHub_keeps`), or at a read of the merge state the end of the obligation alone (`endRound_keeps`). -/
+settled (`settleRound_keeps`), then the round obligation ended where the round may no longer hold one
+(`endRound_keeps`; 4acf7572 deleted the round's own read of GitHub's merge state). -/
 theorem roundAfter_keeps (st : Stepping) (ti : Nat) (by_ : String) (hti : ti < st.s.tasks.length)
     (h : AgentInv st.s) : AgentInv (roundAfter st ti by_).s := by
-  have hT : ∀ y : Stepping, AgentInv y.s →
-      AgentInv (if (by_ == CauseMergeState) = true then endRound y ti else waitOnGitHub y ti).s := by
-    intro y hy
-    split
-    · exact endRound_keeps _ _ hy
-    · exact waitOnGitHub_keeps _ _ hy
+  have hT : ∀ y : Stepping, AgentInv y.s → AgentInv (endRound y ti).s := fun y hy => endRound_keeps _ _ hy
   unfold roundAfter
   dsimp only [Id.run]
   split

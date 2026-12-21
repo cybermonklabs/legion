@@ -7904,14 +7904,14 @@
       "test": "TestLean_RoundObligation_not_unanswered"
     },
     {
-      "name": "Workflow.RoundObligation.waitOnGitHub_round",
+      "name": "Workflow.RoundObligation.endRound_round",
       "module": "Cores.Workflow.RoundObligation",
-      "test": "TestLean_RoundObligation_waitOnGitHub_round"
+      "test": "TestLean_RoundObligation_endRound_round"
     },
     {
-      "name": "Workflow.RoundObligation.waitOnGitHub_round_main",
+      "name": "Workflow.RoundObligation.endRound_round_main",
       "module": "Cores.Workflow.RoundObligation",
-      "test": "TestLean_RoundObligation_waitOnGitHub_round_main"
+      "test": "TestLean_RoundObligation_endRound_round_main"
     },
     {
       "name": "Workflow.RoundObligation.pullRequestStep_round",
@@ -7989,9 +7989,9 @@
       "test": "TestLean_RoundObligation_witness_asked_then_rejoined"
     },
     {
-      "name": "Workflow.RoundObligation.roundAfter_answer_no_read",
+      "name": "Workflow.RoundObligation.roundAfter_asks_no_read",
       "module": "Cores.Workflow.RoundObligation",
-      "test": "TestLean_RoundObligation_roundAfter_answer_no_read"
+      "test": "TestLean_RoundObligation_roundAfter_asks_no_read"
     },
     {
       "name": "Workflow.Faults.RoundObligation.AsksWhileWaiting.fires_a",
@@ -8074,11 +8074,6 @@
       "test": "TestLean_Witnesses_ConflictRead_mergeable_read_ends_deferral"
     },
     {
-      "name": "Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing",
-      "module": "Cores.Workflow.Faults.ConflictArmStale",
-      "test": "TestLean_Faults_ConflictArmStale_waitOnGitHub_tells_nothing"
-    },
-    {
       "name": "Workflow.Faults.ConflictArmStale.endRound_tells_nothing",
       "module": "Cores.Workflow.Faults.ConflictArmStale",
       "test": "TestLean_Faults_ConflictArmStale_endRound_tells_nothing"
@@ -8124,9 +8119,9 @@
       "test": "TestLean_Witnesses_MergeStateAnswer_behind_asks_no_read"
     },
     {
-      "name": "Workflow.Witnesses.MergeStateAnswer.change_asks_read",
+      "name": "Workflow.Witnesses.MergeStateAnswer.change_asks_no_read",
       "module": "Cores.Workflow.Witnesses.MergeStateAnswer",
-      "test": "TestLean_Witnesses_MergeStateAnswer_change_asks_read"
+      "test": "TestLean_Witnesses_MergeStateAnswer_change_asks_no_read"
     },
     {
       "name": "Workflow.Faults.ReadOnAnswer.fires",
@@ -8142,6 +8137,16 @@
       "name": "Workflow.Faults.ReadOnAnswer.control",
       "module": "Cores.Workflow.Faults.ReadOnAnswer",
       "test": "TestLean_Faults_ReadOnAnswer_control"
+    },
+    {
+      "name": "Workflow.Faults.ReadOnAnswer.fires_waits",
+      "module": "Cores.Workflow.Faults.ReadOnAnswer",
+      "test": "TestLean_Faults_ReadOnAnswer_fires_waits"
+    },
+    {
+      "name": "Workflow.Faults.ReadOnAnswer.refutes_waits",
+      "module": "Cores.Workflow.Faults.ReadOnAnswer",
+      "test": "TestLean_Faults_ReadOnAnswer_refutes_waits"
     },
     {
       "name": "Workflow.SettleAttest.before_first_step_not_rejoined",
@@ -12958,9 +12963,19 @@
       "id": "read-on-answer",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ReadOnAnswer",
-      "refutes": "Workflow.Faults.ReadOnAnswer.AnswerAsksNoRead",
+      "refutes": "Workflow.Faults.ReadOnAnswer.RoundAsksNoRead",
       "witness": "Workflow.Faults.ReadOnAnswer.refutes",
       "test": "TestLean_Faults_ReadOnAnswer_refutes",
+      "valid": "Workflow.Faults.ReadOnAnswer.copy_asks_none",
+      "valid_test": "TestLean_Faults_ReadOnAnswer_copy_asks_none"
+    },
+    {
+      "id": "round-asks-read",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReadOnAnswer",
+      "refutes": "Workflow.Faults.ReadOnAnswer.RoundAsksNoRead",
+      "witness": "Workflow.Faults.ReadOnAnswer.refutes_waits",
+      "test": "TestLean_Faults_ReadOnAnswer_refutes_waits",
       "valid": "Workflow.Faults.ReadOnAnswer.copy_asks_none",
       "valid_test": "TestLean_Faults_ReadOnAnswer_copy_asks_none"
     },

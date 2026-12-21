@@ -234,13 +234,17 @@ def reportWith (rule7a : Bool) (runs : State → Phase → String → Bool)
   else if phase == Reviewing then
     st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
-    st := waitOnGitHub st ti
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
+  if deferred then
+    st := (emit st { (default : Effect) with
+      kind := EffectReadMergeState
+      read := { repo := pr.repo, number := pr.number } }).2
   return settleStep st
 where
   settleStep (st : Stepping) : State × List Effect :=

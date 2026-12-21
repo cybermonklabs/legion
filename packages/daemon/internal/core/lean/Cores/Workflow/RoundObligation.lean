@@ -14,14 +14,16 @@ obligation: it is on the controller's hourly list (INFRA-3570 ask d5dc55fd)".
 The copy keeps the episode of a task's open round obligation as its `round` (0: none open). `openRound` asks the round
 effect and records its id only where the round runs unanswered (`Unanswered`: the task runs free, stands at its round,
 and the round does not wait on GitHub); the reviewer's completion clears the task's `round` before its round settles
-(`clearRound`: the composed route closes that episode on the report it takes); `waitOnGitHub`, after every round that
-settles, moots the episode where the round no longer runs unanswered (`endRound`); and a rejoin moots the episode of
+(`clearRound`: the composed route closes that episode on the report it takes); `endRound`, after every round that
+settles, moots the episode where the round no longer runs unanswered; and a rejoin moots the episode of
 the task it moves (`rejoinAttester`).
 
 - (a) `openRound_no_round_while_waiting`: where the round waits on GitHub, `openRound` changes nothing.
-- (b) `waitOnGitHub_round`: after `waitOnGitHub`, a task whose round no longer runs unanswered holds no episode, and
+- (b) `endRound_round`: after `endRound`, a task whose round no longer runs unanswered holds no episode, and
   one it held is mooted; a round that runs unanswered keeps its episode, and nothing is emitted
-  (`waitOnGitHub_round_main`: Main's wording, the round waits on GitHub or the task no longer stands at its round).
+  (`endRound_round_main`: Main's wording, the round waits on GitHub or the task no longer stands at its round).
+  Restated from `waitOnGitHub_round`: CoreDeletions-2's 4acf7572 deleted `waitOnGitHub`, the end of the obligation and
+  a read of GitHub's merge state where the round waits on GitHub, and left the end of the obligation alone.
 - (c) `step_round_open_only_while_unanswered`: the same at the step's events that settle a round: the pull request
   event; the reviewer's completion, at the end of its lines and at the end of the step, after the settle of the
   attestations (a round effect asked there is held by the task or mooted in the same step); and the settle event,
@@ -82,7 +84,7 @@ theorem openRound_no_round_while_waiting (st : Stepping) (ti : Nat) (w : StepRec
   unfold openRound
   simp only [h, Bool.not_true, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
 
-/-! ## (b) `waitOnGitHub` ends the obligation of a round that no longer runs unanswered -/
+/-! ## (b) `endRound` ends the obligation of a round that no longer runs unanswered -/
 
 /-- The round of the task at `ti` of `s` runs unanswered: the task runs, waits for nothing and is owed to no one
 (`roundDue`), stands at its round (`roundStands`), and its round does not wait on GitHub (`roundWaits`): `openRound`'s
@@ -137,14 +139,6 @@ theorem endRound_eq (st : Stepping) (ti : Nat) :
           s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } }
       else st := rfl
 
-theorem waitOnGitHub_eq (st : Stepping) (ti : Nat) :
-    waitOnGitHub st ti =
-      if roundWaits (endRound st ti).s ((endRound st ti).s.tasks.getD ti default) = true then
-        (emit (endRound st ti) { (default : Effect) with
-          kind := EffectReadMergeState
-          read := { repo := (endRound st ti).s.pullRequest.repo, number := (endRound st ti).s.pullRequest.number } }).2
-      else endRound st ti := rfl
-
 /-- `endRound` writes the task's `round` and the effects, nothing a round's wait reads. -/
 theorem endRound_waits (st : Stepping) (ti : Nat) (u : Task) : roundWaits (endRound st ti).s u = roundWaits st.s u := by
   rw [endRound_eq]
@@ -181,25 +175,25 @@ theorem endRound_unanswered (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.le
   · exact unanswered_congr (getD_set_self hti) rfl rfl rfl rfl
   · rfl
 
-theorem waitOnGitHub_length (st : Stepping) (ti : Nat) : (waitOnGitHub st ti).s.tasks.length = st.s.tasks.length := by
-  rw [waitOnGitHub_eq, endRound_eq]
-  split <;> split <;> simp [emit, putTask]
+theorem endRound_length (st : Stepping) (ti : Nat) : (endRound st ti).s.tasks.length = st.s.tasks.length := by
+  rw [endRound_eq]
+  split <;> simp [emit, putTask]
 
-/-- INFRA-6532 spec R7 (revised 2026-12-19), `waitOnGitHub` of the task at `ti` (`t` before, `t'` after):
+/-- INFRA-6532 spec R7 (revised 2026-12-19), `endRound` of the task at `ti` (`t` before, `t'` after):
 
 - whether its round runs unanswered (`Unanswered`), waits on GitHub and stands are as before;
 - where the round no longer runs unanswered (it waits on GitHub, the task no longer stands at its round, or it no
   longer runs free there: waiting, or owed a start), it holds no episode after, and where it held one, the new effects
   moot that episode (kind `round`, `roundSubject`, the task's `round`, `NoLongerWanted`: the shared leaf has no closer
   word);
-- where the round runs unanswered, `waitOnGitHub` changes nothing: the task keeps its episode and nothing is emitted.
+- where the round runs unanswered, `endRound` changes nothing: the task keeps its episode and nothing is emitted.
 
 Main's wording of (b) ("where `roundWaits ∨ ¬ roundStands`") is the special case `not_unanswered`; its last clause
 ("where `roundStands ∧ ¬ roundWaits`, the episode is kept") holds only where the task also runs free and is owed to no
 one (`roundDue`), since `endRound`'s condition is the negation of `openRound`'s guard. -/
-theorem waitOnGitHub_round (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) :
+theorem endRound_round (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) :
     let t := st.s.tasks.getD ti default
-    let out := waitOnGitHub st ti
+    let out := endRound st ti
     let t' := out.s.tasks.getD ti default
     Unanswered out.s ti = Unanswered st.s ti ∧ roundWaits out.s t' = roundWaits st.s t ∧
     roundStands t' = roundStands t ∧
@@ -209,36 +203,21 @@ theorem waitOnGitHub_round (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.len
   intro t out t'
   have hE := endRound_task st ti hti
   have hW : ∀ u, roundWaits (endRound st ti).s u = roundWaits st.s u := endRound_waits st ti
-  -- The task after `endRound`, and after the read (which writes no task).
-  have hT : t' = (endRound st ti).s.tasks.getD ti default := by
-    show (waitOnGitHub st ti).s.tasks.getD ti default = _
-    rw [waitOnGitHub_eq]
-    split <;> rfl
-  have hEw : roundWaits (endRound st ti).s ((endRound st ti).s.tasks.getD ti default) = roundWaits st.s t := by
+  have hwo : roundWaits out.s t' = roundWaits st.s t := by
+    show roundWaits (endRound st ti).s ((endRound st ti).s.tasks.getD ti default) = _
     rw [hW, hE]
     split
     · exact roundWaits_round _ _ _
     · rfl
-  have hEs : roundStands ((endRound st ti).s.tasks.getD ti default) = roundStands t := by
+  have hEs : roundStands t' = roundStands t := by
+    show roundStands ((endRound st ti).s.tasks.getD ti default) = _
     rw [hE]
     split
     · exact roundStands_round _ _
     · rfl
-  have hwo : roundWaits out.s t' = roundWaits st.s t := by
-    rw [hT]
-    show roundWaits (waitOnGitHub st ti).s _ = _
-    rw [waitOnGitHub_eq]
-    split
-    · exact hEw
-    · exact hEw
-  have huo : Unanswered out.s ti = Unanswered st.s ti := by
-    show Unanswered (waitOnGitHub st ti).s ti = _
-    rw [waitOnGitHub_eq]
-    split
-    · exact endRound_unanswered st ti hti
-    · exact endRound_unanswered st ti hti
-  refine ⟨huo, hwo, hT ▸ hEs, fun hc => ?_, fun hc hr => ?_, fun hu => ?_⟩
-  · rw [hT, hE]
+  refine ⟨endRound_unanswered st ti hti, hwo, hEs, fun hc => ?_, fun hc hr => ?_, fun hu => ?_⟩
+  · show ((endRound st ti).s.tasks.getD ti default).round = 0
+    rw [hE]
     split
     · rfl
     · rename_i hn
@@ -250,42 +229,25 @@ theorem waitOnGitHub_round (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.len
     rw [ite_eq_left hend] at hd
     refine ⟨{ (default : Effect) with kind := EffectMoot, moot := roundMoot st.s.issue t, id := st.s.lastEffect + 1 },
       ?_, rfl, rfl⟩
-    have hpre : (waitOnGitHub st ti).effects.drop st.effects.length =
-        (endRound st ti).effects.drop st.effects.length ++
-          ((waitOnGitHub st ti).effects.drop (endRound st ti).effects.length) := by
-      have hl : st.effects.length ≤ (endRound st ti).effects.length := by
-        rw [endRound_eq]; split <;> simp [emit]
-      have hw2 : ∃ l, (waitOnGitHub st ti).effects = (endRound st ti).effects ++ l := by
-        rw [waitOnGitHub_eq]; split
-        · exact ⟨_, rfl⟩
-        · exact ⟨[], by simp⟩
-      obtain ⟨l, hl2⟩ := hw2
-      rw [hl2, List.drop_append_of_le_length hl, List.drop_left]
-    show _ ∈ (waitOnGitHub st ti).effects.drop st.effects.length
-    rw [hpre, hd]
-    exact List.mem_append_left _ (List.mem_singleton_self _)
+    show _ ∈ (endRound st ti).effects.drop st.effects.length
+    rw [hd]
+    exact List.mem_singleton_self _
   · have hn : Ends st ti = false := ends_false hu
-    have hst : endRound st ti = st := by rw [endRound_eq, ite_eq_right (by rw [hn]; decide)]
-    have hw' : roundWaits st.s (st.s.tasks.getD ti default) = false := by
-      unfold Unanswered at hu
-      cases e : roundWaits st.s (st.s.tasks.getD ti default)
-      · rfl
-      · rw [e] at hu; simp at hu
     have ho : out = st := by
-      show waitOnGitHub st ti = st
-      rw [waitOnGitHub_eq, hst, ite_eq_right (by rw [hw']; decide)]
+      show endRound st ti = st
+      rw [endRound_eq, ite_eq_right (by rw [hn]; decide)]
     refine ⟨ho, ?_⟩
     show (out.s.tasks.getD ti default).round = t.round
     rw [ho]
 
 /-- Main's (b), as he worded it: where the round waits on GitHub or the task no longer stands at its round, it holds no
-episode after `waitOnGitHub`, and the episode it held is mooted. -/
-theorem waitOnGitHub_round_main (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length)
+episode after `endRound`, and the episode it held is mooted. -/
+theorem endRound_round_main (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length)
     (hc : roundWaits st.s (st.s.tasks.getD ti default) = true ∨ roundStands (st.s.tasks.getD ti default) = false) :
-    ((waitOnGitHub st ti).s.tasks.getD ti default).round = 0 ∧
+    ((endRound st ti).s.tasks.getD ti default).round = 0 ∧
       ((st.s.tasks.getD ti default).round ≠ 0 →
-        Moots ((waitOnGitHub st ti).effects.drop st.effects.length) (roundMoot st.s.issue (st.s.tasks.getD ti default))) :=
-  let h := waitOnGitHub_round st ti hti
+        Moots ((endRound st ti).effects.drop st.effects.length) (roundMoot st.s.issue (st.s.tasks.getD ti default))) :=
+  let h := endRound_round st ti hti
   ⟨h.2.2.2.1 (not_unanswered hc), h.2.2.2.2.1 (not_unanswered hc)⟩
 
 /-! ## The frame the step's other functions keep
@@ -298,7 +260,7 @@ Three families walk the copy's functions, each by the head of the term the goal 
 - `NR K I x`: `x`'s issue is `I`, and its effects are of the kinds `K` and more, none the round effect's.
 - `TK T x`: `x`'s tasks are `T`.
 
-Every function the step calls before `waitOnGitHub` keeps `KK` and `NR` (`settleRound` but its exits through
+Every function the step calls before `endRound` keeps `KK` and `NR` (`settleRound` but its exits through
 `roundOpens` at the completion, `settleRound_cases`): none writes a task's id or `round`, none asks a round effect. -/
 
 /-- The predicate `Q` of the stepping a `Bool × Stepping` helper returns. -/
@@ -540,7 +502,8 @@ def NR (K : List KM) (I : String) (x : Stepping) : Prop :=
   x.s.issue = I ∧ ∃ ks, x.effects.map km = K ++ ks ∧ ∀ k ∈ ks, k.1 ≠ EffectRound
 
 /-- `x`'s issue is `I`, and its effects are, by kind, moot and id, those `K` reads, then effects none of which is a
-read of GitHub's merge state (`read_merge_state`, which only `waitOnGitHub` asks). -/
+read of GitHub's merge state (`read_merge_state`, which since CoreDeletions-2's 4acf7572 only the report asks, for a
+deferred technical read, after its round). -/
 def NoRead (K : List KM) (I : String) (x : Stepping) : Prop :=
   x.s.issue = I ∧ ∃ ks, x.effects.map km = K ++ ks ∧ ∀ k ∈ ks, k.1 ≠ EffectReadMergeState
 
@@ -1692,16 +1655,12 @@ theorem NR.clearRound {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (clearRo
   ro_unfold [Workflow.clearRound]
   repeat' ro_step
 
-theorem NR.waitOnGitHub {x : Stepping} {ti : Nat} (h : NR K I x) : NR K I (waitOnGitHub x ti) := by
-  ro_unfold [Workflow.waitOnGitHub]
-  repeat' ro_step
-
 end NRWalk
 
 /-! ### `NoRead`: no function a round's settle calls asks a read of GitHub's merge state
 
-Only `waitOnGitHub` asks `read_merge_state`. These are the functions `settleRound` calls, and `endRound`: none of them
-asks one (CoreDeletions gap 9: GitHub's own answer asks no read, `roundAfter_answer_no_read`). -/
+No function of the round asks `read_merge_state` since CoreDeletions-2's 4acf7572. These are the functions `settleRound`
+calls, and `endRound`: none of them asks one (`roundAfter_asks_no_read`). -/
 
 section NoReadWalk
 
@@ -2672,16 +2631,11 @@ theorem settleRound_cases (a X : Stepping) (ti : Nat) (row : Row) (by_ : String)
     | (refine Or.inr ⟨_, _, _, ⟨?_, ?_⟩, rfl⟩ <;> (repeat' ro_step) <;> (repeat' ro_step))
     | (refine Or.inl ⟨?_, ?_⟩ <;> (repeat' ro_step) <;> (repeat' ro_step))
 
-/-- `roundAfter`'s last line: at a read of GitHub's merge state (`CauseMergeState`) the end of the round obligation
-alone (`endRound`), since GitHub's own answer asks no read (CoreDeletions gap 9); at any other fact the round's wait on
-GitHub (`waitOnGitHub`). -/
-def waitAfter (Z : Stepping) (ti : Nat) (by_ : String) : Stepping :=
-  if by_ == CauseMergeState then endRound Z ti else waitOnGitHub Z ti
-
-/-- `roundAfter` is its last line (`waitAfter`) after its input, or after a round settled from its input, a deferred
-technical read ended first in the reviewer's row. -/
+/-- `roundAfter` is the end of the round obligation (`endRound`) after its input, or after a round settled from its
+input, a deferred technical read ended first in the reviewer's row. Since CoreDeletions-2's 4acf7572 the round asks no
+read of GitHub's merge state at any fact; its last line was the round's wait on GitHub (`waitOnGitHub`) before. -/
 theorem roundAfter_eq (st : Stepping) (ti : Nat) (by_ : String) :
-    ∃ Z, roundAfter st ti by_ = waitAfter Z ti by_ ∧
+    ∃ Z, roundAfter st ti by_ = endRound Z ti ∧
       (Z = st ∨ ∃ X row b «at» c n w, (X = st ∨ ∃ r, X = { st with s.rows := putRow st.s.rows r }) ∧
         Z = settleRound X ti row b «at» c n w) := by
   unfold roundAfter
@@ -2692,10 +2646,11 @@ theorem roundAfter_eq (st : Stepping) (ti : Nat) (by_ : String) :
     · exact ⟨_, rfl, Or.inr ⟨_, _, _, _, _, _, _, Or.inl rfl, rfl⟩⟩
   · exact ⟨_, rfl, Or.inl rfl⟩
 
-/-- `roundAfter` is its last line (`waitAfter`) after a round settled from its input, or after its input. -/
+/-- `roundAfter` is the end of the round obligation (`endRound`) after a round settled from its input, or after its
+input. -/
 theorem roundAfter_cases (a X : Stepping) (ti : Nat) (by_ : String) (hX : KN a X)
     (hN : (a.s.tasks.map (·.id)).Nodup) (hti : ti < a.s.tasks.length) :
-    ∃ Z, roundAfter X ti by_ = waitAfter Z ti by_ ∧ OpensLast a ti Z := by
+    ∃ Z, roundAfter X ti by_ = endRound Z ti ∧ OpensLast a ti Z := by
   obtain ⟨Z, e, hZ⟩ := roundAfter_eq X ti by_
   refine ⟨Z, e, ?_⟩
   rcases hZ with rfl | ⟨X', row, b, at', c, n, w, hX', rfl⟩
@@ -2743,8 +2698,8 @@ theorem mem_drop_of_le {l : List Effect} {m n : Nat} (h : n ≤ m) {f : Effect} 
   rw [e] at hf
   exact List.mem_of_mem_drop hf
 
-/-- What (c) reads of the stepping `out` the round's wait on GitHub leaves after a round settled from `a`, the task at
-`ti` (`t` in `a`, `t'` in `out`): where its round no longer runs unanswered it holds no episode, and the episode `t`
+/-- What (c) reads of the stepping `out` the end of the round obligation leaves after a round settled from `a`, the task
+at `ti` (`t` in `a`, `t'` in `out`): where its round no longer runs unanswered it holds no episode, and the episode `t`
 held is mooted; it holds no episode, `t`'s, or the one of a round effect asked after `a`; and every round effect asked
 after `a` is for a round that runs unanswered, whose episode the task holds. -/
 def AfterWait (a : Stepping) (ti : Nat) (out : Stepping) : Prop :=
@@ -2757,15 +2712,15 @@ def AfterWait (a : Stepping) (ti : Nat) (out : Stepping) : Prop :=
     (∀ f ∈ out.effects.drop a.effects.length, f.kind = EffectRound →
       Unanswered out.s ti = true ∧ (out.s.tasks.getD ti default).round = f.id)
 
-/-- The wait on GitHub after a stepping that keeps `a`'s keys and asks no round. -/
-theorem waitOnGitHub_kept (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) (hZ : KN a Z) :
-    AfterWait a ti (waitOnGitHub Z ti) := by
+/-- The end of the round obligation after a stepping that keeps `a`'s keys and asks no round. -/
+theorem endRound_kept (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) (hZ : KN a Z) :
+    AfterWait a ti (endRound Z ti) := by
   have hZl : Z.s.tasks.length = a.s.tasks.length := hZ.1.1
   have htZ : ti < Z.s.tasks.length := by omega
-  obtain ⟨huo, -, -, h0, hm, hu⟩ := waitOnGitHub_round Z ti htZ
+  obtain ⟨huo, -, -, h0, hm, hu⟩ := endRound_round Z ti htZ
   obtain ⟨hid, hround⟩ := KeysKept.getD hZ.1 ti
   have hiss : Z.s.issue = a.s.issue := hZ.2.1
-  have hO : NR (a.effects.map km) a.s.issue (waitOnGitHub Z ti) := NR.waitOnGitHub hZ.2
+  have hO : NR (a.effects.map km) a.s.issue (endRound Z ti) := NR.endRound hZ.2
   have hlen : (a.effects.map km).length = a.effects.length := List.length_map _
   refine ⟨fun hp => h0 (huo.symm.trans hp), fun hr hp => ?_, ?_, fun f hf hk => absurd hk (NR.not_round hO hlen hf)⟩
   · obtain ⟨f, hf, hk, hmo⟩ := hm (huo.symm.trans hp) (by rw [hround]; exact hr)
@@ -2782,15 +2737,15 @@ theorem waitOnGitHub_kept (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.leng
     · obtain ⟨-, hr'⟩ := hu hc
       exact Or.inr (Or.inl (hr'.trans hround))
 
-/-- The wait on GitHub after a round effect `f` was asked last, from a stepping `Y` that keeps `a`'s keys and asks no
-round, where the round runs unanswered: it changes nothing. -/
-theorem waitOnGitHub_fired (a Y Z : Stepping) (ti : Nat) (f : Effect) (hY : KN a Y)
+/-- The end of the round obligation after a round effect `f` was asked last, from a stepping `Y` that keeps `a`'s keys
+and asks no round, where the round runs unanswered: it changes nothing. -/
+theorem endRound_fired (a Y Z : Stepping) (ti : Nat) (f : Effect) (hY : KN a Y)
     (hZt : Z.s.tasks.getD ti default = { Y.s.tasks.getD ti default with round := f.id })
     (hZl : ti < Z.s.tasks.length) (hu : Unanswered Y.s ti = true) (ho : Z.s.owed = Y.s.owed)
     (hr : Z.s.rows = Y.s.rows) (hp : Z.s.pullRequest = Y.s.pullRequest) (hl : Z.s.linked = Y.s.linked)
-    (hZe : Z.effects = Y.effects ++ [f]) (hf : f.kind = EffectRound) : AfterWait a ti (waitOnGitHub Z ti) := by
+    (hZe : Z.effects = Y.effects ++ [f]) (hf : f.kind = EffectRound) : AfterWait a ti (endRound Z ti) := by
   have hZu : Unanswered Z.s ti = true := (unanswered_congr hZt ho hr hp hl).trans hu
-  have hout : waitOnGitHub Z ti = Z := ((waitOnGitHub_round Z ti hZl).2.2.2.2.2 hZu).1
+  have hout : endRound Z ti = Z := ((endRound_round Z ti hZl).2.2.2.2.2 hZu).1
   rw [hout]
   have hle : a.effects.length ≤ Y.effects.length := by
     have := NR.length_le hY.2
@@ -2808,76 +2763,28 @@ theorem waitOnGitHub_fired (a Y Z : Stepping) (ti : Nat) (f : Effect) (hY : KN a
     · rw [List.mem_singleton.mp hg, hZt]
       exact ⟨hZu, rfl⟩
 
-/-- The wait on GitHub after a round settled from `a` (`OpensLast`). -/
-theorem waitOnGitHub_opensLast (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) (hc : OpensLast a ti Z) :
-    AfterWait a ti (waitOnGitHub Z ti) := by
-  rcases hc with hZ | ⟨Y, b, w, hY, rfl⟩
-  · exact waitOnGitHub_kept a Z ti hti hZ
-  rcases roundOpens_cases Y ti b w with e | ⟨hu, e⟩
-  · rw [e]
-    exact waitOnGitHub_kept a Y ti hti hY
-  · rw [e]
-    have htY : ti < Y.s.tasks.length := by have := hY.1.1; omega
-    exact waitOnGitHub_fired a Y _ ti { roundEffect (Y.s.tasks.getD ti default) w with id := Y.s.lastEffect + 1 } hY
-      (getD_set_self htY) (by simpa [putTask] using htY) hu rfl rfl rfl rfl rfl rfl
-
-/-- An effect emitted last that is no round effect and no moot changes nothing `AfterWait` reads: what holds after it
-held before it. -/
-theorem afterWait_of_emit {a x : Stepping} {ti : Nat} {f : Effect} (h : AfterWait a ti (emit x f).2)
-    (hr : f.kind ≠ EffectRound) (hm : f.kind ≠ EffectMoot) : AfterWait a ti x := by
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  have he : (emit x f).2.effects = x.effects ++ [{ f with id := x.s.lastEffect + 1 }] := rfl
-  have hsub : ∀ g, g ∈ x.effects.drop a.effects.length → g ∈ (emit x f).2.effects.drop a.effects.length := by
-    intro g hg
-    rw [he, List.drop_append]
-    exact List.mem_append_left _ hg
-  have hback : ∀ g, g ∈ (emit x f).2.effects.drop a.effects.length → g.kind ≠ f.kind →
-      g ∈ x.effects.drop a.effects.length := by
-    intro g hg hk
-    rw [he, List.drop_append] at hg
-    rcases List.mem_append.mp hg with hg | hg
-    · exact hg
-    · have hgf := List.mem_singleton.mp (List.mem_of_mem_drop hg)
-      subst hgf
-      exact absurd rfl hk
-  refine ⟨fun hp => h1 hp, fun hr0 hp => ?_, ?_, fun g hg hk => h4 g (hsub g hg) hk⟩
-  · obtain ⟨g, hg, hk, hmo⟩ := h2 hr0 hp
-    exact ⟨g, hback g hg (fun e => hm (e.symm.trans hk)), hk, hmo⟩
-  · rcases h3 with h | h | ⟨g, hg, hk, hid⟩
-    · exact Or.inl h
-    · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr ⟨g, hback g hg (fun e => hr (e.symm.trans hk)), hk, hid⟩)
-
-/-- The end of the round obligation alone (`endRound`: a read of GitHub's merge state asks no read) after a round
-settled from `a` (`OpensLast`): what (c) reads holds of it as it holds of the wait on GitHub. -/
+/-- The end of the round obligation after a round settled from `a` (`OpensLast`). -/
 theorem endRound_opensLast (a Z : Stepping) (ti : Nat) (hti : ti < a.s.tasks.length) (hc : OpensLast a ti Z) :
     AfterWait a ti (endRound Z ti) := by
-  have h := waitOnGitHub_opensLast a Z ti hti hc
-  rw [waitOnGitHub_eq] at h
-  split at h
-  · exact afterWait_of_emit h (show EffectReadMergeState ≠ EffectRound by decide)
-      (show EffectReadMergeState ≠ EffectMoot by decide)
-  · exact h
+  rcases hc with hZ | ⟨Y, b, w, hY, rfl⟩
+  · exact endRound_kept a Z ti hti hZ
+  rcases roundOpens_cases Y ti b w with e | ⟨hu, e⟩
+  · rw [e]
+    exact endRound_kept a Y ti hti hY
+  · rw [e]
+    have htY : ti < Y.s.tasks.length := by have := hY.1.1; omega
+    exact endRound_fired a Y _ ti { roundEffect (Y.s.tasks.getD ti default) w with id := Y.s.lastEffect + 1 } hY
+      (getD_set_self htY) (by simpa [putTask] using htY) hu rfl rfl rfl rfl rfl rfl
 
-/-- `roundAfter`'s last line (`waitAfter`) after a round settled from `a` (`OpensLast`). -/
-theorem waitAfter_opensLast (a Z : Stepping) (ti : Nat) (by_ : String) (hti : ti < a.s.tasks.length)
-    (hc : OpensLast a ti Z) : AfterWait a ti (waitAfter Z ti by_) := by
-  unfold waitAfter
-  split
-  · exact endRound_opensLast a Z ti hti hc
-  · exact waitOnGitHub_opensLast a Z ti hti hc
-
-/-- GitHub's own answer asks no read (CoreDeletions gap 9; the deleted engine's `askMergeState`, 3e5132c7
-`workflow/review.go:1926-1929`): at a read of GitHub's merge state (`CauseMergeState`) `roundAfter` asks no
-`read_merge_state`, whatever the round's settle does; the round's wait on GitHub ends its obligation alone (`endRound`).
-The daemon's ladder follows GitHub's answer on its own pacing (`daemon/merge_state_reads.go:287-331`). -/
-theorem roundAfter_answer_no_read (st : Stepping) (ti : Nat) :
-    NoRead (st.effects.map km) st.s.issue (roundAfter st ti CauseMergeState) := by
+/-- CoreDeletions-2's 4acf7572 (Go `approval.go:676-701` at ee7c1f79): after a pull-request event `roundAfter` asks no
+`read_merge_state`, at any fact, whatever the round's settle does: the engine's `askMergeState` asks each read a fact
+owes until S3b moves the read request to the core, and two askers would read GitHub twice. Restated from
+`roundAfter_answer_no_read`, which held only at GitHub's own answer (`CauseMergeState`, CoreDeletions gap 9). -/
+theorem roundAfter_asks_no_read (st : Stepping) (ti : Nat) (by_ : String) :
+    NoRead (st.effects.map km) st.s.issue (roundAfter st ti by_) := by
   have h : NoRead (st.effects.map km) st.s.issue st := ⟨rfl, [], by simp, by simp⟩
-  obtain ⟨Z, e, hZ⟩ := roundAfter_eq st ti CauseMergeState
-  have hw : waitAfter Z ti CauseMergeState = endRound Z ti := by
-    simp only [waitAfter, show (CauseMergeState == CauseMergeState) = true by decide, ↓reduceIte]
-  rw [e, hw]
+  obtain ⟨Z, e, hZ⟩ := roundAfter_eq st ti by_
+  rw [e]
   refine NoRead.endRound ?_
   rcases hZ with hZ | ⟨X, row, b, at', c, n, w, hX, hZ⟩
   · rw [hZ]
@@ -2970,7 +2877,7 @@ theorem pullRequestStep_round (s : State) (at_ : Core.Time) (p : PullRequestEven
   obtain ⟨Y, b, hY, he⟩ := pullRequestStep_settles s at_ p h hN
   obtain ⟨Z, hZ, hc⟩ := roundAfter_cases { s, effects := [], «at» := at_ } Y _ b hY hN hti
   rw [he, hZ]
-  obtain ⟨h1, h2, -, h4⟩ := waitAfter_opensLast { s, effects := [], «at» := at_ } Z _ b hti hc
+  obtain ⟨h1, h2, -, h4⟩ := endRound_opensLast { s, effects := [], «at» := at_ } Z (taskIndex s.tasks p.task).1 hti hc
   exact ⟨h1, h2, h4⟩
 
 theorem map_set_getD {α β : Type} [Inhabited α] (l : List α) (f : α → β) (i : Nat) :
@@ -2987,7 +2894,7 @@ theorem map_set_getD {α β : Type} [Inhabited α] (l : List α) (f : α → β)
 
 theorem completion_round (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) (c : Handoff) (n : Notice)
     (w : StepRecord) (hN : (st.s.tasks.map (·.id)).Nodup) (hti : ti < st.s.tasks.length) :
-    CompletionRoundOK st ti (waitOnGitHub (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti) := by
+    CompletionRoundOK st ti (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti) := by
   have hCl : (clearRound st ti).s.tasks.length = st.s.tasks.length := by simp [clearRound, putTask]
   have hCN : ((clearRound st ti).s.tasks.map (·.id)).Nodup := by
     have e : (clearRound st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
@@ -3001,7 +2908,7 @@ theorem completion_round (st : Stepping) (ti : Nat) (row : Row) («at» : Core.T
     rw [getD_set_self hti]
   have hc := settleRound_cases (clearRound st ti) (clearRound st ti) ti row byCompletion «at» c n w
     (KN.refl _) hCN hCt
-  obtain ⟨h1, -, h3, h4⟩ := waitOnGitHub_opensLast (clearRound st ti) _ ti hCt hc
+  obtain ⟨h1, -, h3, h4⟩ := endRound_opensLast (clearRound st ti) _ ti hCt hc
   refine ⟨h1, ?_, h4⟩
   rcases h3 with h3 | h3 | h3
   · exact Or.inl h3
@@ -3641,15 +3548,6 @@ theorem endRound_basics (x : Stepping) (ti : Nat) :
   · exact ⟨by simp [emit], rfl, ids_putTask_round _ _ _⟩
   · exact ⟨Nat.le_refl _, rfl, rfl⟩
 
-theorem waitOnGitHub_basics (x : Stepping) (ti : Nat) :
-    x.effects.length ≤ (waitOnGitHub x ti).effects.length ∧ (waitOnGitHub x ti).s.issue = x.s.issue ∧
-      (waitOnGitHub x ti).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
-  obtain ⟨e1, e2, e3⟩ := endRound_basics x ti
-  rw [waitOnGitHub_eq]
-  split
-  · exact ⟨Nat.le_trans e1 (by simp [emit]), e2, e3⟩
-  · exact ⟨e1, e2, e3⟩
-
 theorem roundOpens_basics (Y : Stepping) (ti : Nat) (b : String) (w : StepRecord) :
     Y.effects.length ≤ (roundOpens Y ti b w).effects.length ∧ (roundOpens Y ti b w).s.issue = Y.s.issue ∧
       (roundOpens Y ti b w).s.tasks.map (·.id) = Y.s.tasks.map (·.id) := by
@@ -3685,16 +3583,16 @@ def CompletionEndOK (st : Stepping) (ti : Nat) (out : Stepping) : Prop :=
 theorem completion_settled (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) (c : Handoff) (n : Notice)
     (w : StepRecord) (hN : (st.s.tasks.map (·.id)).Nodup) (hti : ti < st.s.tasks.length) :
     CompletionEndOK st ti
-      (settleAttestations (waitOnGitHub (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti)) := by
+      (settleAttestations (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti)) := by
   have hCids : (clearRound st ti).s.tasks.map (·.id) = st.s.tasks.map (·.id) := ids_putTask_round _ _ _
   have hCN : ((clearRound st ti).s.tasks.map (·.id)).Nodup := by rw [hCids]; exact hN
   have hCt : ti < (clearRound st ti).s.tasks.length := by simpa [clearRound, putTask] using hti
   have hc := settleRound_cases (clearRound st ti) (clearRound st ti) ti row byCompletion «at» c n w (KN.refl _) hCN
     hCt
-  have hW := waitOnGitHub_opensLast (clearRound st ti) _ ti hCt hc
+  have hW := endRound_opensLast (clearRound st ti) _ ti hCt hc
   obtain ⟨z1, z2, z3⟩ := opensLast_basics hc
-  obtain ⟨b1, b2, b3⟩ := waitOnGitHub_basics (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti
-  generalize waitOnGitHub (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti = B at hW b1 b2 b3 ⊢
+  obtain ⟨b1, b2, b3⟩ := endRound_basics (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti
+  generalize endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti = B at hW b1 b2 b3 ⊢
   have hBe : st.effects.length ≤ B.effects.length := Nat.le_trans z1 b1
   have hBi : B.s.issue = st.s.issue := b2.trans z2
   have hBids : B.s.tasks.map (·.id) = st.s.tasks.map (·.id) := b3.trans (z3.trans hCids)
@@ -3804,8 +3702,9 @@ waits on GitHub, or the task left its round) is the special case `not_unanswered
   (`roundMoot`); and every round effect the step asked is for a round that runs unanswered, whose episode the task
   holds (the event asks one only where its cause is the completion's own word, `byCompletion`, which no engine fact
   carries).
-- After the reviewer's completion: at the end of its lines (`clearRound`, `settleRound … byCompletion`,
-  `waitOnGitHub`), the task, where its round no longer runs unanswered, holds no episode; it holds none or the one of
+- After the reviewer's completion: at the end of its lines (`clearRound`, `settleRound … byCompletion`, `endRound`;
+  4acf7572 deleted the round's wait on GitHub, `waitOnGitHub`), the task, where its round no longer runs unanswered,
+  holds no episode; it holds none or the one of
   the round effect this completion asked; and every round effect asked is for a round that runs unanswered, whose
   episode the task holds (`CompletionRoundOK`). At the end of the step, after the settle of the attestations that ends
   `report` (`settleAttestations`), the task, where its round no longer runs unanswered, holds no episode, and every
@@ -3828,9 +3727,9 @@ theorem step_round_open_only_while_unanswered :
       SettlesRound s e.pullRequest → PullRequestRoundOK s (taskIndex s.tasks e.pullRequest.task).1 (step s e)) ∧
     (∀ (st : Stepping) (ti : Nat) (row : Row) («at» : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord),
       (st.s.tasks.map (·.id)).Nodup → ti < st.s.tasks.length →
-      CompletionRoundOK st ti (waitOnGitHub (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti) ∧
+      CompletionRoundOK st ti (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti) ∧
       CompletionEndOK st ti
-        (settleAttestations (waitOnGitHub (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti))) ∧
+        (settleAttestations (endRound (settleRound (clearRound st ti) ti row byCompletion «at» c n w) ti))) ∧
     (∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup → SettleRoundOK s (step s e)) :=
   ⟨fun s e he hN h => by rw [step_pull s e he]; exact pullRequestStep_round s e.«at» e.pullRequest hN h,
    fun st ti row at_ c n w hN hti =>
@@ -3852,7 +3751,7 @@ end Witness
 lines ask the round effect and the task holds its id; after the settle of the attestations the task holds no episode,
 and the round effect asked is mooted in the same step, naming its episode. -/
 theorem witness_asked_then_rejoined :
-    let B := waitOnGitHub (settleRound (clearRound askRejoin 1) 1 reviewRow byCompletion 200 default default default) 1
+    let B := endRound (settleRound (clearRound askRejoin 1) 1 reviewRow byCompletion 200 default default default) 1
     let out := settleAttestations B
     (∃ f ∈ B.effects, f.kind = EffectRound ∧ (B.s.tasks.getD 1 default).round = f.id) ∧
       (out.s.tasks.getD 1 default).round = 0 ∧
@@ -3871,20 +3770,16 @@ theorem witness_asked_then_rejoined :
 #guard_msgs in #print axioms witness_asked_then_rejoined
 /-- info: 'Workflow.RoundObligation.openRound_no_round_while_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms openRound_no_round_while_waiting
-/-- info: 'Workflow.RoundObligation.waitOnGitHub_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitOnGitHub_round
+/-- info: 'Workflow.RoundObligation.endRound_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endRound_round
 /-- info: 'Workflow.RoundObligation.settleRound_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_cases
 /-- info: 'Workflow.RoundObligation.roundAfter_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms roundAfter_cases
-/-- info: 'Workflow.RoundObligation.waitOnGitHub_opensLast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitOnGitHub_opensLast
 /-- info: 'Workflow.RoundObligation.endRound_opensLast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endRound_opensLast
-/-- info: 'Workflow.RoundObligation.waitAfter_opensLast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAfter_opensLast
-/-- info: 'Workflow.RoundObligation.roundAfter_answer_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms roundAfter_answer_no_read
+/-- info: 'Workflow.RoundObligation.roundAfter_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms roundAfter_asks_no_read
 /-- info: 'Workflow.RoundObligation.pullRequestStep_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullRequestStep_round
 /-- info: 'Workflow.RoundObligation.completion_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -1005,10 +1005,6 @@ theorem KeepsMain.endRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : Kee
   ok_unfold [Workflow.endRound]
   repeat' kmn_step
 
-theorem KeepsMain.waitOnGitHub {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (waitOnGitHub x ti) := by
-  ok_unfold [Workflow.waitOnGitHub]
-  repeat' kmn_step
-
 theorem KeepsMain.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsMain a x) (ht : EnterMain a t) :
     KeepsMain a (enter x t movedBack carried reason ended) := by
@@ -1463,16 +1459,12 @@ theorem KeepsMain.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
-stands (`settleRound`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
-(`endRound`). -/
+stands (`settleRound`), then its obligation ends (`endRound`; 4acf7572 deleted the round's own read of GitHub's merge
+state). -/
 theorem KeepsMain.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsMain a x)
     (hti : ti < x.s.tasks.length) : KeepsMain a (roundAfter x ti by_) := by
-  have hT : ∀ y : Stepping, KeepsMain a y → KeepsMain a
-      (if (by_ == CauseMergeState) = true then Workflow.endRound y ti else Workflow.waitOnGitHub y ti) := by
-    intro y hy
-    split
-    · exact KeepsMain.endRound hy
-    · exact KeepsMain.waitOnGitHub hy
+  have hT : ∀ y : Stepping, KeepsMain a y → KeepsMain a (Workflow.endRound y ti) :=
+    fun _ hy => KeepsMain.endRound hy
   unfold Workflow.roundAfter
   dsimp only [Id.run]
   split
