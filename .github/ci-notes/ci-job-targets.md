@@ -174,7 +174,7 @@ Bazel's test cache decides whether a selected test executes.
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
 One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-The selector estimates uncached time from `.github/ci/test-times.json`.
+The selector estimates uncached time from `.github/ci/test-times.json`, with each row of [the live test times](#the-live-test-times) that a later run measured.
 A selected test without a row uses the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements; the selector names it in a notice.
 For packing, a test outside a known impacted set costs one cache check; an external test costs its full estimate; a reached test costs its estimate times the share of the runner it reserves: the larger of its CPUs out of the runner's four (one, or the value of a `cpu:` or `resources:cpu:` tag) and its memory out of the leg's memory budget (Bazel's default for its size, 20 to 800 MB, or the value of a `resources:memory:` tag), at most the whole runner, which an exclusive test holds.
 So a leg's expected work is never less than the CPU-seconds or the memory-seconds its tests reserve over what the runner has: a `cpu:4` test costs its whole estimate, a `cpu:2` test half of it, an untagged test a quarter.
@@ -194,7 +194,7 @@ Each run's directory holds its leg artifacts and `ci-targets` (`gh run download 
 `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from such runs, and refuses a run whose `ci-targets/selection.json` is missing, incomplete or of another run, or that lacks a leg of a job the manifest's `started` names, or that leg's invocation (or, for a leg of no test, its empty-part record), or a whole result for a label of its part (one result at least, and beside an attempt it ran no attempt Bazel announced and did not run, as an interrupted leg leaves, and no shard the cache served): its samples would be partial.
 `bazel run //tools/bazelci/cmd/test-times -- supplement --runs <ids> --artifacts <dir>` folds later runs of any event and head into the committed table: each test they executed whole gets the largest time they measured, a leg that lost its evidence or ran a test in part costs only those tests' samples and a warning, and rows they did not measure keep their old measurement.
 Both give no sample for a test whose last attempt did not pass (a failure, a timeout, a stop in its setup), since it did not run its whole work, and name it in a warning.
-It is committed deliberately; there is no scheduled writer.
+Nobody needs to commit a refresh: [the live test times](#the-live-test-times) fold every group run in each hour, and a row the checked-in table measured later than the live one wins.
 Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
@@ -209,6 +209,18 @@ On a run that owes the daily pair, the daily step runs between the evidence step
 A family's setup is the table's `setup_minutes`, which `tools/bazelci/cmd/test-times` measures as all of a leg's time outside its test step in its timing runs (the job's time less the test step's: the steps before it and the steps after it), so a measured family's test step limit leaves the steps after it twice; before the table measures a family, the setup is `DEFAULT_SETUP_MINUTES`, 15, for the steps before the test step.
 `LEG_TAIL_MINUTES` comes from 860 legs of 50 runs read on 2026-12-16 (pull-request runs, two scheduled runs): what a leg ran after its test step (the evidence, upload and verdict, leg 1's graph checks, the post steps and the containers' stop) took at most 3.25 minutes, on a leg 1 whose graph checks took 181 s, and 0.75 on the other legs; the remote-cache drain, which may wait 60 s, took a second or less in the slowest legs, so its bound adds about a minute.
 Setup before the test step took at most 9.92 minutes against the 15 the limits assume.
+
+## The live test times
+
+The checked-in table goes stale as tests change: on 2026-12-21, of the 632 tests the last three group runs executed that had a row, 233 had a row more than 25% above the median time those runs measured and 102 one more than 20% below it, among them `dispatch_previous_build` at 524 s against 13 s and `daemon_test` at 1,061 s against 609 s.
+Refreshing it meant a pull request that edits one shared file, which 14 open pull requests did on that day.
+So the times the packer reads live out of the tree.
+Each hour, `.github/workflows/ci-test-times.yaml` runs `.github/scripts/ci-targets/live-times.sh fold`: it starts from the newest live table (else, where none exists, the checked-in one; a fold that cannot fetch the newest one fails and keeps no table), folds in the CI runs of merge-bot staging pushes that ended in the last day and that the table has not folded (its `supplemental_heads`), at most the latest 8 to end, the earliest first, one run at a time with `test-times supplement`, so each test's row holds the last folded run that executed it whole (the latest, unless a fold takes a run that ended before one an earlier fold took: a backlog beyond 8, as on the first folds, or a retried run), and keeps the table as the artifact `test-times` (30 days).
+A run's evidence costs about 37 calls of the workflow's token, which GitHub allows 1,000 an hour in a repository, so 8 runs stay near 300; an hour ends 1 or 2 such runs (34 in the day before 2026-12-21T04:41Z).
+A run whose evidence cannot be downloaded or read is named in a warning and left out; the next fold tries it again while it is within the day.
+The targets step "Select each leg's tests from the graph" (`.github/scripts/ci-targets/select.sh`) runs `live-times.sh fetch`, which takes the newest unexpired `test-times` artifact of a run on `main` of this repository into `ci-targets/live-times.json`, so the run's `ci-targets` artifact keeps it beside the selection that read it, and passes it to `targets.py select --times`.
+The fetch makes two reads with the run's token, which is why `targets` holds `actions: read`: the list of `test-times` artifacts and the newest one's download; it writes nothing.
+Where none can be read (no fold yet, a failed call, an artifact with no table), the fetch says why in a notice and the legs are packed by the checked-in table alone: the times decide which leg a test runs on, never whether it runs.
 
 ## Legs from the selection
 
