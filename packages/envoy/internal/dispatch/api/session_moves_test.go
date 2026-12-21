@@ -12,11 +12,69 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
 // sessionMoveWatch is the subject of the session watch's service-account token, which the tests'
 // servers list in DISPATCH_SESSION_MOVE_CONSUMERS.
 const sessionMoveWatch = "system:serviceaccount:agent-sessions:agent-session-watch"
+
+// Only the watch's own projected token, for Dispatch's audience, from the issuer its entry pins,
+// under the exact subject listed, consumes a session move, and on the consume route alone (IAM's
+// conditions on the watch's own-token path, 2026-12-21 22:40Z). A token for another audience, the
+// same subject from another trusted cluster's issuer, the same account name in another namespace,
+// and a token from an issuer Dispatch does not trust are each 401 and leave the reservation
+// unconsumed; the listed token is 401 on the reservation route and on whoami. The listed token
+// then consumes it, which shows the refusals were the token's and not the reservation's.
+func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
+	t.Parallel()
+	central, other, untrusted := newServiceTokenIssuer(t), newServiceTokenIssuer(t), newServiceTokenIssuer(t)
+	const (
+		sandbox  = "019a0000-1234-7000-8000-0000000000c1"
+		session  = "019a0000-1234-7000-8000-0000000000c2"
+		consume  = "/api/v2/session-moves/consume"
+		sameName = "system:serviceaccount:engineering:agent-session-watch"
+	)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		oidc: oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: central.URL()}, {Name: "other", URL: other.URL()}},
+			serviceTokenAudience),
+		sessionMoveConsumers: []ServiceSubject{{Issuer: "central", Subject: sessionMoveWatch}},
+	})
+	seedExec(t, database, "a box session's reservation", `
+		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
+		values ($1, 'alice', 'box@project.iam.gserviceaccount.com', $2::uuid, clock_timestamp() + interval '15 minutes')`,
+		session, sandbox)
+	body := map[string]string{"sandbox_uid": sandbox}
+	for _, refused := range []struct {
+		name, method, path, token string
+	}{
+		{"a token for the API server's audience", http.MethodPost, consume,
+			central.Mint(t, central.signing, central.Claims(sessionMoveWatch, "https://kubernetes.default.svc"))},
+		{"the same subject from another trusted cluster", http.MethodPost, consume, other.mintAs(t, sessionMoveWatch)},
+		{"the same account name in another namespace", http.MethodPost, consume, central.mintAs(t, sameName)},
+		{"an issuer Dispatch does not trust", http.MethodPost, consume, untrusted.mintAs(t, sessionMoveWatch)},
+		{"the listed token on the reservation route", http.MethodPost, "/api/v2/session-moves", central.mintAs(t, sessionMoveWatch)},
+		{"the listed token on whoami", http.MethodGet, "/api/v1/whoami", central.mintAs(t, sessionMoveWatch)},
+	} {
+		var sent any
+		if refused.method == http.MethodPost {
+			sent = body
+		}
+		if response := agentRequest(t, handler, refused.method, refused.path, sent, refused.token); response.Code != http.StatusUnauthorized {
+			t.Errorf("%s: %s %s answered %d %s, want 401", refused.name, refused.method, refused.path, response.Code, response.Body.String())
+		}
+	}
+	var consumed bool
+	if err := database.Pool.QueryRow(context.Background(), `select consumed_at is not null from session_moves where session_id = $1`,
+		session).Scan(&consumed); err != nil || consumed {
+		t.Fatalf("after the refusals the reservation is consumed: %t (%v), want it held", consumed, err)
+	}
+	taken := agentRequest(t, handler, http.MethodPost, consume, body, central.mintAs(t, sessionMoveWatch))
+	requireTaken(t, "the listed watch consumes the reservation", taken, http.StatusOK)
+	if got := decodeBody[sessionMoveConsumed](t, taken); got.SessionID != session {
+		t.Fatalf("consumed = %+v, want the session %s", got, session)
+	}
+}
 
 // A box session reserves the move of its own id onto one staged Sandbox with its own box sign-in
 // token, and the session watch consumes it once, by that Sandbox's uid, learning the id to record:
