@@ -27,10 +27,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
    refusal 400 `INVALID_RETURN_TO`, unspent (doc.go: "Before every rule below, r.ReturnTo below 0 is
    refused 400 INVALID_RETURN_TO ... unspent, the state as it was").
 The runner handles applied-key retries before the core, so the core has no same-body or changed-retry case.
-3. A claim that serves no run: a merger's repeat of a completion its receipt says was taken has no
-   effect, any other is refused `HANDOFF_NO_RUN`, unspent (doc.go rule 3); a stale attempt (another
-   run of the issue): the work unchanged, the key spent, one refusal `HANDOFF_STALE_GENERATION`
-   (R34 "a stale attempt").
+3. A claim that serves no run: a merger's repeat of a completion its receipt says was taken is refused
+   `HANDOFF_ALREADY_RECORDED`; any other is refused `HANDOFF_NO_RUN`, unspent. A stale attempt leaves the work
+   unchanged, spends the key and gives `HANDOFF_STALE_GENERATION`.
 4. Another author than the step's worker: the work unchanged, the key not spent, one refusal
    `HANDOFF_NOT_THE_STEPS_WORKER` (R34 "different author").
 5. a. An entry the role's phase is not on, or above it: the work unchanged, one refusal.
@@ -81,8 +80,7 @@ The runner handles applied-key retries before the core, so the core has no same-
 10. A taken report of a phase its task left, on a plan that does not attest: no task or run moves,
     and its run's step record is reported. The merger's completion at verifying while the issue
     waits for it (merger completion and its receipt) also clears the wait, keeps the receipt
-    (claim, commit, generation, entry) and asks the close judged; a merger's repeat its receipt
-    says was taken has no effect (clause 3).
+    (claim, commit, generation, entry) and asks the close judged; a repeat with that receipt is refused (clause 3).
 11. A valid reviewer's completion whose review round is stuck, on a plan that does not attest (review
     rounds with linked pull requests and stuck): the key applied, no task, run or owed task moves,
     and the round tells only the reviewer's message and the owner's `review-stuck` notice: nothing
@@ -353,19 +351,19 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8, l9, l10⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9
+    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8 l9 l10
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.and_self, bne_self_eq_false, Id.run_pure, f0, hJ.2.2.2, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8,
-      l9, fwk]
+      l9, l10, fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
@@ -1188,10 +1186,11 @@ theorem recoversByReceipt_iff {s : State} {r : Report} (h : NoRun s r) :
     beq_iff_eq, bne_iff_ne, and_assoc, true_and]
 
 theorem clause3_repeats {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hr : RepeatsReceipt s r) :
-    report s t r = (s, []) := by
+    Refused s 409 "HANDOFF_ALREADY_RECORDED" (report s t r) := by
   rw [report_noRun h]
   unfold servesNoRun
   simp only [(recoversByReceipt_iff h).mpr hr, ↓reduceIte, Id.run_pure]
+  exact refused_refuse s t _ _ _
 
 theorem clause3_noRun {s : State} {t : Core.Time} {r : Report} (h : NoRun s r) (hr : ¬ RepeatsReceipt s r) :
     Refused s 409 "HANDOFF_NO_RUN" (report s t r) := by
@@ -6117,7 +6116,7 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · simp [Numbered, chainOk]
+    · exact numbered_refuse h0
     · split
       · exact numbered_refuse h0
       · exact numbered_refuse h0
@@ -8075,7 +8074,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (NoRun s r → RepeatsReceipt s r → out = (s, [])) ∧
+    (NoRun s r → RepeatsReceipt s r → Refused s 409 "HANDOFF_ALREADY_RECORDED" out) ∧
     (NoRun s r → ¬ RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
@@ -8456,14 +8455,22 @@ theorem no_inputs_runs_its_step_again :
     ((step noInputs (NewReport 200 noInputsTester)).2.getD 3 default).step.returnedTo = 1 := by
   decide +kernel
 
-/-- v-live-n3: a tester's pass moves its task on; the same report again, at any later time, changes nothing. -/
-theorem n3_applied_retry_changes_nothing :
-    (step (at_ 3) (NewReport 200 (tester VerdictPass))).1 ≠ at_ 3 ∧
-    step (step (at_ 3) (NewReport 200 (tester VerdictPass))).1 (NewReport 300 (tester VerdictPass)) =
-      ((step (at_ 3) (NewReport 200 (tester VerdictPass))).1, []) ∧
-    step (step (at_ 3) (NewReport 200 (tester VerdictPass))).1 (NewReport 400 (tester VerdictPass)) =
-      ((step (at_ 3) (NewReport 200 (tester VerdictPass))).1, []) := by
-  decide
+/-! The runner handles applied-key retries before the core; the former `n3_applied_retry_changes_nothing`
+core-step witness does not apply to main's report step. -/
+
+/-- A merger's repeated receipt is refused, and a later repeat is refused the same way. -/
+theorem repeated_receipt_refused :
+    (step { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
+        (NewReport 300 { merger with serving := 0 })).1 =
+      { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }],
+                       lastEffect := verifying.lastEffect + 1 } ∧
+    ((step { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
+        (NewReport 300 { merger with serving := 0 })).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code))) =
+      [(EffectRefuse, 409, "HANDOFF_ALREADY_RECORDED")] ∧
+    ((step (step { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
+        (NewReport 300 { merger with serving := 0 })).1 (NewReport 400 { merger with serving := 0 })).2.map
+        (fun f => (f.kind, f.refuse.code))) = [(EffectRefuse, "HANDOFF_ALREADY_RECORDED")] := by
+  decide +kernel
 
 end Coverage
 
@@ -9301,6 +9308,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
 #guard_msgs in #print axioms valid_report_advances_coverage_0
 /-- info: 'ProgressLine.Workflow.valid_report_advances_coverage_3' depends on axioms: [propext] -/
 #guard_msgs in #print axioms valid_report_advances_coverage_3
+/-- info: 'ProgressLine.Workflow.repeated_receipt_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms repeated_receipt_refused
 /--
 info: 'ProgressLine.Workflow.valid_report_advances_coverage_4' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -9367,10 +9376,6 @@ info: 'ProgressLine.Workflow.valid_report_advances_coverage_8' depends on axioms
 #guard_msgs in #print axioms returns_from
 /-- info: 'ProgressLine.Workflow.clause8' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms clause8
-/--
-info: 'ProgressLine.Workflow.n3_applied_retry_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms n3_applied_retry_changes_nothing
 /--
 info: 'ProgressLine.Workflow.valid_report_advances_coverage_9' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
@@ -9932,7 +9937,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (ReportRule.NoRun s r → ReportRule.RepeatsReceipt s r → out = (s, [])) ∧
+    (ReportRule.NoRun s r → ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_ALREADY_RECORDED" out) ∧
     (ReportRule.NoRun s r → ¬ ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (ReportRule.AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧

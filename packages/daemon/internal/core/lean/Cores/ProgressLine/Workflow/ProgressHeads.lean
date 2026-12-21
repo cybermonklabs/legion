@@ -348,7 +348,8 @@ The case no longer refused is the stall named `headsUnrecorded_stalls` in
 open Faults.HeadsUnrecorded in
 /-- A loader-shaped planner state with its current run recorded. -/
 def headWitnessState : State :=
-  { before "" with runningAgentsKnown := true,
+  { (before "") with
+    runningAgentsKnown := true
     openRuns := [{ (default : OpenRun) with
       generation := 2, task := "p", place := 1, role := Planner, claim := cPlanner, entry := 1 }] }
 
@@ -3555,9 +3556,8 @@ theorem reviewedHead_fields (s : State) (row : Row) (entry : Run) (r : Report) :
   all_goals exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### The head of a taken report
-
-The headless case is outside `NoHeadlessPass`; its stall is `headsUnrecorded_stalls` in
-`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
+The pass may record an empty head for a task that implements nothing; `HeadsKept` admits that task and
+`headsUnrecorded_stalls` names the resulting stall when an open attester reads it. -/
 
 /-- The phase and verdict at which a taken report's pass would move. -/
 abbrev PassCond (s : State) (r : Report) : Bool :=
@@ -3581,8 +3581,7 @@ theorem stepPassHead_commit {T : Task} {row : Row} (hph : (stepAt T T.«at»).1.
   have e2 : (row.commit == "") = false := by simp [hc]
   simp only [e1, Bool.false_eq_true, ↓reduceIte, e2, Bool.false_and]
   exact hc
-/-- A taken report records a non-empty head where its pass records one, when it is not the headless pass named by
-`headsUnrecorded_stalls` in `Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
+/-- A taken report records a non-empty passed head for an implementing task: `ReportCommits` supplies the head. -/
 theorem headAt_report {s S : State} {t : Core.Time} {r : Report} (hT : Taken s r) (hR : ReportOfStep s r)
     (hc : Case.current s r = true) (ha : S.attests = s.attests)
     (hcond : PassCond s r = true ∨ Case.stands s r = Retro)
@@ -3906,8 +3905,7 @@ theorem rowsTaken_step (s : State) (t : Core.Time) (r : Report) (hs : RowsSorted
   obtain ⟨-, -, -, c4, c5, c6⟩ := completedRow_fields s t r
   exact ⟨c4, c5, c6⟩
 
-/-- A taken report's stepping is an anchor except for the headless pass named `headsUnrecorded_stalls` in
-`Witnesses/HeadsUnrecordedStall.lean` on `infra-6532/progress-spec-path`. -/
+/-- A taken report's stepping keeps the anchor when its report is of the step and its role names a required commit. -/
 theorem HK.afterTaken {s : State} {t : Core.Time} {r : Report} (hN : (s.tasks.map (·.id)).Nodup) (hK : HeadsKept s)
     (hS : StartsKept s) (hT : Taken s r) (hR : ReportOfStep s r) (hcm : ReportCommits r) :
     HK (_root_.ProgressLine.Workflow.afterTaken s t r) := by
@@ -4301,9 +4299,8 @@ theorem heads_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : 
       · refine KpE.both (hL _ _ _ h0 fun w _ b hb => ?_)
         heads_start_body
 
-/-- An `AwaitAgent` keeps the invariant and its sibling (`AwaitAgentRepeat.awaitAgent_cases`): it changes nothing, ends
-the task's wait, enters it at the step its start names (`enterReady`), or holds the start in a wait (`waitAgent`); the
-start's place is a step of its task (`Takes`), so past place 0. -/
+/-- An `AwaitAgent` keeps the invariant and its sibling: it changes nothing, enters an unowed start at the step its
+task names (`enterReady`), or holds the start in a wait (`waitAgent`); its place is a step of its task. -/
 theorem heads_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup)
     (hK : HeadsKept s) (hS : StartsKept s) :
     HeadsKept (awaitAgent s at_ start).1 ∧ StartsKept (awaitAgent s at_ start).1 := by
@@ -4316,27 +4313,18 @@ theorem heads_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (hN : (s.ta
     fun ti stp hT => by
       rw [hT.2.2.1]
       exact ne_zero_of_stepAt (u := s.tasks.getD ti default) (by rw [hT.2.1])
-  have hKE : ∀ ti, (s.tasks.getD ti default).«at» ≠ 0 → KpE { s, effects := [], «at» := at_ }
-      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := at_ } := fun ti hz =>
-    KpE.put (i := ti) (T := { s.tasks.getD ti default with wait := "" }) h0 rfl rfl rfl rfl
-      (TOK.congr (h0.task ti) rfl rfl rfl (fun h => h) (by tok_side) (Or.inr hz) (by tok_side))
   rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact ⟨hK, hS⟩
-  · exact (hKE ti (hZ ti stp hT)).both
-  · have hz := hZ ti stp hT
-    obtain ⟨hti, hst, hat, -, -, -, -⟩ := hT
+  · exact ⟨hK, hS⟩
+  · obtain ⟨hti, hst, hat, -, -, -, -⟩ := hT
     have hm : stp.phase = Merging →
-        (stepAt { s.tasks.getD ti default with wait := "" }
-          ({ s.tasks.getD ti default with wait := "" } : Task).«at»).1.phase = Merging := by
+        (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Merging := by
       intro hm
-      show (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Merging
       rw [hat, hst]
       exact hm
-    have hE' : EnterK { s, effects := [], «at» := at_ } { s.tasks.getD ti default with wait := "" } :=
-      EnterK.congr (hE ti hti) rfl rfl rfl (fun h => h) (by tok_side) (Or.inr hz) (by tok_side)
     unfold AwaitAgentRepeat.owes
-    exact (KpE.enterReady (hKE ti hz) hE' hm).both
+    exact (KpE.enterReady h0 (hE ti hti) hm).both
   · unfold AwaitAgentRepeat.held
     exact (KpE.waitAgent (KpE.forgetRunningAgent (KpE.mootOwed h0)) (hE ti hT.1) (hZ ti stp hT)).both
 
@@ -5535,7 +5523,7 @@ theorem writeB_treeClear {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.ro
     (htk : ∀ k, k < s.tasks.length → TaskPullCleared (taskAt s k) (taskAt s' k))
     (he : s'.evidence = s.evidence) (ha : s'.attests = s.attests) : HeadsKept s' := by
   refine heads_carry h hr he ha htl fun k hk => ?_
-  rcases htk k hk with e | ⟨-, e⟩ <;>
+  rcases htk k hk with ⟨-, e⟩ | ⟨-, e⟩ <;>
   · show shape (taskAt s' k) = _ ∧ (taskAt s' k).«at» = _ ∧ (taskAt s' k).state = _ ∧
       (taskAt s' k).passedHead = _ ∧ ((taskAt s' k).wait = _ → _)
     rw [e]
@@ -6324,7 +6312,7 @@ theorem ownMergeOnMain_rejoins :
   refine ⟨by heads_inv_dec rankR, by decide +kernel, by decide +kernel, by decide +kernel, ?_, ?_,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
-  · refine ⟨_, _, EngineWrite.gitHub _ _ (fun _ h => absurd h (by decide)) ⟨fun h => h, fun _ _ _ => rfl, rfl, ?_, rfl⟩
+  · refine ⟨_, _, EngineWrite.gitHub _ _ (by unfold KeepsBranchMerge; decide +kernel) ⟨fun h => h, fun _ _ _ => rfl, rfl, ?_, rfl⟩
       (by decide +kernel)⟩
     unfold MergedToMain
     decide +kernel
@@ -6924,7 +6912,7 @@ theorem write_startsKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
       exact ⟨rfl, rfl, Iff.rfl, fun hw => absurd hw hwa⟩
   | @treeClear s' _ _ _ _ _ hl htk _ =>
     refine startsKept_carry hN hS hl fun k hk => ?_
-    rcases htk k hk with e | ⟨-, e⟩ <;>
+    rcases htk k hk with ⟨-, e⟩ | ⟨-, e⟩ <;>
     · rw [e]
       exact ⟨rfl, rfl, Iff.rfl, placed_getD hS k⟩
   | owner => exact startsKept_of_tasks rfl hS
@@ -7575,11 +7563,8 @@ theorem report_ended {s : State} (h : EndedState s) (hN : (s.tasks.map (·.id)).
         (refuse X status code w).1.outOfWorkflow = s.outOfWorkflow := fun X _ _ _ e o => by
     show X.s.tasks.map endedView = _ ∧ X.s.outOfWorkflow = _
     rw [e, o]; exact ⟨rfl, rfl⟩
-  rcases report_cases s r with h' | h' | h' | h' | h' | h' | h' | h' | h' | h' | ⟨hJ, hRL⟩ | h'
+  rcases report_cases s r with h' | h' | h' | h' | h' | ⟨hW, hs⟩ | h' | h' | ⟨hJ, hRL⟩ | h'
   · rw [report_invalidReturnTo h']; exact hrf _ _ _ _ rfl rfl
-  · rw [report_appliedSame h']; exact ⟨rfl, rfl⟩
-  · rw [report_changedRetry h']; exact hrf _ _ _ _ rfl rfl
-  · rw [report_writeFailed h']; exact hrf _ _ _ _ rfl rfl
   · rw [report_noRun h']
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
       with h1 | ⟨code, w, h1⟩
@@ -7591,6 +7576,7 @@ theorem report_ended {s : State} (h : EndedState s) (hN : (s.tasks.map (·.id)).
     rw [hw]; exact hrf _ _ _ _ rfl rfl
   · obtain ⟨w, hw⟩ := report_author (t := t) h'
     rw [hw]; exact hrf _ _ _ _ rfl rfl
+  · rw [report_superseded hW hs]; exact hrf _ _ _ _ rfl rfl
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h'
     rw [hw]; exact hrf _ _ _ _ rfl rfl
   · obtain ⟨w, hw⟩ := report_behind (t := t) h'
@@ -8095,7 +8081,7 @@ theorem write_ended {s s' : State} {Q R : List (String × Int64)} (hw : EngineWr
     exact ⟨rfl, rfl, by simp only [endedView, hw, ite_self]⟩
   | treeClear s' _ _ _ _ _ hl htk _ =>
     refine fin (hmapK hl (fun k hk' => ?_) (Or.inr hverT))
-    rcases htk k hk' with e | ⟨-, e⟩ <;> rw [e] <;> exact ⟨rfl, rfl, rfl⟩
+    rcases htk k hk' with ⟨-, e⟩ | ⟨-, e⟩ <;> rw [e] <;> exact ⟨rfl, rfl, rfl⟩
   | owner => exact fin (ended_sameK h hS rfl)
   | tree => exact fin (ended_sameK h hS rfl)
   | treeWaits => exact fin (ended_sameK h hS rfl)

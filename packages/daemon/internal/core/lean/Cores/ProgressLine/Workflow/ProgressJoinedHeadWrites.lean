@@ -304,7 +304,7 @@ theorem kept_treeClear {s s' : State} (hK : JoinedHeadKept s) (hrl : s'.runs.len
     refine ⟨s.runs.getD k default, ?_, by rw [e], by rw [e]⟩
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk', Option.getD_some]
     exact List.getElem_mem hk'
-  · rcases htk k hk with e | ⟨-, e⟩ <;>
+  · rcases htk k hk with ⟨-, e⟩ | ⟨-, e⟩ <;>
       exact taskOut_congr hK hk (by rw [e]; rfl) (by rw [e]) (by rw [e]) (by rw [e]) (by rw [e]) (by rw [e])
 
 /-- G24: an orphan's re-admission carries each task, its wait for an agent ended, and no run. -/
