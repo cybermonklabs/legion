@@ -879,11 +879,6 @@ func (g *stepGen) start() workflow.State {
 	if r.IntN(10) == 0 {
 		g.s.Issue = "legion"
 	}
-	for _, role := range []string{genAuditor, genCritic} {
-		if r.IntN(2) == 0 {
-			g.s.PlanRoles = append(g.s.PlanRoles, role)
-		}
-	}
 	g.at = g.epoch()
 	g.held = r.IntN(4) == 0
 	var tasks []workflow.Task
@@ -1240,10 +1235,6 @@ func (g *stepGen) reviewDecisions() {
 // reviewStepLine is an implementation, then a step of the plan's type review, then a check.
 func (g *stepGen) reviewStepLine() []workflow.LineStep {
 	role := g.pick(genAuditor, genCritic)
-	if !slices.Contains(g.s.PlanRoles, role) && g.r.IntN(2) == 0 {
-		g.s.PlanRoles = append(g.s.PlanRoles, role)
-		slices.Sort(g.s.PlanRoles)
-	}
 	if g.r.IntN(2) == 0 {
 		g.s.PullRequest.Head = g.pick(genHexA, genHexB, genHexC)
 		if g.s.PullRequest.MergeForward.Head != "" {
@@ -5544,8 +5535,7 @@ func emptyForNil(s workflow.State, e workflow.Event) (workflow.State, []workflow
 	next, effects := workflow.Step(s, e)
 	next.Tasks, next.Runs, next.Applied, next.Owed = nonNil(next.Tasks), nonNil(next.Runs), nonNil(next.Applied), nonNil(next.Owed)
 	next.Receipts, next.Evidence, next.Told, next.Linked = nonNil(next.Receipts), nonNil(next.Evidence), nonNil(next.Told), nonNil(next.Linked)
-	next.PlanRoles, next.OpenChildren, next.Beneath, next.Resting = nonNil(next.PlanRoles), nonNil(next.OpenChildren), nonNil(next.Beneath),
-		nonNil(next.Resting)
+	next.OpenChildren, next.Beneath, next.Resting = nonNil(next.OpenChildren), nonNil(next.Beneath), nonNil(next.Resting)
 	next.Entries, next.AgentWaiters, next.RunningAgents = nonNil(next.Entries), nonNil(next.AgentWaiters), nonNil(next.RunningAgents)
 	next.Tasks = slices.Clone(next.Tasks)
 	for i := range next.Tasks {
