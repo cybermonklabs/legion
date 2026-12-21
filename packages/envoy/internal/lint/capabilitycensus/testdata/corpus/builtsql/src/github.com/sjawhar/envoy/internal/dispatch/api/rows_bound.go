@@ -35,11 +35,11 @@ func (s *server) handleLimitOne(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) judgeLimitOne(input string) (*ruleAtCall, error) { return nil, nil }
 
-// The same builder called with a constant that its stop pinned before this edit.
+// The same builder, whose argument this edit changed from the 1 its stop pinned to 0.
 // corpus: builtsql/built-stop-builder-argument-edited
 func readLimitArgument(ctx context.Context) (int, error) {
 	var x int
-	err := rowPool.QueryRow(ctx, oneRowSelect+limitOf("1")).Scan(&x)
+	err := rowPool.QueryRow(ctx, oneRowSelect+limitOf("0")).Scan(&x)
 	return x, err
 }
 
