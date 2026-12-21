@@ -567,7 +567,10 @@ _FULL_MARGIN_MEMORY_TEST = anchored(["TestTheHeaviestDocumentsWithAFullMarginSta
 go_tagged_test(
     name = "dispatch_memory_test",
     of = "dispatch_test",
-    args = ["-test.skip", _FULL_MARGIN_MEMORY_TEST],
+    args = [
+        "-test.skip",
+        _FULL_MARGIN_MEMORY_TEST,
+    ],
     deadline = 3600,
     tag = "memory",
     tags = ["exclusive"],
@@ -577,7 +580,10 @@ go_tagged_test(
 go_test_part(
     name = "dispatch_full_margin_memory_test",
     of = "dispatch_memory_test",
-    args = ["-test.run", _FULL_MARGIN_MEMORY_TEST],
+    args = [
+        "-test.run",
+        _FULL_MARGIN_MEMORY_TEST,
+    ],
     tags = ["exclusive"],
 )
 
