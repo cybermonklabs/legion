@@ -1,0 +1,854 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+var (
+	cshapedTestIssues = []string{"PRJA-1", "PRJB-1", "PRJC-1"}
+	cshapedTestForms  = []string{"stored_or_live", "noform"}
+)
+
+func cshapedTestPlan(t *testing.T, role string, forms []string, delays *cshapedDelayFile) cshapedPlan {
+	t.Helper()
+	plan, err := cshapedMakePlan(7290, role, cshapedTestIssues, forms, cshapedRunKinds, false, delays)
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	return plan
+}
+
+// TestCshapedPlanSizes holds the schedule to its sizes: 32 starts of the first reads and 16 of the
+// reads after a comment per form and side, the form going through the run's forms in turn, 16
+// pairs of 30 reads after 5 warm-ups and 12 pairs of ten minutes for each judged set, and m with
+// its share of the 5% at two forms and at three.
+func TestCshapedPlanSizes(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		forms          []string
+		m              int
+		first, comment int
+	}{
+		{cshapedTestForms, 30, 64, 32},
+		{[]string{"stored_or_live", "noform", "landing"}, 45, 96, 48},
+	} {
+		plan := cshapedTestPlan(t, "record", c.forms, nil)
+		if plan.M != c.m || math.Abs(plan.Alpha-0.05/float64(c.m)) > 1e-15 {
+			t.Errorf("%d forms: m = %d and alpha = %g, want %d and %g", len(c.forms), plan.M, plan.Alpha, c.m, 0.05/float64(c.m))
+		}
+		if len(plan.First) != c.first || len(plan.Comment) != c.comment {
+			t.Errorf("%d forms: %d starts of the first reads and %d after a comment a side, want %d and %d", len(c.forms), len(plan.First), len(plan.Comment), c.first, c.comment)
+		}
+		for i, p := range plan.First {
+			if p.Pair != i || p.Form != c.forms[i%len(c.forms)] {
+				t.Fatalf("first start %d is pair %d in form %s, want pair %d in %s", i, p.Pair, p.Form, i, c.forms[i%len(c.forms)])
+			}
+		}
+		for i, p := range plan.Comment {
+			if p.Pair != i || p.Form != c.forms[i%len(c.forms)] {
+				t.Fatalf("comment start %d is pair %d in form %s, want pair %d in %s", i, p.Pair, p.Form, i, c.forms[i%len(c.forms)])
+			}
+		}
+		warm := map[string][]int{}
+		for _, p := range plan.Warm {
+			key := p.Issue + "|" + p.Form
+			warm[key] = append(warm[key], p.Pair)
+		}
+		if len(warm) != len(cshapedTestIssues)*len(c.forms) {
+			t.Errorf("%d forms: the warm reads hold %d sets, want %d", len(c.forms), len(warm), len(cshapedTestIssues)*len(c.forms))
+		}
+		for key, pairs := range warm {
+			if !slices.Equal(pairs, []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}) {
+				t.Errorf("%d forms: set %s's warm pairs are %v, want 16 in order", len(c.forms), key, pairs)
+			}
+		}
+		if len(plan.Minute) != 12*10 {
+			t.Errorf("%d forms: %d minute rounds, want 120", len(c.forms), len(plan.Minute))
+		}
+		for i, round := range plan.Minute {
+			if round.Pair != i/10 || round.Minute != i%10 || len(round.Reads) != len(cshapedTestIssues)*len(c.forms) {
+				t.Fatalf("minute round %d is pair %d minute %d with %d reads, want pair %d minute %d with every set's", i, round.Pair, round.Minute, len(round.Reads), i/10, i%10)
+			}
+		}
+		if s := plan.Sizes; s.WarmUps != 5 || s.WarmReads != 30 || s.MinuteReads != 10 || s.MinuteSeconds != 60 || s.CommentReads != 5 || s.BaseFirstSeconds != 180 || s.WarmUpStartReads != 5 {
+			t.Errorf("sizes %+v", s)
+		}
+	}
+}
+
+func cshapedHeadFirst(pairs []cshapedStartPair) []bool {
+	out := make([]bool, len(pairs))
+	for i, p := range pairs {
+		out[i] = p.HeadFirst
+	}
+	return out
+}
+
+// TestCshapedPlanIsTheSeeds holds the order within each pair to the seed: the same seed gives the
+// same plan, another seed another order, each kind's order is the same whatever kinds the Job
+// runs, and over many pairs about half put the head first.
+func TestCshapedPlanIsTheSeeds(t *testing.T) {
+	t.Parallel()
+	a, b := cshapedTestPlan(t, "record", cshapedTestForms, nil), cshapedTestPlan(t, "record", cshapedTestForms, nil)
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	if string(ja) != string(jb) {
+		t.Error("two plans of one seed differ")
+	}
+	other, err := cshapedMakePlan(7291, "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Equal(cshapedHeadFirst(a.First), cshapedHeadFirst(other.First)) {
+		t.Error("seeds 7290 and 7291 put the head first in the same pairs")
+	}
+	alone, err := cshapedMakePlan(7290, "rerun", cshapedTestIssues, cshapedTestForms, []string{cshapedComment}, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cshapedHeadFirst(alone.Comment), cshapedHeadFirst(a.Comment)) || alone.First != nil || alone.Warm != nil || alone.Minute != nil {
+		t.Error("a Job of the comment starts alone drew another order, or planned other kinds")
+	}
+	heads, all := 0, 0
+	for seed := uint64(1); seed <= 40; seed++ {
+		p, err := cshapedMakePlan(seed, "record", cshapedTestIssues, cshapedTestForms, cshapedRunKinds, false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range cshapedHeadFirst(append(p.First, p.Comment...)) {
+			all++
+			if h {
+				heads++
+			}
+		}
+		for _, w := range p.Warm {
+			all++
+			if w.HeadFirst {
+				heads++
+			}
+		}
+	}
+	if share := float64(heads) / float64(all); share < 0.45 || share > 0.55 {
+		t.Errorf("the head went first in %d of %d pairs (%.3f), want about half", heads, all, share)
+	}
+}
+
+func TestCshapedPlanRefuses(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name                string
+		role                string
+		issues, forms, kind []string
+	}{
+		{"role", "timed", cshapedTestIssues, cshapedTestForms, cshapedRunKinds},
+		{"issue twice", "record", []string{"A", "A", "B"}, cshapedTestForms, cshapedRunKinds},
+		{"form", "record", cshapedTestIssues, []string{"stored"}, cshapedRunKinds},
+		{"kind", "record", cshapedTestIssues, cshapedTestForms, []string{"until"}},
+		{"no kind", "record", cshapedTestIssues, cshapedTestForms, nil},
+		{"control without delays", "control", cshapedTestIssues, cshapedTestForms, cshapedRunKinds},
+		{"calibration cuts of two issues", "calibration", []string{"A", "B"}, cshapedTestForms, cshapedRunKinds},
+	} {
+		if _, err := cshapedMakePlan(1, c.role, c.issues, c.forms, c.kind, false, nil); err == nil {
+			t.Errorf("%s: no refusal", c.name)
+		}
+	}
+}
+
+// TestCshapedCalibrationCuts holds the base in the head's place to the recorded cuts: each start
+// takes one run's three, drawn from the seed, both runs are drawn, and no other role has cuts.
+func TestCshapedCalibrationCuts(t *testing.T) {
+	t.Parallel()
+	plan := cshapedTestPlan(t, "calibration", cshapedTestForms, nil)
+	drawn := map[string]int{}
+	for _, p := range plan.First {
+		var run *cshapedCutRun
+		for i := range cshapedRecordedCuts {
+			if cshapedRecordedCuts[i].Run == p.CutRun {
+				run = &cshapedRecordedCuts[i]
+			}
+		}
+		if run == nil || !slices.Equal(p.Cuts, run.Cuts) {
+			t.Fatalf("pair %d takes cuts %v of %q, none of the recorded runs'", p.Pair, p.Cuts, p.CutRun)
+		}
+		drawn[p.CutRun]++
+	}
+	if drawn["H6"] == 0 || drawn["b00709fd"] == 0 {
+		t.Errorf("the cuts drawn: %v, want both runs'", drawn)
+	}
+	if !slices.Equal(cshapedRecordedCuts[0].Cuts, []int64{1386, 1617, 1834}) || !slices.Equal(cshapedRecordedCuts[1].Cuts, []int64{1848, 2263, 2612}) {
+		t.Errorf("recorded cuts %v", cshapedRecordedCuts)
+	}
+	for _, p := range cshapedTestPlan(t, "record", cshapedTestForms, nil).First {
+		if p.Cuts != nil {
+			t.Fatalf("the record's pair %d has plan cuts %v", p.Pair, p.Cuts)
+		}
+	}
+}
+
+func cshapedTestDelays() *cshapedDelayFile {
+	var file cshapedDelayFile
+	if err := json.Unmarshal([]byte(`{"source": "test", "m": {"30": {"max_passing": 3, "delays": {
+		"first": [[16, 46], [9, 60], [5, 54]], "until": [[8, 34], [6, 34], [4, 48]], "comment": [[10, 32], [9, 42], [4, 44]],
+		"warm": [[6, 26], [5, 24], [4, 38]], "minute": [[9, 30], [8, 38], [4, 42]]}}}}`), &file); err != nil {
+		panic(err)
+	}
+	return &file
+}
+
+// TestCshapedControlDelays holds the second control to the larger of each set's two delays at the
+// run's m, and refuses a table that lacks the run's m or an issue.
+func TestCshapedControlDelays(t *testing.T) {
+	t.Parallel()
+	plan := cshapedTestPlan(t, "control", cshapedTestForms, cshapedTestDelays())
+	want := map[string][]int{"first": {46, 60, 54}, "until": {34, 34, 48}, "comment": {32, 42, 44}, "warm": {26, 24, 38}, "minute": {30, 38, 42}}
+	for kind, delays := range want {
+		for i, issue := range cshapedTestIssues {
+			if got := plan.Delays[kind][issue]; got != delays[i] {
+				t.Errorf("%s %s delay %d, want %d", kind, issue, got, delays[i])
+			}
+		}
+	}
+	if plan.MaxPassing != 3 || plan.DelaysSource != "test" {
+		t.Errorf("max passing %d from %q", plan.MaxPassing, plan.DelaysSource)
+	}
+	if _, err := cshapedMakePlan(1, "control", cshapedTestIssues, []string{"stored_or_live", "noform", "landing"}, cshapedRunKinds, false, cshapedTestDelays()); err == nil {
+		t.Error("a table with no m = 45 gave a plan at m = 45")
+	}
+	if _, err := cshapedMakePlan(1, "control", []string{"A", "B"}, cshapedTestForms, cshapedRunKinds, false, cshapedTestDelays()); err == nil {
+		t.Error("a table of three issues gave a plan of two")
+	}
+}
+
+func TestCshapedNearestRank(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		values []int
+		q      int
+		want   int
+	}{
+		{[]int{10, 9, 8, 7, 6, 5, 4, 3, 2, 1}, 90, 9},
+		{[]int{5}, 90, 5},
+		{[]int{1, 2}, 90, 2},
+		{[]int{4, 1, 3, 2}, 50, 2},
+		{[]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, 90, 10},
+	} {
+		if got := cshapedNearestRank(c.values, c.q); got != c.want {
+			t.Errorf("p%d of %v = %d, want %d", c.q, c.values, got, c.want)
+		}
+	}
+}
+
+func TestCshapedMidRanks(t *testing.T) {
+	t.Parallel()
+	if got := cshapedMidRanks2([]int{2, 1, 4, 2, 3, 2}); !slices.Equal(got, []int{6, 2, 12, 6, 10, 6}) {
+		t.Errorf("doubled mid-ranks %v", got)
+	}
+}
+
+// cshapedBruteSignedRank is the signed-rank p-value by every assignment of signs to the nonzero
+// magnitudes.
+func cshapedBruteSignedRank(diffs []int) float64 {
+	var abs []int
+	observed := 0
+	for _, d := range diffs {
+		if d != 0 {
+			abs = append(abs, max(d, -d))
+		}
+	}
+	ranks := cshapedMidRanks2(abs)
+	k := 0
+	for _, d := range diffs {
+		if d != 0 {
+			if d > 0 {
+				observed += ranks[k]
+			}
+			k++
+		}
+	}
+	at := 0
+	for mask := range 1 << len(ranks) {
+		w := 0
+		for i, r := range ranks {
+			if mask&(1<<i) != 0 {
+				w += r
+			}
+		}
+		if w >= observed {
+			at++
+		}
+	}
+	return float64(at) / float64(int(1)<<len(ranks))
+}
+
+func TestCshapedSignedRank(t *testing.T) {
+	t.Parallel()
+	if p, n := cshapedSignedRankUpperP([]int{1, -2, 2, 3, 0}); p != 0.25 || n != 4 {
+		t.Errorf("p = %g over %d nonzero differences, want 0.25 over 4", p, n)
+	}
+	if p, _ := cshapedSignedRankUpperP([]int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}); p != 1.0/1024 {
+		t.Errorf("ten positive differences: p = %g, want 1/1024", p)
+	}
+	if p, n := cshapedSignedRankUpperP([]int{0, 0}); p != 1 || n != 0 {
+		t.Errorf("zero differences: p = %g over %d, want 1 over 0", p, n)
+	}
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 200 {
+		diffs := make([]int, 1+r.IntN(12))
+		for i := range diffs {
+			diffs[i] = r.IntN(9) - 4
+		}
+		got, _ := cshapedSignedRankUpperP(diffs)
+		if want := cshapedBruteSignedRank(diffs); math.Abs(got-want) > 1e-12 {
+			t.Fatalf("%v: p = %g, every sign assignment gives %g", diffs, got, want)
+		}
+	}
+}
+
+func TestCshapedHodgesLehmann(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		diffs []int
+		want  float64
+	}{
+		{[]int{1, 2, 3}, 2},
+		{[]int{0, 0, 10}, 2.5},
+		{[]int{5}, 5},
+		{[]int{-4, 4}, 0},
+		{[]int{3, 1}, 2},
+	} {
+		if got := cshapedHodgesLehmann(c.diffs); got != c.want {
+			t.Errorf("%v: %g, want %g", c.diffs, got, c.want)
+		}
+	}
+}
+
+// cshapedBruteRankSum is the two-sided rank-sum p-value over every split of the values.
+func cshapedBruteRankSum(a, b []int) float64 {
+	ranks := cshapedMidRanks2(append(slices.Clone(a), b...))
+	observed := 0
+	for i := range a {
+		observed += ranks[i]
+	}
+	var all, lower, upper int
+	n := len(ranks)
+	for mask := range 1 << n {
+		if bitsSet(mask) != len(a) {
+			continue
+		}
+		w := 0
+		for i := range n {
+			if mask&(1<<i) != 0 {
+				w += ranks[i]
+			}
+		}
+		all++
+		if w <= observed {
+			lower++
+		}
+		if w >= observed {
+			upper++
+		}
+	}
+	return min(1, 2*float64(min(lower, upper))/float64(all))
+}
+
+func bitsSet(mask int) int {
+	n := 0
+	for ; mask != 0; mask &= mask - 1 {
+		n++
+	}
+	return n
+}
+
+func TestCshapedRankSum(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 100 {
+		a, b := make([]int, 1+r.IntN(6)), make([]int, 1+r.IntN(6))
+		for i := range a {
+			a[i] = r.IntN(6)
+		}
+		for i := range b {
+			b[i] = r.IntN(6) + r.IntN(2)
+		}
+		got, exact := cshapedRankSumP(a, b)
+		if want := cshapedBruteRankSum(a, b); !exact || math.Abs(got-want) > 1e-12 {
+			t.Fatalf("%v against %v: p = %g (exact %t), every split gives %g", a, b, got, exact, want)
+		}
+	}
+	if p := cshapedRankSumNormalP([]int{1, 2, 2}, []int{2, 3, 4}); math.Abs(p-0.10457099306437283) > 1e-12 {
+		t.Errorf("normal approximation with ties: p = %.17g, want 0.10457099306437283", p)
+	}
+	at := func(n int) []int {
+		out := make([]int, n)
+		for i := range out {
+			out[i] = i
+		}
+		return out
+	}
+	if _, exact := cshapedRankSumP(at(25), at(25)); !exact {
+		t.Error("25 reads a half took the normal approximation")
+	}
+	if _, exact := cshapedRankSumP(at(26), at(25)); exact {
+		t.Error("26 reads in one half took the exact distribution")
+	}
+	low, high := at(26), at(26)
+	for i := range high {
+		high[i] += 26
+	}
+	if p, _ := cshapedRankSumP(low, high); p > 1e-8 {
+		t.Errorf("two halves that do not overlap: p = %g", p)
+	}
+	same := make([]int, 30)
+	if p, _ := cshapedRankSumP(same, same); p != 1 {
+		t.Errorf("two halves of one value: p = %g, want 1", p)
+	}
+}
+
+func TestCshapedLogFields(t *testing.T) {
+	t.Parallel()
+	f := cshapedLogFields(`time=2026-12-20T07:02:14.525Z level=INFO msg="dispatch: request" user_agent=cs-v26-head-first-0-PRJA-1-noform-1 status=200 read_shape="referenced_by_count=stored_or_live" note="a \"quoted\" word" elapsed_ms=108`)
+	for key, want := range map[string]string{"msg": "dispatch: request", "user_agent": "cs-v26-head-first-0-PRJA-1-noform-1", "status": "200",
+		"read_shape": "referenced_by_count=stored_or_live", "note": `a "quoted" word`, "elapsed_ms": "108"} {
+		if f[key] != want {
+			t.Errorf("%s = %q, want %q", key, f[key], want)
+		}
+	}
+}
+
+const cshapedTestLog = `time=2026-12-20T07:02:14.372Z level=INFO msg="dispatch: backlink count fill passes" passes=2
+time=2026-12-20T07:02:14.525Z level=INFO msg="dispatch: request" method=GET user_agent=ua-1 status=200 elapsed_ms=108 db_ms=104 db_calls=19 db_wait_ms=1 roster_wait_ms=2 count_source=live
+time=2026-12-20T07:02:14.649Z level=INFO msg="dispatch: request" method=GET user_agent=ua-2 status=200 elapsed_ms=98 db_ms=96 db_calls=19 db_wait_ms=0 roster_wait_ms=0 count_source=stored
+time=2026-12-20T07:02:15.362Z level=INFO msg="dispatch: backlink count stored" issue=A generation=1 claimed_at=2026-12-20T07:02:15.021Z committed_at=2026-12-20T07:02:15.362Z
+time=2026-12-20T07:02:15.900Z level=INFO msg="dispatch: backlink count stored" issue=A generation=2 claimed_at=2026-12-20T07:02:15.800Z committed_at=2026-12-20T07:02:15.900Z
+time=2026-12-20T07:02:15.400Z level=INFO msg="dispatch: backlink count unchanged" issue=B generation=1 claimed_at=2026-12-20T07:02:15.300Z committed_at=2026-12-20T07:02:15.400Z
+`
+
+// TestCshapedStartJoinsTheLog holds one start's records: each read's times after /healthz and its
+// access line's fields, a read with no line counted, each issue's cut the first commit of its count,
+// and an issue counted before its comment was sent named so.
+func TestCshapedStartJoinsTheLog(t *testing.T) {
+	t.Parallel()
+	healthz := int64(1797750134000) // 2026-12-20T07:02:14.000Z
+	client := strings.Join([]string{
+		fmt.Sprintf("ua-1\tfirst\t3\tA\tnoform\t1\t%d\t%d\t200\t17\t0", healthz+400, healthz+530),
+		fmt.Sprintf("ua-2\tloop\t3\tA\tnoform\t2\t%d\t%d\t200\t17\t5", healthz+540, healthz+650),
+		fmt.Sprintf("ua-3\tloop\t3\tB\tnoform\t3\t%d\t%d\t000\t\t0", healthz+660, healthz+670),
+	}, "\n") + "\n"
+	meta := cshapedStartMeta{Kind: "first", Pair: 3, Side: "head", Form: "noform", Name: "h", HealthzMs: healthz, FirstEndMs: healthz + 530,
+		CommentSentMs: map[string]int64{"A": healthz + 1000, "B": healthz + 1400}, CutsFrom: "log", Ended: true}
+	record, reads, err := cshapedMakeStart(meta, []string{"A", "B", "C"}, strings.NewReader(client), strings.NewReader(cshapedTestLog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.FirstEndMs != 530 || record.Reads != 3 || record.Unlogged != 1 || !record.Ended {
+		t.Errorf("record %+v", record)
+	}
+	if record.Cuts["A"] != 1362 || record.Cuts["B"] != 1400 || len(record.Cuts) != 2 {
+		t.Errorf("cuts %v, want A at 1362 and B at 1400, C none", record.Cuts)
+	}
+	if record.CountedBeforeComment["A"] || !record.CountedBeforeComment["B"] {
+		t.Errorf("counted before the comment %v, want A no and B (counted at the ms it was sent) yes", record.CountedBeforeComment)
+	}
+	if r := reads[0]; r.StartMs != 400 || r.EndMs != 530 || !r.Logged || r.ElapsedMs != 108 || r.DbMs != 104 || r.DbCalls != 19 || r.DbWaitMs != 1 ||
+		r.RosterWaitMs != 2 || r.CountSource != "live" || r.Answer != "17" || r.Side != "head" || r.StartKind != "first" || r.StartPair != 3 {
+		t.Errorf("first read %+v", r)
+	}
+	if r := reads[1]; r.Kind != "loop" || r.DelayMs != 5 || r.CountSource != "stored" || r.Seq != 2 {
+		t.Errorf("second read %+v", r)
+	}
+	if r := reads[2]; r.Logged || r.Status != 0 {
+		t.Errorf("third read %+v, want unlogged with status 0", r)
+	}
+	meta.CutsFrom, meta.PlanCuts = "plan", []int64{1386, 1617, 1834}
+	record, _, err = cshapedMakeStart(meta, []string{"A", "B", "C"}, strings.NewReader(client), strings.NewReader(cshapedTestLog))
+	if err != nil || record.Cuts["A"] != 1386 || record.Cuts["C"] != 1834 || record.CutSource != "plan" {
+		t.Errorf("plan cuts %v (%v)", record.Cuts, err)
+	}
+	meta.CutsFrom = "guess"
+	if _, _, err := cshapedMakeStart(meta, []string{"A"}, strings.NewReader(client), strings.NewReader(cshapedTestLog)); err == nil {
+		t.Error("cuts_from guess gave no refusal")
+	}
+	dup := cshapedTestLog + `time=2026-12-20T07:02:16.000Z level=INFO msg="dispatch: request" user_agent=ua-1 status=200 elapsed_ms=1` + "\n"
+	if _, _, err := cshapedMakeStart(meta, []string{"A"}, strings.NewReader(client), strings.NewReader(dup)); err == nil {
+		t.Error("two lines of one user agent gave no refusal")
+	}
+}
+
+// cshapedSynth builds a Job's records from a plan: every planned start, and each read's time from
+// elapsed, which a case changes to make the head slower, the base noisy or a read wrong. seq counts
+// each side's reads of one issue, form and pair apart, so both sides see the same times.
+type cshapedSynth struct {
+	plan    cshapedPlan
+	starts  []cshapedStartRecord
+	reads   []cshapedRead
+	elapsed func(side, kind, issue, form string, pair, seq int) int
+	seqs    map[string]int
+}
+
+func (s *cshapedSynth) read(side, kind, startKind string, startPair, pair int, issue, form string, at int64) {
+	if s.seqs == nil {
+		s.seqs = map[string]int{}
+	}
+	key := fmt.Sprintf("%s|%s|%d|%s|%s", side, kind, pair, issue, form)
+	s.seqs[key]++
+	seq := s.seqs[key]
+	s.reads = append(s.reads, cshapedRead{Side: side, Kind: kind, Pair: pair, Issue: issue, Form: form, Seq: seq,
+		UA: fmt.Sprintf("%s-%s-%d-%s-%s-%d", side, kind, pair, issue, form, seq), StartKind: startKind, StartPair: startPair,
+		StartMs: at, EndMs: at + 40, Status: 200, Answer: "17", Logged: true, CountSource: map[string]string{"head": "live", "base": ""}[side],
+		ElapsedMs: s.elapsed(side, kind, issue, form, pair, seq)})
+}
+
+var cshapedSynthCuts = map[string]int64{"PRJA-1": 1400, "PRJB-1": 1600, "PRJC-1": 1800}
+
+func (s *cshapedSynth) build() {
+	qnull := map[string]int64{"PRJA-1": 17, "PRJB-1": 17, "PRJC-1": 17}
+	for _, p := range s.plan.First {
+		for _, side := range []string{"head", "base"} {
+			start := cshapedStartRecord{Kind: cshapedFirst, Pair: p.Pair, Side: side, Form: p.Form, FirstEndMs: 300, Qnull: qnull, Ended: true}
+			if side == "head" {
+				start.Cuts = cshapedSynthCuts
+			}
+			s.starts = append(s.starts, start)
+			for i, issue := range s.plan.Issues {
+				s.read(side, cshapedFirst, cshapedFirst, p.Pair, p.Pair, issue, p.Form, int64(i*100))
+			}
+			// The base reads past the last cut; reads at and after an issue's cut leave its instance.
+			for at := int64(300); at < 2200; at += 50 {
+				for _, issue := range s.plan.Issues {
+					for _, form := range s.plan.Forms {
+						s.read(side, cshapedLoop, cshapedFirst, p.Pair, p.Pair, issue, form, at)
+					}
+				}
+			}
+		}
+	}
+	for _, p := range s.plan.Comment {
+		for _, side := range []string{"head", "base"} {
+			start := cshapedStartRecord{Kind: cshapedComment, Pair: p.Pair, Side: side, Form: p.Form, Qnull: qnull, Ended: true,
+				CountedBeforeComment: map[string]bool{"PRJC-1": side == "head" && (p.Pair/2)%2 == 0}}
+			s.starts = append(s.starts, start)
+			for _, issue := range s.plan.Issues {
+				for range s.plan.Sizes.CommentReads {
+					s.read(side, cshapedComment, cshapedComment, p.Pair, p.Pair, issue, p.Form, 100)
+				}
+			}
+		}
+	}
+	for _, side := range []string{"head", "base"} {
+		s.starts = append(s.starts, cshapedStartRecord{Kind: cshapedWarm, Pair: -1, Side: side, Qnull: qnull, Ended: true},
+			cshapedStartRecord{Kind: cshapedMinute, Pair: -1, Side: side, Qnull: qnull, Ended: true})
+	}
+	for _, p := range s.plan.Warm {
+		for _, side := range []string{"head", "base"} {
+			for range s.plan.Sizes.WarmUps {
+				s.read(side, cshapedWarmUp, cshapedWarm, -1, p.Pair, p.Issue, p.Form, 0)
+			}
+			for range s.plan.Sizes.WarmReads {
+				s.read(side, cshapedWarm, cshapedWarm, -1, p.Pair, p.Issue, p.Form, 0)
+			}
+		}
+	}
+	for _, round := range s.plan.Minute {
+		for _, r := range round.Reads {
+			for _, side := range []string{"head", "base"} {
+				s.read(side, cshapedMinute, cshapedMinute, -1, r.Pair, r.Issue, r.Form, 0)
+			}
+		}
+	}
+}
+
+func cshapedAlike(side, kind, issue, form string, pair, seq int) int {
+	return 40 + (pair*7+seq*3)%11
+}
+
+func cshapedSetOf(t *testing.T, j cshapedJudgement, key string) cshapedSetResult {
+	t.Helper()
+	for _, s := range j.Sets {
+		if (cshapedSetKey{s.Kind, s.Issue, s.Form}).String() == key {
+			return s
+		}
+	}
+	t.Fatalf("no set %s", key)
+	return cshapedSetResult{}
+}
+
+// TestCshapedJudge holds the assembly of pairs and the verdicts over a whole record's schedule:
+// identical sides pass every set; a head slower in one set fails that set alone; a base that
+// changes during the Job leaves the set no verdict and its kind to run again; a head counted
+// before its comment gives no pair and a set with fewer than 10 pairs goes to the architect; an
+// unfinished start leaves its sets no verdict; and the traces name a wrong read.
+func TestCshapedJudge(t *testing.T) {
+	t.Parallel()
+	plan := cshapedTestPlan(t, "record", cshapedTestForms, nil)
+	alike := &cshapedSynth{plan: plan, elapsed: cshapedAlike}
+	alike.build()
+	j := cshapedJudge(plan, alike.starts, alike.reads)
+	if len(j.Sets) != 30 {
+		t.Fatalf("%d sets, want 30", len(j.Sets))
+	}
+	for _, s := range j.Sets {
+		if s.Kind == cshapedComment && s.Issue == "PRJC-1" {
+			if s.Verdict != cshapedFewPairs || s.Pairs != 8 {
+				t.Errorf("%s|%s|%s: %s with %d pairs, want no verdict with 8 (the head counted before half its comments)", s.Kind, s.Issue, s.Form, s.Verdict, s.Pairs)
+			}
+			continue
+		}
+		if s.Verdict != cshapedPass {
+			t.Errorf("identical sides: %s|%s|%s %s (p %g, hl %g, tolerance %d, noise %g)", s.Kind, s.Issue, s.Form, s.Verdict, s.P, s.HL, s.Tolerance, s.NoiseP)
+		}
+	}
+	if j.TracesFailed {
+		t.Errorf("identical sides fail a trace: %+v", j)
+	}
+	until := cshapedSetOf(t, j, "until|PRJA-1|noform")
+	if until.Pairs != 64 || until.Planned != 64 {
+		t.Errorf("until|PRJA-1|noform holds %d of %d pairs, want 64 of 64: every start of the first reads reads every form", until.Pairs, until.Planned)
+	}
+	// From 300, every 50 ms: reads at 300 to 1350 are before PRJA-1's cut at 1400, the read at 1400
+	// is not.
+	for _, p := range until.pairs {
+		if len(p.Head.Reads) != 22 || len(p.Base.Reads) != 22 {
+			t.Fatalf("pair %d's instances hold %d and %d reads, want the 22 started from 300 to before 1400", p.Pair, len(p.Head.Reads), len(p.Base.Reads))
+		}
+	}
+	if first := cshapedSetOf(t, j, "first|PRJB-1|stored_or_live"); first.Pairs != 32 || first.BaseReads != 32 || !first.NoiseExact {
+		t.Errorf("first|PRJB-1|stored_or_live: %d pairs, %d base reads, exact noise test %t", first.Pairs, first.BaseReads, first.NoiseExact)
+	}
+	if warm := cshapedSetOf(t, j, "warm|PRJB-1|noform"); warm.Pairs != 16 || warm.BaseReads != 16*30 || warm.NoiseExact {
+		t.Errorf("warm|PRJB-1|noform: %d pairs, %d base reads, exact noise test %t", warm.Pairs, warm.BaseReads, warm.NoiseExact)
+	}
+	if minute := cshapedSetOf(t, j, "minute|PRJC-1|noform"); minute.Pairs != 12 || minute.BaseReads != 120 {
+		t.Errorf("minute|PRJC-1|noform: %d pairs, %d base reads", minute.Pairs, minute.BaseReads)
+	}
+	if len(j.Architect) != 2 {
+		t.Errorf("to the architect: %v, want the two comment sets of PRJC-1", j.Architect)
+	}
+	var printed strings.Builder
+	j.print(&printed)
+	for _, want := range []string{
+		"LIVE-SUMMARY role=record m=30 sets=30 pass=28 FAIL=0 too_noisy=0 fewer_than_10_pairs=2 unfinished=0 traces=pass rerun_kinds=[] dry_run=false\n",
+		"LIVE-SET until|PRJA-1|noform pairs=64 planned=64 finished=true ",
+		"LIVE-INSTANCE first|PRJA-1|stored_or_live pair=0 ",
+		"LIVE-TRACE reads that answered other than 200: 0 pass\n",
+	} {
+		if !strings.Contains(printed.String(), want) {
+			t.Errorf("the printed judgement holds no %q", want)
+		}
+	}
+
+	slow := &cshapedSynth{plan: plan, elapsed: func(side, kind, issue, form string, pair, seq int) int {
+		ms := cshapedAlike(side, kind, issue, form, pair, seq)
+		if side == "head" && kind == cshapedLoop && issue == "PRJA-1" && form == "noform" {
+			ms += 30
+		}
+		return ms
+	}}
+	slow.build()
+	j = cshapedJudge(plan, slow.starts, slow.reads)
+	for _, s := range j.Sets {
+		failed := s.Verdict == cshapedFail
+		if want := s.Kind == cshapedUntil && s.Issue == "PRJA-1" && s.Form == "noform"; failed != want {
+			t.Errorf("a head 30 ms slower in until|PRJA-1|noform: %s|%s|%s %s (p %g, hl %g, tolerance %d)", s.Kind, s.Issue, s.Form, s.Verdict, s.P, s.HL, s.Tolerance)
+		}
+	}
+	if s := cshapedSetOf(t, j, "until|PRJA-1|noform"); len(s.OverV25) != 64 {
+		t.Errorf("until|PRJA-1|noform lists %d pairs above v25's bound %d, want 64", len(s.OverV25), s.V25Bound)
+	}
+
+	noisy := &cshapedSynth{plan: plan, elapsed: func(side, kind, issue, form string, pair, seq int) int {
+		ms := cshapedAlike(side, kind, issue, form, pair, seq)
+		if kind == cshapedWarm && issue == "PRJB-1" && form == "noform" && pair >= 8 {
+			ms += 40
+		}
+		return ms
+	}}
+	noisy.build()
+	j = cshapedJudge(plan, noisy.starts, noisy.reads)
+	if s := cshapedSetOf(t, j, "warm|PRJB-1|noform"); s.Verdict != cshapedNoisy || !slices.Equal(j.RerunKinds, []string{cshapedWarm}) {
+		t.Errorf("a base 40 ms slower in its second half: %s (noise p %g), rerun %v", s.Verdict, s.NoiseP, j.RerunKinds)
+	}
+
+	cut := &cshapedSynth{plan: plan, elapsed: cshapedAlike}
+	cut.build()
+	for i, s := range cut.starts {
+		if s.Kind == cshapedFirst && s.Pair == 5 && s.Side == "head" {
+			cut.starts[i].Ended = false
+		}
+	}
+	cut.reads[0].Answer = "16"
+	cut.reads[1].CountSource = "stored"
+	cut.reads[2].Status = 500
+	j = cshapedJudge(plan, cut.starts, cut.reads)
+	for _, s := range j.Sets {
+		unfinished := s.Verdict == cshapedUnfinished
+		form := cshapedTestForms[5%2]
+		if want := s.Kind == cshapedUntil || (s.Kind == cshapedFirst && s.Form == form); unfinished != want {
+			t.Errorf("first start 5 unfinished: %s|%s|%s %s", s.Kind, s.Issue, s.Form, s.Verdict)
+		}
+	}
+	if len(j.NotQnull) != 1 || len(j.NotLive) != 1 || len(j.Non200) != 1 || !j.TracesFailed {
+		t.Errorf("traces: not Q(NULL) %v, not live %v, not 200 %v", j.NotQnull, j.NotLive, j.Non200)
+	}
+}
+
+// TestCshapedJudgeControl holds the second control's count of passing sets to the table's most.
+func TestCshapedJudgeControl(t *testing.T) {
+	t.Parallel()
+	plan := cshapedTestPlan(t, "control", cshapedTestForms, cshapedTestDelays())
+	slow := &cshapedSynth{plan: plan, elapsed: func(side, kind, issue, form string, pair, seq int) int {
+		ms := cshapedAlike(side, kind, issue, form, pair, seq)
+		if side == "head" && kind != cshapedWarmUp {
+			ms += 60
+		}
+		return ms
+	}}
+	slow.build()
+	j := cshapedJudge(plan, slow.starts, slow.reads)
+	if j.ControlOK == nil || !*j.ControlOK || j.Passing != 0 {
+		t.Errorf("every judged set 60 ms slower: %d pass, as required %v", j.Passing, j.ControlOK)
+	}
+	if s := cshapedSetOf(t, j, "first|PRJB-1|noform"); s.DelayMs != 60 {
+		t.Errorf("first|PRJB-1|noform names delay %d, want 60", s.DelayMs)
+	}
+	plan.MaxPassing = -1
+	if j := cshapedJudge(plan, slow.starts, slow.reads); *j.ControlOK || len(j.Architect) == 0 {
+		t.Errorf("more sets passing than the table allows went nowhere: %v", j.Architect)
+	}
+}
+
+const cshapedStoredLog = `time=2026-12-21T01:00:00.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:8823
+time=2026-12-21T01:00:01.100Z level=INFO msg="dispatch: request" method=GET user_agent=cs-warm#1 status=200 elapsed_ms=100
+time=2026-12-21T01:00:02.000Z level=INFO msg="dispatch: backlink count stored" issue=A generation=2 committed_at=2026-12-21T01:00:02.000Z
+time=2026-12-21T01:00:03.000Z level=INFO msg="dispatch: backlink count unchanged" issue=A generation=2 committed_at=2026-12-21T01:00:03.000Z
+time=2026-12-21T01:00:04.000Z level=INFO msg="dispatch: backlink count stored" issue=B generation=3 committed_at=2026-12-21T01:00:04.000Z
+time=2026-12-21T01:00:05.000Z level=INFO msg="dispatch: request" method=GET user_agent=cs-warm#2 status=200 elapsed_ms=50
+`
+
+// TestCshapedStoredTrace holds the trace rule of a start over the counts stored: its limit is 1 + R
+// for each logged count, stored and unchanged alike, with R its issue's candidate readers; calls at
+// the limit pass, below it leave the rule unproven and above it fail; a count logged after the
+// calls were read raises nothing and is named late; each logged count is kept with its issue, line,
+// generation and commit; a sweep anywhere in the start leaves it unjudged, placed against the read
+// window; and a logged issue with no R is refused.
+func TestCshapedStoredTrace(t *testing.T) {
+	t.Parallel()
+	whole := int64(len(cshapedStoredLog))
+	readers := map[string]int{"A": 2, "B": 0}
+	for _, c := range []struct {
+		calls   int
+		verdict string
+	}{{7, "pass"}, {6, "unproven"}, {0, "unproven"}, {8, "FAIL"}} {
+		trace, err := cshapedJudgeStored(strings.NewReader(cshapedStoredLog), whole, c.calls, readers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trace.Limit != 2*(1+2)+1*(1+0) || trace.Counts["A"] != 2 || trace.Counts["B"] != 1 || len(trace.Late) != 0 || trace.Verdict() != c.verdict {
+			t.Errorf("%d calls: %+v, want limit 7, A counted twice and B once, none late, %s", c.calls, trace, c.verdict)
+		}
+	}
+	logged, _ := cshapedJudgeStored(strings.NewReader(cshapedStoredLog), whole, 7, readers)
+	want := []cshapedStoredCount{
+		{Issue: "A", Line: "stored", Generation: "2", CommittedAt: "2026-12-21T01:00:02.000Z"},
+		{Issue: "A", Line: "unchanged", Generation: "2", CommittedAt: "2026-12-21T01:00:03.000Z"},
+		{Issue: "B", Line: "stored", Generation: "3", CommittedAt: "2026-12-21T01:00:04.000Z"},
+	}
+	if !slices.Equal(logged.Logged, want) {
+		t.Errorf("logged counts %+v, want %+v", logged.Logged, want)
+	}
+	beforeB := int64(strings.Index(cshapedStoredLog, "time=2026-12-21T01:00:04.000Z"))
+	for _, readBytes := range []int64{beforeB, beforeB + 1, beforeB + int64(strings.Index(cshapedStoredLog[beforeB:], "\n"))} {
+		late, err := cshapedJudgeStored(strings.NewReader(cshapedStoredLog), readBytes, 7, readers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if late.Limit != 6 || late.Counts["A"] != 2 || late.Counts["B"] != 0 || late.Late["B"] != 1 || !late.Logged[2].Late || late.Verdict() != "FAIL" {
+			t.Errorf("the calls read at byte %d, before B's line ended: %+v, want limit 6 from A alone, B late, 7 calls failing", readBytes, late)
+		}
+	}
+	if b, _ := cshapedJudgeStored(strings.NewReader(cshapedStoredLog), beforeB+int64(strings.Index(cshapedStoredLog[beforeB:], "\n"))+1, 7, readers); b.Limit != 7 || len(b.Late) != 0 {
+		t.Errorf("the calls read just after B's line: %+v, want B in the limit", b)
+	}
+	trace, _ := cshapedJudgeStored(strings.NewReader(cshapedStoredLog), whole, 0, readers)
+	if trace.Reads != 2 || !trace.ReadFrom.Equal(time.Date(2026, 12, 21, 1, 0, 1, 0, time.UTC)) || !trace.ReadTo.Equal(time.Date(2026, 12, 21, 1, 0, 5, 0, time.UTC)) {
+		t.Errorf("read window %s..%s over %d reads, want 01:00:01..01:00:05 over 2", trace.ReadFrom, trace.ReadTo, trace.Reads)
+	}
+	sweep := func(started, ended string) string {
+		lines := `time=` + started + ` level=INFO msg="dispatch: backlink count sweep started" process=p definition=d started_at=` + started + "\n"
+		if ended != "" {
+			lines += `time=` + ended + ` level=INFO msg="dispatch: backlink count sweep ended" process=p definition=d issues=3 parts=3 marked=0` + "\n"
+		}
+		return lines
+	}
+	for _, c := range []struct {
+		log, place string
+	}{
+		{sweep("2026-12-21T01:00:00.200Z", "2026-12-21T01:00:00.900Z") + cshapedStoredLog, "before the reads"},
+		{cshapedStoredLog + sweep("2026-12-21T01:00:03.500Z", "2026-12-21T01:00:04.500Z"), "during the reads"},
+		{cshapedStoredLog + sweep("2026-12-21T01:00:06.000Z", ""), "after the reads"},
+		{sweep("2026-12-21T01:00:00.200Z", "") + cshapedStoredLog, "during the reads"},
+	} {
+		trace, err := cshapedJudgeStored(strings.NewReader(c.log), int64(len(c.log)), 0, readers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if trace.Judged || trace.Verdict() != "not-judged:a-sweep-ran" || len(trace.Sweeps) != 1 || !strings.HasSuffix(trace.Sweeps[0], c.place) {
+			t.Errorf("a sweep %s: %+v, want the start unjudged and the sweep placed %s", c.place, trace, c.place)
+		}
+	}
+	if _, err := cshapedJudgeStored(strings.NewReader(cshapedStoredLog), whole, 0, map[string]int{"A": 0}); err == nil {
+		t.Error("a logged count of B with no count of B's candidate readers gave no refusal")
+	}
+}
+
+// TestCshapedStoredTraceErrors holds what lets an excess be traced to its count: the count loops'
+// error and warning lines of the server's log, and each ERROR of the start's database in the
+// Postgres log with its SQLSTATE, whether the worker retries it, and its backend's DETAIL, CONTEXT
+// (parameters) and STATEMENT lines, a statement over several lines included; another database's
+// errors and other backends' lines are left out.
+func TestCshapedStoredTraceErrors(t *testing.T) {
+	t.Parallel()
+	server := cshapedStoredLog + `time=2026-12-21T01:00:06.000Z level=ERROR msg="dispatch: backlink count pass" definition=d error="count the backlinks of A: boom"
+time=2026-12-21T01:00:06.500Z level=ERROR msg="dispatch: request failed" status=500
+`
+	trace, err := cshapedJudgeStored(strings.NewReader(server), int64(len(server)), 0, map[string]int{"A": 2, "B": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trace.WorkerErrors) != 1 || !strings.Contains(trace.WorkerErrors[0], "count the backlinks of A") {
+		t.Errorf("worker errors %q, want the count pass's line alone", trace.WorkerErrors)
+	}
+	pg := `2026-12-21 01:00:02.100 UTC [41] cs_stored 40001 ERROR:  could not serialize access due to concurrent update
+2026-12-21 01:00:02.100 UTC [41] cs_stored 40001 CONTEXT:  unnamed portal with parameters: $1 = 'A', $2 = 'def'
+2026-12-21 01:00:02.100 UTC [42] cs_stored 00000 LOG:  checkpoint starting
+2026-12-21 01:00:02.100 UTC [41] cs_stored 40001 STATEMENT:  insert into public.issue_backlink_counts
+	select $1, $2
+2026-12-21 01:00:03.000 UTC [43] cs_other 23505 ERROR:  duplicate key value violates unique constraint "x"
+2026-12-21 01:00:03.000 UTC [43] cs_other 23505 STATEMENT:  insert into t values ($1)
+2026-12-21 01:00:04.000 UTC [44] cs_stored 42P01 ERROR:  relation "nope" does not exist
+2026-12-21 01:00:04.000 UTC [44] cs_stored 42P01 STATEMENT:  select * from nope
+2026-12-21 01:00:05.000 UTC [45]  00000 LOG:  automatic vacuum of table "x"
+`
+	errs, err := cshapedPgErrors(strings.NewReader(pg), "cs_stored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 2 {
+		t.Fatalf("errors %q, want the two of cs_stored", errs)
+	}
+	for _, want := range []string{`pid=41 sqlstate=40001 kind=retry error="could not serialize access due to concurrent update"`, `context="unnamed portal with parameters: $1 = 'A', $2 = 'def'"`, `statement="insert into public.issue_backlink_counts select $1, $2"`} {
+		if !strings.Contains(errs[0], want) {
+			t.Errorf("the retry %q holds no %q", errs[0], want)
+		}
+	}
+	if !strings.Contains(errs[1], "sqlstate=42P01 kind=error") || strings.Contains(errs[1], "checkpoint") || strings.Contains(errs[1], "vacuum") {
+		t.Errorf("the error %q, want 42P01 as an error with its own lines alone", errs[1])
+	}
+}

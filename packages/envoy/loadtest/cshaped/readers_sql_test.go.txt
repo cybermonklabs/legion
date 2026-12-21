@@ -1,0 +1,37 @@
+package refs
+
+// The Job copies this file into the tested head's refs package and runs it once, so each stored
+// start's count of an issue's candidate readers is the head's own statement (backlinkReadersSQL),
+// rendered from the head's registry.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// cshapedReadersCountSQL counts the candidate readers backlinkReadersSQL names for issue $1, with
+// the build's node kinds bound as $2.
+func cshapedReadersCountSQL() string {
+	return "select count(*) from (" + backlinkReadersSQL() + ") candidate_readers"
+}
+
+// cshapedWriteReadersSQL writes readers.sql and node-kinds.txt, the text array literal psql binds
+// as $2, into dir.
+func cshapedWriteReadersSQL(dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, "readers.sql"), []byte(cshapedReadersCountSQL()+"\n"), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "node-kinds.txt"), []byte("{"+strings.Join(thisBacklinkBuild().nodeKinds, ",")+"}\n"), 0o644)
+}
+
+func TestCshapedWriteReadersSQL(t *testing.T) {
+	dir := os.Getenv("CSHAPED_READERS_OUT")
+	if dir == "" {
+		t.Fatal("CSHAPED_READERS_OUT names the directory readers.sql is written to")
+	}
+	if err := cshapedWriteReadersSQL(dir); err != nil {
+		t.Fatal(err)
+	}
+}
