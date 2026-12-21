@@ -1227,18 +1227,26 @@ row31("an Inbox priority band names the priority instead of repeating it in the 
   page,
   scene,
 }) => {
-  const item = scene.rows.find((row) => row.kind === "question" && row.priority === "P0");
-  if (item === undefined) throw new Error("the fixture needs a P0 question");
+  const first = scene.rows.find((row) => row.kind === "question" && row.priority === "P0");
+  const second = scene.rows.find((row) => row.kind === "approval" && row.priority === "P1");
+  if (!first || !second) throw new Error("the fixture needs a P0 question and a P1 approval");
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
+    const item = width === 390 ? second : first;
+    const priority = width === 390 ? "P1" : "P0";
     const row = inboxRow(page, item.id);
     await page.goto(LIST_URL);
     await expect(row.locator("[data-inbox-priority]"), `${width}px: ungrouped row priority`)
-      .toHaveText("P0");
+      .toHaveText(priority);
     await page.goto("/?group=priority");
-    await expect(row, `${width}px: the P0 row is in the grouped list`).toBeVisible();
-    await expect(page.getByTestId("inbox-list").locator("h2 button")
-      .filter({ hasText: /^P0\s*\(/ })).toBeVisible();
+    await expect(row, `${width}px: the item is in the grouped list`).toBeVisible();
+    await expect(page.getByTestId("inbox-list").getByRole("heading", {
+      name: `${priority} (2)`,
+    })).toBeVisible();
+    if (width === 390) {
+      await expect(inboxRow(page, first.id).locator("[data-inbox-priority]"))
+        .toHaveText("P0");
+    }
     await expect(row.locator("[data-inbox-priority]"), `${width}px: the band names the priority once`)
       .toHaveCount(0);
   }
@@ -1541,6 +1549,8 @@ async function expectTouchLinks(page: Page, rows: readonly CompactRow[], cited: 
   const key = inboxRow(page, ask.id).getByRole("link", { name: ask.key, exact: true });
   for (const size of LIST_ROW_SIZES) {
     await compactList(page, size, rows.length);
+    // The narrow-column trial has finished. Here its title must be present to test a tap on it.
+    await dragDividerTo(page, size.width - PANE_AT_LEAST);
     for (const [id, from, link] of [
       [ask.id, reply.id, key],
       [reply.id, ask.id, inboxRow(page, reply.id).locator("[data-inbox-row-title] a[data-inbox-owner]")],

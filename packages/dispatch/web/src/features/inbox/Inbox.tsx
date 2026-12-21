@@ -688,7 +688,7 @@ function AnsweredShortRow({
       selected={selected}
       title={owner.issue?.title}
     >
-      <DoneActLine answered={answered} className={phone ? "pl-6" : "inbox-compact-act"} />
+      <DoneActLine answered={answered} className={phone ? "pl-12" : "inbox-compact-act"} />
     </CompactInboxRow>
   );
 }
@@ -4553,7 +4553,8 @@ function InboxBody({
       ordinal: row.kind === "ask" ? ordinals.get(row.ask.id) : undefined,
       row,
       section,
-      showPriority: done || groupBy !== "priority" || bandKey === LATER_GROUP_KEY,
+      showPriority: done || groupBy !== "priority" || bandKey === LATER_GROUP_KEY ||
+        (phonePage && drawn[0]?.band.key === bandKey && !folded.has(bandKey)),
     };
     if (mode !== "cards") {
       // The Inbox's question controls announce a held refusal through the shared row context.

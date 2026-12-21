@@ -43,7 +43,7 @@ export function RowWriter({ actor, row }: { actor: Actor | null; row: InboxListR
   return (
     <span className="flex min-w-0 grow text-sm font-semibold" data-inbox-author="">
       {session !== undefined ? (
-        <AgentName className="min-w-0 truncate" kind="static" sessionId={session.id} storedTitle={session.name} />
+        <SessionWriter id={session.id} storedTitle={session.name} />
       ) : actor === null ? (
         <span className="truncate">{row.kind === "answered" ? "You" : "Unknown writer"}</span>
       ) : (
@@ -53,13 +53,18 @@ export function RowWriter({ actor, row }: { actor: Actor | null; row: InboxListR
   );
 }
 
+function SessionWriter({ id, storedTitle }: { id: string; storedTitle: string }): ReactNode {
+  const name = useAgentText(id).sessionShown(id, storedTitle);
+  return <TruncatedText title={name}>{name}</TruncatedText>;
+}
+
 export function RowKey({ owner, to }: { owner: OpenAskOwner | null; to?: string | undefined }): ReactNode {
   const issue = owner?.issue;
   const doc = owner?.document;
   if (!issue && !doc) return null;
   const name = issue?.key ?? doc?.name ?? "";
   const words = issue ? name : <TruncatedText title={name}>{name}</TruncatedText>;
-  const classes = `text-sm ${textMutedOnSurfaceMuted} ${issue ? "shrink-0 whitespace-nowrap" : "min-w-16 truncate"}`;
+  const classes = `text-sm ${textMutedOnSurfaceMuted} ${issue ? "shrink-0 whitespace-nowrap" : "min-w-16"}`;
   const reference: DispatchReferenceRoute | null = issue ? { key: issue.key, kind: "issue" } : doc ? { kind: "document", project: doc.project, slug: doc.slug } : null;
   return <>
     {issue?.status ? <span className="flex size-4 shrink-0" data-inbox-status={issue.status}><StatusGlyph status={issue.status} /></span> : null}
@@ -82,9 +87,36 @@ export function PriorityAndUrgency({ row, showPriority, urgency }: { row: InboxL
 
 export function RowText({ row }: { row: InboxListRow }): ReactNode {
   if (row.kind === "thread") return <ThreadReplyLine thread={row.thread} />;
-  const answered = row.kind === "answered";
-  const question = answered ? row.answered.entries[0] : row.ask;
-  return <MarkdownPreview className="inline" fullTitle lines={1} markdown={question.question} source={textSourceOf("ask", answered ? row.answered.id : row.ask.id, answered ? row.answered.entries[0].owner.issue?.key : row.ask.issue_key, question.question_document)} surface={answered ? "answers-subject" : "inbox-ask-row"} taskComments={WHOLE_TEXT} tree={question.question_tree} wholeText />;
+  if (row.kind === "answered") {
+    const [answer] = row.answered.entries;
+    return (
+      <MarkdownPreview
+        className="inline"
+        fullTitle
+        lines={1}
+        markdown={answer.question}
+        source={textSourceOf("ask", row.answered.id, answer.owner.issue?.key, answer.question_document)}
+        surface="answers-subject"
+        taskComments={WHOLE_TEXT}
+        tree={answer.question_tree}
+        wholeText
+      />
+    );
+  }
+  const { ask } = row;
+  return (
+    <MarkdownPreview
+      className="inline"
+      fullTitle
+      lines={1}
+      markdown={ask.question}
+      source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
+      surface="inbox-ask-row"
+      taskComments={WHOLE_TEXT}
+      tree={ask.question_tree}
+      wholeText
+    />
+  );
 }
 
 function ThreadReplyLine({ thread }: { thread: MyReplyRow }): ReactNode {

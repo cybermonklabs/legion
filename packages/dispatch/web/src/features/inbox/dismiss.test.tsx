@@ -112,7 +112,7 @@ test("a waiting thread offers Dismiss in the opened item, not in its compact row
 
   await user.click(row);
   const item = await screen.findByTestId("inbox-reading-view");
-  await user.click(within(item).getByRole("button", { exact: true, name: "More" }));
+  await user.click(within(item).getByRole("button", { name: /^More$/ }));
   expect(within(item).getByRole("button", { name: /^Dismiss/ })).toBeInTheDocument();
 });
 

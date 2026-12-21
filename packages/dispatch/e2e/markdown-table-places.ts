@@ -233,9 +233,7 @@ const READING_MOUNTS: Partial<
     ),
   },
   "answers-subject": {
-    "features/inbox/Inbox.tsx AnsweredShortRow": preview(
-      "AnsweredShortRow's question in Done's list, one or two lines"
-    ),
+    "features/inbox/RowParts.tsx RowText": preview("the answered ask's one-line question"),
   },
   "approval-ask-question": {
     "features/inbox/ReadingPane.tsx ApprovalBody": body("approval-ask-question"),

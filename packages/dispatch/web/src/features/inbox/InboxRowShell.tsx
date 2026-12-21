@@ -73,7 +73,7 @@ export function CompactInboxRow({
           {phone ? null : <span className="inbox-compact-clip" data-inbox-shortens="one"><span className="min-w-0 grow basis-10 truncate" data-inbox-row-title="">{title}</span></span>}
           <PriorityAndUrgency row={row} showPriority={showPriority} urgency={rowUrgency(row)} />
         </div>
-        <div className={`flex h-4 min-w-0 items-center gap-2 text-xs ${textMutedOnSurfaceMuted} ${phone ? "pl-6" : ""}`} data-inbox-row-context="" data-inbox-row-line="two">
+        <div className={`flex h-4 min-w-0 items-center gap-2 text-xs ${textMutedOnSurfaceMuted} ${phone ? "pl-12" : ""}`} data-inbox-row-context="" data-inbox-row-line="two">
           {handled ?? <RowApprovalMark gate={rowApprovalGate(row)} wordsOnly />}
           <span className={phone ? "min-w-0 flex-1" : "inbox-compact-clip"} data-inbox-shortens="two">
             <span className="block min-w-0 grow basis-10 truncate" data-inbox-row-text=""><RowText row={row} /></span>

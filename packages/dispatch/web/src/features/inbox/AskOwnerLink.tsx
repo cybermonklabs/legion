@@ -42,6 +42,7 @@ export function AskOwnerLink({
   inboxOwner = false,
   owner,
   sizedByKey = false,
+  wrapDocumentName = false,
 }: {
   askId?: string;
   /** Flex sizing from the host's line, e.g. `grow`. */
@@ -58,6 +59,7 @@ export function AskOwnerLink({
   owner: OpenAskOwner;
   /** In a wrapping line, only the issue key counts toward the link's preferred width. */
   sizedByKey?: boolean;
+  wrapDocumentName?: boolean;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
   const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
@@ -104,7 +106,7 @@ export function AskOwnerLink({
   const label = `${project} · ${name}`;
   const link = (
     <Link
-      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
+      className={`${minWidth}${!fitStrip && sizedByKey ? " w-0" : ""} truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className} ${wrapDocumentName ? "min-[1440px]:whitespace-normal" : ""}`}
       data-inbox-owner={marker}
       title={fitStrip ? label : undefined}
       to={buildProjectPath({
@@ -116,7 +118,12 @@ export function AskOwnerLink({
       {...referenceTriggerProps({ kind: "document", project, slug })}
       {...timing}
     >
-      <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>
+      <TruncatedText
+        className={wrapDocumentName ? "min-[1440px]:whitespace-normal min-[1440px]:break-words" : ""}
+        elementTiming={elementTiming}
+      >
+        {label}
+      </TruncatedText>
     </Link>
   );
   return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
@@ -173,6 +180,7 @@ export function InboxOwnerLink({
       inboxOwner={rowOwner}
       owner={owner}
       sizedByKey={sizedByKey}
+      wrapDocumentName={rowOwner && !sizedByKey && !fitStrip}
     />
   );
 }

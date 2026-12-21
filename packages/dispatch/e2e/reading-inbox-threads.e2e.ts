@@ -159,10 +159,28 @@ test("inbox-thread-title: a thread row's title draws every form of a stored refe
 
   await page.goto("/");
   for (const [index, forms] of groups.entries()) {
-    // The short row's title is the row's one owner link, the one `o` follows; the owner line
-    // beside it links the issue without that mark.
-    const title = inboxRow(page, replyRowId(roots[index] ?? "")).locator("a[data-inbox-owner]");
+    const title = inboxRow(page, replyRowId(roots[index] ?? ""))
+      .locator("[data-inbox-row-title] a[data-inbox-owner]");
     await expect(title).toHaveCount(1);
     await expectReadsReferences(title, world, "inert", forms);
+  }
+});
+
+// SLOW(>=2s): seed real reply threads and load their stored excerpts in the Inbox.
+test("inbox-reply-row: the newest reply's first line draws every form of a stored reference", async ({
+  page,
+}) => {
+  const world = await seedReadingWorld();
+  const groups = firstLineForms(world);
+  const roots: string[] = [];
+  for (const forms of groups) {
+    const reply = `${readingText(world, forms)}\n\nThis paragraph does not belong in the row.`;
+    roots.push((await seedHostThread(world, "Where is the review?", reply)).root);
+  }
+  await page.goto("/?group=none");
+  for (const [index, forms] of groups.entries()) {
+    const line = inboxRow(page, replyRowId(roots[index] ?? "")).locator("[data-inbox-row-text]");
+    await expectReadsReferences(line, world, "link", forms);
+    await expect(line).not.toContainText("This paragraph does not belong in the row.");
   }
 });
