@@ -25,6 +25,7 @@ import (
 // bus that is down at boot does not stop the boot. The reads need no lease: each record is claimed
 // for its read (mergestate.Record.Take), so two processes never read one pull request at once.
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
+	natsClient = nil
 	if natsClient == nil {
 		return nil, nil
 	}
