@@ -22,12 +22,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// taskBranchReadMigration is the stamp of 20261221034628_task_branch_read, which adds the plan_tasks
+// columns of a task's branch heads that the record's read of a plan names.
+const taskBranchReadMigration = 20261221034628
+
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It also
+// applies 20261221034628_task_branch_read out of stamp order, as the store's own fixtures apply a
+// migration a reader of this release names: it only adds the two plan_tasks columns of a task's
+// branch heads, with their defaults, which the record's read of a plan names. Its Migrate is the
+// deploy of this release: it applies what the binary embeds at or above that stamp, and a release
+// that ships no conversion of legacy waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -42,8 +49,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != taskBranchReadMigration {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
