@@ -531,12 +531,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			nats.ExpectedStreamHdr: {Stream},
 		},
 	}
-	sizeErr := w.checkPayload(msg)
 	if err := w.expired(); err != nil {
 		return nil, err
-	}
-	if sizeErr != nil {
-		return nil, sizeErr
 	}
 	replies := make(chan *nats.Msg, requestReplies)
 	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)
