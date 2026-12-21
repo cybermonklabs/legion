@@ -891,11 +891,23 @@ func (secret Secret) approver() string {
 	return secret.Owner
 }
 
+// CredentialPolicies is the Cedar snapshot of one committed revision.
+type CredentialPolicies interface {
+	Revision() int64
+	Digest() string // SHA-256 in hexadecimal of the canonical rows
+	Rows() policyrev.Rows
+	Groups() []string // every group:<email> a policy in this revision names
+	Decide(action Action, name string, r Requester, l Lifetime, target Target, judgeAsked bool, groups record.Groups) (Decision, error)
+	JudgeSeconds(name string) (uint32, bool)
+	MaxGrant(name string) time.Duration
+}
+
 // Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
 	// Head is the committed complete identity. Revision zero means this set has no committed
 	// revision and cannot be used by a serving request machine.
-	Head policyrev.Head
+	Head     policyrev.Head
+	policies CredentialPolicies
 	// observed is every source's raw metadata, including refused and pending sources. It
 	// excludes value versions and local value-read outcomes.
 	observed map[string]*sourceMetadata
@@ -959,6 +971,9 @@ type Set struct {
 	// carries its own proxy tag.
 	redundantProxy []string
 }
+
+// Policies returns nil if the set has no Cedar snapshot.
+func (s *Set) Policies() CredentialPolicies { return s.policies }
 
 // ProfilesOf is the names of the profiles of other names the set's profiles file makes from
 // source, in the file's order, whether they pass or fail (Profiles.Of): such a source is served
