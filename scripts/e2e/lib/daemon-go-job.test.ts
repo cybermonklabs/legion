@@ -1177,12 +1177,11 @@ esac
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
 });
 
-test("the client downloads the step's artifacts to its output directory", () => {
+function artifactJob() {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   const fixture = join(dir, "remote");
-  const out = join(dir, "out");
   mkdirSync(bin);
   mkdirSync(join(fixture, "artifacts"), { recursive: true });
   writeFileSync(join(fixture, "artifacts/evidence.txt"), "step evidence\n");
@@ -1227,61 +1226,8 @@ esac
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestArtifact",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      out,
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: settings,
-      FIXTURE: fixture,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString()).toContain("VERDICT pass");
-  expect(result.stdout.toString()).toContain("Job failed pods: 2");
-  expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).job_failed_pods).toBe(2);
-  expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).forged).toBeUndefined();
-  expect(readFileSync(join(out, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
-  expect(result.stdout.toString()).toContain("RESULT TestArtifact pass packages=./internal/intake");
-  const failedJob = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestArtifact",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "failed-job"),
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: settings,
-      FIXTURE: fixture,
-      JOB_FAILED: "1",
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect(failedJob.exitCode).toBe(3);
-  expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
-  expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
-  expect(failedJob.stderr.toString()).toContain("test process exited 137");
-  const verdictOf = (rows: string, out: string, tests = "TestArtifact") => {
-    writeFileSync(join(fixture, "verdict.tsv"), rows);
-    const run = client(
+  const step = (out: string, env: Record<string, string> = {}, tests = "TestArtifact") =>
+    client(
       repo,
       [
         "--ref",
@@ -1293,111 +1239,120 @@ esac
         "--session-title",
         "fixture",
         "--out",
-        join(dir, out),
+        out,
       ],
-      { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
+      {
+        LEGION_BUILD_JOB_SETTINGS: settings,
+        FIXTURE: fixture,
+        PATH: `${bin}:${process.env.PATH}`,
+        ...env,
+      }
     );
-    return { code: run.exitCode, stdout: run.stdout.toString() };
-  };
-  for (const verdict of ["FAIL", "MISSING"]) {
-    const where = verdict === "MISSING" ? "none" : "./internal/intake";
-    const failed = verdictOf(`1\tTestArtifact\t${verdict}\t${where}`, verdict);
-    expect(failed.code).toBe(1);
-    expect(failed.stdout).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
-    expect(failed.stdout).toContain("VERDICT fail");
-  }
-  // A requested test that skipped is no pass, and no failure either: the verdict names it apart.
-  const skipped = verdictOf("1\tTestArtifact\tSKIP\t./internal/intake\n", "SKIP");
-  expect(skipped.code).toBe(4);
-  expect(skipped.stdout).toContain("RESULT TestArtifact skip packages=./internal/intake\n");
-  expect(skipped.stdout).toContain("VERDICT skip tests=TestArtifact\n");
-  expect(skipped.stdout).not.toContain("VERDICT fail");
-  const besidePass = verdictOf(
-    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tPASS\t./internal/intake\n",
-    "skip-beside-pass",
-    "TestArtifact,TestOther"
+  return { dir, bin, fixture, step };
+}
+
+test("the client downloads the step's artifacts to its output directory", () => {
+  const { dir, step } = artifactJob();
+  const out = join(dir, "out");
+  const result = step(out);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("VERDICT pass");
+  expect(result.stdout.toString()).toContain("Job failed pods: 2");
+  expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).job_failed_pods).toBe(2);
+  expect(JSON.parse(readFileSync(join(out, "run.json"), "utf8")).forged).toBeUndefined();
+  expect(readFileSync(join(out, "artifacts/evidence.txt"), "utf8")).toBe("step evidence\n");
+  expect(result.stdout.toString()).toContain("RESULT TestArtifact pass packages=./internal/intake");
+});
+
+test("the client exits 3 on a failed Job and prints its failure reason", () => {
+  const { dir, step } = artifactJob();
+  const failedJob = step(join(dir, "failed-job"), { JOB_FAILED: "1" });
+  expect(failedJob.exitCode).toBe(3);
+  expect(failedJob.stdout.toString()).not.toContain("VERDICT pass");
+  expect(failedJob.stderr.toString()).toContain("PodFailurePolicy");
+  expect(failedJob.stderr.toString()).toContain("test process exited 137");
+});
+
+test.each(["FAIL", "MISSING"])("the client fails a step whose verdict is %s", (verdict) => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(
+    join(fixture, "verdict.tsv"),
+    `1\tTestArtifact\t${verdict}\t${verdict === "MISSING" ? "none" : "./internal/intake"}`
   );
-  expect(besidePass.code).toBe(4);
-  expect(besidePass.stdout).toContain("VERDICT skip tests=TestArtifact\n");
-  const besideFail = verdictOf(
-    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tFAIL\t./internal/intake\n",
-    "skip-beside-fail",
-    "TestArtifact,TestOther"
+  const failed = step(join(dir, verdict));
+  expect(failed.exitCode).toBe(1);
+  expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
+  expect(failed.stdout.toString()).toContain("VERDICT fail");
+});
+
+// A requested test that skipped is no pass, and no failure either: the verdict names it apart.
+test("the client reports a step whose requested test skipped as a skip, not a failure", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tSKIP\t./internal/intake\n");
+  const skipped = step(join(dir, "SKIP"));
+  expect(skipped.exitCode).toBe(4);
+  expect(skipped.stdout.toString()).toContain(
+    "RESULT TestArtifact skip packages=./internal/intake\n"
   );
-  expect(besideFail.code).toBe(1);
-  expect(besideFail.stdout).toContain("VERDICT fail");
+  expect(skipped.stdout.toString()).toContain("VERDICT skip tests=TestArtifact\n");
+  expect(skipped.stdout.toString()).not.toContain("VERDICT fail");
+});
+
+test("the client reports a skip beside a passing test as a skip", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(
+    join(fixture, "verdict.tsv"),
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tPASS\t./internal/intake\n"
+  );
+  const besidePass = step(join(dir, "skip-beside-pass"), {}, "TestArtifact,TestOther");
+  expect(besidePass.exitCode).toBe(4);
+  expect(besidePass.stdout.toString()).toContain("VERDICT skip tests=TestArtifact\n");
+});
+
+test("the client fails a skip beside a failing test", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(
+    join(fixture, "verdict.tsv"),
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tFAIL\t./internal/intake\n"
+  );
+  const besideFail = step(join(dir, "skip-beside-fail"), {}, "TestArtifact,TestOther");
+  expect(besideFail.exitCode).toBe(1);
+  expect(besideFail.stdout.toString()).toContain("VERDICT fail");
+});
+
+test("the client fails a skip in a step whose exit code is nonzero", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tSKIP\t./internal/intake\n");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
-  const skippedInAFailedStep = verdictOf(
-    "1\tTestArtifact\tSKIP\t./internal/intake\n",
-    "skip-failed-step"
-  );
-  expect(skippedInAFailedStep.code).toBe(1);
-  expect(skippedInAFailedStep.stdout).toContain("VERDICT fail");
-  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
+  const skippedInAFailedStep = step(join(dir, "skip-failed-step"));
+  expect(skippedInAFailedStep.exitCode).toBe(1);
+  expect(skippedInAFailedStep.stdout.toString()).toContain("VERDICT fail");
+});
+
+test("the client fails a step whose exit code is nonzero though its test passed", () => {
+  const { dir, fixture, step } = artifactJob();
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
-  const broken = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestArtifact",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "build-failed"),
-    ],
-    { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
-  );
+  const broken = step(join(dir, "build-failed"));
   expect(broken.exitCode).toBe(1);
   expect(broken.stdout.toString()).toContain("VERDICT fail");
-  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
+});
+
+test("the client refuses a remote artifact archive over 1 GiB without downloading it", () => {
+  const { dir, step } = artifactJob();
   const marker = join(dir, "archive-downloaded");
-  const remoteOversized = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestArtifact",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "remote-oversized"),
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: settings,
-      FIXTURE: fixture,
-      ARTIFACT_SIZE: "1073741825",
-      DOWNLOAD_MARKER: marker,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
+  const remoteOversized = step(join(dir, "remote-oversized"), {
+    ARTIFACT_SIZE: "1073741825",
+    DOWNLOAD_MARKER: marker,
+  });
   expect(remoteOversized.exitCode).toBe(3);
   expect(remoteOversized.stderr.toString()).toContain("artifact archive exceeds");
   expect(existsSync(marker)).toBe(false);
-  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0]}\n');
+});
+
+test("the client refuses a downloaded artifact archive over 1 GiB and unpacks nothing", () => {
+  const { dir, bin, step } = artifactJob();
   writeFileSync(join(bin, "stat"), "#!/bin/sh\necho 1073741825\n", { mode: 0o755 });
-  const oversized = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestArtifact",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "oversized"),
-    ],
-    { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
-  );
+  const oversized = step(join(dir, "oversized"));
   expect(oversized.exitCode).toBe(3);
   expect(oversized.stderr.toString()).toContain("artifact archive exceeds");
   expect(() => readFileSync(join(dir, "oversized", "artifacts/evidence.txt"))).toThrow();
