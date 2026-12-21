@@ -150,7 +150,6 @@ var RequiredChecks = func() []Check {
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
 		notNeeded("pr-title", "pr-title", "Check the pull request's title, body, branch name, commits, comments and reviews", prTitleReason, true),
 		notNeeded("lint", "pr-title", "Check the whole tree with Biome", pullRequestLintReason, false),
-		notNeeded("lint", "pr-title", "Check the changed shell files with ShellCheck", pullRequestLintReason, false),
 
 		notNeeded("private-names", "private-names", "uses actions/checkout", privateNamesReason, true),
 		notNeeded("private-names", "private-names", "Stop when the queue no longer holds this run's group", privateNamesReason, true),
