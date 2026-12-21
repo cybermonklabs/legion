@@ -292,12 +292,13 @@ func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID,
 }
 
 // RecordLandingDeparture records the departure of the member whose own change ends a landing still
-// in flight, once: the staging passed, so it holds no departure of that member already. Its test
-// is the landing's failure, GitHub's text, stored with each lone carriage return a line feed.
+// in flight, once: the staging passed, so it holds no departure of that member already. Its test,
+// the landing's failure in GitHub's text, and its log line, a build's free text, are stored with
+// each lone carriage return a line feed.
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
 	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, lonecr.LoneCRLineFeeds(left.Test), left.Log)
+		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, lonecr.LoneCRLineFeeds(left.Test), lonecr.LoneCRLineFeeds(left.Log))
 	return err
 }
 

@@ -1025,8 +1025,8 @@ func readIdentifierTreeSide(role string, files identifierTreeFiles) (identifierT
 	return side, nil
 }
 
-// identifierTreeOwnerLoneCRColumns are the seven stores whose GitHub text H keeps with each lone
-// CR a line feed (spec v12 R4).
+// identifierTreeOwnerLoneCRColumns are the eight stores whose GitHub text or build log line H
+// keeps with each lone CR a line feed (spec v12 R4).
 var identifierTreeOwnerLoneCRColumns = []string{
 	"delivery_pull_requests.unfetchable_reason",
 	"pull_request_window_facts.unread_causes",
@@ -1035,6 +1035,7 @@ var identifierTreeOwnerLoneCRColumns = []string{
 	"merge_bot_stagings.landing_failure",
 	"merge_bot_stagings.discard_reason",
 	"merge_bot_staging_left.test",
+	"merge_bot_staging_left.log",
 }
 
 // identifierTreeOwnerCopies are the columns of the tables the window head repair test makes
@@ -1059,10 +1060,10 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the repository read's start (delivery/window_reconcile.go:873)"},
 	{Column: "merge_window_reconcile_attempts.attempted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a repository's read attempt (delivery/window_reconcile.go:737)"},
 	{Column: "merge_window_reconcile_attempts.first_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the attempt on a pass's first repository (delivery/window_reconcile.go:737)"},
-	{Column: "merge_bot_staging_claims.claimed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the staging claim (mergebot/mergebotstore/staging.go:329)"},
-	{Column: "merge_bot_staging_pushes.sent_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's send (mergebot/mergebotstore/staging.go:250)"},
+	{Column: "merge_bot_staging_claims.claimed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the staging claim (mergebot/mergebotstore/staging.go:330)"},
+	{Column: "merge_bot_staging_pushes.sent_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's send (mergebot/mergebotstore/staging.go:251)"},
 	{Column: "merge_bot_staging_pushes.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's completion (mergebot/mergebotstore/staging_completion.go:18)"},
-	{Column: "merge_bot_stagings.tested_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging's verdict (mergebot/mergebotstore/staging.go:304)"},
+	{Column: "merge_bot_stagings.tested_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging's verdict (mergebot/mergebotstore/staging.go:305)"},
 	{Column: "merge_bot_stagings.ended_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's end (mergebot/mergebotstore/discard.go:35, landing.go)"},
 	{Column: "merge_bot_stagings.discarded_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's discard (mergebot/mergebotstore/discard.go:47)"},
 	{Column: "merge_window_code_owners.read_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the code-owners read (delivery/window_code_owners.go:73)"},
@@ -1388,7 +1389,7 @@ var identifierTreeControls = []identifierTreeControl{
 	{name: "an H row changed beyond the conversion", want: "value mismatch", apply: identifierTreeChangeRow},
 	{name: "an extra H row", want: "unexpected extra row on right", apply: identifierTreeExtraRow},
 	{name: "an extra H request", want: "table:" + identifierTreeRequestsTable + "[", apply: identifierTreeExtraRequest},
-	{name: "a seven-column value converted where B holds no lone CR", want: "value mismatch", apply: identifierTreeConvertWithoutLoneCR},
+	{name: "an eight-column value converted where B holds no lone CR", want: "value mismatch", apply: identifierTreeConvertWithoutLoneCR},
 	{name: "a second B write in the guard row", want: "and the guard's write explains one", only: identifierTreeGuardSkipRow, apply: identifierTreeSecondGuardWrite},
 	{name: "a B write of another value in the guard row", want: "where the guard's write may hold only B's new cause", only: identifierTreeGuardSkipRow, apply: identifierTreeOtherGuardWrite},
 }
@@ -1528,7 +1529,7 @@ func identifierTreeExtraRequest(_, h *identifierTreeSide) bool {
 	return false
 }
 
-// identifierTreeConvertWithoutLoneCR writes, in a seven-column value whose B holds a carriage
+// identifierTreeConvertWithoutLoneCR writes, in an eight-column value whose B holds a carriage
 // return but no lone one, each carriage return of H's as a line feed.
 func identifierTreeConvertWithoutLoneCR(b, h *identifierTreeSide) bool {
 	for _, store := range identifierTreeOwnerLoneCRColumns {
