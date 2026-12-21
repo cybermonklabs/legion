@@ -188,8 +188,6 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	}
 }
 
-// reviewIncompleteObjects names just the commits whose snapshots or commit objects a fetch can
-// restore. A failed command or unverifiable object is not itself evidence that these are missing.
 type reviewIncompleteObjects struct {
 	ids   []string
 	cause error
@@ -236,14 +234,10 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 }
 
 func (store *reviewObjectStore) checkReviewSnapshots(ctx context.Context, tips []string) (Result, error) {
-	args := make([]string, 0, 5+len(tips))
-	args = append(args, "rev-list", "--quiet", "--objects", "--no-walk")
-	args = append(args, tips...)
-	return store.gitRun(ctx, store.objects, "", append(args, "--")...)
+	args := slices.Concat([]string{"rev-list", "--quiet", "--objects", "--no-walk"}, tips, []string{"--"})
+	return store.gitRun(ctx, store.objects, "", args...)
 }
 
-// reviewFetchTip offers only a checked snapshot, never ancestry inferred from a writable clone.
-// A check that takes too long cannot make a snapshot safe to offer, but need not stop the fetch.
 func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned string) (string, error) {
 	for i := range 2 {
 		id := pinned
@@ -300,7 +294,6 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	args := make([]string, 0, len(reviewGit)+14+len(ids))
 	args = append(args, reviewGit...)
 	args = append(args, "--git-dir="+store.metadata, "-c", "core.hooksPath="+os.DevNull, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no")
-	shallow := filepath.Join(store.metadata, "shallow")
 	switch {
 	case repair:
 		args = append(args, "--refetch", "--depth=1")
@@ -309,7 +302,7 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	default:
 		// Git would walk parents while looking for more haves. Only the checked snapshot
 		// is a negotiation boundary; the ancestry verifier must never see this shallow file.
-		if err := os.WriteFile(shallow, []byte(have+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(store.shallow, []byte(have+"\n"), 0o600); err != nil {
 			return fmt.Errorf("stage the review fetch boundary: %w", err)
 		}
 		args = append(args, "--negotiation-tip="+have)
@@ -318,7 +311,7 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	args = append(args, ids...)
 	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
 	result, runErr := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
-	if err := os.Remove(shallow); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(store.shallow); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear the review fetch boundary: %w", err)
 	}
 	result.Stderr = cred.scrub(result.Stderr)

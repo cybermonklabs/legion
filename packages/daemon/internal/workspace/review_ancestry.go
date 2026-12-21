@@ -20,8 +20,6 @@ const (
 	reviewVisited
 )
 
-// A nearby merge base should not need a large prefix. Each incomplete prefix grows until it
-// covers the answer or reaches the review's object limit.
 const reviewWalkFirst = 16
 
 var errIncompleteReviewWalk = errors.New("incomplete review ancestry")
@@ -203,15 +201,19 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 // reading a small prefix even where a commit's date precedes its parent's.
 func (store *reviewObjectStore) orderReviewCommits(ctx context.Context, ids []string) ([]string, error) {
 	children := make(map[string]int, len(ids))
+	cached := len(store.commits) != 0
 	var unread []string
 	for _, id := range ids {
 		if _, exists := children[id]; exists {
 			return nil, fmt.Errorf("duplicate review commit walk entry %q", id)
 		}
 		children[id] = 0
-		if _, verified := store.commits[id]; !verified {
+		if _, verified := store.commits[id]; cached && !verified {
 			unread = append(unread, id)
 		}
+	}
+	if !cached {
+		unread = ids
 	}
 	if err := store.readEach(ctx, "commit", unread, false, func(i int, body []byte) error {
 		id := unread[i]
