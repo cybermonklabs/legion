@@ -12,7 +12,7 @@ request_id=$(uuidgen)
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch-or-tag> \
   -f expected_sha=<commit-sha> \
   -f "request_id=$request_id" \
-  -f go_test='packages/daemon:./internal/intake:TestAMergeCarriesItsBase'
+  -f go_test='packages/daemon:./internal/execfile:TestAScriptWrittenBesideForksAlwaysRuns'
 ```
 
 Give one module directory relative to the checkout, one package relative to that module (`.` or `./path`), and a comma-separated list of exact top-level Go test names.
