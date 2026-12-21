@@ -64,8 +64,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the most a turn's model calls may cost, in US dollars, before the turn ends with cost_limit; 0 sets none")
 }
 
-// config is the driver's configuration over log, with resolve answering each executor id.
-func (f driverFlags) config(log sessionlog.Log, resolve func(context.Context, string) (executor.Commander, error), logger *slog.Logger) (driver.Config, error) {
+func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, logger *slog.Logger) (driver.Config, error) {
 	if f.agentsDir == "" {
 		return driver.Config{}, errors.New("--agents-dir names no directory")
 	}
@@ -87,7 +86,7 @@ func (f driverFlags) config(log sessionlog.Log, resolve func(context.Context, st
 		owner = fmt.Sprintf("%s-%d", host, os.Getpid())
 	}
 	return driver.Config{
-		Log: log, Executor: resolve, Owner: owner, Agents: definitionsIn(f.agentsDir),
+		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(f.agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
 	}, nil
@@ -121,19 +120,22 @@ func (f driverFlags) deployment() (agentdef.Deployment, error) {
 	return f.models.Deployment()
 }
 
-// executors resolves an executor id: the one in this process, else the one the log's registry
-// names, reached over HTTP with its token.
-func executors(log *sessionlog.PG, local executor.Commander, localID string) func(context.Context, string) (executor.Commander, error) {
-	return func(ctx context.Context, id string) (executor.Commander, error) {
-		if local != nil && id == localID {
-			return local, nil
-		}
-		e, err := log.ResolveExecutor(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		return executor.NewClient(e.URL, e.Token, nil), nil
+type executorLookup func(context.Context, string) (executor.Commander, error)
+
+func executors(log *sessionlog.PG, local executor.Commander, localID string) (cached, current executorLookup) {
+	dir := executor.NewDirectory(log.ResolveExecutor, nil)
+	if local == nil {
+		return dir.Cached, dir.Current
 	}
+	withLocal := func(remote executorLookup) executorLookup {
+		return func(ctx context.Context, id string) (executor.Commander, error) {
+			if id == localID {
+				return local, nil
+			}
+			return remote(ctx, id)
+		}
+	}
+	return withLocal(dir.Cached), withLocal(dir.Current)
 }
 
 // executorFlags are the flags of a harness command that runs tools.
@@ -244,7 +246,8 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
-	cfg, err := df.config(log, executors(log, ex, hf.executorID), logger)
+	cached, current := executors(log, ex, hf.executorID)
+	cfg, err := df.config(log, cached, current, logger)
 	if err != nil {
 		return err
 	}
@@ -301,7 +304,8 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, logge
 		return err
 	}
 	defer log.Close()
-	cfg, err := df.config(log, executors(log, nil, ""), logger)
+	cached, current := executors(log, nil, "")
+	cfg, err := df.config(log, cached, current, logger)
 	if err != nil {
 		return err
 	}

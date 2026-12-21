@@ -9,11 +9,8 @@
  // session is one session this driver holds the lease of: the core's State and what the driver
  // needs to carry out its effects, rebuilt from the log on each acquire and dropped on release.
  type session struct {
-@@ -139,6 +141,7 @@
- 		}
- 		if s.idle() {
- 			if d.leave(e) {
+@@ -148,2 +150,3 @@
+-				return nil
 +				kept = append(kept, s)
- 				return nil
++				return nil
  			}
- 			// leave took a kick that may name an event this loop has not read.

@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"gopkg.in/yaml.v3"
@@ -346,24 +348,56 @@ func (d Deployment) Model(r Route) (agentloop.Model, error) {
 	if !ok {
 		return agentloop.Model{}, fmt.Errorf("route %s: the deployment lists no provider %q", r, r.Provider)
 	}
-	file := p.TokenFile
+	token := &tokenFile{path: p.TokenFile, every: tokenCheck, now: time.Now, read: os.ReadFile}
 	return agentloop.Model{
 		Endpoint: agentloop.Endpoint{
 			Kind:    p.API,
 			BaseURL: p.BaseURL,
-			Token: func(context.Context) (string, error) {
-				data, err := os.ReadFile(file)
-				if err != nil {
-					return "", err
-				}
-				return strings.TrimSpace(string(data)), nil
-			},
+			Token:   token.get,
 		},
 		ID:          r.Model,
 		Effort:      r.Effort,
 		Price:       p.Models[r.Model].Price,
 		ToolChanges: p.Models[r.Model].ToolChanges,
 	}, nil
+}
+
+const tokenCheck = time.Second
+
+type tokenFile struct {
+	path  string
+	every time.Duration
+	now   func() time.Time
+	read  func(string) ([]byte, error)
+
+	mu    sync.Mutex
+	token string
+	info  os.FileInfo
+	seen  time.Time
+	err   error
+}
+
+func (f *tokenFile) get(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	if f.seen.IsZero() || now.Sub(f.seen) >= f.every {
+		f.seen = now
+		info, err := os.Stat(f.path)
+		f.err = err
+		if err == nil && (f.info == nil || !os.SameFile(info, f.info) ||
+			info.Size() != f.info.Size() || !info.ModTime().Equal(f.info.ModTime())) {
+			data, err := f.read(f.path)
+			f.err = err
+			if err == nil {
+				f.token, f.info = strings.TrimSpace(string(data)), info
+			}
+		}
+	}
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.token, nil
 }
 
 // Skill is one entry of the skills index: what a skill is called, when to use it, and where the

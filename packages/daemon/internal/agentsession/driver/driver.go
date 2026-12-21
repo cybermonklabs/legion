@@ -65,6 +65,8 @@ type Config struct {
 	// Executor answers the executor protocol of the executor a workspace names by id: the one in
 	// this process, or a client of one apart. sessionlog.ErrNoExecutor says the id is unknown.
 	Executor func(ctx context.Context, id string) (executor.Commander, error)
+	// CurrentExecutor resolves the registry row for Reconcile and a Kill retry. Nil uses Executor.
+	CurrentExecutor func(ctx context.Context, id string) (executor.Commander, error)
 	// Model makes one model call; nil is agentloop.Call. Tracer takes each call's span; nil is
 	// the global tracer provider's.
 	Model  modelcall.Caller
@@ -174,12 +176,14 @@ type Driver struct {
 	wg       sync.WaitGroup
 }
 
-// entry is a session this driver serves now. kick tells its loop to read the log again; once its
-// loop decided to leave, a kick sets again, and the session is served afresh after it left.
+// entry's wake fields are protected by Driver.mu. The loop compares them with the events it
+// actually fed, not the ones it or a model attempt just committed.
 type entry struct {
-	kick    chan struct{}
-	leaving bool
-	again   bool
+	kick             chan struct{}
+	leaving          bool
+	again            bool
+	notified, leftAt int64
+	force            bool
 }
 
 // New checks cfg and fills its defaults.
@@ -187,6 +191,9 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	switch {
 	case cfg.Log == nil, cfg.Executor == nil, cfg.Owner == "", cfg.Agents == nil:
 		return nil, errors.New("driver: the config needs Log, Executor, Owner and Agents")
+	}
+	if cfg.CurrentExecutor == nil {
+		cfg.CurrentExecutor = cfg.Executor
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real()
@@ -231,6 +238,9 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 func (d *Driver) Run(ctx context.Context) error {
 	wakes, err := d.cfg.Log.Wake(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("driver: listen for wakes: %w", err)
 	}
 	defer d.wg.Wait()
@@ -245,34 +255,37 @@ func (d *Driver) Run(ctx context.Context) error {
 				}
 				return errors.New("driver: Wake's channel closed")
 			}
-			if n.Session == uuid.Nil {
-				d.kickAll()
-				continue
-			}
-			d.Kick(ctx, n.Session)
+			d.notice(ctx, n)
 		}
 	}
 }
 
 // Kick has sid served: its loop reads the log again, or a new loop takes its lease.
 func (d *Driver) Kick(ctx context.Context, sid uuid.UUID) {
+	d.notice(ctx, sessionlog.Notice{Session: sid})
+}
+
+func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
+	if n.Session == uuid.Nil {
+		d.kickAll()
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if e := d.sessions[sid]; e != nil {
+	if e := d.sessions[n.Session]; e != nil {
 		if e.leaving {
-			e.again = true
+			if n.Seq == 0 || n.Seq > e.leftAt {
+				e.again = true
+			}
 			return
 		}
-		select {
-		case e.kick <- struct{}{}:
-		default:
-		}
+		e.notify(n.Seq)
 		return
 	}
 	e := &entry{kick: make(chan struct{}, 1)}
-	d.sessions[sid] = e
+	d.sessions[n.Session] = e
 	d.wg.Add(1)
-	go d.serve(ctx, sid, e)
+	go d.serve(ctx, n.Session, e)
 }
 
 func (d *Driver) kickAll() {
@@ -283,11 +296,29 @@ func (d *Driver) kickAll() {
 			e.again = true
 			continue
 		}
-		select {
-		case e.kick <- struct{}{}:
-		default:
-		}
+		e.notify(0)
 	}
+}
+
+func (e *entry) notify(seq int64) {
+	e.force = e.force || seq == 0
+	e.notified = max(e.notified, seq)
+	select {
+	case e.kick <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Driver) wants(e *entry, fed int64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return e.takeNotice(fed)
+}
+
+func (e *entry) takeNotice(fed int64) bool {
+	force, notified := e.force, e.notified
+	e.force, e.notified = false, 0
+	return force || notified > fed
 }
 
 // Wait returns once every session loop has ended: those of Run's, once its ctx ended, and those
@@ -319,16 +350,17 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 	}
 }
 
-// leave decides, under the registry's lock, whether the session's loop may leave: not while a
-// kick waits, since that kick may name an event the loop has not read.
-func (d *Driver) leave(e *entry) bool {
+// leave and notice share the lock so a new wake goes either to this loop or to its successor.
+func (d *Driver) leave(e *entry, fed int64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	select {
 	case <-e.kick:
-		return false
+		if e.takeNotice(fed) {
+			return false
+		}
 	default:
 	}
-	e.leaving = true
+	e.leaving, e.leftAt = true, fed
 	return true
 }

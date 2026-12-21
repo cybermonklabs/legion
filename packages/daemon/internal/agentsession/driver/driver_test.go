@@ -10,6 +10,8 @@ import (
 	"image"
 	"image/png"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,12 +35,356 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type wakeTestLog struct {
+	sessionlog.Log
+	empty, acquires atomic.Int32
+	delay           time.Duration
+	beforeRelease   func(context.Context)
+}
+
+func (l *wakeTestLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
+	l.acquires.Add(1)
+	return l.Log.Acquire(ctx, sid, owner)
+}
+
+func (l *wakeTestLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
+	if l.beforeRelease != nil {
+		l.beforeRelease(ctx)
+	}
+	return l.Log.Release(ctx, sid, epoch)
+}
+
+func (l *wakeTestLog) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error) {
+	evs, err := l.Log.Range(ctx, sid, from, to)
+	if err == nil && len(evs) == 0 {
+		l.empty.Add(1)
+	}
+	return evs, err
+}
+
+func (l *wakeTestLog) Wake(ctx context.Context) (<-chan sessionlog.Notice, error) {
+	in, err := l.Log.Wake(ctx)
+	if err != nil || l.delay == 0 {
+		return in, err
+	}
+	out := make(chan sessionlog.Notice)
+	go func() {
+		defer close(out)
+		for n := range in {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(l.delay):
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case out <- n:
+			}
+		}
+	}()
+	return out, nil
+}
+
+func TestTheDriverReadsNoEmptyRangeForItsOwnCommits(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	const joined = "an input between tool start and result"
+	gate := filepath.Join(r.ws.Dir, "joined")
+	t.Cleanup(func() { _ = os.WriteFile(gate, nil, 0o600) })
+	args, err := json.Marshal(map[string]string{"command": fmt.Sprintf("until test -f %q; do sleep 0.02; done", gate)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := make(chan string, 1)
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		step := len(req.results()) + 1
+		switch step {
+		case 10:
+			return calls(toolCall{"c10", "bash", string(args)}), nil
+		case 11:
+			next <- req.userText()
+		case 31:
+			return say("done"), nil
+		}
+		// The chunk and result advance the log by two; at step ten only the joined input
+		// can advance it before the test releases the tool.
+		return calls(toolCall{fmt.Sprintf("c%d", step), "bash", `{"command":"printf x"}`}), nil
+	}
+	l := &wakeTestLog{Log: r.log}
+	fed := make(chan int64, 32)
+	d, _ := r.start("driver", func(c *Config) {
+		c.Log = l
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			if in, ok := e.(core.Input); ok {
+				fed <- in.Seq
+			}
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "start", "go")
+	testwait.Receive(t, "the starting input to be fed", fed)
+	r.await(sid, "step ten's tool to start", func(ev event.Event) bool {
+		return ev.Kind == event.KindToolStarted && strings.HasSuffix(decode[event.ToolStarted](t, ev).CallID, "_c10")
+	})
+	seq := r.send(sid, "join", joined)
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	select {
+	case got := <-fed:
+		if got != seq {
+			t.Fatalf("fed input seq %d; want %d", got, seq)
+		}
+	case <-deadline.C:
+		t.Fatal("the driver did not feed the new input while step ten's tool was running")
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-next:
+		if !strings.Contains(got, joined) {
+			t.Fatalf("the next request does not carry the input: %q", got)
+		}
+	case <-deadline.C:
+		t.Fatal("the next request did not arrive within two seconds of the input")
+	}
+	if got := decode[event.TurnEnded](t, r.await(sid, "the turn to end", turnEnded(1))).Code; got != event.CodeDone {
+		t.Fatalf("turn ended %s; want done", got)
+	}
+	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
+	if n := l.empty.Load(); n > 3 {
+		t.Fatalf("%d empty ranges over a 30-step turn; want at most 3", n)
+	}
+}
+
+func TestACancelDuringAModelFallbackStopsTheCall(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/fail", "fake/hold")
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	committed, stopped := make(chan error, 1), make(chan struct{})
+	cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"})
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		switch req.model {
+		case "fail":
+			_, _, err := r.log.AppendInput(ctx, sid, testOwner, cancel, sessionlog.AppendOpts{})
+			committed <- err
+			return failed("first route failed"), nil
+		case "hold":
+			select {
+			case <-ctx.Done():
+				close(stopped)
+				return agentloop.CallResult{}, ctx.Err()
+			case <-time.After(30 * time.Second):
+				return say("too late"), nil
+			}
+		default:
+			return agentloop.CallResult{}, fmt.Errorf("unexpected model %s", req.model)
+		}
+	}
+	r.start("driver", func(c *Config) { c.Log = &wakeTestLog{Log: r.log, delay: 300 * time.Millisecond} })
+	r.send(sid, "start", "think")
+	if err := testwait.Receive(t, "the cancel to commit", committed); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fallback model's context did not end within two seconds of the cancel")
+	}
+	if got := decode[event.TurnEnded](t, r.await(sid, "the turn to end", turnEnded(1))).Code; got != event.CodeCancelled {
+		t.Fatalf("turn ended %s; want cancelled", got)
+	}
+}
+
+type countedReconcile struct {
+	executor.Commander
+	open atomic.Int32
+}
+
+func (c *countedReconcile) Reconcile(ctx context.Context, r executor.Reconcile) (executor.Reconciliation, error) {
+	if len(r.Calls) != 0 {
+		c.open.Add(1)
+	}
+	return c.Commander.Reconcile(ctx, r)
+}
+
+type unreachableExecutor struct {
+	runs atomic.Int32
+}
+
+func (e *unreachableExecutor) Run(context.Context, executor.Run) error {
+	e.runs.Add(1)
+	return fmt.Errorf("run: %w", executor.ErrUnreachable)
+}
+
+func (*unreachableExecutor) Kill(context.Context, executor.Kill) error {
+	return fmt.Errorf("kill: %w", executor.ErrUnreachable)
+}
+
+func (*unreachableExecutor) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
+	return executor.Reconciliation{}, fmt.Errorf("reconcile: %w", executor.ErrUnreachable)
+}
+
+func rotatingDirectory(t *testing.T, c executor.Commander) (*executor.Directory, *atomic.Bool, *atomic.Int32) {
+	t.Helper()
+	one, err := executor.Handler(c, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := executor.Handler(c, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rotated atomic.Bool
+	var refused atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rotated.Load() {
+			if r.Header.Get("Authorization") == "Bearer one" {
+				refused.Add(1)
+			}
+			two.ServeHTTP(w, r)
+			return
+		}
+		one.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	d := executor.NewDirectory(func(_ context.Context, id string) (sessionlog.Executor, error) {
+		if id != "driver-test" {
+			return sessionlog.Executor{}, sessionlog.ErrNoExecutor
+		}
+		token := "one"
+		if rotated.Load() {
+			token = "two"
+		}
+		return sessionlog.Executor{ID: id, URL: server.URL, Token: token}, nil
+	}, server.Client())
+	return d, &rotated, &refused
+}
+
+func TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor(t *testing.T) {
+	for _, name := range []string{"unreachable", "token"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, rigOptions{})
+			r.agent("coder", "You code.")
+			current := &countedReconcile{Commander: r.exec}
+			unreachable := &unreachableExecutor{}
+			dir, rotated, refused := rotatingDirectory(t, current)
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if len(req.results()) != 0 {
+					return say("after the missing tool"), nil
+				}
+				rotated.Store(true)
+				return calls(toolCall{"call", "bash", `{"command":"echo never run"}`}), nil
+			}
+			r.start("driver", func(c *Config) {
+				if name == "token" {
+					c.Executor, c.CurrentExecutor = dir.Cached, dir.Current
+				} else {
+					c.Executor = func(context.Context, string) (executor.Commander, error) { return unreachable, nil }
+					c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return current, nil }
+				}
+			})
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+			r.send(sid, "start", "go")
+			var result event.ToolResult
+			testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the refused call to end", func() bool {
+				for _, ev := range r.events(sid) {
+					if ev.Kind == event.KindToolResult {
+						result = decode[event.ToolResult](t, ev)
+						return true
+					}
+				}
+				return false
+			})
+			if result.Status != event.StatusMayHaveRun || current.open.Load() != 1 {
+				t.Fatalf("result %s, current executor reconciled %d open calls; want may_have_run, one reconcile", result.Status, current.open.Load())
+			}
+			if got := decode[event.TurnEnded](t, r.await(sid, "the turn to end", turnEnded(1))).Code; got != event.CodeDone {
+				t.Fatalf("turn ended %s; want done", got)
+			}
+			if n := unreachable.runs.Load() + refused.Load(); n != 1 || slices.Contains(kinds(r.events(sid)), event.KindToolStarted) {
+				t.Fatalf("got %d refused runs, events %v; want one refusal and no tool start", n, kinds(r.events(sid)))
+			}
+		})
+	}
+}
+
+func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	dir, rotated, refused := rotatingDirectory(t, r.exec)
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
+		return calls(toolCall{"call", "bash", `{"command":"sleep 30"}`}), nil
+	}
+	r.start("driver", func(c *Config) { c.Executor, c.CurrentExecutor = dir.Cached, dir.Current })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "start", "go")
+	start := r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	pgid := decode[event.ToolStarted](t, start).PGID
+	if pgid <= 0 {
+		t.Fatalf("tool_started named invalid process group %d", pgid)
+	}
+	t.Cleanup(func() {
+		if !toolwrap.GroupGone(pgid) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	})
+	rotated.Store(true)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+		event.CancelRequested{DeliveryID: "cancel"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !toolwrap.GroupGone(pgid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the cancelled tool's process group %d was still running after five seconds", pgid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	end := r.await(sid, "the turn to end", turnEnded(1))
+	if got := decode[event.TurnEnded](t, end).Code; got != event.CodeCancelled || end.Epoch != start.Epoch || refused.Load() != 1 {
+		t.Fatalf("turn ended %s at epoch %d (started %d), %d refused commands; want cancelled at original epoch, one refusal", got, end.Epoch, start.Epoch, refused.Load())
+	}
+}
+
+func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
+	releasing, released := make(chan struct{}), make(chan struct{})
+	allowRelease := sync.OnceFunc(func() { close(released) })
+	defer allowRelease()
+	l := &wakeTestLog{Log: r.log, beforeRelease: func(ctx context.Context) {
+		select {
+		case <-releasing:
+		default:
+			close(releasing)
+		}
+		select {
+		case <-released:
+		case <-ctx.Done():
+		}
+	}}
+	d, _ := r.start("driver", func(c *Config) { c.Log = l })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "start", "go")
+	end := r.await(sid, "the turn to end", turnEnded(1))
+	testwait.Receive(t, "the driver to start releasing the lease", releasing)
+	// A commit notification can arrive after the loop decides to release, but before it leaves.
+	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
+	allowRelease()
+	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
+	time.Sleep(3 * time.Second)
+	if n := l.acquires.Load(); n != 1 {
+		t.Fatalf("the driver acquired the session %d times; want one", n)
+	}
+}
+
 // A driver takes a woken session, runs its turn's bash call through the executor and ends the
 // turn, all under one lease, whose renewals outlast a tool that runs longer than the lease; with
 // nothing left to do, it then releases the lease and forgets the session. Release is the one write
 // that clears the lease's owner (an expired lease keeps it), so an empty owner proves it. The test
-// does not Acquire: the log notifies every commit, so the driver's own last write can wake it
-// again after it left, and it takes the idle session once more before it lets it go again.
 // Controls: a driver that does not renew loses the lease while the tool runs, and the turn ends
 // under a second epoch; one that does not release leaves the owner set, and the test fails.
 func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {

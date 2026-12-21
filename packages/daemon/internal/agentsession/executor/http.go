@@ -31,6 +31,9 @@ var (
 // ErrUnauthorized is a request to an executor's Handler without its bearer token.
 var ErrUnauthorized = errors.New("executor: the request carries no valid bearer token")
 
+// ErrUnreachable marks a transport failure; the command may already have run.
+var ErrUnreachable = errors.New("executor: no answer from the executor")
+
 // maxCommand bounds a command's body: a Run carries the call's arguments, a write's whole text
 // among them.
 const maxCommand = 64 << 20
@@ -162,12 +165,12 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("executor %s: %w", path, err)
+		return commandTransportError(ctx, path, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCommand))
 	if err != nil {
-		return fmt.Errorf("executor %s: %w", path, err)
+		return commandTransportError(ctx, path, err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		if out == nil {
@@ -192,4 +195,11 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 		return fmt.Errorf("%w (%s)", ErrUnauthorized, path)
 	}
 	return fmt.Errorf("executor %s: %s", path, f.Error)
+}
+
+func commandTransportError(ctx context.Context, path string, err error) error {
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return fmt.Errorf("executor %s: %w", path, err)
+	}
+	return fmt.Errorf("executor %s: %w: %w", path, ErrUnreachable, err)
 }
