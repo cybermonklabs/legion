@@ -17,7 +17,7 @@ import (
 
 // guardingPackages are the packages of this module whose tests must not inherit a Legion pod's
 // environment, so each one's TestMain calls fixtureenv.MustGuard before any test of it runs
-// (docs/testing.md, "A test that starts jj or git inherits no pod's environment"). A package joins
+// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's environment"). A package joins
 // the list when a test of it starts git or jj — as child processes, in-process through the code
 // under test, or both: in a Legion issue pod an unguarded one inherits the pod's own
 // LEGION_WORKSPACE, GIT_CONFIG_* and GitHub credential, and the shim's rescue test pushed the
