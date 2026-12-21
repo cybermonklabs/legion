@@ -1,7 +1,11 @@
 package kvwatch_test
 
 import (
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -87,5 +91,138 @@ func TestAWatcherOfSomeKeysCompletesItsReadPastAnUnwatchedKeyStoredAfterItsWindo
 	if !into.has("a.window") || !into.has("a.one") || into.has("b.unwatched") {
 		t.Fatalf("the completed read's copy holds a.window %v, a.one %v, b.unwatched %v; want the watched keys only, the window write among them",
 			into.has("a.window"), into.has("a.one"), into.has("b.unwatched"))
+	}
+}
+
+// A read the connection dropped under while it waits past its scan's end for its newest record may
+// no longer complete (Disconnected): once its consumer delivers that record, the read completes
+// nothing, sends no read of its bucket's stream and arms no re-read of its own, since the
+// reconnect's Rewatch reads the bucket again. The stream reads fail from the disconnect on, as a
+// dropped connection's do, so a stream read the read sent would arm that re-read
+// (unconfirmedCause). Readiness is released once the read's wait has ended (readEnded).
+func TestAReadTheConnectionDroppedUnderSendsNoStreamReadOnceItsRecordArrives(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	unread, failed := &atomic.Bool{}, &atomic.Int64{}
+	r := startHeldRead(t, kv, heldReadSetup{
+		options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0)},
+		streams: unreadStreams{JetStream: kv.Streams(), unread: unread, failed: failed},
+	})
+	if r.w.Following() {
+		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
+	}
+
+	r.w.Disconnected()
+	unread.Store(true)
+	r.held.deliverLater()
+	eventually(t, "the dropped read's wait to end and readiness to be released", r.w.Ready)
+	if sent, rereads, completed := failed.Load(), len(r.timers.armed(readAgainAfter)), len(r.into.completions()); sent != 0 || rereads != 0 || completed != 0 {
+		t.Fatalf("after the dropped read's record arrived: %d reads of the stream sent, %d re-reads armed, %d reads completed; want none of each",
+			sent, rereads, completed)
+	}
+}
+
+// A read replaced while its scan's end is held tells a cache that asks (ScanEnd) nothing when
+// that end is released, here while the newer read's own scan is still under way: the cache hears
+// the scan end of the newer read alone, once that read's end comes. A cache that counts what a
+// read's scan delivers apart from what it delivers after the scan's end (store's role claim
+// repair) would otherwise stop counting the newer read's scan at the replaced read's end.
+func TestAReplacedReadsScanEndIsNotToldToTheCache(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	putKeys(t, kv, "kept")
+	into := newSeen()
+	hooks := &scanEnds{seen: into}
+	replaced, newer := newHeldEnd(t), newHeldEnd(t)
+	w := kvwatch.New("test cache", scripted(kv, replaced.step()).handle(), hooks, kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithScanIdleTimeout(time.Hour))
+	t.Cleanup(w.Stop)
+	w.Start()
+	wait(t, replaced.reached, "the first read to deliver every record")
+	if err := kvwatch.WatchOn(w, scripted(kv, newer.step()).handle()); err != nil {
+		t.Fatalf("the newer read: %v", err)
+	}
+	wait(t, newer.reached, "the newer read to deliver every record")
+
+	replaced.let()
+	wait(t, replaced.handled, "the replaced read's end to be handled")
+	if heard := hooks.ended(); len(heard) != 0 {
+		t.Fatalf("the cache heard %d scan ends (%+v) while the newer read's scan is under way; want none: the replaced read's end is no end of the read under way",
+			len(heard), heard)
+	}
+
+	newer.let()
+	wait(t, newer.handled, "the newer read's end to be handled")
+	reads, completed := into.reads(), into.completions()
+	if heard := hooks.ended(); len(reads) != 2 || len(completed) != 1 || !slices.Equal(heard, reads[1:]) {
+		t.Fatalf("after the newer read's end: the cache heard scan ends %+v, of reads %+v, %d completed; want the newer read's end alone, and its completion",
+			heard, reads, len(completed))
+	}
+}
+
+// scanEnds is a seen that asks to hear each scan's end (kvwatch.ScanEnd) and records the read of
+// each end it hears, in order.
+type scanEnds struct {
+	*seen
+	mu    sync.Mutex
+	heard []kvwatch.Read
+}
+
+func (c *scanEnds) EndScan(read kvwatch.Read) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.heard = append(c.heard, read)
+}
+
+func (c *scanEnds) ended() []kvwatch.Read {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.heard)
+}
+
+// A read's wait past its scan's end for its newest record is measured from the scan's end, which
+// consume records before the read arms that wait (completeRead): the wait's first signal, once the
+// clock has moved by the idle timeout, ends the read, which is read again. The clock moves here as
+// the wait is armed, inside its arm (WithScanIdleAfterFunc), so a scan's end recorded once the wait
+// was armed would measure the wait from then and arm it again for the whole timeout.
+func TestAReadsWaitPastItsScanIsMeasuredFromItsScansEnd(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	putKeys(t, kv, "one")
+	now := newClock()
+	held := newCreatedThenWritten(t)
+	timers := &pending{}
+	idleAfter := timers.idleFunc()
+	var arms atomic.Int32
+	// The scan's own idle wait is armed first, as the read installs; the second is the wait past
+	// the scan's end.
+	armedAsTheClockMoves := func(d time.Duration, f func()) kvwatch.Timer {
+		if arms.Add(1) == 2 {
+			now.advance(kvwatch.ScanIdleTimeout)
+		}
+		return idleAfter(d, f)
+	}
+	w := kvwatch.New("test cache", scripted(kv, held.step()).handle(), newSeen(), kvwatch.WithNow(now.Now),
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(armedAsTheClockMoves))
+	t.Cleanup(w.Stop)
+	w.Start()
+	testwait.Receive(t, "the read's watcher to receive its whole scan", held.scanned)
+	putKeys(t, kv, "written-through")
+	held.let()
+	testwait.Receive(t, "the watch to hold the record stored after its create", held.holding)
+	eventually(t, "the read to wait for the held record, or to complete", func() bool {
+		return w.Following() || len(timers.idleWaits()) >= 2
+	})
+	if w.Following() {
+		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
+	}
+
+	timers.lastIdle(t).fire()
+	eventually(t, "the read's wait to end with a re-read armed, or to be armed again", func() bool {
+		return len(timers.armed(readAgainAfter)) == 1 || len(timers.idleWaits()) > 2
+	})
+	if rereads, waits := len(timers.armed(readAgainAfter)), len(timers.idleWaits()); rereads != 1 || waits != 2 {
+		t.Fatalf("after the wait's first signal, the idle timeout past the scan's end: %d re-reads armed, %d idle waits armed; want one re-read and the two waits, none armed again",
+			rereads, waits)
 	}
 }
