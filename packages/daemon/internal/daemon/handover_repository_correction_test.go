@@ -28,8 +28,8 @@ import (
 // executor reaches that fact: Dispatch already showing the todo and the label, and the hand-over's
 // own PATCH.
 
-// handOverCorrectionRoot is the done root lingering after its sign-off, and handOverCorrectionChild
-// the member it hands to Legion as a root of its own.
+// handOverCorrectionRoot is the done root whose linger after its sign-off has ended, and
+// handOverCorrectionChild the member it hands to Legion as a root of its own.
 const handOverCorrectionRoot, handOverCorrectionChild = "LEGION-307", "LEGION-308"
 
 // handOverCorrectionMoment is the engine's clock here, so a correction is stamped with a moment the
@@ -61,12 +61,14 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 	return r
 }
 
-// seed records the lingering root and the child it handed to Legion, both on acme/widgets, with
-// the durable fence the linger's hand-over wrote for it.
+// seed records the done root, its linger ended, and the child it handed to Legion, both on
+// acme/widgets, with the durable fence the linger's hand-over wrote for it.
 func (r *handOverCorrectionRig) seed() {
 	r.t.Helper()
 	ctx := context.Background()
-	until := handOverCorrectionMoment.Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired), so
+	// the deadline is the engine's clock, not after it.
+	until := handOverCorrectionMoment
 	parent := handOverCorrectionRoot
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
