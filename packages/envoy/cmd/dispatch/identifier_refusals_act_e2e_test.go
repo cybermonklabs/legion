@@ -993,16 +993,61 @@ func identifierSignInLapseInWindow(role string, lapse, bound time.Duration) erro
 }
 
 // signInConfirmationLapse is how long until the sign-in confirmation of the person s signed in as
-// lapses, on the database's clock, as identity.Membership reads its age.
+// lapses, on the database's clock, read as Dispatch reads its age: now() - confirmed_at as an
+// interval scanned to the microsecond (peoplestore's Membership), so a lapse of 0 or less is a
+// confirmation Dispatch refreshes on the next cookie request (identifierSignInLapseOf).
 func (s *identifierRoleStack) signInConfirmationLapse(ctx context.Context) (time.Duration, error) {
-	var ageMillis *int64
-	if err := s.Pool.QueryRow(ctx, `SELECT (extract(epoch FROM now() - confirmed_at) * 1000)::bigint FROM people WHERE email = $1`, idRefPersonEmail).Scan(&ageMillis); err != nil {
+	var age *time.Duration
+	if err := s.Pool.QueryRow(ctx, `SELECT now() - confirmed_at FROM people WHERE email = $1`, idRefPersonEmail).Scan(&age); err != nil {
 		return 0, fmt.Errorf("read the sign-in confirmation of the stack's person: %w", err)
 	}
-	if ageMillis == nil {
+	if age == nil {
 		return 0, errors.New("the stack's person holds no sign-in confirmation")
 	}
-	return identifierSignInConfirmationAge - time.Duration(*ageMillis)*time.Millisecond, nil
+	return identifierSignInLapseOf(*age), nil
+}
+
+// identifierSignInLapseOf is how long until a confirmation of age lapses: 0 or less once Dispatch's
+// rule, an age below identity.MembershipMaxAge stands (identity/membership.go), no longer holds.
+func identifierSignInLapseOf(age time.Duration) time.Duration {
+	return identifierSignInConfirmationAge - age
+}
+
+// TestIdentifierSignInLapseReadsTheAgeAsDispatchDoes holds signInConfirmationLapse's reading to
+// Dispatch's rule on interval literals, with no clock: an age of 59:59.9996 scanned as Dispatch
+// scans it leaves 400µs and is not lapsed, as Dispatch's rule says, and an hour exactly is lapsed.
+// Its control reads the same age to the millisecond, rounded, as the reading once did: that
+// reading calls the confirmation lapsed while Dispatch's rule says it stands, so a cookie request
+// sent on it may refresh nothing.
+func TestIdentifierSignInLapseReadsTheAgeAsDispatchDoes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	for _, c := range []struct {
+		age    string
+		lapsed bool
+	}{
+		{"59 minutes 59.9996 seconds", false},
+		{"1 hour", true},
+	} {
+		var age time.Duration
+		var dispatchLapsed bool
+		var millis int64
+		if err := database.Pool.QueryRow(ctx, `SELECT $1::interval, $1::interval >= interval '1 hour', (extract(epoch FROM $1::interval) * 1000)::bigint`, c.age).Scan(&age, &dispatchLapsed, &millis); err != nil {
+			t.Fatal(err)
+		}
+		if dispatchLapsed != c.lapsed {
+			t.Fatalf("%s: Dispatch's rule reads lapsed=%v, want %v", c.age, dispatchLapsed, c.lapsed)
+		}
+		if lapsed := identifierSignInLapseOf(age) <= 0; lapsed != dispatchLapsed {
+			t.Errorf("%s: the reading says lapsed=%v (lapse %s), Dispatch's rule %v", c.age, lapsed, identifierSignInLapseOf(age), dispatchLapsed)
+		}
+		if rounded := identifierSignInLapseOf(time.Duration(millis)*time.Millisecond) <= 0; rounded != dispatchLapsed {
+			t.Logf("control: the age %s read to the millisecond, rounded, says lapsed=%v while Dispatch's rule says %v", c.age, rounded, dispatchLapsed)
+		} else if !c.lapsed {
+			t.Errorf("control: the age %s read to the millisecond agrees with Dispatch's rule, so the control shows nothing", c.age)
+		}
+	}
 }
 
 // identifierFakeLog is a process log a test writes.
