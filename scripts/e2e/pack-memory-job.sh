@@ -9,13 +9,9 @@
 # the default branch into a clone that lacks them, each jj row of R3 to R5 with the image's jj and
 # with jj 0.45.1-sami.20260910-043938, the control, and R10's rows with the released jj at each
 # JJ_PACK_MAPPED_LIMIT budget and with jj 0.46.0-sami.20261008-234600, their control, each on a
-# copy of its own. Each R10 copy's describedArgs runs right after an unmeasured `git fetch`
-# of the provisioned clone's heads into that copy's clone as remote-tracking refs it does not hold,
-# and an unmeasured `git commit` in its workspace, with both dates fixed, so describedArgs imports
-# new refs and a new HEAD, as a role's jj does after git fetched a named branch and committed; its
-# adoptionArgs runs right after a second such commit, so it imports a new HEAD too. It reads the
-# image's `git config --system` and `jj --version` too. The implementer runs it at the head it
-# measures, and the tester runs it again at the head it tests, so this recipe is the one both read.
+# copy of its own. It reads the image's `git config --system` and `jj --version` too. The
+# implementer runs it at the head it measures, and the tester runs it again at the head it tests,
+# so this recipe is the one both read.
 #
 # It is three files: this harness, which renders the Job, creates it and reads its verdict;
 # `pack-memory-probe.sh` beside it, the text the Job runs inside the image, whose header says what

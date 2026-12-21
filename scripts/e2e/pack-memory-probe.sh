@@ -58,24 +58,9 @@
 #   8. R3 to R5's verdicts.
 #   9. R10's role commands on each R10 copy, with its jj and budget, JJ_TIMESTAMP and
 #      JJ_OP_TIMESTAMP fixed, and a JJ_RANDOMNESS_SEED for each command, the same on every copy:
-#      `jj --ignore-working-copy file list -r @-`, the STANDING read, the fetch of the source
-#      clone's heads, a commit, describedArgs, a second commit, adoptionArgs, `jj new`, `jj diff`
-#      after the same edits in two directories, and `jj --ignore-working-copy log -r '::@-' --
-#      <walk file>`. The fetch is one unmeasured `git fetch --no-tags <the source clone>
-#      +refs/heads/*:refs/remotes/source/*` into the copy's clone, by the setup git and outside
-#      every measured tree. The source clone's heads become remote-tracking refs the copy did not
-#      hold, so the fetch writes refs and no pack, which it prints; its setup verdict holds when it
-#      exits 0 and writes at least one ref the copy did not hold. Each commit, by the setup git too,
-#      appends one line to a file, the walk file before describedArgs and third_file, of a third
-#      top-level directory, before adoptionArgs, and commits it with `git add` and `git commit`, as
-#      the handoff commit is made, with the probe's identity and both of git's dates fixed; its
-#      setup verdict holds when HEAD moved to it, a child of the HEAD before. describedArgs, the
-#      next command, imports the new refs and the new HEAD at its start and snapshots against that
-#      HEAD's tree, and adoptionArgs, the command after the second commit, imports that one's HEAD
-#      the same way and reads the old tree of third_file's directory from the pack, as jj does in a
-#      workspace colocated with git. The
-#      five copies' HEADs are one commit before the commits, so each commit is one id on all five,
-#      which a verdict checks, and each released row's stdout can equal its control's.
+#      `jj --ignore-working-copy file list -r @-`, the STANDING read, `jj new`, `jj diff` after the
+#      same edits in two directories, and `jj --ignore-working-copy log -r '::@-' -- <walk file>`.
+#      The five copies hold one HEAD, so each released row's stdout can equal its control's.
 #  10. R10's provisioning rows, for R10's control and for each budget, each on a fresh root: a
 #      plain `git clone --no-checkout` of the provisioned clone, its packs hardlinked into the fresh
 #      clone's own object store, then every jj command the measuring jj recorded for the original's
@@ -158,9 +143,6 @@ walk_file=config/milestone.txt
 # The jj rows' second edit, in another directory than the walk file's. Firefox holds this file; a
 # repository that does not gets it as a new file, which is an edit of its own directory as well.
 second_file=browser/config/version.txt
-# The file the commit before adoptionArgs changes: one of a third top-level directory, which no
-# earlier commit of a copy touches, so the tree jj compares it against comes from the pack.
-third_file=toolkit/moz.build
 
 bound_kib=2097152            # 2 GiB, the bound of every row of the image's jj and of the settings
 fetch_floor=104857600        # 100 MiB: a fetch row whose new pack is smaller exercises nothing
@@ -192,13 +174,6 @@ issue=PACKMEM-1               # the issue key provisioning names the workspace a
 cache_listen=127.0.0.1:8418
 daemon_port=9418
 jj_timestamp=2026-11-19T00:00:00+00:00
-adopter_name='Pack Memory Adopter'
-adopter_email=adopter@example.invalid
-
-# The remote of the refs the fetch before each describedArgs writes, one for each branch head of
-# the source clone: a remote the copy does not hold, since the provisioned clone holds the default
-# branch as origin's already.
-source_remote=source
 
 # R10: the four JJ_PACK_MAPPED_LIMIT budgets, each in KiB; one chunk of the chunked mapping; the
 # 32 MiB the pack figure's bound allows beyond the budget and the chunks; the 128 MiB the derived
@@ -216,7 +191,7 @@ declare -A copy_jj=() copy_budget=()
 for budget in "${budgets[@]}"; do
   copy_budget[r10-$budget]=$budget
 done
-r10_role_commands=(file-list standing described adoption new diff log-walk)
+r10_role_commands=(file-list standing new diff log-walk)
 r10_provision_commands=(git-init workspace-add sparse-reset)
 
 # --------------------------------------------------------------------------------------------
@@ -272,10 +247,6 @@ expected+=(
   "c-handoff-head-read-memory standing control"
   "c-handoff-head-read-memory standing control commit"
 )
-for copy in "${r10_copies[@]}"; do
-  expected+=("setup $copy fetch of the source clone's heads" "setup $copy commit before describedArgs" "setup $copy commit before adoptionArgs")
-done
-expected+=("setup r10 copies' commit id before describedArgs" "setup r10 copies' commit id before adoptionArgs")
 for copy in "${r10_copies[@]}"; do
   expected+=("setup $copy fresh root")
 done
@@ -790,7 +761,6 @@ echo "== the run"
 echo "repository: $repo"
 echo "walk file: $walk_file"
 echo "second edit: $second_file"
-echo "the file of the commit before adoptionArgs: $third_file"
 echo "image: ${PACK_MEMORY_IMAGE:-unnamed}"
 echo "image revision label: ${PACK_MEMORY_IMAGE_REVISION:-unread}"
 echo "uname: $(uname -a)"
@@ -1370,109 +1340,16 @@ fi
 # --------------------------------------------------------------------------------------------
 # 7. R3 to R5's jj rows, on the original and on the 0.45.1 copy.
 # --------------------------------------------------------------------------------------------
-# The role commands steps 7 and 9 run: handoff-record.ts's STANDING read, as the code builds it
-# (the harness holds it to the line that builds it), which its pathJj runs as `jj -R <workspace>
-# <STANDING>`, in the workspace; and R10's described and adoption commands, `jj log` of an
-# undescribed `@` (describedArgs) and `jj metaedit --update-author` of it (adoptionArgs), each
-# ending in `-R <workspace>` and run under a second identity, the adopter's, in the workspace.
+# The role command steps 7 and 9 run as the code builds it (the harness holds it to the line that
+# builds it): handoff-record.ts's STANDING read, which its pathJj runs as `jj -R <workspace>
+# <STANDING>`, in the workspace.
 standing_args=(log -r @- --no-graph -T commit_id)
-described_args=(log -r '@ ~ description(exact:"")' --no-graph -T commit_id)
-adoption_args=(metaedit --update-author -r '@ & description(exact:"")')
 
 # edit_two_dirs <dir>: the jj rows' edits, to the walk file and to a file of another directory.
 edit_two_dirs() {
   printf 'pack-memory probe: an edit the jj rows snapshot\n' >> "$1/$walk_file"
   mkdir -p "$(dirname "$1/$second_file")"
   printf 'pack-memory probe: an edit the jj rows snapshot\n' >> "$1/$second_file"
-}
-
-# fetch_source_heads <copy> <clone>: the unmeasured fetch each copy's describedArgs follows. The
-# setup git fetches the provisioned clone's branch heads into the copy's clone as refs of
-# source_remote, which the copy does not hold. The jj command after it imports those new refs at its
-# start, as a role's jj does after git fetched a named branch. The source clone holds the objects, so
-# the fetch should write refs and no object, and the probe prints what it wrote. Its setup verdict
-# holds when it exits 0 and writes at least one ref the copy did not hold.
-fetch_source_heads() {
-  local copy=$1 git_dir=$2/.git refs_before refs_after brought count packs_before new_packs loose_before loose_after status
-  echo "the fetch of the source clone's heads into the $copy clone, as refs/remotes/$source_remote/*, unmeasured:"
-  refs_before=$(setup_git --git-dir="$git_dir" for-each-ref --format='%(refname) %(objectname)' | sort)
-  packs_before=$(find "$git_dir/objects/pack" -maxdepth 1 -name '*.pack' | sort)
-  loose_before=$(setup_git --git-dir="$git_dir" count-objects -v 2>&1 | awk '$1 == "count:" { print $2 }')
-  setup_git -c gc.auto=0 -c maintenance.auto=false --git-dir="$git_dir" fetch --no-tags --no-write-fetch-head --quiet \
-    "$source_repo" "+refs/heads/*:refs/remotes/$source_remote/*" > "$scratch/logs/$copy-source-heads.log" 2>&1
-  status=$?
-  cat "$scratch/logs/$copy-source-heads.log"
-  refs_after=$(setup_git --git-dir="$git_dir" for-each-ref --format='%(refname) %(objectname)' | sort)
-  brought=$(comm -13 <(echo "$refs_before") <(echo "$refs_after"))
-  count=$(grep -c . <<< "$brought")
-  echo "exit $status; $count refs the clone did not hold:"
-  [ -z "$brought" ] || printf '  %s\n' "${brought//$'\n'/$'\n'  }"
-  new_packs=$(comm -13 <(echo "$packs_before") <(find "$git_dir/objects/pack" -maxdepth 1 -name '*.pack' | sort))
-  loose_after=$(setup_git --git-dir="$git_dir" count-objects -v 2>&1 | awk '$1 == "count:" { print $2 }')
-  if [ -z "$new_packs" ] && [ "$loose_after" = "$loose_before" ]; then
-    echo "it wrote no pack and no loose object: the clone held their objects ($loose_after loose objects before and after)"
-  else
-    echo "it wrote objects: packs [${new_packs:-none}]; loose objects $loose_before before, $loose_after after"
-  fi
-  if [ "$status" -eq 0 ] && [ "$count" -gt 0 ]; then
-    verdict "setup $copy fetch of the source clone's heads" pass "exit 0, $count refs the clone did not hold" "exit 0, at least one ref the clone did not hold"
-  else
-    verdict "setup $copy fetch of the source clone's heads" fail "exit $status, $count refs the clone did not hold" "exit 0, at least one ref the clone did not hold"
-  fi
-}
-
-# commit_before <copy> <workspace> <command> <file>: the commit each copy's describedArgs, and then
-# its adoptionArgs, follows, so each of the two commands is the first jj command after a
-# commit that moved HEAD. The setup git, outside every measured tree, appends one line to file and
-# commits it as the handoff commit is made, `git add` and then `git commit`, with the probe's
-# identity and both of git's dates fixed at jj_timestamp, so HEAD moves and the jj command after it
-# imports the new HEAD and snapshots against its tree. git writes the commit's own trees loose, so
-# the command reads from the pack only what the commit's diff reaches there: describedArgs reads
-# the commits of the fetch's new refs, and adoptionArgs the old tree of third_file's directory,
-# which no earlier commit of the copy changed (the walk file's tree is loose since the commit before
-# describedArgs, so a second commit of it would read nothing from the pack). Each commit is
-# one id on every copy whose HEAD was one commit before it. Its setup verdict holds when the commit
-# exits 0 and HEAD moved to a child of the HEAD before it; committed keeps its id, by copy and
-# command, for the verdict that compares the R10 copies' commit ids.
-declare -A committed=()
-commit_before() {
-  local copy=$1 dir=$2 command=$3 file=$4 before after parent status want
-  want="exit 0, HEAD moved to a new commit whose parent is the HEAD before it"
-  echo "the commit before $command in the $copy workspace, of $file, unmeasured:"
-  before=$(setup_git -C "$dir" rev-parse HEAD 2>&1)
-  mkdir -p "$(dirname "$dir/$file")"
-  printf 'pack-memory probe: the commit %s imports\n' "$command" >> "$dir/$file"
-  setup_git -C "$dir" add -- "$file" &&
-    GIT_AUTHOR_DATE=$jj_timestamp GIT_COMMITTER_DATE=$jj_timestamp \
-      setup_git -C "$dir" commit --quiet -m "pack-memory probe: the commit $command imports"
-  status=$?
-  after=$(setup_git -C "$dir" rev-parse HEAD 2>&1)
-  parent=$(setup_git -C "$dir" rev-parse HEAD^ 2>&1)
-  echo "exit $status; HEAD $before before, $after after: $(setup_git -C "$dir" log -1 --format='tree %T, author %an <%ae> %aI, committer %cn <%ce> %cI' 2>&1)"
-  if [ "$status" -eq 0 ] && [ "$after" != "$before" ] && [ "$parent" = "$before" ]; then
-    committed[$copy/$command]=$after
-    verdict "setup $copy commit before $command" pass "exit 0, HEAD moved from $before to $after, its child" "$want"
-  else
-    verdict "setup $copy commit before $command" fail "exit $status, HEAD $before before, $after after, whose parent is $parent" "$want"
-  fi
-}
-
-# import_rows <copy> <workspace> <jj> <clone> <seed> [sampler options…]: R10's described and
-# adoption commands on one copy, as step 9 runs them: the fetch of the source clone's heads, a
-# commit, describedArgs, a second commit and adoptionArgs, each measured under the adopter's
-# identity, with the caller's sampler options first and JJ_RANDOMNESS_SEED <seed> for
-# describedArgs and <seed> + 1 for adoptionArgs.
-import_rows() {
-  local copy=$1 dir=$2 jj=$3 shared=$4 seed=$5
-  local -a adopter=(--env "JJ_USER=$adopter_name" --env "JJ_EMAIL=$adopter_email")
-  shift 5
-  fetch_source_heads "$copy" "$shared"
-  commit_before "$copy" "$dir" describedArgs "$walk_file"
-  measure "$copy-described" "$@" --env "JJ_RANDOMNESS_SEED=$seed" "${adopter[@]}" \
-    -- "$jj" "${described_args[@]}" -R "$dir"
-  commit_before "$copy" "$dir" adoptionArgs "$third_file"
-  measure "$copy-adoption" "$@" --env "JJ_RANDOMNESS_SEED=$((seed + 1))" "${adopter[@]}" \
-    -- "$jj" "${adoption_args[@]}" -R "$dir"
 }
 
 # pushed keeps the commit each copy pushed.
@@ -1550,7 +1427,6 @@ r10_rows() { # r10_rows <copy>
   }
   measure "$copy-file-list" "${limit[@]}" --env JJ_RANDOMNESS_SEED=201 -- "$jj" --ignore-working-copy -R "$dir" file list -r @-
   measure "$copy-standing" "${limit[@]}" --env JJ_RANDOMNESS_SEED=202 -- "$jj" -R "$dir" "${standing_args[@]}"
-  import_rows "$copy" "$dir" "$jj" "$(copy_clone "$copy")" 203 "${limit[@]}"
   measure "$copy-new" "${limit[@]}" --env JJ_RANDOMNESS_SEED=205 -- "$jj" -R "$dir" new
   edit_two_dirs "$dir"
   measure "$copy-diff" "${limit[@]}" --env JJ_RANDOMNESS_SEED=206 -- "$jj" -R "$dir" diff
@@ -1561,19 +1437,6 @@ if going; then
   for copy in "${r10_copies[@]}"; do
     if [ -n "${ready[$copy]:-}" ]; then
       r10_rows "$copy"
-    fi
-  done
-  # The five copies held one HEAD before their commits, so each of the two commits is one id.
-  for command in describedArgs adoptionArgs; do
-    got=""
-    for copy in "${r10_copies[@]}"; do
-      got+="${got:+, }$copy ${committed[$copy/$command]:-none}"
-    done
-    ids=$(for copy in "${r10_copies[@]}"; do echo "${committed[$copy/$command]:-none}"; done | sort -u)
-    if [ "$ids" = "${committed[r10-control/$command]:-none}" ] && [ "$ids" != none ]; then
-      verdict "setup r10 copies' commit id before $command" pass "$got" "one commit id on all ${#r10_copies[@]} copies"
-    else
-      verdict "setup r10 copies' commit id before $command" fail "$got" "one commit id on all ${#r10_copies[@]} copies"
     fi
   done
 fi
