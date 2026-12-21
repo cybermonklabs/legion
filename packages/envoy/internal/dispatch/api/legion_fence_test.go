@@ -1614,6 +1614,14 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 		}},
 		{route: "POST /api/v1/projects/{key}/delivery-rank", reads: true, request: write(http.MethodPost, "/api/v1/projects/"+fenceTestProject+"/delivery-rank",
 			map[string]any{"returned": []string{}, "starting": []string{issue.Key}})},
+		{route: "POST /api/v2/projects/{key}/legion-outages", key: "a-deposed-daemons-outage-join",
+			request: write(http.MethodPost, "/api/v2/projects/"+fenceTestProject+"/legion-outages", map[string]any{
+				"action": "join", "item": 1, "effect": 1, "kind": "step", "subject": issue.Key + "/task", "episode": 1, "last_error": "launch refused",
+			})},
+		{route: "POST /api/v1/issues/{key}/handoffs/{phase}", key: "a-deposed-daemons-handoff",
+			request: write(http.MethodPost, issuePath+"/handoffs/implement", map[string]any{
+				"body": `{"head":"abc"}`, "step_session": "ses-a-deposed-implementer",
+			})},
 		{route: "POST /api/v2/issues/{key}/messages", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-message",
 			request: write(http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{"body": "A keyed notice of a deposed daemon."})},
 		{route: "PUT /api/v2/issues/{key}/role-holder-session-set", also: "under an Idempotency-Key", key: "a-deposed-daemons-keyed-role-holder-set",

@@ -115,7 +115,8 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 // <receiver>.<transport>(ctx, http.Method<X>, <path>, …) of a transport method (request,
 // requestKeyed, call or callKeyed), on any receiver, whose X is not Get, but in the bodies of those
 // four, which forward their callers' method and path; its pattern built from the path's string
-// literals, each other operand of the path standing for one wildcard, a query dropped. A transport
+// literals, each other operand of the path standing for one wildcard, a query dropped. A path may
+// be a call of a function of the package (pathHelpers) that returns one such expression. A transport
 // call whose method is no http.Method* name or whose path it cannot read is a problem, named by its
 // file and line. It reads no route: a caller matches each call to the route whose Shape is the
 // call's method and pattern.
@@ -125,37 +126,56 @@ func ReadClient(root string) ([]ClientCall, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var calls []ClientCall
-	var problems []string
+	fset := token.NewFileSet()
+	var sources []string
+	var files []*ast.File
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		read, unread, err := readClientFile(filepath.Join(dir, name), ClientDir+"/"+name)
+		// Object resolution ties a path held in a local variable to the statement that declares
+		// it (pathExpression).
+		file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
 		if err != nil {
 			return nil, nil, err
 		}
+		sources = append(sources, ClientDir+"/"+name)
+		files = append(files, file)
+	}
+	helpers := pathHelpers(files)
+	var calls []ClientCall
+	var problems []string
+	for index, file := range files {
+		read, unread := readClientFile(fset, file, sources[index], helpers)
 		calls = append(calls, read...)
 		problems = append(problems, unread...)
 	}
 	return calls, problems, nil
 }
 
-// readClientFile is ReadClient's reading of the one file at path, which its calls and problems
-// name as source.
-func readClientFile(path, source string) ([]ClientCall, []string, error) {
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		return nil, nil, err
+// pathHelpers is each function of the client's package, by name, whose body is one return
+// statement of one value: a call of one as a transport call's path stands for that value, its
+// parameters as operands, as outagePath builds a route's path from its project.
+func pathHelpers(files []*ast.File) map[string]ast.Expr {
+	helpers := map[string]ast.Expr{}
+	for _, file := range files {
+		for _, declaration := range file.Decls {
+			function, ok := declaration.(*ast.FuncDecl)
+			if !ok || function.Recv != nil || function.Body == nil || len(function.Body.List) != 1 {
+				continue
+			}
+			if returned, ok := function.Body.List[0].(*ast.ReturnStmt); ok && len(returned.Results) == 1 {
+				helpers[function.Name.Name] = returned.Results[0]
+			}
+		}
 	}
-	fset := token.NewFileSet()
-	// Object resolution ties a path held in a local variable to the statement that declares it
-	// (pathExpression).
-	file, err := parser.ParseFile(fset, path, contents, 0)
-	if err != nil {
-		return nil, nil, err
-	}
+	return helpers
+}
+
+// readClientFile is ReadClient's reading of one parsed file, which its calls and problems name as
+// source.
+func readClientFile(fset *token.FileSet, file *ast.File, source string, helpers map[string]ast.Expr) ([]ClientCall, []string) {
 	var calls []ClientCall
 	var problems []string
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -189,6 +209,11 @@ func readClientFile(path, source string) ([]ClientCall, []string, error) {
 			problems = append(problems, fmt.Sprintf("%s's %s path is a variable that is not declared once by := and never assigned again", where, method))
 			return true
 		}
+		if helper, ok := ast.Unparen(expression).(*ast.CallExpr); ok {
+			if name, ok := helper.Fun.(*ast.Ident); ok && helpers[name.Name] != nil {
+				expression = helpers[name.Name]
+			}
+		}
 		pattern, ok := pathPattern(expression)
 		if !ok {
 			problems = append(problems, fmt.Sprintf("%s's %s path is no concatenation of string literals and operands, starting with a literal", where, method))
@@ -197,7 +222,7 @@ func readClientFile(path, source string) ([]ClientCall, []string, error) {
 		calls = append(calls, ClientCall{File: source, Line: line, Transport: selector.Sel.Name, Method: method, Pattern: pattern})
 		return true
 	})
-	return calls, problems, nil
+	return calls, problems
 }
 
 // methodName is the method an http.Method<X> selector names, upper-cased as net/http spells it,

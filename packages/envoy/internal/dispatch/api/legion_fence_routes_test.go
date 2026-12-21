@@ -258,8 +258,8 @@ func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
 // daemonClientWriteRoutes holds the client to, so a write route added to the client, or taken out
 // of it, is seen here.
 const (
-	daemonClientWriteRouteCount = 18
-	daemonClientWriteCallCount  = 22
+	daemonClientWriteRouteCount = 20
+	daemonClientWriteCallCount  = 25
 )
 
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the mounted route

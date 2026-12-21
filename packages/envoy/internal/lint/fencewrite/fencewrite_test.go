@@ -114,12 +114,14 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 // A write route the Legion daemon's client calls that the walk does not reach (the raise, and a
 // route whose OAuth scopes a daemon lacks) is reported at its declaration, naming the route and the
 // client's call, in any non-test file of the client and through any receiver, a variable or a
-// field; one the walk reaches, a GET, and a call in a test file of the client are not.
+// field, and with a path a function of the client's package returns; one the walk reaches, a GET,
+// and a call in a test file of the client are not.
 func TestAClientWriteRouteTheWalkDoesNotReachIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), client)
 	want := []string{
 		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:30), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/replies.go:24), which the rule does not walk",
 		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:35), which the rule does not walk",
 		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:10), which the rule does not walk",
 		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:16), which the rule does not walk",
