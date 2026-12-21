@@ -1,0 +1,89 @@
+# job.template.yaml, the browser-cover Job's manifest: render.sh fills the @...@ values and run.sh
+# dry-runs, creates, follows and deletes it. One shard of the Dispatch browser full lane of
+# cybermonklabs/legion with JavaScript and Go coverage per row, in a build pod of the image
+# ci.yaml's test-browser job runs in (.github/ci-images.yaml's browser-16a42335 row), as uid 1001.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: infra-legion-browser-cover-
+  namespace: @NAMESPACE@
+  labels:
+    owner: &owner sjawhar
+    project: &project infra
+    @LABEL_DOMAIN@/omp-session: &omp-session "@SESSION@"
+  annotations:
+    @LABEL_DOMAIN@/omp-session-title: &omp-session-title '@TITLE@'
+spec:
+  backoffLimit: 0
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: @DEADLINE@
+  template:
+    metadata:
+      labels:
+        @LABEL_DOMAIN@/kind: legion-browser-cover
+        @LABEL_DOMAIN@/omp-session: *omp-session
+        owner: *owner
+        project: *project
+      annotations:
+        @LABEL_DOMAIN@/omp-session-title: *omp-session-title
+        size.@LABEL_DOMAIN@/source: placeholder
+        size.@LABEL_DOMAIN@/check: '{"runs":0,"note":"placeholder, @CPU@ cores and @MEM@ for a bun install, two vite builds, a go build -cover of the Dispatch server and four Playwright workers with their stacks, as a 4-vCPU CI shard runs them"}'
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: gvisor
+      activeDeadlineSeconds: @DEADLINE@
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        cloud.google.com/compute-class: spot
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+      volumes:
+      - name: work
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              storageClassName: @STORAGE_CLASS@
+              resources:
+                requests:
+                  storage: 80Gi
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 4Gi}
+      containers:
+      - name: check
+        # .github/ci-images.yaml's browser-16a42335 row, which ci.yaml's test-browser job pins.
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
+        env:
+        - {name: HOME, value: /work/home}
+        - {name: TMPDIR, value: /work/tmp}
+        - {name: GOPATH, value: /work/gopath}
+        - {name: GOCACHE, value: /work/gocache}
+        - {name: GOMODCACHE, value: /work/gopath/pkg/mod}
+        - {name: GOFLAGS, value: "-modcacherw"}
+        - {name: LANG, value: C.UTF-8}
+        - {name: LC_ALL, value: C.UTF-8}
+        - {name: PLAYWRIGHT_BROWSERS_PATH, value: /ms-playwright}
+        - {name: PATH, value: "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin"}
+        - {name: BS_SHA, value: "@SHA@"}
+        - {name: BS_STACK, value: "@STACK@"}
+        - {name: BS_SHARD, value: "@SHARD@"}
+        - {name: BS_SHARDS, value: "@SHARDS@"}
+        - {name: BS_FILTER, value: "@FILTER@"}
+        - {name: BS_RUN_TIMEOUT, value: "@RUN_TIMEOUT@"}
+        - {name: BS_PLANTS, value: "@PLANTS@"}
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+@POD_SH@
+        - browser-cover
+        - https://github.com/cybermonklabs/legion
+        volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: shm, mountPath: /dev/shm}
+        resources:
+          requests: {cpu: "@CPU@", memory: "@MEM@", ephemeral-storage: 8Gi}
+          limits: {cpu: "@CPU@", memory: "@MEM@", ephemeral-storage: 8Gi}

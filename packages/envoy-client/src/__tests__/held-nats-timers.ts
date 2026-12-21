@@ -1,8 +1,25 @@
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { placeArming } from "@legion/test-fixtures/timer-record";
 
 /** The root of nats.js's own code, as the frames of its stacks name it. */
 export const NATS_ROOT = dirname(Bun.resolveSync("nats", import.meta.dir));
+
+/**
+ * Where nats.js's `util.js` arms the timer of its function `name`, as the timer record names an
+ * arming (`file:line`): `timeout`, a dial's handshake timer, or `delay`, the sleep of its redial
+ * loop between two asks of the redial handler.
+ */
+export function natsUtilTimer(name: "timeout" | "delay"): string {
+  const file = join(NATS_ROOT, "lib/nats-base-client/util.js");
+  const lines = readFileSync(file, "utf8").split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`function ${name}(`));
+  const at = lines.findIndex(
+    (line, index) => start !== -1 && index > start && line.includes("setTimeout(")
+  );
+  if (at === -1) throw new Error(`no setTimeout of a ${name}() in ${file}`);
+  return `${file}:${at + 1}`;
+}
 
 /** nats.js's own timers, held (`holdNatsTimers`). */
 export interface HeldNatsTimers {
