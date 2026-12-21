@@ -142,12 +142,12 @@ type searchItemSource struct {
 // of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
 // the item's own search column, and a document's is its document_search vector, the whole vector
 // of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
-// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector. The insert then adds the words of the text's slash-joined tokens to both, a
-// document's name and slug among them (search_items' trigger, upsertSearchItemsQuery).
+// the source puts them in no vector: search_vector of the two beside the markdown would cut the
+// markdown to its first half where the whole would pass Postgres's 1 MB limit. A strict function
+// is never handed a null: a null spec is the empty spec, a null markdown the empty markdown, and a
+// null vector the empty vector. The insert then adds to both the words of the text's slash-joined
+// tokens and dotted runs, and to a document's vector its name's and its slug's lexemes after the
+// markdown's, which it leaves whole (search_items' trigger, upsertSearchItemsQuery).
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -163,8 +163,13 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 	},
 	{
 		kind: "document",
-		// The text's first line is the name and then the slug, the line from which
-		// search_items_name_of_the_release_before (migration 20261221014431) reads both.
+		// The text's first line is the name and then the slug: the line
+		// search_items_name_of_the_release_before reads both from, and the line
+		// search_items_add_words adds to a document's vector (migration
+		// 20261221020310). That trigger adds them only while the row's vector is still the one
+		// this source reads, which it tests as `new.search = document_search.search`, so the
+		// vector selected here stays exactly document_search's: a coalesce of anything else, or a
+		// vector built here, would leave every document without its name in the vector.
 		selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
