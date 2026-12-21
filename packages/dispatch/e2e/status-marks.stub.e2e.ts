@@ -12,10 +12,8 @@
  *  place in the line. Each row reads what the page draws over one fixed answer, so it runs
  *  against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
  *  stubbed layer"). The Board's cards draw no status mark of their own: a card stands in its
- *  status's column. The same two rows, one for each pointer, also run the design audits' own
- *  controls (`design-audits-controls.ts`) and read the compact popover (`compact-popover.ts`)
- *  over this scene's project POP, so that the pull-request lane pays one row for each pointer for
- *  all of this pull request's stubbed readings (its budget, `e2e/__tests__/pull-request-lane.test.ts`). */
+ *  status's column. The two rows, one for each pointer, also run the design audit controls
+ *  (`design-audits-controls.ts`) and read the compact popover (`compact-popover.ts`) in project POP. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
@@ -701,15 +699,10 @@ const AUDITED: readonly AuditedSurface[] = [
   },
 ];
 
-// One row for each pointer reads all of this pull request's stubbed readings, so the pull-request
-// lane pays one row for each (its budget, `e2e/__tests__/pull-request-lane.test.ts`): first the
-// design audits' own controls, on pages the row writes; then the compact popover over POP, before
-// any step switches the context to the new issue page; the rings icons, the colours, the priority
-// "+", each surface's design audits, surface by surface and each at its widths; and, last,
-// "Add a priority" and the popover's choice whose words wrap, since the new issue page's add row
-// and they switch the context to the new issue page. Each audit is a soft assertion that names
-// its surface and width.
-test('every status mark, colour and surface this pull request draws holds its look and passes the design audits at 1440 and 1024 px, the priority "+" at 1440 and 390 px with a mouse, the design audits fail on their own seeded faults, and the compact popover passes them, draws no choice under Clear and grows a choice whose words wrap @pr', async ({
+// The mouse row checks the audit controls and the compact popover in POP, then checks the rings,
+// colours, priority "+" and each surface at its widths. It ends on the new issue page to check
+// "Add a priority" and the popover's long choice. Each audit names its surface and width.
+test('every status mark, colour and surface this pull request draws holds its look and passes the design audits at 1440 and 1024 px, the priority "+" at 1440 and 390 px with a mouse, the design audits fail on their own seeded faults, and the compact popover passes them, draws no choice under Clear and grows a choice whose words wrap', async ({
   page,
   scene,
 }) => {
@@ -731,7 +724,7 @@ test('every status mark, colour and surface this pull request draws holds its lo
   await expectLongChoiceWraps(page, scene.popover.long, 28);
 });
 
-test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px, the design audits read a finger\'s press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only @pr', async ({
+test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px, the design audits read a finger\'s press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only', async ({
   page,
   scene,
 }) => {
