@@ -1991,6 +1991,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Workflow.Witnesses.TechnicalDispatch": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Witnesses.TechnicalRead": [
         "Cores.Workflow.Proofs",
     ],
@@ -2281,6 +2284,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.Round",
             "Cores.Workflow.Witnesses.RoundMembers",
+            "Cores.Workflow.Witnesses.TechnicalDispatch",
             "Cores.Workflow.Witnesses.TechnicalRead",
             "Cores.Workflow.Witnesses.UntimedReview",
             "Cores.Workflow.Witnesses.WorkStandsGap",

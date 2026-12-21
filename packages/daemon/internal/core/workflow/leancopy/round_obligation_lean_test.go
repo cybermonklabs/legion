@@ -363,6 +363,17 @@ var technicalRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses
 	"Workflow.Witnesses.TechnicalRead.ordinary_round_close_is_last_plant",
 	"Workflow.Witnesses.TechnicalRead.passed_review_read_plant")
 
+var technicalDispatch = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.TechnicalDispatch",
+	"Workflow.Witnesses.TechnicalDispatch.checks_do_not_run_the_implementing_gate",
+	"Workflow.Witnesses.TechnicalDispatch.technical_observation_keeps_approval",
+	"Workflow.Witnesses.TechnicalDispatch.ordinary_implementation_report_runs_gate")
+
+func TestLean_TechnicalDispatch(t *testing.T) {
+	for _, name := range technicalDispatch.Names {
+		t.Run(name, func(t *testing.T) { technicalDispatch.Check(t, name) })
+	}
+}
+
 func TestLean_TechnicalReadWorkflow(t *testing.T) {
 	for _, name := range technicalRead.Names {
 		t.Run(name, func(t *testing.T) { technicalRead.Check(t, name) })
