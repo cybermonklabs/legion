@@ -450,7 +450,7 @@ func TestRegisterPlanNamesAllRunningAndWaitingSteps(t *testing.T) {
 		needing(taskBlock("a", "tester"), "x"),
 		taskBlock("m", "implementer tester"),
 		taskBlock("x", "implementer"),
-		needing(taskBlock("z", "reviewer"), "a m"))
+		needing(taskBlock("z", "reviewer acceptance:owner"), "a m"))
 
 	response := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
 		GrantID: architect.grant(t), Issue: key, ArtifactID: planDoc, Version: 2,

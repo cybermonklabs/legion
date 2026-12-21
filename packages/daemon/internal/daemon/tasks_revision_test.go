@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -113,17 +114,21 @@ func revisionRole(name, kind, model string) string {
 	return fmt.Sprintf(":::plan_role{#%s type=%q model=%q}\nWork on the issue's next step.\n:::\n\n", name, kind, model)
 }
 
+func mergingRevisionPlan(steps ...string) string {
+	return planOf(append(steps, "acceptance:owner")...)
+}
+
 func TestRegisterPlanVersionsRunTheApprovedChangeCheck(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)
 	v1 := tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
-		steps: map[string]string{"a": "implementer tester", "g": "implementer reviewer", "k": "tester", "z": "implementer reviewer"}}
+		steps: map[string]string{"a": "implementer tester", "g": "implementer reviewer", "k": "tester", "z": "implementer reviewer acceptance:owner"}}
 	artifact := startRevisionPlan(t, r, r.planText(v1))
 	implementer, a := revisionPrompt(r, "a", phase.Implementing)
 	first := revisionRun(t, r, "a", claim.RoleImplementer)
 	launch := lastLaunch(t, r.rt, implementer.token)
 	v2 := tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer tester", "f": "implementer reviewer", "g": "implementer tester", "z": "implementer reviewer"}}
+		steps: map[string]string{"a": "implementer tester", "f": "implementer reviewer", "g": "implementer tester", "z": "implementer reviewer acceptance:owner"}}
 	takeRevision(t, r, artifact, r.planText(v2), 2)
 	f, fFirst := revisionPrompt(r, "f", phase.Implementing)
 	states := r.taskStates()
@@ -170,19 +175,19 @@ func TestRegisterPlanVersionsRunTheApprovedChangeCheck(t *testing.T) {
 	}
 
 	ref := func(task string) string { return "dispatch://" + r.key + "/artifact/plan-md#b-" + task }
-	fifth := fourth + fmt.Sprintf(`:::plan_task{#p steps="implementer" merges="true"}
+	fifth := fourth + fmt.Sprintf(`:::plan_task{#p steps="implementer acceptance:owner" merges="true"}
 Work P.
 :::
 
-:::plan_task{#q steps="implementer" merges="true"}
+:::plan_task{#q steps="implementer acceptance:owner" merges="true"}
 Work Q.
 :::
 
-:::plan_task{#tp steps="tester" needs=%q attests=%q}
+:::plan_task{#tp steps="tester acceptance:owner" needs=%q attests=%q}
 Attest P.
 :::
 
-:::plan_task{#tq steps="tester" needs=%q attests=%q}
+:::plan_task{#tq steps="tester acceptance:owner" needs=%q attests=%q}
 Attest Q.
 :::
 `, ref("p")+" "+ref("q"), ref("p"), ref("p")+" "+ref("q"), ref("q"))
@@ -246,10 +251,10 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 	t.Parallel()
 	t.Run("append a future reviewer while the implementer runs", func(t *testing.T) {
 		r := newTasksRig(t, false)
-		artifact := startRevisionPlan(t, r, planOf("implementer", "tester"))
+		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer", "tester"))
 		worker, step := revisionPrompt(r, "a", phase.Implementing)
 		active := revisionRun(t, r, "a", claim.RoleImplementer)
-		takeRevision(t, r, artifact, planOf("implementer", "reviewer", "tester"), 2)
+		takeRevision(t, r, artifact, mergingRevisionPlan("implementer", "reviewer", "tester"), 2)
 		assertRevisionKeepsRun(t, r, active, worker)
 		r.implement(worker, step)
 		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
@@ -259,11 +264,11 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 	})
 	t.Run("the replacement key takes effect after a return", func(t *testing.T) {
 		r := newTasksRig(t, false)
-		artifact := startRevisionPlan(t, r, planOf("implementer:old", "reviewer"))
+		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer:old", "reviewer"))
 		worker, step := revisionPrompt(r, "a", phase.Implementing)
 		active := revisionRun(t, r, "a", claim.RoleImplementer)
 		const nextText = "Write the revised implementation."
-		text := strings.Replace(planOf("implementer:new", "reviewer", "tester"), "Make the change the issue asks for.", nextText, 1)
+		text := strings.Replace(mergingRevisionPlan("implementer:new", "reviewer", "tester"), "Make the change the issue asks for.", nextText, 1)
 		takeRevision(t, r, artifact, text, 2)
 		assertRevisionKeepsRun(t, r, active, worker)
 		r.implement(worker, step)
@@ -278,15 +283,14 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 		}
 	})
 	t.Run("the tie keeps the running step rather than the completed step", func(t *testing.T) {
-		r := newRevisionRig(t)
-		role := revisionRole("probe", "testing", revisionFirstModel)
-		artifact := startRevisionPlan(t, r, role+planOf("implementer", "probe"))
+		r := newTasksRig(t, false)
+		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer", "planner", "reviewer"))
 		implementer, work := revisionPrompt(r, "a", phase.Implementing)
 		r.implement(implementer, work)
-		tester, _ := revisionPrompt(r, "a", phase.Step)
-		active := revisionRun(t, r, "a", claim.Role("probe"))
-		takeRevision(t, r, artifact, role+planOf("probe", "implementer", "reviewer"), 2)
-		assertRevisionKeepsRun(t, r, active, tester)
+		planner, _ := revisionPrompt(r, "a", phase.Planning)
+		active := revisionRun(t, r, "a", claim.RolePlanner)
+		takeRevision(t, r, artifact, mergingRevisionPlan("planner", "implementer", "reviewer"), 2)
+		assertRevisionKeepsRun(t, r, active, planner)
 	})
 }
 
@@ -295,7 +299,7 @@ func TestALostSessionAfterARevisionRelaunchesWithTheAttemptsRole(t *testing.T) {
 	r := newRevisionRig(t)
 	impl, probe := claim.RoleImplementer, claim.Role("probe")
 	text := func(model, taskText string) string {
-		return revisionRole(string(probe), "testing", model) + strings.Replace(planOf("implementer", string(probe)), "Make the change the issue asks for.", taskText, 1)
+		return revisionRole(string(probe), "testing", model) + strings.Replace(mergingRevisionPlan("implementer", string(probe)), "Make the change the issue asks for.", taskText, 1)
 	}
 	artifact := startRevisionPlan(t, r, text(revisionFirstModel, "Test the original plan."))
 	implementer, work := revisionPrompt(r, "a", phase.Implementing)
@@ -326,25 +330,25 @@ func TestRegisterPlanEndsOnlyARemovedRunningStep(t *testing.T) {
 	t.Parallel()
 	t.Run("remove the open review", func(t *testing.T) {
 		r := newTasksRig(t, false)
-		artifact := startRevisionPlan(t, r, planOf("implementer", "reviewer", "tester"))
+		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer", "reviewer", "tester"))
 		implementer, work := revisionPrompt(r, "a", phase.Implementing)
 		r.implement(implementer, work)
 		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
 		before := revisionRun(t, r, "a", claim.RoleReviewer)
-		takeRevision(t, r, artifact, planOf("implementer", "tester"), 2)
+		takeRevision(t, r, artifact, mergingRevisionPlan("implementer", "tester"), 2)
 		_, _ = revisionPrompt(r, "a", phase.Testing)
 		assertRemovedRevisionAttempt(t, r, artifact, before, reviewer, review)
 	})
 	t.Run("keep the other member of the join", func(t *testing.T) {
 		r := newTasksRig(t, false)
-		artifact := startRevisionPlan(t, r, planOf("implementer", "reviewer+tester"))
+		artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer", "reviewer+tester"))
 		implementer, work := revisionPrompt(r, "a", phase.Implementing)
 		r.implement(implementer, work)
 		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
 		tester, test := revisionPrompt(r, "a", phase.Testing)
 		removed := revisionRun(t, r, "a", claim.RoleReviewer)
 		kept := revisionRun(t, r, "a", claim.RoleTester)
-		takeRevision(t, r, artifact, planOf("implementer", "tester"), 2)
+		takeRevision(t, r, artifact, mergingRevisionPlan("implementer", "tester"), 2)
 		assertRevisionKeepsRun(t, r, kept, tester)
 		assertRemovedRevisionAttempt(t, r, artifact, removed, reviewer, review)
 		r.test(tester, test)
@@ -354,7 +358,7 @@ func TestRegisterPlanEndsOnlyARemovedRunningStep(t *testing.T) {
 		p := tasksPlan{
 			order: []string{"a", "b", "z"},
 			needs: map[string][]string{"z": {"a", "b"}},
-			steps: map[string]string{"a": "implementer reviewer:shared", "b": "implementer reviewer:shared tester", "z": "tester"},
+			steps: map[string]string{"a": "implementer reviewer:shared", "b": "implementer reviewer:shared tester", "z": "tester acceptance:owner"},
 		}
 		artifact := startRevisionPlan(t, r, r.planText(p))
 		a, aStep := revisionPrompt(r, "a", phase.Implementing)
@@ -386,7 +390,7 @@ func TestRegisterPlanRevisionSurvivesBacklogPauseAndTodo(t *testing.T) {
 	p := tasksPlan{
 		order: []string{"a", "b", "z"},
 		needs: map[string][]string{"z": {"a", "b"}},
-		steps: map[string]string{"a": "planner implementer reviewer", "b": "planner implementer reviewer", "z": "tester"},
+		steps: map[string]string{"a": "planner implementer reviewer", "b": "planner implementer reviewer", "z": "tester acceptance:owner"},
 	}
 	firstText := r.planText(p)
 	artifact := startRevisionPlan(t, r, firstText, phase.Planning)
@@ -475,5 +479,100 @@ func TestRegisterPlanRevisionSurvivesBacklogPauseAndTodo(t *testing.T) {
 	if !strings.Contains(resumed.text, revisedText) || resumed.place != 3 || sibling.place != 2 ||
 		r.took("a", phase.Planning) != 1 || r.took("a", phase.Implementing) != 1 {
 		t.Fatalf("todo did not resume both tasks where they paused: resumed %v", r.walkedLines())
+	}
+}
+
+func TestARunningTaskFailingANewRefusalIsRefusedWithTheFixNamed(t *testing.T) {
+	t.Parallel()
+	const changedText = "Apply the revision without restarting the current review."
+	for _, tc := range []struct {
+		name, invalid, reason string
+	}{
+		{
+			name:    "attester shares the implementation key",
+			invalid: mergingRevisionPlan("implementer:writer", "reviewer:writer"),
+			reason:  "Use a different key or leave the key empty.",
+		},
+		{
+			name:    "merging task lacks a final owner acceptance",
+			invalid: planOf("implementer:writer", "reviewer:after"),
+			reason:  "its last step must be acceptance:owner.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTasksRig(t, false)
+			artifact := startRevisionPlan(t, r, mergingRevisionPlan("implementer:writer", "reviewer:before"))
+			implementer, work := revisionPrompt(r, "a", phase.Implementing)
+			r.implement(implementer, work)
+			reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+			active := revisionRun(t, r, "a", claim.RoleReviewer)
+			changeText := func(markdown string) string {
+				return strings.Replace(markdown, "Make the change the issue asks for.", changedText, 1)
+			}
+			status, body := giveRevision(t, r, artifact, changeText(tc.invalid), 2)
+			var refusal api.PlanRefusal
+			if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict ||
+				refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool {
+				return reason.Task == "a" && strings.Contains(reason.Reason, tc.reason)
+			}) {
+				t.Fatalf("invalid revision answered %d %s, want 409 PLAN_REFUSED naming A and %q", status, body, tc.reason)
+			}
+			var selected int
+			if err := r.st.Pool().QueryRow(t.Context(), `select max(version) from issue_plans where issue = $1 and generation = $2`,
+				r.key, active.Ref.Generation()).Scan(&selected); err != nil || selected != 1 {
+				t.Fatalf("after refusal, selected plan version = %d, %v; want unchanged version 1", selected, err)
+			}
+			assertRevisionKeepsRun(t, r, active, reviewer)
+
+			// Dispatch versions are immutable, so give the same change with the fix
+			// as the next document version.
+			takeRevision(t, r, artifact, changeText(mergingRevisionPlan("implementer:writer", "reviewer:after")), 3)
+			assertRevisionKeepsRun(t, r, active, reviewer)
+			r.requestChanges(reviewer, review)
+			implementer, work = revisionPrompt(r, "a", phase.Implementing)
+			r.implement(implementer, work)
+			next, retry := revisionPrompt(r, "a", phase.Reviewing)
+			if next.token == reviewer.token || !strings.Contains(retry.text, changedText) {
+				t.Fatalf("the next review ran on %s with task %q, want the new agent and text", next.token, retry.text)
+			}
+		})
+	}
+}
+
+func TestProjectResumeWithIdleReleaseOffLeavesBacklogPaused(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.Runtime.Kubernetes.IdleRelease = config.IdleReleaseConfig{}
+	})
+	ready, parked := r.issue(1), r.issue(2)
+	backlogged := r.root(parked, phase.Done)
+	backlogged.Status, backlogged.DispatchStatus = "backlog", "backlog"
+	r.seed(backlogged)
+	r.boot()
+	if n := r.count(`select count(*) from issues where key = $1 and dispatch_status = 'backlog'`, parked); n != 1 {
+		t.Fatalf("the fixture did not boot with backlogged work: found %d rows for %s", n, parked)
+	}
+	r.pauseProject()
+	r.board.show(ready, "todo")
+	r.applyFact("dispatch", "ready-during-pause", intake.DispatchIssue{
+		Key: ready, Seq: 1, Type: "task", Status: "todo", Title: ready, Rank: "U", HandedOver: true, ResolvedRepo: liveRepo,
+	})
+	if admission := r.state().Admission; !slices.Contains(admission.Waiting, ready) ||
+		slices.Contains(admission.Active, ready) || slices.Contains(admission.Active, parked) {
+		t.Fatalf("the paused admission is %+v; want runnable %s waiting and backlogged %s inactive", admission, ready, parked)
+	}
+	r.resumeProject()
+	testwait.Eventually(t, "the resume to admit the runnable issue without another action", func() bool {
+		state := r.state()
+		return slices.Contains(state.Admission.Active, ready)
+	})
+	if admission := r.state().Admission; slices.Contains(admission.Active, parked) || slices.Contains(admission.Waiting, parked) {
+		t.Fatalf("resuming the project also resumed backlogged issue %s: %+v", parked, admission)
+	}
+	if n := r.count(`select count(*) from issues where key = $1 and dispatch_status = 'backlog'`, parked); n != 1 {
+		t.Fatalf("project resume changed the recorded backlog status of %s", parked)
+	}
+	if calls := r.rt.launchesOf(r.token(parked, claim.RoleArchitect)); len(calls) != 0 {
+		t.Fatalf("resuming the project launched backlogged issue %s: %+v", parked, calls)
 	}
 }
