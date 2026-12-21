@@ -6,11 +6,11 @@ body: |-
   last step of the type implementation (never `acceptance:owner` or a step of the key `owner`), or
   such a step of a task that needs it and implements nothing. New input is a new plan (a plan given
   before the issue's work over one only earlier owners gave among them), or a later version that
-  adds such a task, changes the steps of one, or takes away the step or the task that checked an
-  existing task. The reason names the task and how to fix the plan: `task <id> has no step that
-  attests its work: add a tester or reviewer step after its last step of the type implementation,
-  <role> at step <n>, or a task that needs <id> with a tester or reviewer step and no step of the
-  type implementation.` The daemon logs one line of each such refusal, event
+  adds such a task, changes the steps or the text of one, or takes away the step or the task that
+  checked an existing task. The reason names the task and how to fix the plan: `task <id> has no
+  step that attests its work: add a tester or reviewer step after its last step of the type
+  implementation, <role> at step <n>, or a task that needs <id> with a tester or reviewer step and
+  no step of the type implementation.` The daemon logs one line of each such refusal, event
   `plan_refused_unattested`, naming the issue, its run, the document, the version, each such task
   and its reason. Legion judges this rule when it records the version, after register_plan's other
   checks: a plan that both breaks one of those checks and leaves a task unchecked gets the other
@@ -19,8 +19,8 @@ body: |-
   changes more than the text of the task `default` is. Each refusal records nothing.
 
   Stored input is not refused: a give again of the version in force, and a later version that
-  leaves such a task of the plan in force as it was (the same id and the same steps, unchecked
-  there too), are taken as before. The daemon logs one Warn line for each, event
+  leaves such a task of the plan in force as it was (the same id, the same steps and the same text,
+  unchecked there too), are taken as before. The daemon logs one Warn line for each, event
   `plan_would_refuse`, naming the issue, its run, the document, the version, each such task and the
   reason, the first 20 such tasks named and the rest counted in `left_out`. A project's
   `default_steps` that check nothing, such as `[implementer]`, still load; boot logs, and
