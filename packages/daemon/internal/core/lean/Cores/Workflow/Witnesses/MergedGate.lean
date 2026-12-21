@@ -179,9 +179,11 @@ def bInput (done : Bool) : Task :=
     id := "b", «at» := 1, state := if done then TaskDone else TaskPassed, passedHead := "hb", line := [implStep] }
 
 def coReadEvidence (aHead : String) : List Attestation :=
-  [{ (default : Attestation) with task := "a", attester := "t", position := 1, entry := 1, attempt := 1,
+  [{ (default : Attestation) with
+      task := "a", attester := "t", position := 1, entry := 1, attempt := 1,
       sourceHead := aHead, readHead := "ht", verdict := VerdictPass },
-   { (default : Attestation) with task := "b", attester := "t", position := 1, entry := 1, attempt := 1,
+   { (default : Attestation) with
+      task := "b", attester := "t", position := 1, entry := 1, attempt := 1,
       sourceHead := "hb", readHead := "ht", verdict := VerdictPass }]
 
 /-- C needs A's merge. T reads A and B, and U needs C before it can attest B. -/
@@ -191,8 +193,8 @@ def coReadGate (readsB : Bool) (evidence : List Attestation) : Stepping :=
       tasks := [aGate readsB, bInput readsB,
         { (default : Task) with id := "c", state := TaskRunning, needs := ["a"], line := [implStep] },
         { (default : Task) with id := "u", state := TaskRunning, needs := ["b", "c"], line := [testStep] },
-        { (default : Task) with id := "t", «at» := 1, state := TaskRunning, joinAttempt := 1,
-          needs := ["a", "b"], line := [testStep] }],
+        { (default : Task) with
+          id := "t", «at» := 1, state := TaskRunning, joinAttempt := 1, needs := ["a", "b"], line := [testStep] }],
       evidence },
     effects := [], «at» := 100 }
 
@@ -207,6 +209,34 @@ theorem gate_waits_for_relevant_evidence :
     (mergeAttested (coReadGate false (coReadEvidence "old-ha")) 0).1 = false ∧
     (mergeAttested (coReadGate true (coReadEvidence "ha")) 0).1 = false := by
   decide +kernel
+
+/-- The gate with its outer wait narrowed, but with recursive co-reads still expanding its attestation scope. -/
+def coReadRecursion (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  let f := finishAttested st
+  let t := f.s.tasks.getD ti default
+  let g := if onMain t then f else queueAttestationRead f f.s t
+  let s := g.s
+  (!s.tasks.any (fun u => u.id != t.id && reads s.tasks t.id u.id && !inputDone u) &&
+    (onMain t || (passedHeadCurrent s t && inputsDone s.tasks t && joinedCurrent s.tasks t &&
+      taskAttested s t.id && attesterCovered s t && containsAttestationHeads s t)), g)
+
+/-- A has reached passed here to isolate recursion from the old reader's refusal of a head at its gate. -/
+def coReadPassed : Stepping :=
+  let x := coReadGate false (coReadEvidence "ha")
+  { x with s.tasks := x.s.tasks.set 0 { aGate false with state := TaskPassed } }
+
+/-- The narrowed outer loop has no blocker. T is covered on the first walk, which adds B;
+the second walk reaches U and shuts the gate. -/
+theorem co_read_recursion_fires :
+    (let s := (finishAttested coReadPassed).s
+     let a := s.tasks.getD 0 default
+     s.tasks.any (fun u => u.id != a.id && reads s.tasks a.id u.id && !inputDone u) = false ∧
+     attestedPass s ["a"] = some (["a", "b"], true) ∧ attestedPass s ["a", "b"] = none) ∧
+    (coReadRecursion coReadPassed 0).1 = false := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.MergedGate.co_read_recursion_fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms co_read_recursion_fires
 
 /-- info: 'Workflow.Witnesses.MergedGate.co_read_does_not_hold_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms co_read_does_not_hold_a
