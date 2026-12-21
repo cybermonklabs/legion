@@ -512,8 +512,9 @@ func TestAJoinWaitingCompletionThroughTheWorkflowWritesNothing(t *testing.T) {
 //     HANDOFF_JOIN_WAITING, and Dispatch takes no request, the key stays unspent (no core_events
 //     row) and one answer line names the issue, task c and the code.
 //   - The wait ends after the read (the planner's step, its run open, waiting at the read): the core
-//     takes the completion, Dispatch takes exactly one handoff write, and c's planner row names the
-//     record written.
+//     takes the completion and Dispatch takes exactly one handoff write; on the plan that does not
+//     attest, c's planner row names the record written (on the plan that attests, the taken pass's
+//     settle joins c again and starts its row afresh).
 //   - Control: nothing changes after the read: the core takes the planner's completion and Dispatch
 //     takes exactly one handoff write.
 //
@@ -607,6 +608,9 @@ func TestAJoinWaitThatChangesAfterTheRoutesReadIsJudgedBeforeTheRecord(t *testin
 					}
 					if !slices.Contains(changed, "core_events") {
 						t.Fatalf("the taken completion changed the rows of %q; want core_events among them, its key spent", changed)
+					}
+					if attests {
+						return
 					}
 					if row := phaseRowOf(t, rig.h, key, claim.RolePlanner); row == nil || row.HandoffRecord != "handoff-"+key+"-"+tc.word+"-v1" || row.HandoffVersion != 1 {
 						t.Fatalf("c's planner row after the taken completion is %+v; want it naming the record written, handoff-%s-%s-v1", row, key, tc.word)
