@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -263,6 +263,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	logConsumerNames(log, cfg.ConsumerNames)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow
@@ -298,7 +299,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// and the listener's (listenerCredentialOf) wait out a broker, a Dispatch or a listener that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
 	environ := o.environment()
-	settled, err := settleCredentials(ctx, cfg, plan.dispatchToken, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
+	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
 	}, log)
@@ -536,11 +537,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
 		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
+		plan.worksCurrentRun = workflow.worksCurrentRun
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
+		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
 		plan.startAtRefused = workflow.startAtRefused
@@ -607,6 +610,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// into the fact that tells the issue's architect (volumeTrimReports).
 		if plan.volumeReports != nil {
 			plan.volumeReports.bind(workflow.pool, workflow.handlers)
+		}
+		// A launch's word of a gateway-class mark that is due queues its row through the
+		// workflow's records (launchMarks), bound before the runtime is built (openSupervision);
+		// its drainer stops with the mark's lane (stopGatewayClassMarks), before the store closes.
+		if plan.launchMarks != nil {
+			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
 		}
 	}
 	if cfg.Runtime.Name == "tmux" {
@@ -775,6 +784,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
 		}
+		// The gateway-class mark's lane, under a runtime that writes the mark
+		// (gatewayClassWriter), starts before the listing: the runtime is told this boot's id, the
+		// counter of every write of the controller's mark, and the boot's own runner of the lane
+		// starts (startGatewayClassLane), so a change of a record that the listing commits, each
+		// event its catch-up of an own write applies on its own among them, runs its row within 30
+		// seconds of its commit however long the rest of the listing and the roots' catch-up run.
+		// Supervision launches nothing before its start, after attach, so the runtime knows the id
+		// before the controller's first launch. It runs on ctx, as the outbox attach builds runs to
+		// the daemon's stop, and on a context that also ends when supervision's stop begins
+		// (supervision.stopping, which halt ends after its project-hold check, inside the stop's
+		// budget), which a failure of the API or the workflow begins without ending ctx: so a later
+		// wait for it (stopGatewayClassMarks) waits for its last row's finish (settleContext), and
+		// run's last wait for it is bounded (closeWorkflowConnections). workflow.stop ends it on
+		// every return before then.
+		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
+		if writesMarks && err == nil {
+			lane, endLane := context.WithCancel(ctx)
+			defer endLane()
+			context.AfterFunc(s.stopping, endLane)
+			err = workflow.startGatewayClassLane(lane, marks)
+		}
 		if err == nil {
 			bound := o.admissionReconcileBound
 			if bound == 0 {
@@ -782,6 +812,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 				readinessAttempt(workflow.reconcile, bound, dispatch.Unreachable))
+		}
+		// The boot's scan of the marks, once the listing has applied: the rows of the Sandboxes
+		// whose mark differs from their target's, read against the records the listing left, are
+		// queued (queueGatewayClassBoot). The step reads the cluster's API server and the store, and
+		// every failure of it is waited out as an unreachable dependency is, logged at each attempt:
+		// a boot whose marks it cannot read is a boot that does not go on.
+		if writesMarks && err == nil {
+			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.queueGatewayClassBoot(attempt, marks)
+				}, programbound.Of(&bootTimeout), func(error) bool { return true }))
+		}
+		if err == nil && o.holdCatchUp != nil {
+			o.holdCatchUp(probing)
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
@@ -799,8 +843,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The catch-up of check states is a probe of its own after it: it reads the event log of
-		// every issue the workflow records that is not done and does not linger, after the issue's
-		// cursor, a page at a time, and applies the check.state_changed events it finds
+		// every issue the workflow records that is not done and does not linger and whose log the
+		// listing shows past the issue's cursor, after that cursor, a page at a time, several
+		// issues side by side, and applies the check.state_changed events it finds
 		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
 		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
 		// retry reads on after the last event it handled. checkStatesAttempt classifies the
@@ -829,6 +874,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			cancelRepair()
 		}
 		if err != nil {
+			// The mark's lane stops first: supervision's stop has no bound (stopGatewayClassMarks).
+			workflow.stopGatewayClassMarks()
 			s.stop()
 			listener.Close()
 			workflow.stop()
@@ -843,7 +890,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.attach(s)
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
-				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
+				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
+					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
 		}
 	}
@@ -945,6 +993,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			s.halt(err)
 			listener.Close()
 		}
+		// The mark's lane stops first: supervision's stop has no bound (stopGatewayClassMarks).
+		workflow.stopGatewayClassMarks()
 		s.stop()
 		workflow.stop()
 		lived <- err
@@ -963,8 +1013,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// its own lock with the default minute's write deadline, which a server that has stopped
 	// reading would otherwise hold the stop in, long past that contract. The close is harmless
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
-	// idempotent.
-	closeWorkflowNATS(workflow, log)
+	// idempotent. The goroutine may not yet have reached its own stop of the mark's lane (it is
+	// still in s.start, serve or s.halt), or be inside it, so the lane is stopped here too, beside
+	// the close and within its bound (closeWorkflowConnections), before the store closes; where the
+	// goroutine's stop is under way, this one waits for it within the same bound (the lane's stop
+	// runs once).
+	closeWorkflowConnections(workflow, log)
 
 	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)

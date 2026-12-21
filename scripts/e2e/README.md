@@ -85,13 +85,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
-## [controller-exchange.sh](docs/controller-exchange.md)
-
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
 ## [shared-review-kind.sh](docs/shared-review-kind.md)
+
+## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
+
+## [gateway-class-kind.sh](docs/gateway-class-kind.md)
 
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
@@ -122,6 +124,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
 ## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
+
+## [dispatch-cosine-retirement-two-releases.sh](docs/dispatch-cosine-retirement-two-releases.md)
 
 ## [dispatch-doc-links.sh](docs/dispatch-doc-links.md)
 
@@ -235,8 +239,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [mode-switch.sh](docs/mode-switch.md)
 
-## [stalled-work.sh](docs/stalled-work.md)
-
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [issue-branch-after-merge.sh](docs/issue-branch-after-merge.md)
@@ -262,6 +264,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
 ## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
+
+## [pod-airlock.sh](docs/pod-airlock.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 
@@ -329,8 +333,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
-## [Forward-only scored runs](docs/forward-only-scored-runs.md)
-
 ## [forward-count-control.sh](docs/forward-count-control.md)
 
 ## [forward-count.sh](docs/forward-count.md)
@@ -383,6 +385,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
+## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
+
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
 ## [lib/rig.sh](docs/lib/rig.md)
@@ -414,6 +418,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/github-apps.sh](docs/lib/github-apps.md)
 
 ## [lib/claude-transcript.sh](docs/lib/claude-transcript.md)
+
+## [lib/kind-broker.sh](docs/lib/kind-broker.md)
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostTool } from "@legion/test-fixtures/host-tools";
+import { type HostGate, hostGate, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import {
@@ -143,22 +143,24 @@ test("finds the lasting tables in the checked-out Dispatch migrations", () => {
   }
 });
 
+/** The server this run may make a database on: an issue pod names it, a developer names it, and
+ *  the CI target that runs this file starts one (//packages/dispatch:bun_test_harness_cached's
+ *  postgres_bun service). */
 const server = process.env.LEGION_TEST_PG_DSN ?? "";
-const missing = [
-  ...(hostTool("psql") === null ? ["psql on this host's PATH"] : []),
-  ...(server === ""
-    ? ["LEGION_TEST_PG_DSN, naming a server this run may create a database on"]
-    : []),
-];
-const live = missing.length === 0;
-if (!live) {
-  console.warn(
-    `Skipped the tests in ${import.meta.path} that need a database. This run does not have: ` +
-      `${missing.join("; ")}. Supply what is missing and run the tests again.`
-  );
-}
+/** Whether psql, a program, is missing from this host's PATH: the block then skips on any host. */
+const withoutPsql = skipWithout("psql");
+/** With psql there and no server named, the block skips outside CI and fails under GITHUB_ACTIONS,
+ *  naming the variable (hostGate): the CI target starts the server, so a skip there would be a
+ *  pass that tested nothing, and the remote cache would keep it. */
+const postgres = hostGate({
+  reason:
+    withoutPsql || server !== ""
+      ? ""
+      : "LEGION_TEST_PG_DSN names no Postgres server this run may create a database on.",
+});
+const postgresDescribe: HostGate["describe"] = withoutPsql ? describe.skip : postgres.describe;
 
-describe.skipIf(!live)("recorded migration table selection on PostgreSQL", () => {
+postgresDescribe("recorded migration table selection on PostgreSQL", () => {
   const database = `dispatch_migration_tables_${randomUUID().replaceAll("-", "_")}`;
   const databaseUrl = (): string => {
     const url = new URL(server);
@@ -167,6 +169,9 @@ describe.skipIf(!live)("recorded migration table selection on PostgreSQL", () =>
   };
 
   beforeAll(async () => {
+    // Under GITHUB_ACTIONS with no server, each case fails naming LEGION_TEST_PG_DSN (hostGate),
+    // and there is no server to make a database on.
+    if (postgres.missing) return;
     await sqlAt(server, [`CREATE DATABASE ${database}`]);
     await sqlAt(databaseUrl(), [
       "CREATE TABLE public.schema_migrations (version bigint PRIMARY KEY)",
@@ -175,6 +180,7 @@ describe.skipIf(!live)("recorded migration table selection on PostgreSQL", () =>
   });
 
   afterAll(async () => {
+    if (postgres.missing) return;
     await dropDatabase(server, database);
   });
 

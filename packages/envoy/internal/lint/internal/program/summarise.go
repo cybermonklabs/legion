@@ -41,8 +41,11 @@ const (
 // matches the one space it holds.
 var (
 	pendingRowWrite = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
-	// EventInsertStatement is an insert into the table events (EventInsert).
-	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b`)
+	// EventInsertStatement is an insert into the table events (EventInsert). A name that events.
+	// qualifies, such as events.legion_schema_versions, is a table of a schema or a database named
+	// events (the ClickHouse event store's, internal/dispatch/telemetry), not the event log, so the
+	// match stops at the dot.
+	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
 )
 
 // AdvisoryLockWord is the word every statement that takes an advisory lock holds (AdvisoryLock):

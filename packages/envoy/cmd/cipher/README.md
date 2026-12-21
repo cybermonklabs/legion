@@ -320,11 +320,11 @@ and the line ends `(a helper from before this release; its binary is /proc/<pid>
 
 A Kubernetes pod an operator launches by hand needs no credential a person installs and no machine
 login a person approves: it logs in and enrols itself with the projected ServiceAccount token its
-own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, and the token
-must be the pod's own projection, not one `kubectl create token` minted, since a login bound to no
-pod enrols nothing. It then holds a session key and its enrollment id in its key dir, as a box
-does, and a machine login, which Dispatch's machine-login page lists; each `enroll --pod` run logs
-in again with a launcher key it keeps only in memory.
+own kubelet mounts. Its ServiceAccount must be one the broker's service logins name, or a person's
+pod's (below), and the token must be the pod's own projection, not one `kubectl create token`
+minted, since a login bound to no pod enrols nothing. It then holds a session key and its
+enrollment id in its key dir, as a box does, and a machine login, which Dispatch's machine-login
+page lists; each `enroll --pod` run logs in again with a launcher key it keeps only in memory.
 
 ```sh
 export AGENT_SECRETS_URL=https://broker.example AGENT_SECRETS_KEY_DIR=/run/agent-secrets
@@ -366,6 +366,16 @@ Dispatch says the person may see every project on it. A restricted member's pod 
 whatever it names (`RESTRICTED_MEMBER_ENROLLS_NOTHING`). Any other pod names no project: the
 broker refuses its list `PROJECTS_NEED_A_PERSON`.
 
+A pod of a role namespace that the broker's `BROKER_PERSON_ROSTER_GROUPS` names, running as an
+account no setting names, is a person's pod: it runs `enroll --pod` with no `--service`, logs in as
+`person`, and acts as above for the person its `agent-session/owner` label names, while the
+namespace's roster group lists them, under a session the broker names for the pod's UID
+(`pod/<UID>`). The broker asks the pod's cluster about the pod at its login, its enrolment and each
+renewal, so `renew` must name the pod's token file. A refusal names its cause: `POD_UNOWNED`,
+`PERSON_NOT_ENTITLED`, `POD_GONE` (`TOKEN_INVALID` at the login), or `503 CLUSTER_UNAVAILABLE`,
+which `enroll --pod` waits out as above. Without `--service`, a pod of any other account is refused
+`ACCOUNT_NOT_LISTED`, and the line says to name its service with `--service`.
+
 **Nothing in the pod ends its enrollment.** `unenroll` goes through the machine's
 `agent-secrets-helper`, which a pod has not, so a pod cannot end its own; and the broker is never
 told the pod is gone, so a pod that dies leaves its enrollment until its lease lapses —
@@ -397,8 +407,11 @@ the job the same way, with `dispatch result --issue KEY --check c1 --verdict pas
 placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`),
 proving the trade with a key it makes in memory and never writes. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
-`AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, and
-nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
+`AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
+when the placeholder it answers is not of the form the broker mints a result grant's in
+(`agent-secrets-placeholder-result-` and 32 letters and digits), since it goes into the child's
+environment and, in a GitHub job, into the job's log, and nothing when `DISPATCH_URL` names a host
+the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
 child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
 (`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`

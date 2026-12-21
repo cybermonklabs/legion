@@ -688,6 +688,20 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+`envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
+request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
+the request to the end of its answer's last write, or, for an answer that streams (a websocket's
+upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
+mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
+pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
+`5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
+and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
+they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
+Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is
+judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
+A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
+app's pages and files write no request line, so they are not timed.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
@@ -760,8 +774,9 @@ the counter in a refusal too: about 6 + 2N core calls an hour of each such insta
 server, N being the App's installations. A secondary limit is different: GitHub asks a client to
 send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
 of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
-at most an hour), and the line carries the hold as its `error`. A reading that fails carries
+installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
+`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
+the hold as its `error`. A reading that fails carries
 `error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
 refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
 gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets

@@ -118,7 +118,7 @@
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
-#             holds LEGION_TEST_OMP (Oh My Pi has a linux-x64 build alone, and no other job
+#             holds LEGION_TEST_OMP (Oh My Pi's only Linux build is linux-x64, and no other job
 #             installed it before), the Oh My Pi build .omp-pin names,
 #             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
 #             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
@@ -136,9 +136,13 @@
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
-#             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
-#             leg, dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only
-#             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             evidence step converts to test2json events; for a part with a Go test, the Go
+#             SDK's test2json that conversion runs, so it runs no go command: built by Bazel as
+#             //bazel/go:test2json, copied to $RUNNER_TEMP/test2json and named in leg/test2json
+#             (a failed build is a warning that leaves no leg/test2json, and the evidence step
+#             then fails by name); and, in a test-x86_64 or test-browser leg,
+#             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
+#             browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
@@ -150,21 +154,21 @@
 #             NATS) are in neither: a test that reads one is external, so it
 #             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
-#             browser container), the two identities of `runtime-inputs browser <lane>` in their
-#             place instead: the bytes those targets run that no target declares (the contracts
-#             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
-#             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
-#             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
-#             each shard, the lane pull-request on the pull_request route and full on every other,
-#             built and run from the checkout's root, which it reads, so they enter the shards'
-#             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
+#             browser container), the two identities of `runtime-inputs browser` in their place
+#             instead: the bytes those targets run that no target declares (the contracts bundle
+#             prepare built, the generated API types and OpenAPI document, the leg's tools, the
+#             container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, and
+#             its PostgreSQL server), as main's dispatch-browser workflow declared them before each
+#             shard, built and run from the checkout's root, which it reads, so they enter the
+#             shards' keys; a failed run, or an output other than the two assignments, fails the
+#             leg by name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
-#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
-#             test steps' environment alone, and no --test_env name may be set twice. Then it makes
-#             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
+#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, the reduced counts a developer
+#             may set by hand, since CI runs every test at its full count, and no --test_env name
+#             may be set twice. Then it makes the file read-only and records its SHA-256 in
+#             leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
@@ -383,6 +387,13 @@ validate_selection() {
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+  # The external tests that read the job's Postgres inherit this (bazel/go/services.bzl#JOB_URLS).
+  # Those tagged no-sandbox write it from outside the sandbox, so their test binaries share one test
+  # connection budget for that server rather than one each under their own TMPDIR; a sandboxed one
+  # could not, since the sandbox mounts the runner's home, which holds $RUNNER_TEMP, read-only.
+  if [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
+    export DISPATCH_TEST_SLOTS_DIR="$RUNNER_TEMP/dispatch-test-slots"
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -492,7 +503,7 @@ cmd_prepare() {
     build_envoy_stack "$stack"
   fi
   # env_inherit, not an attr query of the part: a timed service test inherits its service's
-  # variables. Oh My Pi has a linux-x64 build alone.
+  # variables. Oh My Pi's only Linux build is linux-x64.
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
@@ -509,12 +520,45 @@ cmd_prepare() {
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
+  # The part's Go tests, whose executed results the evidence step converts to test2json events,
+  # with the Go SDK's test2json this step builds for it.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
+  if [ -s "$legdir/go-tests" ]; then
+    prepare_test2json
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
+}
+
+# prepare_test2json: the Go SDK's test2json, //bazel/go:test2json (bazel/go/sdk_command.bzl), which
+# the remote cache serves, copied out of Bazel's output tree to $RUNNER_TEMP/test2json, and that
+# path recorded in leg/test2json, from which leg-evidence.sh runs it. The runner's
+# `go tool test2json` would build it into the job's Go build cache first: the SDK ships none. The
+# binary is bazel-bin/bazel/go/test2json, the file the rule declares under its own name; no cquery
+# reads it, since cquery takes test:ci's options and its run would discard the build's analysis.
+# A failure here is a warning and leaves no leg/test2json: the tests still run, and the evidence
+# step fails, naming leg/test2json, once it has a Go result to convert, as a failed conversion
+# failed it before. The copy replaces an earlier one (Bazel leaves its outputs read-only), so a
+# second prepare in one RUNNER_TEMP passes.
+prepare_test2json() {
+  local bin why=
+  rm -f -- "$legdir/test2json"
+  if ! bazel build --config=ci //bazel/go:test2json; then
+    why="building //bazel/go:test2json failed"
+  elif ! bin=$(bazel info --config=ci bazel-bin); then
+    why="reading bazel-bin for //bazel/go:test2json failed"
+  elif [ ! -x "$bin/bazel/go/test2json" ]; then
+    why="//bazel/go:test2json built no executable $bin/bazel/go/test2json"
+  elif ! cp -f -- "$bin/bazel/go/test2json" "$RUNNER_TEMP/test2json"; then
+    why="copying //bazel/go:test2json to $RUNNER_TEMP/test2json failed"
+  fi
+  if [ -n "$why" ]; then
+    echo "::warning::ci-leg: $job leg $leg: $why, so the evidence step fails when it has a Go result to convert" >&2
+    return 0
+  fi
+  printf '%s\n' "$RUNNER_TEMP/test2json" > "$legdir/test2json"
 }
 
 # holds <label>: true when the part holds the label.
@@ -679,13 +723,10 @@ export_prepared() {
   done
 }
 
-# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
-# <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
-# every other. The program reads the checkout from its working directory, which `bazel run` would
-# set to its runfiles, so the step builds it and runs it from the checkout's root.
+# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser`
+# (the header's service step). The program reads the checkout from its working directory, which
+# `bazel run` would set to its runfiles, so the step builds it and runs it from the checkout's root.
 browser_identities() {
-  local lane=full
-  [ "$(field route)" != pull_request ] || lane=pull-request
   local root files program lines
   bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
     fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
@@ -693,13 +734,13 @@ browser_identities() {
   files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
     fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
   program=$root/$files
-  lines=$("$program" browser "$lane") ||
-    fail "runtime-inputs browser $lane failed (its error is above), so the browser shards' runtime inputs are unknown"
+  lines=$("$program" browser) ||
+    fail "runtime-inputs browser failed (its error is above), so the browser shards' runtime inputs are unknown"
   local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
   [[ $lines =~ $want ]] ||
-    fail "runtime-inputs browser $lane printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
+    fail "runtime-inputs browser printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
   sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
-  echo "ci-leg: $job leg $leg: the browser runtime inputs of the $lane lane are this leg's service identities"
+  echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
 }
 
 cmd_service() {
@@ -724,7 +765,7 @@ cmd_service() {
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
   # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
+  # Playwright browser leg's by `runtime-inputs browser`, its container's image and
   # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
   # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
   # bytes, and only the targets that read it inherit it), and target data, declared tools,
@@ -857,6 +898,12 @@ cmd_ordinary() {
     '' | false) ;;
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
+  # A pull request's legs run the reached fast tests alone: targets.py's pull_request route leaves
+  # out each test whose timeout is long or eternal and each external one, and these filters hold
+  # Bazel to the same rule, so the merge group or the train runs those once.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
+  local fast=()
+  [ "$(field route)" != pull_request ] || fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
   mkdir -p "$legdir/ordinary"
   # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
   # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
@@ -890,7 +937,7 @@ cmd_ordinary() {
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
   # simple command would start it with SIGINT ignored.
-  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!

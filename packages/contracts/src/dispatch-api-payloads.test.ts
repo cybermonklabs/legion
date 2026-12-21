@@ -13,6 +13,7 @@ import {
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  ProjectCreatedEventPayloadSchema,
   ProjectSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
@@ -38,6 +39,7 @@ const SOURCE = import.meta.dir;
  *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
  *  member added to the union with a payload nobody listed here fails. */
 const PAYLOAD_TYPES = [
+  "AccessGroupChangedEventPayload",
   "ArchitectureSourceUpdatedEventPayload",
   "ArchitectureSyncFailedEventPayload",
   "ArchitectureSyncedEventPayload",
@@ -287,6 +289,29 @@ describe("check.state_changed as Go writes it", () => {
       }).success
     ).toBe(false);
   });
+
+  test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    const sha256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b";
+    for (const head of ["a".repeat(40), sha256]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        true
+      );
+    }
+    for (const head of [
+      "",
+      "abc",
+      "A".repeat(40),
+      sha256.toUpperCase(),
+      "a".repeat(41),
+      sha256.slice(0, 63),
+      `${sha256}a`,
+    ]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        false
+      );
+    }
+  });
 });
 
 /**
@@ -429,6 +454,19 @@ test("the project event schema reads the project row a project.updated carries, 
     ...project,
     default_repo: "acme/widgets",
   });
+  // project.created's row carries the visibility after the create; older events, project.updated's
+  // row and the reads omit it, so the project row's schema refuses it.
+  for (const visibility of ["public", "private"] as const) {
+    expect(ProjectCreatedEventPayloadSchema.parse({ ...project, visibility })).toEqual({
+      ...project,
+      visibility,
+    });
+    expect(ProjectSchema.safeParse({ ...project, visibility }).success).toBe(false);
+  }
+  expect(ProjectCreatedEventPayloadSchema.parse(project)).toEqual(project);
+  expect(
+    ProjectCreatedEventPayloadSchema.safeParse({ ...project, visibility: "hidden" }).success
+  ).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {

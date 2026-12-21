@@ -83,7 +83,6 @@ go_test_part(
     ],
     deadline = 1800,
     tags = [
-        "merge-group-placement",
         "no-sandbox",
         "x86_64",
     ],

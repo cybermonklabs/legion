@@ -2255,8 +2255,10 @@ func noReaderOfPod(pod string, failed error) error {
 // attrs is the read as the replacement's line names it (replacePodForRound) and as the line of a
 // round that keeps its pod names it (keepPodForRound): who made it, the role or the pod's
 // launcher, and what it found — the working-copy commit, whether it held a change, the first work
-// commits and how many there are in all — and the merged heads the read was sent, so a reader can
-// tell which commits kept the pod and against which heads; or the error it failed with.
+// commits and how many there are in all — the merged heads the read was sent, and the commits the
+// runtime left out because origin's branches or tags hold them (runtime.WorkspaceWork.OriginHeld),
+// so a reader can tell which commits kept the pod and against which heads; or the error it failed
+// with.
 func (r workspaceRead) attrs() []any {
 	by := "launcher"
 	if r.role != "" {
@@ -2275,7 +2277,7 @@ func (r workspaceRead) attrs() []any {
 	}
 	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceHead", r.work.Head,
 		"workspaceChanged", r.work.Changed, "workspaceCommits", r.work.Commits, "workspaceCommitCount", r.work.Count,
-		"workspaceMergedHeads", r.work.MergedHeads}
+		"workspaceMergedHeads", r.work.MergedHeads, "workspaceOriginHeld", r.work.OriginHeld}
 }
 
 // boundPastReason opens every reason the late-round notice gives (tellLateRound,
@@ -3596,11 +3598,11 @@ func (s *supervision) machinesGroup(issue string) []supervise.Claim {
 // The activity report is the one part of a claim read from the store's row in group and not from
 // the view. The activity route writes the store and posts nothing to the machine, and a machine
 // holds the report only as it read it at its own boot (store.ClaimActivity's doc), so the view's
-// report is as old as that boot. The four activity fields are copied from the row onto the view
+// report is as old as that boot. The five activity fields are copied from the row onto the view
 // only where the row is of the view's own launch (Generation). A view of another launch — a
 // relaunch made after the row was read, or one still in flight — is a process the row's report
-// does not describe: its four fields are cleared, and the background hold (backgroundClaims)
-// reads it as a claim with no report. The store clears the four columns at each launch
+// does not describe: its five fields are cleared, and the background hold (backgroundClaims)
+// reads it as a claim with no report. The store clears the five columns at each launch
 // (putClaim) and writes no report onto another launch than the one it names (PutClaimActivity),
 // so this check is for a row and a view read at two moments, which the store cannot see.
 //
@@ -3620,10 +3622,12 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 			viewed = m.View().Claim
 			if viewed.Generation == c.Generation {
 				viewed.ActivityAt, viewed.ActivityBackground = c.ActivityAt, c.ActivityBackground
-				viewed.ActivityKinds, viewed.ActivityNextReminderAt = c.ActivityKinds, c.ActivityNextReminderAt
+				viewed.ActivityBackgroundSince, viewed.ActivityKinds = c.ActivityBackgroundSince, c.ActivityKinds
+				viewed.ActivityNextReminderAt = c.ActivityNextReminderAt
 			} else {
 				viewed.ActivityAt, viewed.ActivityBackground = time.Time{}, false
-				viewed.ActivityKinds, viewed.ActivityNextReminderAt = nil, time.Time{}
+				viewed.ActivityBackgroundSince, viewed.ActivityKinds = time.Time{}, nil
+				viewed.ActivityNextReminderAt = time.Time{}
 			}
 			busy = m.Deciding() != nil
 		}
@@ -5064,7 +5068,7 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // startPodLack, or its review commits), the moment its row records (record.WaitingStart.Since), and
 // of each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
-// names (startPodLack, claimSlot) or lacks the recorded review commits of its role, a review role
+// names (startPodLack, supervise.Claim.Slot) or lacks the recorded review commits of its role, a review role
 // on the issue by plans (podPlanRoles.reviews, runtime.IssuePodReviewCommits), the moment that
 // wait began (AwaitsPodSince), and of each claim of group whose process runs in pod, whose role
 // lacks those commits there and for which a delivery is held on pod (holds, reviewRolePods.held),
@@ -5107,7 +5111,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		if podOf(c.AwaitsPod) != pod {
 			continue
 		}
-		waits := startPodLack(rt, issue, pod, claimSlot(c), c.Role, "", podPlanRoles{}).Any()
+		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, "", podPlanRoles{}).Any()
 		if !waits {
 			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
 		}

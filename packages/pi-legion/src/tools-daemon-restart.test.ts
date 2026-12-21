@@ -48,11 +48,15 @@ const context: SessionContext = {
 };
 
 const COMMIT = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
-const HANDOFF_ID = "0f6d2c1e-7a3b-4e59-9c8d-2b1a6e4f3d70";
+/** The implementer's handoff report, which the pane finds and handoff_complete carries: its body
+ * names the head the work was done against, the completion's commit. */
+const REPORT = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head: COMMIT });
 /** The claim's registration secret: random, as the daemon's is, since the pane holds it. */
 const CLAIM_SECRET = fixtureSecret("claim");
-/** The daemon's HANDOFF_NOT_NEW answer to the implementer naming its previous phase's record. */
-const NOT_NEW = `the implementer named handoff record ${HANDOFF_ID} for its previous phase of LEGION-208; write this phase's handoff with \`dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>\` before completing`;
+/** The daemon's HANDOFF_RETRY_CHANGED answer to the implementer's completion sent again with
+ * another report (`writeHandoffRecord` in packages/daemon/internal/api/handoff.go). */
+const RETRY_CHANGED =
+  "this completion of LEGION-208 was sent before with another report, and Dispatch holds the implement handoff record of the first report under this completion's key: send this completion with the report it first carried; nothing was recorded";
 const stops: Array<() => void> = [];
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
@@ -162,7 +166,7 @@ function toolFor(
       throw new Error("no controller grant expected");
     },
     onUpdateAnswered: () => undefined,
-    handoffReport: async () => ({ handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT }),
+    handoffReport: async () => ({ commit: COMMIT, report: REPORT }),
     branchHead: async () => "",
     dispatch: async () => {
       throw new Error("no Dispatch read expected");
@@ -205,7 +209,7 @@ test("handoff_complete retries a connection the daemon closed before answering, 
   // The first attempt's three requests are closed unanswered, so the completion may have landed;
   // the daemon answers the repeat ALREADY_RECORDED, which it also answers when that attempt was
   // refused, so the tool claims no success.
-  const detail = `the implementer completion of phase implementing (round 0) naming handoff record ${HANDOFF_ID} (implement version 1) was already received; this call changed nothing`;
+  const detail = `the implementer completion of phase implementing (pass 0 through it) with its implement report at commit ${COMMIT} was already received; this call changed nothing`;
   const live = liveDaemon({
     path: "/legion/v1/handoff/complete",
     status: 409,
@@ -227,11 +231,11 @@ test("handoff_complete retries a connection the daemon closed before answering, 
 });
 
 test("a 409 after refused connections only is passed on unmarked, since a refused request was never sent", async () => {
-  const detail = NOT_NEW;
+  const detail = RETRY_CHANGED;
   const live = liveDaemon({
     path: "/legion/v1/handoff/complete",
     status: 409,
-    body: { error: detail, code: "HANDOFF_NOT_NEW" },
+    body: { error: detail, code: "HANDOFF_RETRY_CHANGED" },
   });
   const clock = virtualClock();
   const tool = toolFor("implementer", restartingClient(live.url, refusingOrigin(), 2), clock);
@@ -240,7 +244,7 @@ test("a 409 after refused connections only is passed on unmarked, since a refuse
 
   expect(result.content[0]).toEqual({
     type: "text",
-    text: `POST /legion/v1/handoff/complete failed with 409 HANDOFF_NOT_NEW: ${detail}`,
+    text: `POST /legion/v1/handoff/complete failed with 409 HANDOFF_RETRY_CHANGED: ${detail}`,
   });
   expect(live.answered.filter((route) => route === "/legion/v1/handoff/complete")).toHaveLength(1);
   expect(clock.waits).toEqual([500, 1000]);
@@ -349,7 +353,7 @@ test("a 409 from the daemon is its answer and is never retried", async () => {
   const live = liveDaemon({
     path: "/legion/v1/handoff/complete",
     status: 409,
-    body: { error: NOT_NEW, code: "HANDOFF_NOT_NEW" },
+    body: { error: RETRY_CHANGED, code: "HANDOFF_RETRY_CHANGED" },
   });
   const clock = virtualClock();
   const tool = toolFor("implementer", restartingClient(live.url, refusingOrigin(), 0), clock);
@@ -360,7 +364,7 @@ test("a 409 from the daemon is its answer and is never retried", async () => {
   expect(result.content).toEqual([
     {
       type: "text",
-      text: `POST /legion/v1/handoff/complete failed with 409 HANDOFF_NOT_NEW: ${NOT_NEW}`,
+      text: `POST /legion/v1/handoff/complete failed with 409 HANDOFF_RETRY_CHANGED: ${RETRY_CHANGED}`,
     },
   ]);
   expect(live.answered.filter((route) => route === "/legion/v1/handoff/complete")).toHaveLength(1);
