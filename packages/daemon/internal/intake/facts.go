@@ -1968,7 +1968,7 @@ type Push struct {
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
+	// leaves no head: decodePush makes it the BasePush of the branch, never a Push.
 	Before string
 	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).
@@ -1990,13 +1990,15 @@ func (f Push) BaseRepository() string {
 }
 
 // BasePush is a push to a branch that is no issue's and no linked pull request's head, or the
-// deletion of a linked pull request's head (decodePush), which is the shape of a branch pull
-// requests sit on: a base. GitHub recomputes whether each head on that base still merges into it
-// and sends no event for the pull request when it does, so a head the record holds as clean can
-// already be behind or dirty; this fact is the only notice the daemon gets. The workflow finds the
-// open pull requests recorded on Branch and records that their base moved to After (workflow's
-// basePush), so the next read of each is known to be needed. Nothing in it is a decision: a push
-// to a branch no pull request is on changes nothing.
+// deletion of any branch (decodePush), which is the shape of a branch pull requests sit on: a base.
+// An issue's or a task's branch is one too, the base of the pull request of each task that needs
+// that task. GitHub recomputes whether each head on that base still merges into it and sends no
+// event for the pull request when it does, so a head the record holds as clean can already be
+// behind or dirty; this fact is the only notice the daemon gets. The workflow finds the open pull
+// requests recorded on Branch and records that their base moved to After (workflow's basePush), so
+// the next read of each is known to be needed, and reads again whether the bases of the tasks it
+// may be a base of hold their passed heads (workflow's baseAncestryOnPush). Nothing in it is a
+// decision: a push to a branch no pull request is on changes nothing.
 type BasePush struct {
 	Repo   string
 	Branch string
@@ -2448,6 +2450,11 @@ type TaskJoined struct {
 
 func (f TaskJoined) namedIssue() (string, bool) { return f.Issue, true }
 
+// PassedHeadOnBase is the outbox's answer of one task's base ancestry (the daemon's
+// baseAncestryRead): whether Base of Repo, at the commit Tip, holds Head, the task's passed head
+// (Held), as read at the task's base ancestry epoch Epoch (record.PlanTask.BaseAncestryEpoch). The
+// workflow records it only while Base is still the task's base, Head its passed head and Epoch its
+// epoch: a push, a deletion or a retarget since the read began answers it again.
 type PassedHeadOnBase struct {
 	Issue      string
 	Generation uint64
@@ -2455,6 +2462,9 @@ type PassedHeadOnBase struct {
 	Head       string
 	Repo       string
 	Base       string
+	Tip        string
+	Epoch      int64
+	Held       bool
 }
 
 func (f PassedHeadOnBase) namedIssue() (string, bool) { return f.Issue, true }

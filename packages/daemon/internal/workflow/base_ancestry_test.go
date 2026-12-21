@@ -39,7 +39,7 @@ func TestATestersFailureOfWorkTheBaseHoldsRecordsADefectAndGoesOn(t *testing.T) 
 			})
 			if tc.held {
 				mustTake(t, "the base ancestry read", applyFactsRaw(t, f.pool, f.engine)("base-held", intake.PassedHeadOnBase{
-					Issue: f.issue.Key, Generation: 1, Task: "m", Head: head, Repo: f.issue.Repo, Base: f.issue.DefaultBranch}))
+					Issue: f.issue.Key, Generation: 1, Task: "m", Head: head, Repo: f.issue.Repo, Base: f.issue.DefaultBranch, Tip: "main-1", Held: true}))
 			}
 			deliverStart(t, f.pool, f.issue.Key, "m", claim.RoleTester)
 			fact := completedBy(t, f.issue.Key, claim.RoleTester, "test-m", "m", "fail")
@@ -111,14 +111,27 @@ func TestABasePushQueuesTheReadOfThePassedHeadsItsBaseMayHold(t *testing.T) {
 	reads("after the push to main delivered again,", 1)
 
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `update plan_tasks set passed_head_on_base = 'head-m' where issue = $1 and generation = 1 and task = 'm'`, f.issue.Key)
+		wrote, err := recordHeldOnBase(t.Context(), tx, f.engine.store, f.issue.Key, 1, "m", "head-m")
+		if err == nil && !wrote {
+			t.Fatal("the base ancestry of m at head-m was not recorded")
+		}
 		return err
 	})
 	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, "base_ancestry_read"); err != nil {
 		t.Fatal(err)
 	}
+	// A push of the base the answer is of moves the commit it was read at: a fast-forward keeps the
+	// head, a rewrite can drop it, and no push says which, so the base is read again.
 	mustTake(t, "a push to main once the base holds head-m", apply("push-main-2", intake.BasePush{Repo: "sjawhar/legion", Branch: "main", Before: "main-1", After: "main-2"}))
-	reads("after a push to main once the base was read to hold head-m,", 0)
+	reads("after a push to main once the base was read to hold head-m,", 1)
+	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.PassedHeadOnBase != "head-m" || m.BaseAncestryEpoch != 3 {
+		t.Fatalf("M after the third push to main = %+v, want its answer kept and its epoch moved on once by each push to main", m)
+	}
+	if _, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, f.issue.Key, "base_ancestry_read"); err != nil {
+		t.Fatal(err)
+	}
+	mustTake(t, "a push to another branch once the base holds head-m", apply("push-release-2", intake.BasePush{Repo: "sjawhar/legion", Branch: "release/v7.1", After: "release-2"}))
+	reads("after a push to no base of M once the base was read to hold head-m,", 0)
 }
 
 // planReads counts the engine's reads of each issue's plan.
@@ -212,7 +225,7 @@ func TestAFailureOfWorkThatLeavesMainHoldsTheMergingAttesterNoLonger(t *testing.
 				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "a", "head-a")
 			})
 			mustTake(t, "the read that main holds A", applyFactsRaw(t, f.pool, f.engine)("a-on-main", intake.PassedHeadOnBase{
-				Issue: f.issue.Key, Generation: 1, Task: "a", Head: "head-a", Repo: f.issue.Repo, Base: f.issue.DefaultBranch}))
+				Issue: f.issue.Key, Generation: 1, Task: "a", Head: "head-a", Repo: f.issue.Repo, Base: f.issue.DefaultBranch, Tip: "main-1", Held: true}))
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
 			mustTake(t, "C's tester's failure of A on main", f.complete("c", claim.RoleTester, "test-c", "fail", "failed-a", "a"))
 			held := tasksOf(t, f.pool, f.engine, f.issue.Key)

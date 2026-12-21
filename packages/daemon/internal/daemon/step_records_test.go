@@ -515,7 +515,7 @@ func (r *stepRecordsRig) rollBackHandoffReport() {
 // of a failure's mark, which this release's read of a phases row names, so its way back is
 // deferred, as handoffReportMigration's is. 20261219223239_passed_head_on_base's runs in the walk:
 // its way back also takes its outbox kind away, which the older ways back of the outbox kinds need
-// gone, and no read below names its column.
+// gone, and no read below names its columns.
 var currentReadColumnMigrations = []int{20261219232358}
 
 // rollBackCurrentReadColumns runs the ways back of currentReadColumnMigrations after the

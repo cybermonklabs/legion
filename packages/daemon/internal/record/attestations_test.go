@@ -75,6 +75,11 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	})
 }
 
+// An answer of a task's base is recorded only for the head the task passed at and at the epoch the
+// read began at, and a carry of the run keeps it with what it is bound to. A later pass discards a
+// comparison of the old head; an event that moved the epoch on (SupersedeBaseAncestry) discards a
+// comparison begun before it and keeps the answer the record holds; an answer that the base does
+// not hold the head clears it, fenced alike.
 func TestPassedHeadOnBaseIsFencedAndCarried(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -82,32 +87,55 @@ func TestPassedHeadOnBaseIsFencedAndCarried(t *testing.T) {
 	issue := issueFixture(planIssue)
 	gen := issue.Generation
 	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
+	held := func(head, tip string, epoch int64) BaseAncestry {
+		return BaseAncestry{Head: head, Repo: issue.Repo, Branch: "main", Tip: tip, Epoch: epoch, Held: true}
+	}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
 		putPlan(t, tx, v, tasks, steps)
 		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h1"))
-		wrote, err := records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1")
+		wrote, err := records.RecordBaseAncestry(ctx, tx, planIssue, gen, "a", held("h1", "t1", 0))
 		must(t, err)
 		if !wrote {
 			t.Fatal("the current passed head was not recorded")
 		}
+		must(t, records.SupersedeBaseAncestry(ctx, tx, planIssue, gen, "a"))
+		if wrote, err = records.RecordBaseAncestry(ctx, tx, planIssue, gen, "a", held("h1", "t0", 0)); err != nil || wrote {
+			t.Fatalf("an answer read before the push that moved the epoch on wrote %t, %v; want nothing", wrote, err)
+		}
+		if wrote, err = records.RecordBaseAncestry(ctx, tx, planIssue, gen, "a", BaseAncestry{Head: "h1", Epoch: 0}); err != nil || wrote {
+			t.Fatalf("a not-held answer read before the push wrote %t, %v; want nothing", wrote, err)
+		}
+		if task, _ := readPlan(t, tx, planIssue, gen).TaskOf("a"); task.PassedHeadOnBaseTip != "t1" || task.BaseAncestryEpoch != 1 ||
+			!task.HeldOnBase(issue.Repo, "main") || task.HeldOnBase(issue.Repo, "release") {
+			t.Fatalf("after the push task = %+v, want the answer of main at t1 kept at epoch 1, of main alone", task)
+		}
+		if wrote, err = records.RecordBaseAncestry(ctx, tx, planIssue, gen, "a", held("h1", "t2", 1)); err != nil || !wrote {
+			t.Fatalf("the read after the push wrote %t, %v; want its commit recorded", wrote, err)
+		}
 		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h2"))
-		wrote, err = records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1")
-		must(t, err)
-		if wrote {
-			t.Fatal("a stale comparison overwrote the current task")
+		if wrote, err = records.RecordBaseAncestry(ctx, tx, planIssue, gen, "a", held("h1", "t3", 1)); err != nil || wrote {
+			t.Fatalf("a stale comparison of the old head wrote %t, %v; want nothing", wrote, err)
 		}
 		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
 		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+2, false))
 		for _, generation := range []uint64{gen, gen + 1} {
 			task, ok := readPlan(t, tx, planIssue, generation).TaskOf("a")
-			if !ok || task.PassedHead != "h2" || task.PassedHeadOnBase != "h1" {
-				t.Fatalf("generation %d task = %+v, want h2 with the earlier h1 answer", generation, task)
+			if !ok || task.PassedHead != "h2" || task.PassedHeadOnBase != "h1" || task.PassedHeadOnBaseBranch != "main" ||
+				task.PassedHeadOnBaseTip != "t2" || task.BaseAncestryEpoch != 1 || task.HeldOnBase(issue.Repo, "main") {
+				t.Fatalf("generation %d task = %+v, want h2 with the earlier h1 answer of main at t2, which counts for h2 nowhere", generation, task)
 			}
 		}
 		task, ok := readPlan(t, tx, planIssue, gen+2).TaskOf("a")
-		if !ok || task.PassedHead != "" || task.PassedHeadOnBase != "" {
+		if !ok || task.PassedHead != "" || task.PassedHeadOnBase != "" || task.PassedHeadOnBaseBranch != "" || task.BaseAncestryEpoch != 0 {
 			t.Fatalf("fresh generation task = %+v, want no inherited heads", task)
+		}
+		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h1"))
+		if wrote, err = records.RecordBaseAncestry(ctx, tx, planIssue, gen, "a", BaseAncestry{Head: "h1", Epoch: 1}); err != nil || !wrote {
+			t.Fatalf("a not-held answer at the task's epoch wrote %t, %v; want its answer cleared", wrote, err)
+		}
+		if task, _ := readPlan(t, tx, planIssue, gen).TaskOf("a"); task.PassedHeadOnBase != "" || task.PassedHeadOnBaseTip != "" {
+			t.Fatalf("after the not-held answer task = %+v, want no answer", task)
 		}
 	})
 }
@@ -140,7 +168,8 @@ func TestAClearedBaseAncestryNamesItsIssueForTheSettle(t *testing.T) {
 				must(t, writeIssue(ctx, tx, records, issue))
 				putPlan(t, tx, v, tasks, steps)
 				must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", "h1"))
-				if wrote, err := records.SetPassedHeadOnBase(ctx, tx, planIssue, gen, "a", "h1"); err != nil || !wrote {
+				if wrote, err := records.RecordBaseAncestry(ctx, tx, planIssue, gen, "a", BaseAncestry{Head: "h1", Repo: issue.Repo, Branch: "main",
+					Tip: "t1", Held: true}); err != nil || !wrote {
 					t.Fatalf("record the base ancestry of a: %t, %v", wrote, err)
 				}
 				kept := WithIssueWrites(ctx)

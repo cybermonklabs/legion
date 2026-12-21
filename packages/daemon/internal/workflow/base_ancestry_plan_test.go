@@ -29,7 +29,7 @@ func TestChangingAStoppedTasksBaseClearsItsAncestryAndRejectsAnOldRead(t *testin
 			return err
 		}
 		for _, pair := range [][2]string{{"a", "head-a"}, {"c", "head-c"}} {
-			wrote, err := records.SetPassedHeadOnBase(ctx, tx, root.Key, root.Generation, pair[0], pair[1])
+			wrote, err := recordHeldOnBase(ctx, tx, records, root.Key, root.Generation, pair[0], pair[1])
 			if err != nil {
 				return err
 			}
@@ -56,7 +56,7 @@ func TestChangingAStoppedTasksBaseClearsItsAncestryAndRejectsAnOldRead(t *testin
 		t.Fatalf("the changed base queued %d reads, want one", len(got))
 	}
 	mustTake(t, "the late old-base result", applyFactsRaw(t, pool, engine)("old-base-result", intake.PassedHeadOnBase{
-		Issue: root.Key, Generation: root.Generation, Task: "c", Head: "head-c", Repo: root.Repo, Base: oldBase}))
+		Issue: root.Key, Generation: root.Generation, Task: "c", Head: "head-c", Repo: root.Repo, Base: oldBase, Tip: "tip-of-" + oldBase, Held: true}))
 	if c := tasksOf(t, pool, engine, root.Key)["c"]; c.PassedHeadOnBase != "" {
 		t.Fatalf("an old-base result restored c's ancestry: %+v", c)
 	}
@@ -74,7 +74,7 @@ func TestRepositoryCorrectionClearsAncestryAndRejectsAnOldRead(t *testing.T) {
 		if err := records.SetPassedHead(t.Context(), tx, root.Key, root.Generation, "m", "head-m"); err != nil {
 			return err
 		}
-		wrote, err := records.SetPassedHeadOnBase(t.Context(), tx, root.Key, root.Generation, "m", "head-m")
+		wrote, err := recordHeldOnBase(t.Context(), tx, records, root.Key, root.Generation, "m", "head-m")
 		if err == nil && !wrote {
 			t.Fatal("seed ancestry wrote nothing")
 		}
@@ -91,7 +91,8 @@ func TestRepositoryCorrectionClearsAncestryAndRejectsAnOldRead(t *testing.T) {
 		t.Fatalf("repository correction queued %d ancestry reads, want one", len(got))
 	}
 	mustTake(t, "the late old-repository result", applyFactsRaw(t, pool, engine)("old-repository-result", intake.PassedHeadOnBase{
-		Issue: root.Key, Generation: root.Generation, Task: "m", Head: "head-m", Repo: root.Repo, Base: root.DefaultBranch}))
+		Issue: root.Key, Generation: root.Generation, Task: "m", Head: "head-m", Repo: root.Repo, Base: root.DefaultBranch,
+		Tip: "tip-of-" + root.DefaultBranch, Held: true}))
 	if m := tasksOf(t, pool, engine, root.Key)["m"]; m.PassedHeadOnBase != "" {
 		t.Fatalf("an old-repository result restored m's ancestry: %+v", m)
 	}

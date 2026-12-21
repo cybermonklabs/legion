@@ -5,13 +5,23 @@ import (
 	"testing"
 )
 
+// baseAncestryColumns are the columns 20261219223239_passed_head_on_base adds to plan_tasks: a
+// task's base ancestry answer, what it is bound to, and the epoch that fences a read's answer.
+var baseAncestryColumns = map[string]string{
+	"passed_head_on_base": "text NO ''::text", "passed_head_on_base_repo": "text NO ''::text",
+	"passed_head_on_base_branch": "text NO ''::text", "passed_head_on_base_tip": "text NO ''::text",
+	"base_ancestry_epoch": "bigint NO 0",
+}
+
 func TestPassedHeadOnBaseMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	const version = 20261219223239
 	before := emptyStore(t)
 	migrateThrough(t, before, version-1)
-	if got := columnShape(t, before, "plan_tasks", "passed_head_on_base"); got != "" {
-		t.Fatalf("before migration the column exists: %s", got)
+	for column := range baseAncestryColumns {
+		if got := columnShape(t, before, "plan_tasks", column); got != "" {
+			t.Fatalf("before migration the column %s exists: %s", column, got)
+		}
 	}
 	beforeShape := schemaShape(t, before)
 	st := emptyStore(t)
@@ -21,15 +31,15 @@ func TestPassedHeadOnBaseMigrationAndWayBack(t *testing.T) {
 		insert into plan_tasks (issue, generation, task, plan_version, block_text, state)
 		values ('LEGION-2', 1, 'a', 1, 'Build it.', 'waiting')`)
 	migrateThrough(t, st, version)
-	if got := columnShape(t, st, "plan_tasks", "passed_head_on_base"); got == "" {
-		t.Fatal("migration did not add plan_tasks.passed_head_on_base")
+	for column, want := range baseAncestryColumns {
+		if got := rowsAsText(t, st, `select data_type || ' ' || is_nullable || ' ' || column_default from information_schema.columns
+			where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = $1`, column); !reflect.DeepEqual(got, []string{want}) {
+			t.Fatalf("column %s type, nullability and default = %q, want %s", column, got, want)
+		}
 	}
-	if got := rowsAsText(t, st, `select data_type || ' ' || is_nullable from information_schema.columns
-		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'passed_head_on_base'`); !reflect.DeepEqual(got, []string{"text NO"}) {
-		t.Fatalf("column type and nullability = %q, want text NO", got)
-	}
-	if got := rowsAsText(t, st, `select passed_head_on_base from plan_tasks where issue = 'LEGION-2'`); !reflect.DeepEqual(got, []string{""}) {
-		t.Fatalf("new task's base ancestry = %q, want an empty head", got)
+	if got := rowsAsText(t, st, `select passed_head_on_base || '|' || passed_head_on_base_repo || '|' || passed_head_on_base_branch || '|' ||
+		passed_head_on_base_tip || '|' || base_ancestry_epoch from plan_tasks where issue = 'LEGION-2'`); !reflect.DeepEqual(got, []string{"||||0"}) {
+		t.Fatalf("new task's base ancestry = %q, want no answer at epoch 0", got)
 	}
 	afterShape := schemaShape(t, st)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values

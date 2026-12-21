@@ -260,61 +260,171 @@ func (s *Postgres) SetPassedHead(ctx context.Context, tx pgx.Tx, issue string, g
 	return nil
 }
 
-// SetPassedHeadOnBase discards an ancestry answer if the task passed at another head meanwhile.
-func (s *Postgres) SetPassedHeadOnBase(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, head string) (bool, error) {
-	if head == "" {
-		return false, fmt.Errorf("record base ancestry of task %s of %s: no passed head", task, issue)
+// TaskBase is the base of task id's pull request, the branch a read of its base ancestry reads:
+// the base its own pull request records (own, Store.PullRequestRowOfTask, the pull request the
+// workflow core's loader gives the task), where the record holds that pull request with a base, since
+// a pull request can target another base than the plan gives it and GitHub moves it with no new
+// head; else the base the plan gives it (BaseOf).
+func (p StoredPlan) TaskBase(issue Issue, id string, own *PullRequest) (string, error) {
+	if own != nil && own.Base != "" {
+		return own.Base, nil
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set passed_head_on_base = $4
-		where issue = $1 and generation = $2 and task = $3 and passed_head = $4 and passed_head_on_base <> $4`,
-		issue, int64(generation), task, head)
+	return p.BaseOf(issue, id)
+}
+
+// ReadTaskBase is TaskBase of task with its own pull request read from store.
+func ReadTaskBase(ctx context.Context, tx pgx.Tx, store Store, issue Issue, plan *StoredPlan, task PlanTask) (string, error) {
+	own, err := store.PullRequestRowOfTask(ctx, tx, task.ID)
 	if err != nil {
-		return false, fmt.Errorf("record base ancestry of task %s of %s: %w", task, issue, err)
+		return "", err
+	}
+	return plan.TaskBase(issue, task.Task, own)
+}
+
+// HeldOnBase says whether t's base ancestry answer counts: a read found that base, the branch of
+// repo t's pull request targets now (TaskBase), holds t's passed head. An answer of another branch
+// or repository, or of an earlier passed head, counts for nothing.
+func (t PlanTask) HeldOnBase(repo, base string) bool {
+	return t.PassedHead != "" && t.PassedHeadOnBase == t.PassedHead &&
+		strings.EqualFold(t.PassedHeadOnBaseRepo, repo) && t.PassedHeadOnBaseBranch == base
+}
+
+// PassedHeadHeldOnBase is HeldOnBase of task at the base the record gives it now (ReadTaskBase): R7's
+// second way to main, as the workflow core's loader, the engine and a push of a base each read it.
+// A task with no answer for its passed head reads no pull request.
+func PassedHeadHeldOnBase(ctx context.Context, tx pgx.Tx, store Store, issue Issue, plan *StoredPlan, task PlanTask) (bool, error) {
+	if task.PassedHead == "" || task.PassedHeadOnBase != task.PassedHead {
+		return false, nil
+	}
+	base, err := ReadTaskBase(ctx, tx, store, issue, plan, task)
+	if err != nil {
+		return false, err
+	}
+	return task.HeldOnBase(issue.Repo, base), nil
+}
+
+// IsSHA1CommitID says whether id is a full SHA-1 commit id, 40 lower-case hex digits: the form a
+// defect's head takes (store migration 20261201223437_done_by_checks), which a failure of work on
+// main records from the passed head the base holds. Only such a passed head is read on its base:
+// GitHub's compare reads an abbreviated id or a branch's name as the commit it names, and an answer
+// of that commit is no answer of the name.
+func IsSHA1CommitID(id string) bool {
+	return len(id) == 40 && strings.Trim(id, "0123456789abcdef") == ""
+}
+
+// BaseAncestry is one answer of a read of a task's base: whether Branch of Repo, at the commit Tip,
+// holds Head, the task's passed head, as read at the task's epoch Epoch (PlanTask.BaseAncestryEpoch).
+type BaseAncestry struct {
+	Head, Repo, Branch, Tip string
+	Epoch                   int64
+	Held                    bool
+}
+
+// RecordBaseAncestry records answer, of task's base. A held answer becomes the task's answer, bound
+// to its repository, branch and commit; an answer that the base does not hold the head clears the
+// answer the task holds. Neither is recorded where the task passed at another head meanwhile, or
+// where an event since the read began moved the task's epoch on (SupersedeBaseAncestry,
+// ClearTaskBaseAncestry, ClearIssueBaseAncestry): the answer may be of a commit its branch no longer
+// stands at. It answers whether it wrote. A cleared answer names the issue among the writes
+// (IssuesWritten), as a clear does.
+func (s *Postgres) RecordBaseAncestry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, answer BaseAncestry) (bool, error) {
+	describe := fmt.Sprintf("record base ancestry of task %s of %s", task, issue)
+	if answer.Head == "" {
+		return false, fmt.Errorf("%s: no passed head", describe)
+	}
+	statement := `update plan_tasks set passed_head_on_base = '', passed_head_on_base_repo = '', passed_head_on_base_branch = '',
+		passed_head_on_base_tip = ''
+		where issue = $1 and generation = $2 and task = $3 and passed_head = $4 and base_ancestry_epoch = $5 and passed_head_on_base <> ''`
+	args := []any{issue, int64(generation), task, answer.Head, answer.Epoch}
+	if answer.Held {
+		if answer.Repo == "" || answer.Branch == "" || answer.Tip == "" {
+			return false, fmt.Errorf("%s: the answer that the base holds %s names no repository, branch or commit it was read of", describe, answer.Head)
+		}
+		statement = `update plan_tasks set passed_head_on_base = $4, passed_head_on_base_repo = $6, passed_head_on_base_branch = $7,
+			passed_head_on_base_tip = $8
+			where issue = $1 and generation = $2 and task = $3 and passed_head = $4 and base_ancestry_epoch = $5
+			and (passed_head_on_base, passed_head_on_base_repo, passed_head_on_base_branch, passed_head_on_base_tip) is distinct from ($4, $6, $7, $8)`
+		args = append(args, answer.Repo, answer.Branch, answer.Tip)
+	}
+	tag, err := tx.Exec(ctx, statement, args...)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
+	if !answer.Held && tag.RowsAffected() > 0 {
+		noteIssueWrite(ctx, issue)
+	}
 	return tag.RowsAffected() != 0, nil
 }
 
-// IssuesWithUnreadBaseHeads is each issue of project in repos with a passed head its base is not
-// known to hold, where branch may be that base (StoredPlan.BaseOf): the issue's default branch, the
-// branch of a need of that task, or the task's own join branch. It is a superset of the issues whose
-// base is branch, so a push reads the plan only of an issue its branch may be the base of.
-func (s *Postgres) IssuesWithUnreadBaseHeads(ctx context.Context, tx pgx.Tx, project string, repos []string, branch string) ([]string, error) {
+// IssuesWithBaseHeadsOn is each issue of project in repos with a passed head whose base may be
+// branch, or whose base ancestry answer is of branch: the issue's default branch, the branch of a
+// need of that task, the task's own join branch, the base a pull request of the issue records
+// (TaskBase), or the branch the answer is bound to. It is a superset of the issues whose answers a
+// push of branch can change, so a push reads the plan only of an issue its branch may be a base of.
+func (s *Postgres) IssuesWithBaseHeadsOn(ctx context.Context, tx pgx.Tx, project string, repos []string, branch string) ([]string, error) {
 	rows, err := tx.Query(ctx, `select distinct i.key from issues i
 		join plan_tasks t on t.issue = i.key and t.generation = i.generation
-		where i.project = $1 and lower(i.repo) = any($2)
-		and t.passed_head <> '' and t.passed_head_on_base <> t.passed_head
+		where i.project = $1 and lower(i.repo) = any($2) and t.passed_head <> ''
 		and (i.default_branch = $3
+			or t.passed_head_on_base_branch = $3
 			or coalesce(nullif(t.branch, ''), $4::text || i.key) || $5::text = $3
 			or exists (select 1 from plan_tasks n where n.issue = i.key and n.generation = i.generation and n.task = any(t.needs)
-				and coalesce(nullif(n.branch, ''), $4::text || i.key) = $3))
+				and coalesce(nullif(n.branch, ''), $4::text || i.key) = $3)
+			or exists (select 1 from pull_requests p where p.issue = i.key and p.base = $3))
 		order by i.key`, project, repos, branch, claim.IssueBranch(""), claim.JoinBranchSuffix)
 	if err != nil {
-		return nil, fmt.Errorf("read issues with unread base ancestry on %s: %w", branch, err)
+		return nil, fmt.Errorf("read issues with passed heads read on %s: %w", branch, err)
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *Postgres) ClearTaskBaseAncestry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
-	tag, err := tx.Exec(ctx, `update plan_tasks set passed_head_on_base = ''
-		where issue = $1 and generation = $2 and task = $3 and passed_head_on_base <> ''`, issue, int64(generation), task)
+// SupersedeBaseAncestry moves task's base ancestry epoch on and keeps its answer: a push moved the
+// branch the answer is read on, so a read begun before it may answer for a commit the branch no
+// longer stands at, and records nothing (RecordBaseAncestry). A fast-forward keeps every commit the
+// branch held, so the answer stands until the read the push asks for finds the head gone.
+func (s *Postgres) SupersedeBaseAncestry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set base_ancestry_epoch = base_ancestry_epoch + 1
+		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task)
 	if err != nil {
-		return fmt.Errorf("clear base ancestry of task %s of %s: %w", task, issue, err)
+		return fmt.Errorf("supersede the base ancestry reads of task %s of %s: %w", task, issue, err)
 	}
 	noteRowsWritten(ctx, tag)
-	if tag.RowsAffected() > 0 {
-		noteIssueWrite(ctx, issue)
-	}
 	return nil
 }
 
+// ClearTaskBaseAncestry clears task's base ancestry answer and moves its epoch on: the branch the
+// answer is of is the task's base no longer, or GitHub deleted it.
+func (s *Postgres) ClearTaskBaseAncestry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error {
+	return clearBaseAncestry(ctx, tx, issue, fmt.Sprintf("clear base ancestry of task %s of %s", task, issue),
+		`t.issue = $1 and t.generation = $2 and t.task = $3`, issue, int64(generation), task)
+}
+
+// ClearIssueBaseAncestry is ClearTaskBaseAncestry of every task of issue: its repository changed.
 func (s *Postgres) ClearIssueBaseAncestry(ctx context.Context, tx pgx.Tx, issue string) error {
-	tag, err := tx.Exec(ctx, `update plan_tasks set passed_head_on_base = '' where issue = $1 and passed_head_on_base <> ''`, issue)
+	return clearBaseAncestry(ctx, tx, issue, fmt.Sprintf("clear base ancestry of %s", issue), `t.issue = $1`, issue)
+}
+
+// clearBaseAncestry clears the base ancestry answer of each plan_tasks row t that matches, a
+// condition over args, and moves each row's epoch on, so a read begun before it records nothing
+// (RecordBaseAncestry). A clear that removed an answer names issue among the writes
+// (IssuesWritten), since the workflow core reads it; one that only moved an epoch names nothing.
+func clearBaseAncestry(ctx context.Context, tx pgx.Tx, issue, describe, matches string, args ...any) error {
+	rows, err := tx.Query(ctx, `update plan_tasks t set passed_head_on_base = '', passed_head_on_base_repo = '',
+		passed_head_on_base_branch = '', passed_head_on_base_tip = '', base_ancestry_epoch = t.base_ancestry_epoch + 1
+		from plan_tasks o where o.issue = t.issue and o.generation = t.generation and o.task = t.task and `+matches+`
+		returning o.passed_head_on_base <> ''`, args...)
 	if err != nil {
-		return fmt.Errorf("clear base ancestry of %s: %w", issue, err)
+		return fmt.Errorf("%s: %w", describe, err)
 	}
-	noteRowsWritten(ctx, tag)
-	if tag.RowsAffected() > 0 {
+	cleared, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if len(cleared) > 0 {
+		noteRecordWrite(ctx)
+	}
+	if slices.Contains(cleared, true) {
 		noteIssueWrite(ctx, issue)
 	}
 	return nil

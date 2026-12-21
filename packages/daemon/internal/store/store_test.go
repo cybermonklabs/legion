@@ -862,9 +862,10 @@ const claimStartObligationVersion = 20261217084906
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
-// passedHeadOnBaseVersion is the version of 20261219223239_passed_head_on_base, which adds
-// plan_tasks.passed_head_on_base: record's reads of a plan's tasks name it, so a fixture below it
-// that reads a plan through record applies it first (applyVersion).
+// passedHeadOnBaseVersion is the version of 20261219223239_passed_head_on_base, which adds the base
+// ancestry columns of plan_tasks (passed_head_on_base, what it is bound to and its epoch): record's
+// reads of a plan's tasks name them, so a fixture below it that reads a plan through record applies
+// it first (applyVersion).
 const passedHeadOnBaseVersion = 20261219223239
 
 // mainFailureDefectVersion is the version of 20261219232358_main_failure_defect, which adds the
