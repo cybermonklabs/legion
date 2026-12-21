@@ -68,7 +68,7 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 	var rest []string
 	for _, id := range ids {
 		if actor, own := written[id]; own {
-			authors[id] = actor
+			authors[id] = model.Actor{Kind: "user", ID: actor.ID}
 		} else {
 			rest = append(rest, id)
 		}
