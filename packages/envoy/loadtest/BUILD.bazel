@@ -17,6 +17,7 @@ go_library(
         "cloudsqlcpu.go",
         "codepaths.go",
         "copymeta.go",
+        "cshaped.go",
         "curves.go",
         "curvetrend.go",
         "dashboard.go",
@@ -153,6 +154,7 @@ go_test(
         "cloudsqlcpu_test.go",
         "codepaths_test.go",
         "copymeta_test.go",
+        "cshaped_test.go",
         "curves_test.go",
         "dashboard_test.go",
         "delivery_test.go",
@@ -234,6 +236,8 @@ go_test(
         anchored(ALONE),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        # cshaped_test.go runs a function of the c-shaped Job script.
+        "cshaped/cshaped-v26.sh",
         "//packages/envoy/cmd/listener",  # keep
         # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep

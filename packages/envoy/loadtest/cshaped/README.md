@@ -1,0 +1,107 @@
+# c-shaped's live sets in pairs
+
+This directory holds the part of c-shaped's Job that runs the live sets as pairs of head and base
+instances, and the SQL it runs between the head's starts. The Job's run script is the count Jobs'
+pieces (`lib.sh`, `corpus.sh`, `copy.sh`, `gcs.sh`, `copy-restore.sh`, `copy-tools-h6.sh`,
+`copy-restore-serial.sh`, `copy-templates-h6.sh`, `evidence.sh`) followed by `cshaped-v26.sh`.
+`loadgen cshaped-plan`, `cshaped-start`, `cshaped-judge` and `cshaped-stored-trace`
+(`../cshaped.go`) draw the schedule, record each server start, judge each set and judge each start
+over the counts stored.
+
+## Roles
+
+`ROLE` picks what one Job runs:
+
+- `record`: first the sets with the counts stored, the new page's reads with no stored count, a
+  start from a cutover's state whose fill runs to its end, one sweep, and the first, third, fourth
+  and sixth controls; then the live sets. The sets with the counts stored run soon after
+  `copy_head`'s first start, because a server over those counts sweeps every issue at its start on
+  a UTC day the lease has not served. Before each such start the Job logs the sweep lease's rows
+  and whether they serve today (`sweep-lease.sql`, `SWEEP-LEASE` lines).
+- `rerun`: the live kinds that `LIVE_KINDS` names, for a set that a Job found too noisy.
+- `control`: the live sets against the second control's build, each read naming its delay in
+  `X-Cshaped-Delay-Ms`, from the table in `CONTROL_DELAYS`.
+- `calibration`: the live sets with the base in the head's place, reading until cuts drawn from
+  the recorded ones.
+
+`SEED` fixes the order within each pair before the run. `DRY_RUN=1` runs every step of the
+schedule at small sizes over a small copy that the Job seeds, for a check of the script only; in
+the record role it also deletes the sweep lease's rows once before the stored start that
+`DRY_SERVE_DAY` names (`minute` by default), so the day-serving start runs, and once before the
+stored start that `DRY_OVERLAP` names (`warm` by default) after its day was served, so that start
+sweeps and its set runs again.
+
+## Each server over its own Postgres
+
+The head's databases are in one Postgres and the base's in another (port 5433, database names
+ending in `_b`), started with the same settings; the Job stops if the two servers' settings
+differ. Each side's database is restored from the pinned dump by the same `restore_copy`.
+
+## The reset between the head's starts
+
+Each start of the head begins in a cutover's state, made again in place with Postgres up and the
+head's server stopped (`reset.sql`):
+
+1. One transaction deletes the definition's stored counts and issue marks, then its row of
+   `issue_backlink_count_definitions` (which removes its rows of `issue_backlink_mark_queue` and
+   `issue_backlink_count_reports` by `on delete cascade`), empties `issue_backlink_count_claims`
+   and `issue_backlink_marks`, and deletes the sweep lease's rows of `duty_passes`. The sweep
+   records a served day under two keys, `backlink-count-sweep` and
+   `backlink-count-sweep/<period in ns>`, and either one marks the day served, so both go. The
+   transaction refuses a database with a second definition, and fails if any row of a definition
+   is left.
+2. `VACUUM (ANALYZE)` of the seven count tables and `duty_passes`, after the commit and before
+   the start.
+3. Before each start the Job logs each of those tables' rows, the definition row or `absent`,
+   and the sweep lease's rows of `duty_passes` or `absent` (`reset-state.sql`, `RESET` lines).
+4. Each side's server starts once before its first timed start, the head's with its worker off,
+   and reads each issue in each form five times: the head's start applies its own migrations and
+   the base's its migration and its start-up refresh. Then the database is vacuumed and analyzed.
+
+Before and after each head start's reads the Job logs Postgres's autovacuum workers and each
+reset table's autovacuum and autoanalyze counts and times (`autovacuum.sql`, `AUTOVACUUM` lines),
+and names an overlap where a worker held a reset table at either reading or a count moved.
+
+Nothing else holds the fill's or the sweep's state: the fill's slots are transaction advisory
+locks, and the sweep's lease is a session lock, both gone with the server's connections.
+
+## The starts over the counts stored
+
+The fill, the sweep and the mark loop send the same count statement as a live read, so the reads
+of a start over the counts stored are told apart from the worker's counts by the counts its server
+logs:
+
+1. Before the start, where the sweep lease serves no part of today's UTC day over the database,
+   one start of the head runs until the duty logs `dispatch duty: leased pass ran` for the lease
+   `backlink-count-sweep`, which it writes after the day's record (`serve_day`). A start on a
+   served day starts no sweep.
+2. After the start's reads, once its worker has stored nothing for 3 s, the Job takes the size of
+   the start's log, then reads its calls of the count statement. Its limit is one call for each
+   count logged within that size for the count's public part, plus one for each of the counted
+   issue's candidate readers. The `STORED-TRACE` line (`loadgen cshaped-stored-trace`) gives the
+   calls, the limit and the gap between them: calls at the limit pass, above it fail, and below
+   it leave the rule unproven, since a read's call could hide in the gap. A `STORED-TRACE-COUNT`
+   line names each logged count with its 1 + R. A count logged after the size was taken raises
+   nothing, since its calls can only push the start over, and its line names it late. The
+   candidate readers are counted by the head's own statement (`backlinkReadersSQL`), which the Job
+   writes out of the head at its start (`readers_sql_test.go.txt`, `READERS` line).
+3. A count that sends its calls and then does not commit logs no count line. Its calls are traced
+   by `STORED-TRACE-ERROR` lines: the count loops' error lines of the server's log, and each error
+   of the start's database in the head's Postgres log since the start, with its SQLSTATE (40001,
+   40P01 and 23505 are the worker's retries), its statement and its parameters. The Job starts
+   both Postgres servers with `log_line_prefix='%m [%p] %d %e '` and
+   `log_parameter_max_length_on_error=-1` for this.
+4. A start whose log shows a sweep, before, during or after its reads, is not judged. Its process
+   stays up until the duty ends the sweep's leased pass, then its set runs again. After three runs
+   that each met a sweep the Job stops, and the set goes to INFRA-7172's architect.
+
+## Tests
+
+- `go test ./loadtest -run '^TestCshaped'` (from `packages/envoy`): the schedule, the pairing,
+  the seed's order, the cut drawing, the signed-rank and rank-sum tests, the shift, the noise
+  rule, the record of a start, the judgement of a whole schedule and the rule of a start over the
+  counts stored.
+- `reset-test.sh`, in a test pod with the tested head as its second ref: the reset over a
+  definition that filled, swept and holds a row in each table, and a start after it; and the
+  candidate readers that `readers.sql` counts against the head's own statement, and a start on a
+  served day that starts no sweep.

@@ -135,6 +135,15 @@ commands:
                    with links, rows, the three's sizes, arms, links and ranks in the fill's order,
                    the links ahead of the last of them, and drawn filler issues' arms; exit 1 on a
                    count short of the read's
+  cshaped-plan     c-shaped's live sets: the Job's schedule of starts, pairs and minutes, its order
+                   within each pair drawn from -seed; writes plan.json
+  cshaped-start    one server start's client reads joined to its access lines, with its cuts from
+                   the log or the plan; appends to the start and read records
+  cshaped-judge    every planned pair assembled from the records and each set judged: the signed-rank
+                   test and shift against the base's tolerance, the noise rule, the traces
+  cshaped-stored-trace
+                   one start over the counts stored judged by its log: its calls of the count
+                   statement against 1 + R for each logged count; exit 3 where a sweep ran in it
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -252,6 +261,14 @@ func main() {
 		err = runIssueReadsReadback(os.Args[2:])
 	case "issue-reads-copy-gate":
 		err = runIssueReadsCopyGate(os.Args[2:])
+	case "cshaped-plan":
+		err = runCshapedPlan(os.Args[2:])
+	case "cshaped-start":
+		err = runCshapedStart(os.Args[2:])
+	case "cshaped-judge":
+		err = runCshapedJudge(os.Args[2:])
+	case "cshaped-stored-trace":
+		err = runCshapedStoredTrace(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":
