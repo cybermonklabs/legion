@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -44,17 +43,18 @@ var v2BrokerCalls = map[string][]brokerCall{
 
 // TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the calls the /api/v2 credential
 // handlers make of the secrets broker to the refusals the broker answers on its routes, as its
-// generated HTTP reference reads them from its source (readBrokerReference): each refusal the
-// broker answers there is one the call declares, by the broker's code at the broker's status -
-// its 404 NOT_FOUND as the object the path names, and its refusals of Dispatch's own call at the
-// 502 (its token's) or 503 (its RATE_LIMITED, and its ISSUER_UNAVAILABLE, the broker's own 503) of
-// apicode's constants - and the call declares no other. A code the broker adds, renames or moves
-// to another status fails it, until the call declares it as the broker answers it. Each member a
-// refusal's body carries there beside code and error is one brokerRefusalV2 carries, so /api/v2
-// keeps it; answer_id, which the broker's answer middleware adds to every 4xx refusal
-// (internal/cipher/answer) rather than its route's writer, is outside the reference and
-// brokerRefusalV2 carries it too. Every /api/v2 route that relays to the broker is listed in
-// v2BrokerCalls.
+// reference generator prints them from its source into brokerRefusalsFile (readBrokerReference):
+// each refusal the broker answers there is one the call declares, by the broker's code at the
+// broker's status - its 404 NOT_FOUND as the object the path names, and its refusals of
+// Dispatch's own call at the 502 (its token's) or 503 (its RATE_LIMITED, and its
+// ISSUER_UNAVAILABLE, the broker's own 503) of apicode's constants - and the call declares no
+// other. A code the broker adds, renames or moves to another status fails the generator's test
+// until brokerRefusalsFile is written again, and then fails this one until the call declares it
+// as the broker answers it. Each member a refusal's body carries there beside code and error is
+// one brokerRefusalV2 carries, so /api/v2 keeps it; answer_id, which the broker's answer
+// middleware adds to every 4xx refusal (internal/cipher/answer) rather than its route's writer,
+// is outside the reference and brokerRefusalV2 carries it too. Every /api/v2 route that relays to
+// the broker is listed in v2BrokerCalls.
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
@@ -208,7 +208,7 @@ type brokerReference struct {
 
 // Capture from packages/envoy:
 //
-//	go run ./cmd/cipher-refgen --refusals ../.. | jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' > internal/dispatch/api/testdata/broker-refusals.json
+//	jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' cmd/cipher-refgen/testdata/refusals.json > internal/dispatch/api/testdata/broker-refusals.json
 func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile("testdata/broker-refusals.json")
@@ -228,43 +228,24 @@ func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
 	}
 }
 
-// cipherRefgenEnv names the runfiles path of the cipher-refgen binary the Bazel target declares:
-// //packages/envoy/cmd/cipher-refgen in its data and its $(rlocationpath) here. Under Bazel the
-// test runs that binary and builds none, so a target that names none fails.
-const cipherRefgenEnv = "CIPHER_REFGEN"
+// brokerRefusalsFile is the broker's coded refusals and the members of their bodies as its
+// reference generator prints them from the broker's source (cipher-refgen --refusals), committed
+// beside the generator, whose TestTheCommittedRefusalsAreWhatTheSourcePrints fails while the file
+// is stale. Reading the file, not the source, keeps every Go file the generator parses out of
+// this package's test inputs. The Bazel target holds it in its data.
+const brokerRefusalsFile = "packages/envoy/cmd/cipher-refgen/testdata/refusals.json"
 
-// readBrokerReference reads the refusals and their bodies from the model that generates the
-// broker's HTTP reference. The generator parses the broker's source without running the broker,
-// from the repository's files (repositoryRoot): under Bazel the cipher-refgen the target declares
-// (cipherRefgenEnv) over the files its runfiles hold, and under go test the one go run builds from
-// the checkout.
+// readBrokerReference reads the refusals and their bodies from brokerRefusalsFile, at the
+// repository's root (repositoryRoot).
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	root := repositoryRoot(t)
-	var command *exec.Cmd
-	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
-		binary := os.Getenv(cipherRefgenEnv)
-		if binary == "" {
-			t.Fatalf("under Bazel this test runs the cipher-refgen its target declares, and %s names none: "+
-				"put //packages/envoy/cmd/cipher-refgen in the target's data and its $(rlocationpath) in %s",
-				cipherRefgenEnv, cipherRefgenEnv)
-		}
-		command = exec.Command(filepath.Join(srcdir, filepath.FromSlash(binary)), "--refusals", root)
-	} else {
-		command = exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", root)
-		command.Dir = filepath.Join(root, "packages", "envoy")
-	}
-	output, err := command.Output()
+	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), filepath.FromSlash(brokerRefusalsFile)))
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			t.Fatalf("cipher-refgen --refusals: %v\n%s", err, exit.Stderr)
-		}
-		t.Fatalf("cipher-refgen --refusals: %v", err)
+		t.Fatalf("read the broker's refusals: %v", err)
 	}
-	reference, err := decodeBrokerReference(output)
+	reference, err := decodeBrokerReference(data)
 	if err != nil {
-		t.Fatalf("read the broker's reference: %v", err)
+		t.Fatalf("read the broker's refusals in %s: %v", brokerRefusalsFile, err)
 	}
 	return reference
 }

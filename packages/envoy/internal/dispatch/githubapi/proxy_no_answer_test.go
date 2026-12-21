@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// A read that GitHub answers not at all, a timeout or a dropped connection, is 502
-// GITHUB_UPSTREAM, whose text says the read failed, with one WARN line that names the read's
-// error. An answer kept from an earlier read is not served in GitHub's place, and the failed read
-// removes it.
-func TestAReadThatFailsWithNoAnswerIsA502AndDropsTheKeptAnswer(t *testing.T) {
+// A read that GitHub answers not at all, a timeout or a dropped connection, is a GitHub fault as a
+// 5xx is: it is served from the answer kept in the last ten minutes, with its Age and one WARN line
+// that names the read's error, and the kept answer survives it, so a GitHub 5xx after it still
+// serves that answer. With no kept answer it stays 502 GITHUB_UPSTREAM, whose text says the read
+// failed.
+func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		fail http.HandlerFunc
@@ -75,26 +76,22 @@ func TestAReadThatFailsWithNoAnswerIsA502AndDropsTheKeptAnswer(t *testing.T) {
 			}
 
 			failing.Store(false)
-			wantPull(t, read(upstreamPull))
+			wantKeptPull(t, read(upstreamPull), "")
 			now = now.Add(30 * time.Second)
 			failing.Store(true)
 			logged := captureProxyLog(t)
-			got = read(upstreamPull)
-			wantProxyError(t, got, http.StatusBadGateway, "GITHUB_UPSTREAM")
-			if _, message := errorBody(t, got); !strings.Contains(message, "failed") {
-				t.Errorf("error %q with an answer kept, want words that say the read failed", message)
-			}
+			wantKeptPull(t, read(upstreamPull), "30")
 			warnings := logged.Lines("level=WARN")
-			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, `msg="dispatch: GitHub proxy read failed"`) ||
-				!strings.Contains(warnings, "error=") {
-				t.Errorf("WARN lines %q, want one read-failed line that names the read's error", warnings)
+			if strings.Count(warnings, "\n") != 1 || !strings.Contains(warnings, `msg="dispatch: GitHub proxy served a kept answer"`) ||
+				!strings.Contains(warnings, "age_seconds=30") || !strings.Contains(warnings, "error=") {
+				t.Errorf("WARN lines %q, want one kept-answer line with age_seconds=30 that names the read's error", warnings)
 			}
 
-			// The failed read dropped the kept answer, so the next read asks GitHub without a
-			// validator and gets its answer.
+			// The failed read neither removed nor revalidated the kept answer.
 			failing.Store(false)
+			status.Store(http.StatusInternalServerError)
 			now = now.Add(10 * time.Second)
-			wantPull(t, read(upstreamPull))
+			wantKeptPull(t, read(upstreamPull), "40")
 		})
 	}
 }

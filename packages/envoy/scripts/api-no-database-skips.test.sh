@@ -45,15 +45,16 @@ run pass "$work/passing.xml" '^(TestOrdinary)$'
 
 report "$work/unexpected-top.xml" TestOrdinary TestOther=skipped
 run fail "$work/unexpected-top.xml" '^(TestOrdinary|TestOther)$'
-# The real allowance is keyed by the full name; omitting its result is unknown.
-report "$work/expected.xml" TestOrdinary TestNearCopyRefusalReplay=skipped
-run pass "$work/expected.xml" '^(TestOrdinary|TestNearCopyRefusalReplay)$'
+# The real allowance (database-skips.sh's EXPECTED_SKIPS) is keyed by the full name; omitting its
+# result is unknown.
+report "$work/expected.xml" TestOrdinary TestCountedWorkOfOneWalkOfTheList=skipped
+run pass "$work/expected.xml" '^(TestOrdinary|TestCountedWorkOfOneWalkOfTheList)$'
 report "$work/missing-expected.xml" TestOrdinary
-run fail "$work/missing-expected.xml" '^(TestOrdinary|TestNearCopyRefusalReplay)$'
+run fail "$work/missing-expected.xml" '^(TestOrdinary|TestCountedWorkOfOneWalkOfTheList)$'
 run pass "$work/missing-expected.xml" '^(TestOrdinary)$'
 
-report "$work/all-skipped.xml" TestNearCopyRefusalReplay=skipped
-run fail "$work/all-skipped.xml" '^(TestNearCopyRefusalReplay)$'
+report "$work/all-skipped.xml" TestCountedWorkOfOneWalkOfTheList=skipped
+run fail "$work/all-skipped.xml" '^(TestCountedWorkOfOneWalkOfTheList)$'
 report "$work/failed.xml" TestOrdinary=failure
 run fail "$work/failed.xml" '^(TestOrdinary)$'
 printf '<testsuites>' > "$work/broken.xml"

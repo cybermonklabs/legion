@@ -157,6 +157,7 @@ test("a TSX pair with one statement changed names that statement's line on each 
   expect(firstDifference("label.tsx", tsBefore, changed)).toMatchObject({
     fromLine: 4,
     toLine: 2,
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the expected text is TypeScript source that holds a template literal
     toText: 'return count === 1 ? "1 item" : `${count} items`;',
   });
 });
@@ -180,8 +181,11 @@ test("a comment marker inside a string or a regular expression is code", () => {
 });
 
 test("a shell or Starlark pair compares its lines without their # comments", () => {
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell source, where ${#list} is an array's length
   const before = '# Builds it.\necho "a # b" ${#list} # say it\nx=1\n';
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell source, where ${#list} is an array's length
   expect(firstDifference("run.sh", before, 'echo "a # b" ${#list}\nx=1\n')).toBeNull();
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the text is shell source, where ${#list} is an array's length
   expect(firstDifference("run.sh", before, 'echo "a # b" ${#list}\nx=2\n')).toMatchObject({
     fromLine: 3,
     toLine: 2,
@@ -268,6 +272,28 @@ const readByTheToolchain: [string, string, string, string][] = [
   ],
   ["a Python # noqa removed", "p.py", "import os  # noqa: F401\n", "import os\n"],
   ["a Python # type: ignore removed", "p.py", "x: int = 'a'  # type: ignore\n", "x: int = 'a'\n"],
+  ["a Python # NOQA removed", "p.py", "import os  # NOQA\n", "import os\n"],
+  [
+    "a Python # noqa after another comment removed",
+    "p.py",
+    "import os  # the API  # noqa: F401\n",
+    "import os  # the API\n",
+  ],
+  [
+    "a Python # pyright: ignore removed",
+    "p.py",
+    "x: int = 'a'  # pyright: ignore[reportAssignmentType]\n",
+    "x: int = 'a'\n",
+  ],
+  ["a Python # flake8: noqa removed", "p.py", "# flake8: noqa\nimport os\n", "import os\n"],
+  ["a Python # ruff: noqa removed", "p.py", "# ruff: noqa: F401\nimport os\n", "import os\n"],
+  ["a Python # pyright: strict removed", "p.py", "# pyright: strict\nx = 1\n", "x = 1\n"],
+  [
+    "a stub's # type: ignore removed",
+    "p.pyi",
+    "def f() -> int: ...  # type: ignore\n",
+    "def f() -> int: ...\n",
+  ],
   [
     "a TSX {/* @ts-expect-error */} removed",
     "x.tsx",
@@ -351,6 +377,24 @@ const onlyComments: [string, string, string, string][] = [
     "p.py",
     "x = 1\ny = 2\n# coding: latin-1\n",
     "x = 1\ny = 2\n",
+  ],
+  [
+    "a stub's comment that no tool reads",
+    "p.pyi",
+    "# Stubs for p.\ndef f() -> int: ...\n",
+    "def f() -> int: ...\n",
+  ],
+  [
+    "a Python comment that names noqa in its words",
+    "p.py",
+    "import os  # see the noqa docs\n",
+    "import os\n",
+  ],
+  [
+    "a Python comment that names flake8 and pyright in its words",
+    "p.py",
+    "x = 1  # flake8 and pyright read this file\n",
+    "x = 1\n",
   ],
 ];
 

@@ -225,8 +225,7 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
 	     'cpu_operator_cost','default_statistics_target','jit')),
 	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
-	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine'::regclass,
-	      'embeddings_cosine_message_block'::regclass)),
+	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine_message_block'::regclass)),
 	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
 	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
 	)`).Scan(&fixture); err != nil {
@@ -703,13 +702,21 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 		t.Fatalf("begin a transaction to read the fill's progress in: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	filled, err := (&server{}).embeddingProjectKeysFilled(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the fill's progress: %v", err)
+	}
 	// The statements of a search naming no kind, which is what this helper's callers run.
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, (&server{}).embeddingProjectKeysFilled(ctx, tx), false)
+	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, filled, false)
 	return statement
 }
 
 // TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins checks the shared arm generator
-// directly while present-time statements mask comment meaning.
+// directly while present-time statements mask comment meaning. No statement of this build runs
+// the comment arm, and the all-kind graph it walks is retired (store.RetiredIndexes), so no
+// database a test opens holds it: the test builds it again in its own clone, as a rollback's
+// rebuild does, to hold the generator's arm to taking its windows through an index before its
+// joins.
 func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 	t.Parallel()
 	const title, spec = "A title to embed for the comment arm's plan", "Body text."
@@ -717,6 +724,7 @@ func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	rebuildRetiredIndexes(t, database)
 	issue := createInteractionIssue(t, handler, "CARM", title, spec)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One remark, so the arm has a window to read."}, "alice")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.8, 3))
@@ -836,7 +844,9 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	}
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: vector}}
 	statements := &statementCounter{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
+	// The test reads the search's answer and plan, not its speed, so the meaning statement's 9 s share
+	// of the bound at a cut is a product bound it does not mean to race: it takes a value past any run.
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun})
 	statement := cutReadsMeaningStatement(t, statements, handler, "/api/v1/search/results?q="+searchAtCutQuery, cut)
 	plan := explainSearch(t, database, statement, searchMeaningScan, "analyze", "scale-0.01 search", 1)
 	requireCutWalkPlan(t, database, plan)

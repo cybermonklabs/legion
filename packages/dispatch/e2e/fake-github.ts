@@ -103,12 +103,13 @@ interface FakePull {
  *  `completed_at`, `html_url` and `output`, so the fake does too: a run that leaves
  *  `completed_at` unset answers null, as a run not yet completed does, one that leaves
  *  `html_url` unset answers the run's page on github.com, and one that leaves `output` unset
- *  answers a null title and summary, as a GitHub Actions job does. The read answers the run's
- *  `head_sha` as the commit asked, and each number of `pull_requests` as GitHub's minimal pull
- *  request (`listedPulls`), whose base repository is `pull_requests_base` (the run's own
- *  repository when unset); `[]` where `pull_requests` is unset, as GitHub answers a fork's push. */
+ *  answers a null title and summary, as a GitHub Actions job does. A run that omits `app_id`
+ *  names the GitHub Actions App (15368); a null `app_id` gives a null `app`. The fake answers
+ *  `head_sha` with the commit requested. Each `pull_requests` number gives a minimal pull
+ *  request (`listedPulls`), with base repository `pull_requests_base` or the run's own repository.
+ *  An unset `pull_requests` gives an empty list, as for a fork's push. */
 interface FakeCheckRun {
-  readonly app_id?: number;
+  readonly app_id?: number | null;
   readonly check_suite_id: number;
   readonly completed_at?: string | null;
   readonly conclusion: string | null;
@@ -1321,7 +1322,7 @@ const fake = {
             ...run
           }) => ({
             ...run,
-            app: { id: app_id ?? 15368, slug: "github-actions" },
+            app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
             check_suite: { id: check_suite_id },
             completed_at: completed_at ?? null,
             head_sha: sha,

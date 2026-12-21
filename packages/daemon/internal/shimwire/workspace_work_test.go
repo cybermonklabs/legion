@@ -26,7 +26,7 @@ func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 		},
 		"a reading with no work": WorkspaceWorkResult{ID: "read-2", OK: true, Head: strings.Repeat("b", 40)},
 		"a refusal": WorkspaceWorkResult{
-			ID: "read-3", Error: "Command timed out after 30 s (ran 30.0 s): jj log\n" + strings.Repeat("Error: the working copy is stale\n", 64),
+			ID: "read-3", Error: "Command timed out after 30 s (30.0 s since its budget began, 30.0 s of them in this command): jj log\n" + strings.Repeat("Error: the working copy is stale\n", 64),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
