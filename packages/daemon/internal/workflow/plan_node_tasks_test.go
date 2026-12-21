@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -115,7 +116,11 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 // below the old incarnation's, it inherits none of the old verdicts, its new verdict is stored under
 // its new block, and its first run's step record is none of the old incarnation's runs'. That holds
 // whether the daemon took the version that removed it or only the later version that recreated it
-// (plan.Task.Replaces). A text edit before either keeps the block, the pass and its attempt.
+// (plan.Task.Replaces). A task Legion refuses to remove, a running or a done one, is never freed:
+// when the owner restores its block after the refused removal, Dispatch dates the block from the
+// restore, and the daemon takes the restored version with the task, its block ID, its attempt and
+// its pass unchanged (keepHeldBlocks). A text edit of the attested task before any of this keeps
+// its block, its pass and its attempt.
 //
 // The step records differ because a place's count of starts only rises, across every generation
 // and every incarnation of its task (record's StartRun), and StepID hashes that count. Its control:
@@ -123,27 +128,38 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 // task's first run takes the old first run's record id.
 func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) {
 	t.Parallel()
-	for name, removedFirst := range map[string]bool{
-		"removed in a version the daemon took":          true,
-		"recreated in the next version the daemon took": false,
+	for name, c := range map[string]recreation{
+		"removed in a version the daemon took":           {state: record.TaskStopped, removedFirst: true},
+		"recreated in the next version the daemon took":  {state: record.TaskStopped},
+		"restored after a refused removal while it runs": {state: record.TaskRunning, removedFirst: true},
+		"restored after a refused removal once done":     {state: record.TaskDone, removedFirst: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			recreateTask(t, removedFirst)
+			recreateTask(t, c)
 		})
 	}
 }
 
-func recreateTask(t *testing.T, removedFirst bool) {
+// recreation is one case of TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver: the state
+// the attesting task c stands in when the owner removes it, and whether the daemon is given the
+// version that removes it before the version that adds its block back.
+type recreation struct {
+	state        record.TaskState
+	removedFirst bool
+}
+
+func recreateTask(t *testing.T, c recreation) {
+	t.Helper()
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
-	a, c, d := block("a", ""), block("c", "", "a"), block("d", "", "a", "c")
-	c.Steps = []plan.Step{{Role: "tester"}}
-	a.BlockID, c.BlockID, d.BlockID = root.Key+"/plan-md#a@1", root.Key+"/plan-md#c@1", root.Key+"/plan-md#d@1"
+	a, tester, d := block("a", ""), block("c", "", "a"), block("d", "", "a", "c")
+	tester.Steps = []plan.Step{{Role: "tester"}}
+	a.BlockID, tester.BlockID, d.BlockID = root.Key+"/plan-md#a@1", root.Key+"/plan-md#c@1", root.Key+"/plan-md#d@1"
 	records := record.NewStore()
 	evidence := record.Attestation{Issue: root.Key, Generation: root.Generation, Task: "a", Attester: "c", Position: 1,
 		Entry: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
@@ -160,57 +176,86 @@ func recreateTask(t *testing.T, removedFirst bool) {
 		}
 		return records.PutAttestation(ctx, tx, evidence)
 	})
-	tester := claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
-	for range 2 {
-		seedRun(t, pool, root.Key, root.Generation, "c", 1, tester, false)
+	token := claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
+	var oldRuns []taskRun
+	switch c.state {
+	case record.TaskStopped:
+		stopTasks(t, pool, root.Key, root.Generation, "c")
+		execSQL(t, pool, `update step_starts set run = 'ended' where issue = $1 and task = 'c' and run = 'open'`, root.Key)
+		for range 2 {
+			seedRun(t, pool, root.Key, root.Generation, "c", 1, token, false)
+		}
+		oldRuns = taskRunsOf(t, pool, root.Key, "c")
+	case record.TaskDone:
+		execSQL(t, pool, `update plan_tasks set state = 'done' where issue = $1 and task = 'c'`, root.Key)
 	}
-	oldRuns := taskRunsOf(t, pool, root.Key, "c")
-	stopTasks(t, pool, root.Key, root.Generation, "c")
 	apply := applyFacts(t, pool, engine)
-	register := func(version int, tasks ...plan.Task) {
+	give := func(version int, tasks ...plan.Task) intake.Result {
 		t.Helper()
-		mustTake(t, "register plan", apply(planID(root.Key, root.Generation, version),
-			laterVersion(t, root.Key, root.Generation, version, tasks...)))
+		return apply(planID(root.Key, root.Generation, version), laterVersion(t, root.Key, root.Generation, version, tasks...))
 	}
-	c.Text = "The same task with changed instructions."
-	register(2, a, c, d)
-	read := func(want string, present bool) {
+	stored := func() record.PlanTask {
 		t.Helper()
-		stored, ok := tasksOf(t, pool, engine, root.Key)["c"]
-		if ok != present || ok && stored.BlockID != want {
-			t.Fatalf("task c = %+v, present %t; want block %q, present %t", stored, ok, want, present)
+		task, ok := tasksOf(t, pool, engine, root.Key)["c"]
+		if !ok {
+			t.Fatalf("the plan of %s holds no task c", root.Key)
 		}
+		return task
 	}
-	read(c.BlockID, true)
-	if edited := tasksOf(t, pool, engine, root.Key)["c"]; edited.JoinAttempt != evidence.Attempt {
-		t.Fatalf("the edited task's attempt is %d, want %d", edited.JoinAttempt, evidence.Attempt)
-	}
-	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		kept, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil || len(kept) != 1 || kept[0].Verdict != "pass" || kept[0].Attempt != evidence.Attempt || kept[0].AttesterBlockID != c.BlockID {
-			t.Fatalf("the edited task's evidence = %+v (%v), want its pass at attempt %d under %s", kept, err, evidence.Attempt, c.BlockID)
+	held := func(why string) {
+		t.Helper()
+		if task := stored(); task.BlockID != tester.BlockID || task.JoinAttempt != evidence.Attempt {
+			t.Fatalf("%s: task c = %+v, want block %s at attempt %d", why, task, tester.BlockID, evidence.Attempt)
 		}
-		return nil
-	})
-	if removedFirst {
+		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			kept, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
+			if err != nil || len(kept) != 1 || kept[0].Verdict != "pass" || kept[0].Attempt != evidence.Attempt ||
+				kept[0].TaskBlockID != a.BlockID || kept[0].AttesterBlockID != tester.BlockID {
+				t.Fatalf("%s: the evidence = %+v (%v), want the pass on a by c at attempt %d under %s and %s",
+					why, kept, err, evidence.Attempt, a.BlockID, tester.BlockID)
+			}
+			return nil
+		})
+	}
+	a.Text = "The attested task with changed instructions."
+	if c.state != record.TaskDone {
+		tester.Text = "The same task with changed instructions."
+	}
+	mustTake(t, "the text edit", give(2, a, tester, d))
+	held("after the text edit")
+	if c.removedFirst {
 		d.Needs = []string{"a"}
-		register(3, a, d)
-		read("", false)
+		removal := give(3, a, d)
+		if c.state.Removable() {
+			mustTake(t, "the removal", removal)
+			if _, ok := tasksOf(t, pool, engine, root.Key)["c"]; ok {
+				t.Fatalf("the removal left task c")
+			}
+		} else if removal.Refusal == nil {
+			t.Fatalf("the removal of the %s task c = %+v, want it refused", c.state, removal)
+		}
 		d.Needs = []string{"a", "c"}
 	}
-	c.BlockID = root.Key + "/plan-md#c@4"
-	register(4, a, c, d)
-	read(c.BlockID, true)
-	recreated := tasksOf(t, pool, engine, root.Key)["c"]
-	if recreated.JoinAttempt >= evidence.Attempt || evidence.Attempt != 3 {
-		t.Fatalf("recreated task's attempt %d, old attempt %d; want the counter to start over", recreated.JoinAttempt, evidence.Attempt)
+	restored := tester
+	restored.BlockID = root.Key + "/plan-md#c@4"
+	mustTake(t, "the version that adds c's block back", give(4, a, restored, d))
+	if !c.state.Removable() {
+		held("after the restore")
+		if task := stored(); task.State != c.state {
+			t.Fatalf("the restore moved task c to %s, want it %s", task.State, c.state)
+		}
+		return
 	}
-	seedRun(t, pool, root.Key, root.Generation, "c", 1, tester, false)
+	recreated := stored()
+	if recreated.BlockID != restored.BlockID || recreated.JoinAttempt >= evidence.Attempt || evidence.Attempt != 3 {
+		t.Fatalf("recreated task c = %+v, old attempt %d; want block %s and the counter started over", recreated, evidence.Attempt, restored.BlockID)
+	}
+	seedRun(t, pool, root.Key, root.Generation, "c", 1, token, false)
 	runs := taskRunsOf(t, pool, root.Key, "c")
-	fresh := slices.IndexFunc(runs, func(run taskRun) bool { return run.block == c.BlockID })
-	if len(oldRuns) != 2 || fresh < 0 || slices.ContainsFunc(oldRuns, func(old taskRun) bool { return old.id == runs[fresh].id }) {
+	fresh := slices.IndexFunc(runs, func(run taskRun) bool { return run.block == restored.BlockID })
+	if len(oldRuns) < 2 || fresh < 0 || slices.ContainsFunc(oldRuns, func(old taskRun) bool { return old.id == runs[fresh].id }) {
 		t.Fatalf("the step records of c went from %+v to %+v; want the recreated task's first run under %s with an id no earlier run of c holds",
-			oldRuns, runs, c.BlockID)
+			oldRuns, runs, restored.BlockID)
 	}
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 		before, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
@@ -222,7 +267,7 @@ func recreateTask(t *testing.T, removedFirst bool) {
 			return err
 		}
 		current, err := records.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil || len(current) != 1 || current[0].AttesterBlockID != c.BlockID ||
+		if err != nil || len(current) != 1 || current[0].AttesterBlockID != restored.BlockID ||
 			current[0].Verdict != "fail" || current[0].SourceHead != evidence.SourceHead {
 			t.Fatalf("the new task's verdict was not stored at the same source head: %+v (%v)", current, err)
 		}

@@ -227,7 +227,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation), nil
 		}
 	}
-	refusal, err := e.compareVersion(ctx, tx, fact, &given)
+	refusal, err := e.compareVersion(ctx, tx, &fact, &given)
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
@@ -320,8 +320,10 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // runs in: the giver's tree for a plan waiting for its release (givenVersion.released), the
 // issue's own otherwise. A give of the version in force itself is taken (sameVersion), and compares
 // nothing. A later version is compared with the plan in force only where the route read that
-// version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
-func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
+// version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged). Before
+// it compares, it gives fact's version the held block ID of each task the plan in force cannot let
+// go (keepHeldBlocks), so givenRows writes that ID.
+func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
@@ -355,6 +357,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	held := heldPlan(given.stored, fact.Held)
+	fact.Plan = keepHeldBlocks(given.stored, held, fact.Plan)
 	changed, replaced := plan.ChangedAndReplacedTasks(held, fact.Plan)
 	given.replaced = replaced
 	var running []plan.Refusal
@@ -374,8 +377,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil &&
-			(given.replaced[id] || !e.definesRefusedRole(fact, given.stored, task, held)) {
+		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
 			running = append(running, *refusal)
 			continue
 		}
@@ -384,7 +386,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
-		moved, err := e.startedTasksMoved(*given.issue, fact, *given, running)
+		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, running)
 		if err != nil {
 			return nil, err
 		}
@@ -394,6 +396,28 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
+}
+
+// keepHeldBlocks is next with the held block ID on each task that Dispatch dates from a new block
+// but that the plan in force cannot let go: a version removes only a removable task
+// (record.TaskState.Removable), so a block the owner restores after Legion refused its removal
+// continues the task Legion holds. A removable task's new block stays a new task.
+func keepHeldBlocks(stored *record.StoredPlan, held, next plan.Plan) plan.Plan {
+	cloned := false
+	for i, task := range next.Tasks {
+		at := slices.IndexFunc(held.Tasks, func(h plan.Task) bool { return h.ID == task.ID })
+		if at < 0 || !task.Replaces(held.Tasks[at]) {
+			continue
+		}
+		if row, ok := stored.TaskOf(task.ID); !ok || row.State.Removable() {
+			continue
+		}
+		if !cloned {
+			next.Tasks, cloned = slices.Clone(next.Tasks), true
+		}
+		next.Tasks[i].BlockID = held.Tasks[at].BlockID
+	}
+	return next
 }
 
 // mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of

@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+// takes: the writer, and the attestation's fact, every member of which each write names: step, the
+// attesting run's step record id; entry and attempt, that run's entry and join attempt, 0 or more;
+// source_head, the attested task's head the step read; read_head, the head it read it at; verdict,
+// pass, fail or read; and report, the handoff the attesting completion named, which alone may be
+// left out, null or "" for none. task_block_id and attester_block_id name the block identities of
+// the attested and the attesting task, part of the key; a write of the release before names
+// neither, and a Dispatch of the release before drops them, so the deploy order is Dispatch before
+// the daemon (docs/site/src/content/docs/dispatch/server/processes.md, "Request bodies").
 type attestationInput struct {
 	Actor           *model.Actor `json:"actor"`
 	TaskBlockID     string       `json:"task_block_id,omitempty"`

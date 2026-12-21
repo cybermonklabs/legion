@@ -363,7 +363,9 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 
 // PutAttestation writes one attestation into task_attestations, replacing the row of its key only
 // with an attempt and entry not below the row's, and queues its write onto Dispatch
-// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds.
+// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds. It
+// names the attesting run's step record: a carried run gives a verdict in a generation it did not
+// start in, so the run is read in a's generation or the latest earlier one that holds it.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
@@ -372,10 +374,10 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 			task_block_id, attester_block_id, step_id)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
 			coalesce((select r.record->>'id' from step_starts r
-				where (r.issue, r.generation, r.task, r.kind, r.place, r.entry) = ($1,$2,$4,'step',$5,$6)
+				where r.issue = $1 and r.generation <= $2 and (r.task, r.kind, r.place, r.entry) = ($4,'step',$5,$6)
 					and (r.block_id = attester.block_id or r.block_id = '' and r.entry > 0)
 					and r.role = step.role and ($12 = '' or r.record->>'id' = $12)
-				order by (r.block_id = attester.block_id) desc, r.starts desc limit 1), '')
+				order by (r.block_id = attester.block_id) desc, r.generation desc, r.starts desc limit 1), '')
 		from (values ($1::text, $2::bigint, $3::text, $4::text, $5::int)) as key(issue, generation, task, attester, position)
 		left join plan_tasks target on (target.issue, target.generation, target.task) = (key.issue, key.generation, key.task)
 		left join plan_tasks attester on (attester.issue, attester.generation, attester.task) = (key.issue, key.generation, key.attester)
@@ -463,18 +465,18 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 
 // QueueOpenAttestations queues the write onto Dispatch (queueAttestationRecord) of each attestation
 // an open issue of project holds at its current generation, an issue whose phase is not done, that
-// no queued attestation_record row of the same key already writes, and answers how many it queued.
-// The boot runs it (workflowRuntime.openUncountedRuns): an earlier release wrote task_attestations
-// and queued no record, and this release queues one only on a change of a row (PutAttestation) or
-// a carry (CarryPlan), so without it such an attestation would reach Dispatch only when its step
-// ran again. A key whose row is still queued gets nothing more: that row goes out before any later
-// one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
-// Dispatch takes as the fact it holds and appends nothing for.
+// names the step record of its run and that no queued attestation_record row of the same key
+// already writes, and answers how many it queued. The boot runs it
+// (workflowRuntime.openUncountedRuns), so an attestation whose row left the queue reaches Dispatch
+// again without its step running again; Dispatch takes it as the fact it holds and appends nothing
+// for. A key whose row is still queued gets nothing more: that row goes out before any later one of
+// the key (outboxInOrder). A row an earlier release wrote names no step record, which Dispatch
+// cannot take, so it stays local and is not queued.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation`+currentAttestationTasks+`
-		where i.project = $1 and i.phase <> 'done'
+		where i.project = $1 and i.phase <> 'done' and a.step_id <> ''
 			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = a.issue
 				and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
 				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position

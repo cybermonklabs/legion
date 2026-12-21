@@ -57,7 +57,7 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 		task, start string
 		rows        int64
 	}{
-		{"fresh", "@38", firstHistoryPage},
+		{"fresh", "@38", 8},
 		{"steady", "@2", 39},
 	} {
 		var blocks []model.ArtifactBlock

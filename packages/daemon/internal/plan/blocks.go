@@ -502,7 +502,7 @@ func unpinned(reference string) string {
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && !next.Tasks[to].Replaces(held.Tasks[at]) && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
+	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
 		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
 		return nil
 	}

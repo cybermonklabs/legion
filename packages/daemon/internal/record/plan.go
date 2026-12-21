@@ -84,6 +84,10 @@ func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || sta
 // StepsPassed says that the task finished its own steps, whether or not it is attested.
 func (state TaskState) StepsPassed() bool { return state == TaskPassed || state == TaskDone }
 
+// Removable says whether a later version of the plan may remove a task in state: only a waiting or
+// a stopped task (Store.DeleteTasks), since a version changes nothing that runs or ran.
+func (state TaskState) Removable() bool { return state == TaskWaiting || state == TaskStopped }
+
 // StepWait is what the step at a running task's place waits for before its start is delivered
 // (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
 // another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
