@@ -15,6 +15,10 @@ go packages/envoy/internal/dispatch/workflowstore ^TestAcceptanceForPRTakesALate
 go packages/envoy/internal/dispatch/workflowstore ^TestAcceptanceForPRReadsOnlyThePullRequestItNames$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAcceptanceForPRReadsTheCurrentGenerationOnALegionPR$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAcceptanceForPRSkipsALaterTesterRun$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
+go packages/envoy/internal/dispatch/workflowstore ^TestLegionHeadBranchRequiresDaemonAcceptanceBeforeAnyRunEnds$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
+go packages/envoy/internal/dispatch/workflowstore ^TestLegionTaskHeadBranchClassifiesThePR$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
+go packages/envoy/internal/dispatch/workflowstore ^TestLegionHeadBranchMatchesTheExactIssueKey$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
+go packages/envoy/internal/dispatch/workflowstore ^TestFeatureHeadBranchKeepsAssigneesAcceptanceOffLegion$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
 go packages/envoy/internal/dispatch/workflowstore ^TestAcceptedCommitJudgesTheResultAndTheCommit$ packages/envoy/internal/dispatch/workflowstore/pull_request_acceptance_test.go
 go packages/envoy/internal/dispatch/api ^TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment$ packages/envoy/internal/dispatch/api/acceptance_reassigned_test.go
 go packages/envoy/internal/contracts ^TestIsLegionDaemonSession$ packages/envoy/internal/contracts/normalize_test.go

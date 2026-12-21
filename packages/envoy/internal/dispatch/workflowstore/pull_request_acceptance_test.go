@@ -75,18 +75,62 @@ func assigneeAcceptanceAt(t *testing.T, pool *store.Pool, number int, end time.T
 
 func requireLegionPR(t *testing.T, pool *store.Pool, repo string, number int, want bool) {
 	t.Helper()
-	got, err := IsLegionPR(t.Context(), pool, "LEG-1", repo, number)
+	requireLegionPRAt(t, pool, repo, number, "feature/x", want)
+}
+
+func requireLegionPRAt(t *testing.T, pool *store.Pool, repo string, number int, headBranch string, want bool) {
+	t.Helper()
+	got, err := IsLegionPR(t.Context(), pool, "LEG-1", repo, number, headBranch)
 	if err != nil || got != want {
-		t.Fatalf("Legion pull request %s#%d = %t, %v; want %t", repo, number, got, err, want)
+		t.Fatalf("Legion pull request %s#%d on %s = %t, %v; want %t", repo, number, headBranch, got, err, want)
 	}
 }
 
 func requirePRAcceptance(t *testing.T, pool *store.Pool, number int, want Step) {
 	t.Helper()
-	got, found, err := AcceptanceForPR(t.Context(), pool, "LEG-1", acceptanceRepo, number)
+	requirePRAcceptanceAt(t, pool, number, "feature/x", want)
+}
+
+func requirePRAcceptanceAt(t *testing.T, pool *store.Pool, number int, headBranch string, want Step) {
+	t.Helper()
+	got, found, err := AcceptanceForPR(t.Context(), pool, "LEG-1", acceptanceRepo, number, headBranch)
 	if err != nil || found != (want.ID != "") || got.ID != want.ID || got.EndCommit != want.EndCommit {
-		t.Fatalf("acceptance of #%d = %q at %q (found %t), %v; want %q at %q", number, got.ID, got.EndCommit, found, err, want.ID, want.EndCommit)
+		t.Fatalf("acceptance of #%d on %s = %q at %q (found %t), %v; want %q at %q", number, headBranch, got.ID, got.EndCommit, found, err, want.ID, want.EndCommit)
 	}
+}
+
+func TestLegionHeadBranchRequiresDaemonAcceptanceBeforeAnyRunEnds(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	t.Run("no step records", func(t *testing.T) {
+		requireLegionPRAt(t, pool, acceptanceRepo, 12, "legion/LEG-1", true)
+		requirePRAcceptanceAt(t, pool, 12, "legion/LEG-1", Step{})
+	})
+	t.Run("assignee cannot substitute", func(t *testing.T) {
+		assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
+		requirePRAcceptanceAt(t, pool, 12, "legion/LEG-1", Step{})
+	})
+}
+
+func TestLegionTaskHeadBranchClassifiesThePR(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	requireLegionPRAt(t, pool, acceptanceRepo, 12, "legion/LEG-1.fix-x", true)
+	requirePRAcceptanceAt(t, pool, 12, "legion/LEG-1.fix-x", Step{})
+}
+
+func TestLegionHeadBranchMatchesTheExactIssueKey(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	want := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
+	for _, branch := range []string{"legion/LEG-10", "legion/LEG-10.fix-x", "legion/LEG-1."} {
+		requireLegionPRAt(t, pool, acceptanceRepo, 12, branch, false)
+		requirePRAcceptanceAt(t, pool, 12, branch, want)
+	}
+}
+
+func TestFeatureHeadBranchKeepsAssigneesAcceptanceOffLegion(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	requireLegionPRAt(t, pool, acceptanceRepo, 12, "feature/x", false)
+	want := assigneeAcceptance(t, pool, 12, 1, commitOf("a"))
+	requirePRAcceptanceAt(t, pool, 12, "feature/x", want)
 }
 
 func TestIsLegionPRIsTrueOnceADaemonRunNamesThePullRequest(t *testing.T) {
@@ -195,7 +239,7 @@ func TestAcceptanceForPRTakesTheDaemonsRunOnALegionPR(t *testing.T) {
 		requirePRAcceptance(t, pool, 12, Step{})
 
 		fresh := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 5, commitOf("b"))
-		got, found, err := AcceptanceForPR(t.Context(), pool, "LEG-1", acceptanceRepo, 12)
+		got, found, err := AcceptanceForPR(t.Context(), pool, "LEG-1", acceptanceRepo, 12, "feature/x")
 		head, accepted := AcceptedCommit(got)
 		if err != nil || !found || got.ID != fresh.ID || !accepted || head != commitOf("b") {
 			t.Fatalf("fresh acceptance of #12 = %q at %q (found %t, accepted %t), %v; want %q at bbbb…",

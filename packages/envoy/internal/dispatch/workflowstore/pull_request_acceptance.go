@@ -18,16 +18,28 @@ func (s Step) madeByDaemonSession() bool {
 	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
-// IsLegionPR reports whether a proven daemon run of the issue has ever named the pull request.
-func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int) (bool, error) {
+// IsLegionPR reports whether the head is on the issue's Legion branch or a proven daemon run names it.
+func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (bool, error) {
+	if isLegionHeadBranch(issueKey, headBranch) {
+		return true, nil
+	}
 	runs, err := IssueSteps(ctx, q, issueKey)
 	if err != nil {
 		return false, err
 	}
-	return isLegionPR(runs, repo, number), nil
+	return hasProvenDaemonRun(runs, repo, number), nil
 }
 
-func isLegionPR(runs []StepRead, repo string, number int) bool {
+func isLegionHeadBranch(issueKey, headBranch string) bool {
+	branch, ok := strings.CutPrefix(headBranch, "legion/")
+	if !ok || issueKey == "" {
+		return false
+	}
+	suffix, ok := strings.CutPrefix(branch, issueKey)
+	return ok && (suffix == "" || len(suffix) > 1 && suffix[0] == '.')
+}
+
+func hasProvenDaemonRun(runs []StepRead, repo string, number int) bool {
 	for i := range runs {
 		run := &runs[i]
 		if namesPullRequest(run.PullRequest, repo, number) && run.MadeByDaemon() {
@@ -43,12 +55,12 @@ func namesPullRequest(pr *StepPullRequest, repo string, number int) bool {
 
 // AcceptanceForPR returns the newest acceptance of the kind the pull request requires.
 // The caller uses AcceptedCommit to judge whether that run actually accepted a commit.
-func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int) (Step, bool, error) {
+func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string, number int, headBranch string) (Step, bool, error) {
 	runs, err := IssueSteps(ctx, q, issueKey)
 	if err != nil {
 		return Step{}, false, err
 	}
-	legion := isLegionPR(runs, repo, number)
+	legion := isLegionHeadBranch(issueKey, headBranch) || hasProvenDaemonRun(runs, repo, number)
 	var plan *Plan
 	if legion {
 		plan, err = NewestPlan(ctx, q, issueKey)

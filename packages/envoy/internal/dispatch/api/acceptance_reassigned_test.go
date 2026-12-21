@@ -35,7 +35,7 @@ func TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment(t *tes
 	issue := createTestIssue(t, handler, "LEG", "Accepted, then reassigned")
 	accepted := func(t *testing.T) (string, string) {
 		t.Helper()
-		step, found, err := workflowstore.AcceptanceForPR(context.Background(), database.Pool, issue, "acme/widgets", 12)
+		step, found, err := workflowstore.AcceptanceForPR(context.Background(), database.Pool, issue, "acme/widgets", 12, "feature/x")
 		if err != nil {
 			t.Fatalf("read the acceptance of #12: %v", err)
 		}
