@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# The collab file's generators at every seed the merge group's targets and :bun_test run, with
+# STRUCTURAL_CARRY_PRINT_SHARED=1, once per pass of the passes file named by $1: each line is
+# name<TAB>version<TAB>needle<TAB>with, the version a copy of the collab file under
+# tmp-l3417-judgefix/versions, patched where a needle is given (it must stand once). Every pass's
+# shards share one queue; each pass prints its rows' failures, the generator summaries and its
+# SEED lines. Then the controls file named by $2, if any: name<TAB>version<TAB>needle<TAB>with<TAB>rows.
+set -u
+root=$(git rev-parse --show-toplevel)
+cd "$root" || exit 70
+OUT=/work/out
+mkdir -p "$OUT"
+JF="$root/tmp-l3417-judgefix"
+LIST="$JF/list-junit.ts"
+echo "commit $(git rev-parse HEAD)"
+git cat-file -p HEAD | sed -n '1,3p'
+/work/bin/rt-npm-cache bun install --frozen-lockfile > "$OUT/install.log" 2>&1 || {
+  tail -40 "$OUT/install.log"
+  exit 70
+}
+cd packages/proof-editor || exit 70
+sha256sum src/*.ts tests/carry-test-room.ts | sort -k2
+make_file() {
+  local file=$1 version=$2 needle=$3 with=$4
+  cp "$JF/versions/$version" "$file" || return 1
+  [ -z "$needle" ] && return 0
+  TARGET=$file NEEDLE=$needle WITH=$with bun -e '
+const { TARGET: p, NEEDLE: n, WITH: w } = process.env;
+const s = await Bun.file(p).text();
+if (s.split(n).length !== 2) throw new Error(`the anchor is not in ${p} exactly once: ${n}`);
+await Bun.write(p, s.replace(n, () => w));
+'
+}
+WINDOW='generated:.other.writers.type.beside.*seed.[0-9]+$'
+NOMARKER='generated:.other.writers.type.beside.*seed.[0-9]+,.a.reconnect.*writes.no.marker.*the.judge.finds.nothing.that.blocks$'
+BREAKS='generated:.Bob.deletes.letters.and.inserts.or.deletes.hard.breaks.*seed.[0-9]+$'
+# shard name|prefix|first|count|pattern ("" runs the whole file at :bun_test's seeds)
+shards=("bun-test-share|STRUCTURAL_CARRY|1|60|")
+for from in 61 241 421 601 781 961 1141 1321; do
+  shards+=("window-$from|STRUCTURAL_CARRY|$from|$((from + 179))|$WINDOW")
+done
+for from in 61 541 1021; do
+  shards+=("no-marker-$from|STRUCTURAL_CARRY|$from|$((from + 479))|$NOMARKER")
+done
+for from in 151 651; do
+  shards+=("breaks-$from|STRUCTURAL_CARRY_BREAK|$from|$((from + 499))|$BREAKS")
+done
+shard() {
+  IFS='|' read -r pass name prefix first count pattern <<< "$1"
+  local env=(STRUCTURAL_CARRY_PRINT_SHARED=1)
+  [ "$first" != 1 ] && env+=("${prefix}_SEEDS=$count" "${prefix}_SEEDS_FROM=$first")
+  local filter=()
+  [ -n "$pattern" ] && filter=(-t "$pattern")
+  env "${env[@]}" bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline \
+    --reporter=junit --reporter-outfile="$OUT/$pass-$name.xml" "tests/jf-$pass.test.ts" \
+    "${filter[@]}" > "$OUT/$pass-$name.log" 2>&1
+  echo "$?" > "$OUT/$pass-$name.exit"
+}
+export -f shard
+export OUT
+passes=()
+while IFS=$'\t' read -r name version needle with; do
+  [ -z "$name" ] && continue
+  make_file "tests/jf-$name.test.ts" "$version" "$needle" "$with" || {
+    echo "pass $name: no file"
+    exit 70
+  }
+  echo "pass $name: $version $(sha256sum < "tests/jf-$name.test.ts" | cut -c1-16)${needle:+ patched}"
+  [ -n "$needle" ] && diff "$JF/versions/$version" "tests/jf-$name.test.ts"
+  passes+=("$name")
+done < "$JF/$1"
+start=$(date +%s)
+for pass in "${passes[@]}"; do
+  for entry in "${shards[@]}"; do printf '%s|%s\n' "$pass" "$entry"; done
+done | xargs -d '\n' -P 7 -I{} bash -c 'shard "$1"' _ {}
+echo "== all passes took $(($(date +%s) - start)) s"
+for pass in "${passes[@]}"; do
+  for entry in "${shards[@]}"; do
+    name=${entry%%|*}
+    echo "== $pass $name: exit $(cat "$OUT/$pass-$name.exit")"
+    bun "$LIST" "$OUT/$pass-$name.xml" | grep -E '^(FAIL|ran:)' | cut -c1-400
+    grep -E "^other writers' generated seeds: " "$OUT/$pass-$name.log" | cut -c1-1500
+    grep -E '^(Ran |error: .*(SEEDS|seed of the run))' "$OUT/$pass-$name.log"
+  done
+  cat "$OUT/$pass"-*.log | grep -E '^SEED ' | sort -u > "$OUT/$pass-seeds.txt"
+  echo "== pass $pass: SEED lines $(wc -l < "$OUT/$pass-seeds.txt")"
+  sed "s/^/P $pass /" "$OUT/$pass-seeds.txt"
+  cat "$OUT/$pass"-*.log | grep -E '^(FINDING|BYCONTENT|READS|ITEMS|REPORTS|EDITED|LEFTOUT) ' | sort -u | sed "s/^/P $pass /"
+done
+[ -z "${2:-}" ] && exit 0
+# Controls: a limit taken away in a copy of the file, and the rows that pin it run there.
+while IFS=$'\t' read -r name version needle with rows; do
+  [ -z "$name" ] && continue
+  make_file "tests/jf-control.test.ts" "$version" "$needle" "$with" || {
+    echo "== $name: anchor missing"
+    continue
+  }
+  diff "$JF/versions/$version" tests/jf-control.test.ts
+  bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline \
+    --reporter=junit --reporter-outfile="$OUT/$name.xml" tests/jf-control.test.ts -t "$rows" \
+    > "$OUT/$name.log" 2>&1
+  echo "== $name: exit $?"
+  grep -v '^\s*at ' "$OUT/$name.log" | grep -E '^(\(fail\)|error:|Expected|Received|- |\+ )' | cut -c1-300
+  bun "$LIST" "$OUT/$name.xml" | cut -c1-300
+done < "$JF/$2"
+exit 0
