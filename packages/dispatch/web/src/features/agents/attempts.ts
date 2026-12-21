@@ -1,4 +1,5 @@
 import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
+import type { TargetedMessageAttempt } from "../conversation/DeliveryStatus";
 import {
   attemptOutcome,
   deliveryMode,
@@ -6,10 +7,7 @@ import {
   keptForRole,
 } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
-import type {
-  RetryCapabilities,
-  TargetedMessageAttempt,
-} from "../conversation/TargetedMessageCard";
+import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
 /** The latest attempt of `message` that went to `sessionId`. Dispatch reads a message with every

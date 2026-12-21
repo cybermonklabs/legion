@@ -100,6 +100,22 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
     : { sessionId: last.session_id, storedTitle: undefined };
 }
 
+function useMessageDeliveryRetry(
+  issueKey: string,
+  messageId: string,
+  targetName: AgentPart,
+  text: AgentText
+) {
+  const queryClient = useQueryClient();
+  return useKeyedWrite({
+    label: (delivery: MessageDeliveryMode) =>
+      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
+    method: "POST",
+    write: (delivery, bounds) => api.createMessageDelivery(messageId, delivery, bounds),
+  });
+}
+
 /**
  * Where the mark goes on a card that draws no metadata line to carry it: over the card's
  * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
@@ -198,19 +214,12 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
   const liveSessions = useTabLiveSessions(
     (reply.deliveries ?? []).map((attempt) => attempt.session_id)
   );
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
-  });
+  const retry = useMessageDeliveryRetry(issueKey, reply.id, targetName, text);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
     (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
@@ -945,19 +954,12 @@ export function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
   const liveSessions = useTabLiveSessions(
     (item.root.deliveries ?? []).map((attempt) => attempt.session_id)
   );
-  const retry = useKeyedWrite({
-    label: (delivery: MessageDeliveryMode) =>
-      `Delivery to ${text.part(targetName)} again, as ${MODE_LABELS[delivery]}`,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-    method: "POST",
-    write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
-  });
+  const retry = useMessageDeliveryRetry(issueKey, item.root.id, targetName, text);
   const asker = item.root.author;
 
   return (

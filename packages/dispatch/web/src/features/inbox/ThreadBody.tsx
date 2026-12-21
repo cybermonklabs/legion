@@ -58,6 +58,7 @@ import { useMarkShownRepliesRead } from "../agents/unread";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { rootOf } from "../conversation/conversation-model";
+import { DeliveryStatus } from "../conversation/DeliveryStatus";
 import {
   attemptOutcome,
   deliveryMode,
@@ -69,7 +70,6 @@ import {
 import { heldSends } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { DeliveryStatus } from "../conversation/TargetedMessageCard";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";

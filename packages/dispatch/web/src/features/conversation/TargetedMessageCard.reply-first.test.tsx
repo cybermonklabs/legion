@@ -4,7 +4,8 @@ import { render, screen } from "@testing-library/react";
 import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
+import type { TargetedMessageAttempt } from "./DeliveryStatus";
+import { TargetedMessageCard } from "./TargetedMessageCard";
 
 /** The card as `TargetedMessageCard.test.tsx` renders it, for a session that takes every mode. */
 function card(attempts: readonly TargetedMessageAttempt[]) {
