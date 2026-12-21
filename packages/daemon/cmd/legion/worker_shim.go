@@ -138,6 +138,7 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	}
 	cfg, err := workerShimConfig(set, given, argv)
 	if err == nil && podSafety {
+		cfg.PodGitConfig = true
 		cfg.Env, err = podSafeEnvironment(cfg.Env)
 	}
 	if err != nil {

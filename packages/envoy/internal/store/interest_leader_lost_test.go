@@ -88,7 +88,7 @@ func TestAnInterestDeleteLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *tes
 		t.Fatalf("%s claims %s: %v", holder, role, err)
 	}
 	deregister := func(ctx context.Context) error {
-		_, err := registry.Remove(ctx, holder, nil, RoleReleaseAuthority{Force: true})
+		_, err := registry.Remove(ctx, holder, nil, RoleReleaseAuthority{Force: true}, nil)
 		return err
 	}
 
