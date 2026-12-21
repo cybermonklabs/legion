@@ -21,8 +21,9 @@ const (
 // make: set to 1, the program's start reads every stream and bucket it needs and makes none,
 // stopping, naming the store and the step that makes it, when one is missing (StoreNotMade,
 // MissingStoreRepair), but a missing copied bucket (CopiedBuckets), which is ErrBucketMissing here
-// as everywhere, since `envoy-infra buckets create` makes it; its client runs no keeper, and a
-// bucket's age is left as its maker set it (SetKeyValueMaxAge). The topology Job makes each store
+// as everywhere, since `envoy-infra buckets create` makes it; its client runs no keeper, a
+// bucket's age is left as its maker set it (SetKeyValueMaxAge, ClearKeyValueMaxAge), and the
+// retention switch sends no stream update (switchRetention). The topology Job makes each store
 // of its table (topology.Declared), and the hub's session listener, which runs with the setting
 // unset, makes the others at its start. Unset, the start makes and reconciles its streams as it
 // always has. The bus reads it from the connect's environment (WithEnvironment), as it reads the

@@ -1007,7 +1007,8 @@ type Client struct {
 	retention    retentionHold
 	// operatorMade is StreamsOperatorMadeEnvVar as the client's environment set it: the client's
 	// start, and every connection event after it, reads the stream and makes or changes nothing
-	// (readOperatorMadeStream), it runs no keeper, and EnsureKeyValue and SetKeyValueMaxAge on its
+	// (readOperatorMadeStream), it runs no keeper, its retention switch sends no stream update
+	// (switchRetention), and EnsureKeyValue, SetKeyValueMaxAge and ClearKeyValueMaxAge on its
 	// connection make and change no bucket. Set once by the constructor, never written after.
 	operatorMade bool
 	// deployedSubjects holds the read of the deployed stream's subjects the client keeps
