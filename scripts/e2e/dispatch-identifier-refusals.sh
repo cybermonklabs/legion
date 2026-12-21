@@ -1426,6 +1426,9 @@ with open(sys.argv[1], encoding="utf-8") as f:
 groups = s.get("difference_groups") or []
 print(f"   difference inventory: {s['w_to_b_comparisons']} W-to-B comparisons, {s['unexplained_differences']} unexplained differences in {len(groups)} groups; "
       f"{s['cases_compared']} cases compared, {s['cases_not_compared']} not compared {json.dumps(s['not_compared_by_reason'], sort_keys=True)}")
+failed_by_family = s["failed_before_comparison_by_family"]
+print("   families not complete, by cases that failed before comparison: "
+      f"{' '.join(f'{family}={n}' for family, n in sorted(failed_by_family.items())) or 'none'}")
 print(f"   uncompared areas: {s['cases_with_uncompared_areas']} cases; "
       f"cases by area={json.dumps(s['cases_by_uncompared_area'], sort_keys=True)}; "
       f"comparisons by area={json.dumps(s['comparisons_by_uncompared_area'], sort_keys=True)}; "
@@ -1441,8 +1444,10 @@ for mode, m in sorted(s["modes"].items()):
           f"{m['comparisons_without_label']} comparisons without a label")
 print(f"   comparator controls (counted in no mode): {json.dumps(s['controls_by_mode'], sort_keys=True)}")
 mixed = s["mixed_build"]
+mixed_failed = failed_by_family.get("mixed-build", 0)
 print(f"   mixed-build: {mixed['cases_compared']} cases compared, {mixed['cases_not_comparable']} not comparable "
-      f"{json.dumps(mixed['not_comparable_by_class'], sort_keys=True)}")
+      f"{json.dumps(mixed['not_comparable_by_class'], sort_keys=True)}, {mixed_failed} failed before comparison"
+      f"{'; not complete' if mixed_failed else ''}")
 for entry, counts in sorted(mixed["entries"].items()):
     print(f"   mixed-build entry {entry}: {counts['compared']} compared, {counts['not_comparable']} not comparable")
 print(f"   mixed-build entries with no comparable form: {' '.join(mixed['entries_with_no_comparable_form']) or 'none'}")
