@@ -27,6 +27,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-9d", wtobV3TestWB9d)
 	t.Run("WB-10a-amendment", wtobV3TestWB10a)
 	t.Run("WB-17-amendment", wtobV3TestWB17)
+	t.Run("WB-16-17-amendment", wtobV3TestWB16WB17Stored)
 	t.Run("WB-18-amendment", wtobV3TestWB18)
 	t.Run("WB-24", wtobV3TestWB24)
 	t.Run("WB-25", wtobV3TestWB25)
@@ -563,6 +564,66 @@ func wtobV3TestWB17(t *testing.T) {
 		wtobV3ExpectNamed(t, "a project.updated at 1 of a project B created before its cutover", "B's cutover appended its project.updated",
 			wtobFxR4(compareWToB, observe("project.updated", wtobFxNum(1), 1, 2, 3), wtobWB17Observation))
 	})
+}
+
+// wtobV3StoredStatusChange is the keyed status change of r4/refusal/structured-exceptions as the
+// outputs collect run 20261221T060701Z-8812c7026d56-e426 recorded its setup step: each side's
+// window adds its key's request_keys row, whose recovery point holds the answer's issue, and the
+// step's request_key_steps row, whose entry holds it, B's issue carrying needs and rank_revision.
+type wtobV3StoredStatusChange struct {
+	needs, rank any
+	// place is the step row's column B's issue is in: entry, as recorded.
+	place string
+	// op is the operation of B's step row: added, as recorded.
+	op string
+}
+
+func (s wtobV3StoredStatusChange) build() identifierWToBCase {
+	const key = "login=ada@example.test,idempotency_key=r4-d38-status-change-key"
+	issue := func(stamped bool) map[string]any {
+		out := map[string]any{"key": "IDRF-1", "project": "IDRF", "status": "in_progress", "blocked_by": []any{}}
+		if stamped {
+			out["needs"], out["rank_revision"] = s.needs, s.rank
+		}
+		return out
+	}
+	tables := func(stamped bool, place, op string) map[string][]r4TableRow {
+		return map[string][]r4TableRow{
+			"request_keys": {wtobFxRow(key, "added", nil, map[string]any{"idempotency_key": "r4-d38-status-change-key",
+				"recovery": map[string]any{"events": []any{}, "finished": true, "issue": issue(stamped), "withdrawn": []any{}}})},
+			"request_key_steps": {wtobFxRow(key+",id=1", op, nil, map[string]any{"idempotency_key": "r4-d38-status-change-key",
+				place: map[string]any{"issue": issue(stamped), "key": "IDRF-1", "status": "in_progress"}})},
+		}
+	}
+	return identifierWToBCase{Mode: compareWToB, CaseID: "r4/refusal/structured-exceptions", Answer: "setup:status-change",
+		W: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxLWin, tables(false, "entry", "added"), nil, nil), nil),
+		B: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxRWin, tables(true, s.place, s.op), nil, nil), nil)}
+}
+
+func wtobV3TestWB16WB17Stored(t *testing.T) {
+	recorded := wtobV3StoredStatusChange{needs: []any{}, rank: wtobFxNum(0), place: "entry", op: "added"}
+	both := []wtobFxBuilder{wtobWB16Answer, wtobWB17Answer}
+	wtobFxExpect(t, "the recorded rows: needs [] and rank_revision 0 in the recovery point and the step's entry", true,
+		wtobFxEffects(compareWToB, recorded.build(), both...))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded.build(), both...))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded.build()))
+	wtobV3ExpectNamed(t, "WB-16 alone", "rank_revision", wtobFxEffects(compareWToB, recorded.build(), wtobWB16Answer))
+	wtobV3ExpectNamed(t, "WB-17 alone", "needs", wtobFxEffects(compareWToB, recorded.build(), wtobWB17Answer))
+	for _, tc := range []struct {
+		name, want string
+		edit       func(*wtobV3StoredStatusChange)
+	}{
+		{"needs naming an issue", "B's needs is [IDRF-2], where the entry permits only []", func(s *wtobV3StoredStatusChange) { s.needs = []any{"IDRF-2"} }},
+		{"needs null", "B's needs is <nil>, where the entry permits only []", func(s *wtobV3StoredStatusChange) { s.needs = nil }},
+		{"rank_revision 2", "B's rank_revision is 2, where the entry permits only 0", func(s *wtobV3StoredStatusChange) { s.rank = wtobFxNum(2) }},
+		{"rank_revision 1 on the stored issue", "rank_revision is 1 on an object of an answer that is no project", func(s *wtobV3StoredStatusChange) { s.rank = wtobFxNum(1) }},
+		{"the issue in another column of the step row", "].after.moved", func(s *wtobV3StoredStatusChange) { s.place = "moved" }},
+		{"a changed step row", "request_key_steps[", func(s *wtobV3StoredStatusChange) { s.op = "changed" }},
+	} {
+		s := recorded
+		tc.edit(&s)
+		wtobV3ExpectNamed(t, tc.name, tc.want, wtobFxEffects(compareWToB, s.build(), both...))
+	}
 }
 
 func wtobV3TestWB18(t *testing.T) {
