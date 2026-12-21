@@ -357,6 +357,41 @@ func TestACutInsideAnOwedStretchKeepsTheStretchesAfterIt(t *testing.T) {
 	h.requireAskedFor("sixty sweeps capped at two pages", first, second)
 }
 
+// The stretches a cut inside an owed stretch keeps after it are read by the next sweep that has
+// the pages: the newest OK attempts the cut sweep did not reach hold the answer to the request made
+// since the owed stretch was cut, and a sweep that reads every stretch to its end reads that
+// answer, closes the record and asks GitHub for nothing more. Here, as above, the second request's
+// OK answer lies under two minutes of OK traffic above the first stretch, and a sweep capped at two
+// pages cuts inside the first stretch; the sweep after it is not capped, and the second request's
+// next one is due. In the test above the sweeps after the first stretch ends lower the stretch from
+// the newest page to the oldest request awaiting its answer, which reads the answer again however
+// the cut left the stretches; here only the stretch the cut kept holds it before that sweep finds
+// every stretch read and the second request's next one due.
+func TestTheSweepAfterACutReadsTheStretchesTheCutKept(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	first, requested := h.requestAnsweredOK("guid-first-under-the-cap")
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", requested, h.clock.Now())
+	second := h.fail("guid-second-above-the-cut", http.StatusBadGateway, time.Second)
+	h.cappedSweep(20)
+	h.requireAskedFor("the sweep the cap cut", first, second)
+	cut := h.clock.Now()
+	h.answerOK(second, cut.Add(time.Second))
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", cut, h.clock.Now())
+	h.cappedSweep(2)
+	if _, err := h.state.Get("answers"); err != nil {
+		t.Fatalf("the sweep capped at two pages left no answers progress: %v", err)
+	}
+	h.clock.Advance(redeliver.Interval)
+	h.sweep()
+	h.requireDelivered("checkpoint kept-stretch-read", first.GUID)
+	h.requireDelivered("checkpoint kept-stretch-read", second.GUID)
+	h.requireAskedFor("checkpoint asked-once", first, second)
+}
+
 // An answer below every stretch a cut listing of OK attempts still owes is read all the same: the
 // oldest owed stretch is lowered to the oldest request awaiting its answer, less listingLookback.
 // Such a request was not due when the cut sweep began, as the last request of a record an older

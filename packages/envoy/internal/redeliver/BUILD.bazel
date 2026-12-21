@@ -41,6 +41,7 @@ go_test(
         "listing_judged_test.go",
         "listing_pace_test.go",
         "listing_resume_test.go",
+        "listing_stretches_test.go",
         "listing_window_test.go",
         "main_test.go",
         "parallel_rule_test.go",
