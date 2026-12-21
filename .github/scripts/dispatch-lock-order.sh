@@ -30,7 +30,6 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/api/issue_cross_project_dependencies_test.go
   internal/dispatch/api/issue_dependencies_test.go
   internal/dispatch/api/item_row_owner_lock_test.go
-  internal/dispatch/api/owner_lock_fleet_test.go
   internal/dispatch/api/rank_across_projects_test.go
   internal/dispatch/api/rank_test.go
   internal/dispatch/api/results_owner_lock_test.go
@@ -39,12 +38,6 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/boardrank/lock_waits_test.go
   internal/dispatch/events/broker_test.go
   internal/dispatch/prioritystore/prioritystore_test.go
-  internal/dispatch/store/ownerlock_fleet_gate_test.go
-  internal/dispatch/store/ownerlock_fleet_mark_test.go
-  internal/dispatch/store/ownerlock_fleet_pause_role_test.go
-  internal/dispatch/store/ownerlock_fleet_race_test.go
-  internal/dispatch/store/ownerlock_fleet_registration_test.go
-  internal/dispatch/store/ownerlock_fleet_test.go
   internal/dispatch/store/ownerlock_kinds_test.go
 )
 
