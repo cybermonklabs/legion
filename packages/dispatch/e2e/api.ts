@@ -261,6 +261,18 @@ export async function userHeaders(
   return { Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+/** A call the server answered with an error status: the status, the `code` of a JSON answer that
+ *  carries one (empty otherwise), and a message that names the call and quotes the answer. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string
+  ) {
+    super(message);
+  }
+}
+
 async function request<T>(
   path: string,
   method: string,
@@ -294,7 +306,26 @@ async function request<T>(
   });
 
   if (!response.ok) {
-    throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+    const text = await response.text();
+    let code = "";
+    try {
+      const answer: unknown = JSON.parse(text);
+      if (
+        typeof answer === "object" &&
+        answer !== null &&
+        "code" in answer &&
+        typeof answer.code === "string"
+      ) {
+        code = answer.code;
+      }
+    } catch {
+      // An answer that is no JSON carries no code.
+    }
+    throw new ApiError(
+      response.status,
+      code,
+      `${method} ${path} failed: ${response.status} ${text}`
+    );
   }
 
   return (response.status === 204 ? undefined : await response.json()) as T;

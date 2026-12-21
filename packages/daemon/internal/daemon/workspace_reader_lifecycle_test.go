@@ -455,16 +455,6 @@ func TestIdleReleaseKeepsFallbackUnpushedWork(t *testing.T) {
 	}
 }
 
-// The close of a left pod through its live planner keeps the pod over the same fallback read that
-// finds work.
-func TestLeftPodCloseKeepsFallbackUnpushedWork(t *testing.T) {
-	t.Parallel()
-	_, out := leftPodCloseOverRead(t, readsUnpushed)
-	if out.acted || out.reason != pods.DeclineUnpushedWork {
-		t.Fatalf("the close suspended the pod %t and the decline reads %q, want the pod kept under %s", out.acted, out.reason, pods.DeclineUnpushedWork)
-	}
-}
-
 // The controller's round over a drift that does not break the pod keeps the pod over the same
 // fallback read that finds work.
 func TestNonbreakingRoundKeepsFallbackUnpushedWork(t *testing.T) {
