@@ -737,22 +737,19 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     (hf : (taskIndex st.s.tasks t.id).2 = true) :
     Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c n).2 := by
   have hid := taskIndex_found hf
-  unfold holdsStart
-  dsimp only [Id.run, pure, bind]
-  generalize taskIndex st.s.tasks t.id = p at hid ⊢
-  obtain ⟨ti, ok⟩ := p
-  dsimp only at hid ⊢
-  generalize retroHoldOf st.s t = q
-  obtain ⟨hold, okr⟩ := q
-  dsimp only
-  repeat' split
-  all_goals first
-    | exact frame_holdRetro _ _ _ _ _ hid
-    | exact frame_awaitChildren _ _ _ _ _ _ hid
-    | exact ((same_tellEnded st n).whole.frame ti).trans (frame_awaitChildren _ _ _ _ _ _
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t n.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split
+      · exact frame_set _ _ _ hid
+      · exact Frame.refl _ _
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact frame_awaitChildren _ _ _ _ _ _ hid
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact frame_holdRetro _ _ _ _ _ hid
+    · exact ((same_tellEnded st n).whole.frame _).trans (frame_awaitChildren _ _ _ _ _ _
         (by rw [tellEnded_spec]; exact hid))
-    | exact frame_set _ _ _ hid
-    | exact Frame.refl _ _
 
 theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
