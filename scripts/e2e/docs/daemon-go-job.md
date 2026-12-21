@@ -69,10 +69,11 @@ The slack defaults to 3600 seconds.
 `--cpu`, `--memory` and `--disk` set the test container's requests and limits.
 The defaults are `8`, `32Gi` and `20Gi`.
 `--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.
-Each memory and disk default is the largest use of the runs that took it, 2026-12-14 to 2026-12-20, plus a tenth, rounded up to a whole GiB.
-Memory is the pod's high-water mark, which reached 28.6 GiB without `--race`; runs under `--race` reached the 32 GiB limit.
-A per-minute sample of memory misses short peaks: a run of all of `./internal/dispatch/api` at 14 GiB was killed for memory, though no sample showed more than 11.8 GiB.
-Disk reached 17.6 GiB.
+The defaults come from the runs that took them, 2026-12-14 to 2026-12-20.
+Disk is their largest use, 17.6 GiB, plus a tenth, rounded up to a whole GiB.
+Memory is the pod's high-water mark: without `--race` it reached 28.6 GiB, which plus a tenth gives 32 GiB.
+Runs under `--race` reached the 32 GiB limit itself, so their unbounded peak is unmeasured, and they keep the 32 GiB they ran at.
+A per-minute sample of memory can sit well below the peak: a run of all of `./internal/dispatch/api` at 14 GiB was killed for memory, though no sample showed more than 11.8 GiB.
 Some runs need more disk: from 2026-12-11 to 2026-12-13, a long store test wrote 33.9 GiB.
 When the test container runs out of memory, the kernel kills it, and the client prints the failed Job's reason, which names the container's exit code 137, and exits 3.
 A pod that writes more than its disk is evicted.

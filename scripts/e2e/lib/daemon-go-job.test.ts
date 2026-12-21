@@ -1532,8 +1532,8 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(secondConfig.run).not.toBe(config.run);
 });
 
-// Each default is the largest memory or disk use of the runs that took it, 2026-12-14 to 2026-12-20,
-// plus a tenth (daemon-go-job.sh's header); a caller that needs more passes its own.
+// The defaults come from the runs that took them, 2026-12-14 to 2026-12-20 (daemon-go-job.sh's
+// header); a caller that needs more passes its own.
 test("dry-run requests the measured defaults, and --cpu, --memory and --disk replace them", () => {
   const dir = scratch();
   const repo = checkout(dir);
