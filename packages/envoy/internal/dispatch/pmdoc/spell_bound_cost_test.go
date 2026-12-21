@@ -171,9 +171,9 @@ func TestBoundTrialsKeepTheirByteWorkBudget(t *testing.T) {
 			// the titles at both counts, and work it does for each node it takes shows as growth.
 			room := first - 2*count
 			before, started := spellWorkSnapshot(), time.Now()
-			spelling, _, missed := spelledWith(t, tree, room)
+			spelling, s, missed := spelledWith(t, tree, room)
 			took := time.Since(started)
-			work := spellWorkSnapshot().minus(before)
+			work := spellingWork(t, spellWorkSnapshot().minus(before), s, tree)
 			if !spelling.Fits || len(spelling.Markdown) > room || len(missed) != 0 {
 				t.Fatalf("Spell() fits %v, writes %d bytes within %d and misreads %v", spelling.Fits, len(spelling.Markdown), room, missed)
 			}

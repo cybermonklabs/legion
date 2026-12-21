@@ -65,7 +65,7 @@ func TestGeneratedSpellingsKeepTheirByteWorkBudget(t *testing.T) {
 			name := fmt.Sprintf("%s/room=%d", row.name, room)
 			before := spellWorkSnapshot()
 			spelling, s, missed := spelledWith(t, row.tree, room)
-			work := spellWorkSnapshot().minus(before)
+			work := spellingWork(t, spellWorkSnapshot().minus(before), s, row.tree)
 			switch {
 			case index < len(generated):
 				requireSpellByteBudget(t, name, first, len(spelling.Markdown), work)
@@ -125,8 +125,9 @@ func TestSpellAndSpliceKeepTheirByteWorkBudget(t *testing.T) {
 			tree, innocent := build(candidate), build(plain)
 			first := firstChoiceSize(t, tree)
 			before, started := spellWorkSnapshot(), time.Now()
-			spelling, _, missed := spelledWith(t, tree, 0)
-			work, took := spellWorkSnapshot().minus(before), time.Since(started)
+			spelling, s, missed := spelledWith(t, tree, 0)
+			snapshot, took := spellWorkSnapshot().minus(before), time.Since(started)
+			work := spellingWork(t, snapshot, s, tree)
 			name := fmt.Sprintf("%s Spell", kind)
 			requireSpellByteBudget(t, fmt.Sprintf("%s, %d candidates", name, count), first, len(spelling.Markdown), work)
 			perByte[name] = append(perByte[name], workPerByte(first, len(spelling.Markdown), work))
@@ -204,7 +205,8 @@ func TestABatchedRestoreKeepsItsByteWorkBudget(t *testing.T) {
 		first := firstChoiceSize(t, tree)
 		before, started := spellWorkSnapshot(), time.Now()
 		spelling, s, missed := spelledWith(t, tree, 0)
-		work, took := spellWorkSnapshot().minus(before), time.Since(started)
+		snapshot, took := spellWorkSnapshot().minus(before), time.Since(started)
+		work := spellingWork(t, snapshot, s, tree)
 		requireReadsBack(t, spelling.Markdown, spelling.Tree)
 		if len(missed) != 0 {
 			t.Fatalf("whole reading misread blocks %v", missed)
@@ -274,7 +276,8 @@ func TestAListOfCandidatesKeepsItsByteWorkBudget(t *testing.T) {
 			first := firstChoiceSize(t, tree)
 			before, started := spellWorkSnapshot(), time.Now()
 			spelling, s, missed := spelledWith(t, tree, 0)
-			work, took := spellWorkSnapshot().minus(before), time.Since(started)
+			snapshot, took := spellWorkSnapshot().minus(before), time.Since(started)
+			work := spellingWork(t, snapshot, s, tree)
 			requireReadsBack(t, spelling.Markdown, spelling.Tree)
 			if len(missed) != 0 {
 				t.Fatalf("%s: whole reading misread blocks %v", row.name, missed)
@@ -313,8 +316,9 @@ func TestUntriedNodesKeepTheirByteWorkBudget(t *testing.T) {
 			tree := roundTripDoc(roundTripParagraph(inline...))
 			first := firstChoiceSize(t, tree)
 			before, started := spellWorkSnapshot(), time.Now()
-			spelling, _, missed := spelledWith(t, tree, 0)
-			work, took := spellWorkSnapshot().minus(before), time.Since(started)
+			spelling, s, missed := spelledWith(t, tree, 0)
+			snapshot, took := spellWorkSnapshot().minus(before), time.Since(started)
+			work := spellingWork(t, snapshot, s, tree)
 			requireReadsBack(t, spelling.Markdown, spelling.Tree)
 			if len(missed) != 0 || len(spelling.Losses) < count {
 				t.Fatalf("%s: Spell() lost %d nodes and misread blocks %v, want a loss of each of %d", writer, len(spelling.Losses), missed, count)
