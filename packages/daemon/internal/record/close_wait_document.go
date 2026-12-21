@@ -29,7 +29,7 @@ const (
 // into verifying or into its generation (the start or the end of a next change, the store
 // migration's one stamp at the upgrade), after which alone a read of the checks
 // counts, and EnteredGeneration the generation it was stamped in: a read counts only where both are
-// the issue's own (record.CloseFacts' freshAnswer). The migration stamps each issue whose close or
+// the issue's own (CloseFacts.ReadCounts). The migration stamps each issue whose close or
 // next change waited before this release, which named no generation.
 // UnlistedTold is each approved check Dispatch's answer did not list that the owner was told of
 // (record.CloseWait.Told), so each is told once while it stays missing. Ended is the change that

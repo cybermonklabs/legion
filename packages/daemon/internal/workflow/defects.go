@@ -171,6 +171,10 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 		return refused("DEFECT_IS_A_CHECK", fmt.Sprintf(
 			"defect %d of %s is a %s check's fail, which only a new approved version of the Verification document changes. This withdrawal changed nothing.",
 			defect.ID, issue.Key, defect.Kind)), nil
+	case defect.Kind == record.DefectKindUnmergedHead:
+		return refused("DEFECT_HEAD_NOT_MERGED", fmt.Sprintf(
+			"Reason %d of %s records a task commit that no merge contains. Merge the commit to answer it. This withdrawal changed nothing.",
+			defect.ID, issue.Key)), nil
 	case defect.MergedAt != nil:
 		return refused("DEFECT_IN_MERGED_CHANGE", fmt.Sprintf(
 			"defect %d of %s was carried by change %d, which merged: it is done. This withdrawal changed nothing.", defect.ID, issue.Key, defect.CarriedBy)), nil

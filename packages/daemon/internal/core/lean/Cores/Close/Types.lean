@@ -1,19 +1,9 @@
 /-!
-# `Close.Types`: the values `record.CloseWaitOf` reads and answers
+# Shared input and output types for the close judge's check rules
 
-Each structure copies the Go struct of `internal/record` or `internal/dispatch` it is named after,
-with the fields `CloseWaitOf` reads, in the order Go declares them. A field the close reads nothing
-of is left out; the comparison's generator gives every Go field a value, the left-out ones too, so
-a read of one would show as a disagreement. A Go `int` and `int64` is an `Int64`, a `uint64` a
-`UInt64`, a pointer an `Option`, and a `time.Time` a `Time`.
-
-Two fields are not Go's layout:
-
-* `CheckRead.answer` is the answer as Go's `json.Unmarshal` decodes `CheckRead.Answer` into a
-  `record.CheckReadAnswer`, and `none` where `Answer` is empty or does not decode. The JSON decoding
-  is Go's, and nothing here proves it.
-* `DocumentBlock.attributes` is Go's `map[string]string` as a list of its entries sorted by name:
-  a map holds each name once, and `sameCheckBlock` reads it by name alone.
+Go `int` and `int64` values are `Int64`, `uint64` is `UInt64`, a pointer is an `Option`, and
+`time.Time` is `Time`. `DocumentBlock.attributes` is Go's `map[string]string` as a list of entries
+sorted by name: a map holds each name once, and `sameCheckBlock` reads it by name alone.
 
 `CloseFacts.renames` is `ghrepo.Renames` as its pairs (`Renames.Pairs`), each side as
 `Repository.String` writes it.
@@ -132,14 +122,6 @@ structure CheckReadAnswer where
   mergeAncestry : List MergeAncestry
   deriving DecidableEq, Repr, Inhabited
 
-/-- `record.CheckRead`, without `Issue`, `Generation` and `RecordedAt`; `answer` is Go's decode of
-`Answer` (the module's doc). -/
-structure CheckRead where
-  readAt : Time
-  failure : String
-  answer : Option CheckReadAnswer
-  deriving DecidableEq, Repr, Inhabited
-
 /-- `record.HeldPullRequest`. -/
 structure HeldPullRequest where
   repo : String
@@ -157,32 +139,15 @@ structure ProductionCheck where
   generation : UInt64
   deriving DecidableEq, Repr, Inhabited
 
-/-- `record.Defect`, with the fields the close reads: `ID`, `Kind`, `MergedAt` and `WithdrawnAt`. -/
-structure Defect where
-  id : Int64
-  kind : String
-  mergedAt : Option Time
-  withdrawnAt : Option Time
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `Defect.Open`: no withdrawal ended it and no merged change carried it. -/
-def Defect.isOpen (d : Defect) : Bool := d.withdrawnAt.isNone && d.mergedAt.isNone
-
-/-- `record.CloseFacts`: every field, in Go's order. -/
+/-- Inputs to the per-check rules and the production term. The judge's full input is `Rules.Facts`. -/
 structure CloseFacts where
   repo : String
   merge : Merge
   merges : List Merge
   renames : List Rename
-  entered : Time
-  beneath : List String
-  openChildren : List String
-  pullRequests : List HeldPullRequest
-  read : Option CheckRead
   generation : UInt64
   production : List ProductionCheck
   productionOn : Bool
-  defects : List Defect
   openChange : Bool
   deriving DecidableEq, Repr, Inhabited
 
@@ -194,20 +159,6 @@ structure CheckWait where
   reason : String
   result : String
   commit : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `record.CloseWait`. -/
-structure CloseWait where
-  beneath : List String
-  openChildren : List String
-  pullRequests : List HeldPullRequest
-  checks : List CheckWait
-  unapproved : Bool
-  unread : Bool
-  production : String
-  defects : List String
-  requests : List String
-  openChange : Bool
   deriving DecidableEq, Repr, Inhabited
 
 /-! ## Go's constants, as Dispatch and the record spell them -/

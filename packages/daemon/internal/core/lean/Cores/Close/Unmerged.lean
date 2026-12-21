@@ -110,7 +110,7 @@ theorem unmerged_waits_for_runs (f : Facts) (lingers : Bool) (hu : f.unmerged �
 /-- What the next change's notice says of each head it carries, to the owning architect, who plans it
 (`next-change`, `nextChangeReason`). -/
 def reasonText (u : UnmergedHead) : String :=
-  s!"task {u.task} passed at {u.head}, which no merged head holds: this change carries that head as its input, so its work is not lost"
+  s!"task {u.task} passed at {u.head}, which no merged head holds: this change carries that head as its input, so its work is not lost. Merge that commit itself into the change: a cherry-pick or a rebase makes another commit, which does not count"
 
 /-- The lines of the next change's notice for the heads it carries; none where no change starts. -/
 def changeNotice : Judged → List String
@@ -126,13 +126,14 @@ def mainGateFacts : Facts :=
   ⟨"o/r", ⟨12, "hm", "m12", "main", "o/r", Time.zero⟩, [], [], ⟨1, 0⟩, 2, [], [], [],
     some ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩, 2, [], false, [], false, 0, "", [], [⟨"t", "h1"⟩]⟩
 
+set_option maxRecDepth 4096 in
 /-- **`mainGate`'s close**: the judge's wait holds `t@h1` alone and is not done; the engine starts the next change with
 `t@h1` as its input, whose notice names it. Control: the same facts with that head merged close. -/
 theorem main_gate_change :
     (Rules.closeWaitOf mainGateFacts).done = false ∧ (Rules.closeWaitOf mainGateFacts).unmerged = [⟨"t", "h1"⟩] ∧
       judged mainGateFacts false false = .change [⟨"t", "h1"⟩] ∧
       changeNotice (judged mainGateFacts false false) =
-        ["task t passed at h1, which no merged head holds: this change carries that head as its input, so its work is not lost"] ∧
+        ["task t passed at h1, which no merged head holds: this change carries that head as its input, so its work is not lost. Merge that commit itself into the change: a cherry-pick or a rebase makes another commit, which does not count"] ∧
       judged mainGateFacts true false = .waits ∧
       (Rules.closeWaitOf { mainGateFacts with unmerged := [] }).done = true ∧
       judged { mainGateFacts with unmerged := [] } false false = .close := by

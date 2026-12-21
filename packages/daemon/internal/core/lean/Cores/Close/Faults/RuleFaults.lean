@@ -163,10 +163,43 @@ theorem refutes : ¬ Rules.Sound judge := by
   subst hr
   simp only [Answer.decoded.injEq] at ha
   subst ha
-  obtain ⟨c, hc, -⟩ := hcheck ⟨3, DefectKindCheck, "c9", none, none⟩ (by simp [witness]) rfl rfl
-  simp at hc
+  rcases hcheck ⟨3, DefectKindCheck, "c9", none, none⟩ (by simp [witness]) rfl rfl with
+    ⟨c, hc, -⟩ | ⟨ap, hap, -, -⟩
+  · simp at hc
+  · simp at hap
 
 theorem control : (Rules.closeWaitOf witness).done = false := by decide
+
+def withAnswer (answer : CheckReadAnswer) : Facts :=
+  { witness with read := some ⟨2, ⟨5, 0⟩, "", .decoded answer⟩ }
+
+def approvedRemoval : Facts :=
+  withAnswer ⟨[], none, some ⟨78, [], []⟩, []⟩
+
+def noApprovedVersion : Facts :=
+  withAnswer ⟨[], none, some ⟨0, [], []⟩, []⟩
+
+def omittedApprovedCheck : Facts :=
+  let b : DocumentBlock := ⟨"c9", CheckBlockType, [], "t"⟩
+  withAnswer ⟨[], none, some ⟨77, [b], [b]⟩, []⟩
+
+/-- A fault that treats a missing result as evidence of approved removal. -/
+def missingResultJudge (f : Facts) : Wait :=
+  match f.fresh with
+  | none => Rules.closeWaitOf f
+  | some a => Rules.closeWaitOf { f with defects := f.defects.filter fun d =>
+      d.kind != DefectKindCheck || a.results.any (·.blockID == d.check) }
+
+theorem refutes_missing_result :
+    (missingResultJudge noApprovedVersion).defects ≠ (Rules.closeWaitOf noApprovedVersion).defects ∧
+    (missingResultJudge omittedApprovedCheck).defects ≠ (Rules.closeWaitOf omittedApprovedCheck).defects := by
+  decide
+
+theorem control_missing_result :
+    (Rules.closeWaitOf approvedRemoval).defects = [] ∧
+    (Rules.closeWaitOf noApprovedVersion).defects = ["3"] ∧
+    (Rules.closeWaitOf omittedApprovedCheck).defects = ["3"] := by
+  decide
 
 end CheckReason
 

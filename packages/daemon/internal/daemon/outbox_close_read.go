@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -177,29 +179,52 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 	var heads closeHeads
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		heads = closeHeads{}
-		plan, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		issues := []string{issue.Key}
+		plans, err := r.records.PlansOf(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
-		if plan != nil {
+		if plan := plans[issue.Key]; plan != nil && plan.Version.Generation == issue.Generation && len(plan.Tasks) > 0 {
 			phases, err := r.records.Phases(ctx, tx, issue.Key)
 			if err != nil {
 				return err
+			}
+			pulls, err := r.records.TaskPullRequestRows(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			completions := firstImplementerCompletions(phases)
+			// The plan comes in the database's collation and the rows in byte order, so they join by
+			// task id. The store puts each task's own pull request first among its rows.
+			own := make(map[string]*record.PullRequest, len(pulls))
+			for at := range pulls {
+				if _, seen := own[pulls[at].Task]; !seen {
+					own[pulls[at].Task] = &pulls[at]
+				}
 			}
 			for _, task := range plan.Tasks {
 				if task.PassedHead != "" {
 					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: task.PassedHead})
 				}
-				held, err := r.heldCommitOnMain(ctx, tx, task, phases)
-				if err != nil {
-					return err
+				pr := own[task.Task]
+				if pr == nil || !record.IssueMerged(pr) {
+					continue
+				}
+				held := completions[task.Task]
+				if held == pr.HeadSHA {
+					continue
 				}
 				if held != "" && held != task.PassedHead {
 					heads.candidates = append(heads.candidates, record.UnmergedHead{Task: task.Task, Head: held})
 				}
 			}
 		}
-		sets, err := r.records.PullRequestSetsOf(ctx, tx, []string{issue.Key})
+		carried, err := r.records.CarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		heads.candidates = append(heads.candidates, carried...)
+		sets, err := r.records.PullRequestSetsOf(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
@@ -221,29 +246,21 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 	return heads, err
 }
 
-// heldCommitOnMain is task's held commit: its implementer's completion commit where the task's own
-// pull request merged to main at another head (LEGION 2026-12-18 20:12Z, INFRA-3570: the hold of
-// that completion ends by applying the task's step as work on main, its passed head the merged
-// head, and the commit, on no merged head, is carried to the next change; the workflow copy's
-// UnmergedHeads.heldUnmerged, held in the implementer's row). The completion is the handoff commit of
-// the task's implementer row at its first place, where the workflow core reads it for a task past
-// that place (rolePlace); "" where the task's own pull request is open, closed, merged into another
-// issue's branch or merged at that commit, or the row holds no commit.
-func (r *outbox) heldCommitOnMain(ctx context.Context, tx pgx.Tx, task record.PlanTask, phases []record.PhaseRow) (string, error) {
-	pr, err := r.records.PullRequestRowOfTask(ctx, tx, task.ID)
-	if err != nil || !record.IssueMerged(pr) {
-		return "", err
-	}
+// firstImplementerCompletions retains the first implementer's handoff for each task, even if it
+// has no commit, matching the order in which Phases returns the rows.
+func firstImplementerCompletions(phases []record.PhaseRow) map[string]string {
+	var commits map[string]string
 	for _, row := range phases {
-		if row.Role != claim.RoleImplementer || row.StepTask != task.Task {
-			continue
+		if row.Role == claim.RoleImplementer && row.StepPlace > 0 {
+			if _, seen := commits[row.StepTask]; !seen {
+				if commits == nil {
+					commits = make(map[string]string)
+				}
+				commits[row.StepTask] = row.HandoffCommit
+			}
 		}
-		if row.HandoffCommit == pr.HeadSHA {
-			return "", nil
-		}
-		return row.HandoffCommit, nil
 	}
-	return "", nil
+	return commits
 }
 
 // sameRepository says whether recorded names repository, the issue's own, under the name each is
@@ -306,23 +323,35 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 }
 
 // readUnmergedHeads is each of heads' passed heads and held commits (closeHeadsOf) that no merged
-// head holds, in plan order: a head equal to a merged head is held, and so is one GitHub's compare
-// answers that a merged head holds (ghbranch.Holds), asked through the implement App of the issue's
-// repository as served now. A merged head is the head of a merged pull request, which holds every
-// commit the pull request carried, however it merged. Each head with no merged head is unmerged
-// with no call. A failed compare fails the read, so the outbox reads again on its backoff.
+// head holds, in plan order, each commit once, under the first task that names it: a head equal to
+// a merged head is held, and so is one GitHub's compare answers that a merged head holds
+// (ghbranch.Holds), asked through the implement App of the issue's repository as served now. A
+// merged head is the head of a merged pull request, which holds every commit the pull request
+// carried, however it merged. Each head with no merged head is unmerged with no call. A failed
+// compare fails the read, so the outbox reads again on its backoff.
 func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) ([]record.UnmergedHead, error) {
-	if len(heads.mergedHeads) == 0 {
-		return append([]record.UnmergedHead(nil), heads.candidates...), nil
-	}
 	var unmerged []record.UnmergedHead
+	judged := make(map[string]bool, len(heads.candidates))
+	if len(heads.mergedHeads) == 0 {
+		for _, candidate := range heads.candidates {
+			if !judged[candidate.Head] {
+				judged[candidate.Head] = true
+				unmerged = append(unmerged, candidate)
+			}
+		}
+		return unmerged, nil
+	}
 	var github githubrest.Client
 	var repository ghrepo.Repository
 	var reading context.Context
 	for _, candidate := range heads.candidates {
-		if slices.Contains(heads.mergedHeads, candidate.Head) {
+		if !commitid.Valid(candidate.Head) {
+			return nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
+		}
+		if judged[candidate.Head] || slices.Contains(heads.mergedHeads, candidate.Head) {
 			continue
 		}
+		judged[candidate.Head] = true
 		if reading == nil {
 			if r.tokens == nil {
 				return nil, errors.New("the outbox has no GitHub App token manager")
@@ -341,6 +370,9 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		}
 		held := false
 		for _, merged := range heads.mergedHeads {
+			if !commitid.Valid(merged) {
+				return nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
+			}
 			var err error
 			if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
 				return nil, err

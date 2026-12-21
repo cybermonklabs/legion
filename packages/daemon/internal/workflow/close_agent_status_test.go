@@ -9,16 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The doors an agent opens: a status out of the workflow that a writer other than a person writes
-// on a merged child whose close waits. The owning architect's backlog, icebox or triage, any status
-// of a session that holds no claim of the tree, and the controller's backlog or icebox
-// (set_status) are each set back and judged, as the owning architect's done is (D16 door 7;
-// Close.Doors.decide). Each case asserts what guarantee 7b asks: the child still stands in
-// verifying with its status set back to testing and no close on its checks marked, and the read
-// that passes its checks then closes it on them, so the wait stood and the judge closes it.
-// Against today's doors each case fails, since each takes the status as a person's move and the
-// child leaves the workflow at done with no judge (Close.Faults.ArchitectsPark,
-// OutsideSessionPerson, ControllerPark).
+// A session cannot park or close a merged child while its checks wait. A controller can park it
+// but cannot close it. A later counted pass still closes the issue.
 func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -30,8 +22,7 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 		{name: "the owning architect's triage", status: "triage", session: "session-architect"},
 		{name: "a done by a session that holds no claim of the tree", status: record.DoneStatus, session: "session-outside"},
 		{name: "a backlog by a session that holds no claim of the tree", status: "backlog", session: "session-outside"},
-		{name: "the controller's icebox", status: "icebox", controller: true},
-		{name: "the controller's backlog", status: "backlog", controller: true},
+		{name: "the controller's done", status: record.DoneStatus, controller: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -62,6 +53,41 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 				t.Fatalf("%s's set-backs to testing = %d after %s's %s, want one", waitChild, got, writer, tc.status)
 			}
 			notClosedByItself(t, rig, waitChild)
+			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
+			closedOnChecks(t, rig, waitChild)
+		})
+	}
+}
+
+func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Implementing, "in_progress")
+			rig.seedChild(waitChild, phase.Merging, "retro")
+			rig.mergeChild()
+			rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+			entry := rig.stored(waitChild)
+			write := func(status string, seq int64) {
+				rig.fact(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: status, Title: waitChild,
+					Parent: waitRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: seq})
+			}
+			write(status, 2)
+			rig.stands(waitChild, phase.Verifying, status)
+			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
+			rig.stands(waitChild, phase.Verifying, status)
+			notClosedByItself(t, rig, waitChild)
+			parked := rig.stored(waitChild)
+			if len(parked.Checks) != 1 || parked.Checks[0].ID != "c-child" || !parked.Entered.Equal(entry.Entered) {
+				t.Fatalf("parked verification = %+v, want its original entry and c-child", parked)
+			}
+			write("todo", 3)
+			rig.stands(waitChild, phase.Verifying, "testing")
+			if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
+				t.Fatalf("the resumed child has generation %d and change %d, want its original verifying generation", got.Generation, got.NextChange)
+			}
 			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 			closedOnChecks(t, rig, waitChild)
 		})

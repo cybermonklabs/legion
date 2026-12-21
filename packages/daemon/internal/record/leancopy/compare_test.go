@@ -228,6 +228,20 @@ func closeCases() []closeCase {
 		{"open check reason of a check the answer does not list", caseFacts(caseAnswer(afterPass), func(f *record.CloseFacts) {
 			f.Defects = []record.Defect{{ID: 3, Kind: record.DefectKindCheck, Check: "c9"}}
 		}), func(w record.CloseWait) bool { return slices.Equal(w.Defects, []string{"3"}) }},
+		{"an approved version removed the failed check", caseFacts(record.CheckReadAnswer{
+			Approval: &record.CheckApproval{Version: 2}}, func(f *record.CloseFacts) {
+			f.Defects = []record.Defect{{ID: 3, Kind: record.DefectKindCheck, Check: "c9"}}
+		}), done},
+		{"an approved removal answers the reason even with an obsolete failing result", caseFacts(record.CheckReadAnswer{
+			Results: caseAnswer(caseCheck("c9", dispatch.CheckAfterMerge,
+				dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail}, caseBranch)).Results,
+			Approval: &record.CheckApproval{Version: 2}}, func(f *record.CloseFacts) {
+			f.Defects = []record.Defect{{ID: 3, Kind: record.DefectKindCheck, Check: "c9"}}
+		}), func(w record.CloseWait) bool { return len(w.Defects) == 0 && len(w.Checks) == 1 }},
+		{"the approved version still requires an omitted failed check", caseFacts(record.CheckReadAnswer{
+			Approval: &record.CheckApproval{Version: 2, Approved: approved, Current: approved}}, func(f *record.CloseFacts) {
+			f.Defects = []record.Defect{{ID: 3, Kind: record.DefectKindCheck, Check: "c1"}}
+		}), func(w record.CloseWait) bool { return !w.Done() && slices.Equal(w.Defects, []string{"3"}) }},
 		{"open production reason while production checking is off", caseFacts(caseAnswer(afterPass), func(f *record.CloseFacts) {
 			f.Defects = []record.Defect{{ID: 4, Kind: record.DefectKindProduction}}
 		}), func(w record.CloseWait) bool { return slices.Equal(w.Defects, []string{"4"}) }},
