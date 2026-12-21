@@ -1766,12 +1766,11 @@ test("the state golden carries the experiments each issue was drawn for", () => 
   expect(planned?.plan).toBe("default");
   const child = issueOf("LEGION-209");
   const childDraws = child.assignments;
-  child.assignments = [
+  const selectedDraws = [
     { experiment: "planning", variant: "baseline", plan: "default", ownerPlanSelected: true },
   ];
-  expect(LegionStateResponse.parse(state).issues["LEGION-209"]?.assignments).toEqual(
-    child.assignments
-  );
+  child.assignments = selectedDraws;
+  expect(LegionStateResponse.parse(state).issues["LEGION-209"]?.assignments).toEqual(selectedDraws);
   child.assignments = childDraws;
 
   const parses = () => LegionStateResponse.safeParse(state).success;
