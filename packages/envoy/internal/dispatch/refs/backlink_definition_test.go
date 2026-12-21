@@ -1044,7 +1044,7 @@ func TestTwoBuildsKeepTheirOwnDependencyLists(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, a.Definition, backlinkReaders)
 	readB := func(when string) {
 		t.Helper()
-		statement, args := storedBacklinkCountStatement("ACME-2", bWorker.Definition, b, model.Actor{})
+		statement, args := storedBacklinkCountStatement("ACME-2", bWorker.Definition, b, VisibilityArg(model.Actor{}))
 		rows, err := database.Pool.Query(ctx, statement, args...)
 		if err != nil {
 			t.Fatalf("B's stored read %s: %v", when, err)

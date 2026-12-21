@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -109,15 +108,16 @@ var backlinkCountDefinitions = map[string]string{
 // backlinkCredentialFiles is every file the code that turns a reader into the credential the
 // count binds ($3, VisibilityArg) runs in, by its path in packages/envoy, with its text as the
 // build embeds it, each by a //go:embed of its own package: the author rule (provedAuthor,
-// ActingCredential), the canonical login it names a person by (model.CanonicalLogin) and the fold
-// that login takes (fold.Login, fold.ASCII). TestTheCredentialRuleFilesHoldEveryFunctionItCalls
-// walks every call from ActingCredential on and fails on one that reaches a function declared in
-// a file this does not name.
+// ActingCredential), the canonical login it names a person by (model.CanonicalLogin,
+// canonicalLoginFile) and the fold that login takes (fold.Login, fold.ASCII).
+// TestTheCredentialRuleFilesHoldEveryFunctionItCalls walks every call from ActingCredential on and
+// fails on one that reaches a function declared in a file this does not name.
 func backlinkCredentialFiles() map[string]string {
+	loginPath, loginText := canonicalLoginFile()
 	return map[string]string{
-		"internal/dispatch/graphstore/author.go":     graphstore.AuthorSource(),
-		"internal/dispatch/model/canonical_login.go": model.CanonicalLoginSource(),
-		"internal/fold/fold.go":                      fold.Source(),
+		"internal/dispatch/graphstore/author.go": graphstore.AuthorSource(),
+		loginPath:                                loginText,
+		"internal/fold/fold.go":                  fold.Source(),
 	}
 }
 
@@ -130,37 +130,6 @@ func backlinkCredentialRule(files map[string]string) string {
 		hash.Write([]byte(files[name]))
 	}
 	return hex.EncodeToString(hash.Sum(nil))
-}
-
-// backlinkCredentialActors is one actor of each branch of graphstore's author rule, in the order
-// provedAuthor takes them: a person, whose login the rule canonicalizes; a session or a personal
-// token that carries its owner; a session the broker proved and nobody owns; a session a body
-// named beside the workload a service-account token proved; a session a body named and nothing
-// proved; and no credential at all.
-var backlinkCredentialActors = map[string]model.Actor{
-	"canonical-person":       {Kind: "user", ID: " Ada@Example.com "},
-	"owned-session":          {Kind: "session", ID: "session-owned", Owner: new(" Ada@Example.COM")},
-	"proved-unowned-session": {Kind: "session", ID: "session-proved", Proven: true},
-	"workload":               {Kind: "session", ID: "session-named", Service: new("system:serviceaccount:acme:worker")},
-	"proves-nobody":          {Kind: "session", ID: "session-named"},
-	"no-credential":          {},
-}
-
-// backlinkCredentials is the credential VisibilityArg binds for each of backlinkCredentialActors,
-// as its JSON text, and null for one that binds none.
-func backlinkCredentials() map[string]any {
-	credentials := make(map[string]any, len(backlinkCredentialActors))
-	for name, actor := range backlinkCredentialActors {
-		switch credential := VisibilityArg(actor).(type) {
-		case nil:
-			credentials[name] = nil
-		case []byte:
-			credentials[name] = string(credential)
-		default:
-			credentials[name] = fmt.Sprint(credential)
-		}
-	}
-	return credentials
 }
 
 // backlinkVisibility is the visibility predicate the arms of the statement render (visibility.go):

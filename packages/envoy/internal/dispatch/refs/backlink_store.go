@@ -1,14 +1,11 @@
 package refs
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // StoredBacklinkCount is an issue's stored backlink count for one reader under one definition:
@@ -54,41 +51,12 @@ var backlinkStoredSQL = `
 		when d.catalog_rows = (` + backlinkCatalogRowsSQL("$4", "$5", "$6") + `) then true
 		else d.catalog_fingerprint = public.issue_backlink_count_fingerprint_of($4, $5, $6) end`
 
-// StoredBacklinkCountStatement is the stored read of issue key's count under definition, a
-// definition of this build, for who: the statement and its arguments, $3 who's credential as every
-// visibility predicate binds it (VisibilityArg). ScanStoredBacklinkCount reads its rows.
-func StoredBacklinkCountStatement(key, definition string, who model.Actor) (string, []any) {
-	return storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), who)
-}
-
-// storedBacklinkCountStatement is the stored read of a definition made of build, which reads the
-// catalog's G2 stamp first and, where it differs, the full fingerprint over build's lists.
-func storedBacklinkCountStatement(key, definition string, build *backlinkBuild, who model.Actor) (string, []any) {
-	return backlinkStoredSQL, []any{key, definition, VisibilityArg(who), build.relations, build.views, build.functions}
-}
-
-// QueueStoredBacklinkCount queues the stored read in b and reads its answer into into, for a read
-// that sends it beside its other statements.
-func QueueStoredBacklinkCount(b *pgx.Batch, key, definition string, who model.Actor, into *StoredBacklinkCount) {
-	statement, args := StoredBacklinkCountStatement(key, definition, who)
-	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
-		return ScanStoredBacklinkCount(rows, into)
-	})
-}
-
-// ReadStoredBacklinkCount sends the stored read alone.
-func ReadStoredBacklinkCount(ctx context.Context, q store.Queryer, key, definition string, who model.Actor) (StoredBacklinkCount, error) {
-	statement, args := StoredBacklinkCountStatement(key, definition, who)
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return StoredBacklinkCount{}, fmt.Errorf("read the stored backlink count of %s: %w", key, err)
-	}
-	defer rows.Close()
-	var stored StoredBacklinkCount
-	if err := ScanStoredBacklinkCount(rows, &stored); err != nil {
-		return StoredBacklinkCount{}, err
-	}
-	return stored, nil
+// storedBacklinkCountStatement is the stored read of issue key's count under definition, a
+// definition made of build, for the reader credential names, as every visibility predicate binds
+// it (VisibilityArg): the statement and its arguments, credential at $3. It reads the catalog's G2
+// stamp first and, where it differs, the full fingerprint over build's lists.
+func storedBacklinkCountStatement(key, definition string, build *backlinkBuild, credential any) (string, []any) {
+	return backlinkStoredSQL, []any{key, definition, credential, build.relations, build.views, build.functions}
 }
 
 // ScanStoredBacklinkCount reads the stored read's rows into into: no row, or a null, is no stored
