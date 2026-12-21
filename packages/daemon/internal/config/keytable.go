@@ -682,6 +682,8 @@ var nestedKeys = []memberGroup{
 			Description: "The arm each new unit receives: `off` no arm, `on` the one `on_variant` names, `random` one drawn by weight, or `hash` one picked by issue key and weight. `hash` requires `unit: issue` and uses the experiment name as its GrowthBook v2 seed. The unit keeps its recorded draw."},
 		{Name: "unit", Default: "`tree`", RequiredBy: "no",
 			Description: "What the experiment draws one at a time: a whole `tree`, or each `issue` on its own."},
+		{Name: "live_trial", Default: "`false`", RequiredBy: "no",
+			Description: "Set to `true` on an issue-level hash experiment to let its Oh My Pi launches journal the intended instruction text for recorded hash assignments. This journal does not confirm provider delivery."},
 		{Name: "starts_at", Default: "none: a block with `mode: hash` must name a timestamp", RequiredBy: "when `mode` is `hash`",
 			Description: "The earliest eligible Dispatch issue creation time, inclusive, in UTC RFC 3339 with whole seconds and a `Z` suffix. `starts_at` applies to `mode: hash` trials and `mode: on` issue rollouts. Earlier issues and issues without a known creation time are not enrolled."},
 		{Name: "ends_at", Default: "no upper cutoff", RequiredBy: "no",

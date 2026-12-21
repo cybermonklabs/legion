@@ -68,7 +68,13 @@ import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/s
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
-import { armPromptExposure, type RecordArmPrompt, systemPromptArmsVariable } from "../src/arm-prompt-exposure";
+import {
+  armPromptExposure,
+  liveTrialRoster,
+  readLaunchTrialPrompt,
+  type RecordArmPrompt,
+  systemPromptArmsVariable,
+} from "../src/arm-prompt-exposure";
 import {
   type CapabilityBudgets,
   type CapabilityHost,
@@ -824,6 +830,12 @@ export default function legionExtension(pi: PiApi): void {
   // with the id its copies carry, and owed until that run starts (agent_start), whatever starts it.
   let recreatedNotice: WorkspaceRecreatedNotice | undefined;
   let recordArmPrompt: RecordArmPrompt | undefined;
+  let trialRootID: string | undefined;
+  let pendingChildTrial:
+    | { sessionID: string; key: string; records: readonly unknown[] }
+    | undefined;
+  let priorChildTrial: string | undefined;
+  let priorPreparedChildSession: string | undefined;
 
   pi.on("session_start", async (_event, context) => {
     // A `task`-spawned subagent session loads a fresh instance of this whole module: bail out
@@ -842,20 +854,6 @@ export default function legionExtension(pi: PiApi): void {
     phaseReminder.restore(restorePhaseStallEntry(branch));
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
-    const armManifest = process.env[systemPromptArmsVariable];
-    const issueKey = process.env.LEGION_ISSUE;
-    if (recordArmPrompt === undefined && armManifest && issueKey) {
-      try {
-        recordArmPrompt = armPromptExposure(
-          armManifest,
-          issueKey,
-          context.sessionManager.getSessionId(),
-          (type, data) => pi.appendEntry(type, data)
-        );
-      } catch {
-        logger.warn("legion: could not read the system prompt arm manifest");
-      }
-    }
     // Every Legion session (a root architect, a phase worker, the controller) claims through the
     // Envoy plugin's interface, so a process without it ends here, the way a refused boot
     // registration does: one log line, then the exit the daemon sees and relaunches from. A
@@ -897,6 +895,23 @@ export default function legionExtension(pi: PiApi): void {
         });
       }
       await claimSession.bootstrap(context);
+      const armManifest = process.env[systemPromptArmsVariable];
+      const bootTokenPath = process.env.LEGION_BOOT_TOKEN_FILE;
+      const launch = claimSession.capability(context.sessionManager.getSessionId());
+      if (armManifest && bootTokenPath && launch) {
+        try {
+          const trial = readLaunchTrialPrompt(armManifest, bootTokenPath, launch);
+          if (trial) {
+            recordArmPrompt = armPromptExposure(trial, launch.sessionID, (type, data) =>
+              pi.appendEntry(type, data)
+            );
+            liveTrialRoster()?.lineage.register(launch.sessionID, trial);
+            trialRootID = launch.sessionID;
+          }
+        } catch {
+          logger.warn("legion: could not read the system prompt arm manifest");
+        }
+      }
       // The claim is registered. A phase worker relaunched owing work gets its reminder from a
       // timer, since nothing else would wake it; the daemon's answer when the timer is due says
       // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
@@ -969,6 +984,58 @@ export default function legionExtension(pi: PiApi): void {
     await activateLegionTool();
   });
 
+  pi.on("before_agent_start", async (event, context) => {
+    pendingChildTrial = undefined;
+    if (context.agent?.kind !== "sub") return undefined;
+    const live = liveTrialRoster();
+    if (!live) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const answer = live.lineage.child(sessionID, live.roster.list());
+    if (!answer) {
+      return priorPreparedChildSession === sessionID && event.systemPrompt
+        ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
+        : undefined;
+    }
+    if (answer.kind === "unverified" || !event.systemPrompt) {
+      const rootSessionId = live.lineage.soleRootSessionID();
+      pendingChildTrial = {
+        sessionID,
+        key: `${sessionID}:unverified:${rootSessionId ?? ""}`,
+        records: [
+          {
+            v: 1,
+            live: {
+              issueKey: null,
+              ancestry: "unverified",
+              ...(rootSessionId ? { rootSessionId } : {}),
+            },
+          },
+        ],
+      };
+      return priorPreparedChildSession === sessionID && event.systemPrompt
+        ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
+        : undefined;
+    }
+    const records = answer.trial.arms;
+    const additions = records
+      .map(({ live }) => live.intendedText)
+      .filter((text) => !event.systemPrompt?.some((block) => block.includes(text)));
+    const rootSessionId = answer.rootSessionID;
+    pendingChildTrial = {
+      sessionID,
+      key: `${sessionID}:verified:${rootSessionId}`,
+      records: records.map((record) => ({
+        ...record,
+        live: { ...record.live, rootSessionId, ancestry: "verified" },
+      })),
+    };
+    const marker = "Live instruction trial claim is active.";
+    const systemPrompt = [...event.systemPrompt, ...additions];
+    if (!systemPrompt.includes(marker)) systemPrompt.push(marker);
+    priorPreparedChildSession = sessionID;
+    return { systemPrompt, replaceSystemPromptPrefix: true };
+  });
+
   // A prompt (the daemon's task as an RPC `prompt`, or a person's direct message pi-envoy
   // delivers as a user turn) first recovers a failed last turn, and Oh My Pi recovers an empty
   // `length` stop by moving the branch back to that turn's parent, which takes the copy saved
@@ -1015,6 +1082,7 @@ export default function legionExtension(pi: PiApi): void {
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
+    if (trialRootID !== undefined) liveTrialRoster()?.lineage.forget(trialRootID);
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
     // fails says nothing and exits nothing (R24 of dispatch://INFRA-3589). The controller's claim
     // does the same.
@@ -1107,6 +1175,11 @@ export default function legionExtension(pi: PiApi): void {
   // instance does neither, and the subagent check is asked once for both.
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
     if (await checkSubagentSession(context)) return;
+    if (trialRootID !== undefined && trialRootID !== context.sessionManager.getSessionId()) {
+      liveTrialRoster()?.lineage.forget(trialRootID);
+      trialRootID = undefined;
+      recordArmPrompt = undefined;
+    }
     // Whatever session the pane is left on, every reminder timer armed on the old one is stale,
     // and the new one is where the next is armed; the calls the old session had open are closed
     // with it, so a later stuck call starts the ladder again at its first step.
@@ -1274,6 +1347,10 @@ export default function legionExtension(pi: PiApi): void {
     const sessionID = context.sessionManager.getSessionId();
     turnOutcomes.requestSent(sessionID);
     recordArmPrompt?.(sessionID, event);
+    if (pendingChildTrial?.sessionID === sessionID && priorChildTrial !== pendingChildTrial.key) {
+      priorChildTrial = pendingChildTrial.key;
+      for (const record of pendingChildTrial.records) pi.appendEntry("experiments", record);
+    }
     return undefined;
   });
   pi.on("agent_end", async (event, context) => {

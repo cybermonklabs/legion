@@ -196,7 +196,7 @@ func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
 		spec := memorySpawn(t, s, "LEGION-1", "LEGION-2", role)
 		if !inMemory(spec, instructions) {
-			t.Errorf("the %s of a memory tree: variants = %+v, instructions = %q; want the memory arm and %q",
+			t.Errorf("the %s of a memory tree: variants = %+v, instructions = %+v; want the memory arm and %q",
 				role, spec.Variants, spec.Prompt.VariantInstructions, instructions)
 		}
 		if spec.Prompt.DeploymentInstructionsPath != s.instructions {
@@ -205,7 +205,7 @@ func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
 	}
 	noMemory := memorySpawn(t, s, "LEGION-7", "LEGION-8", claim.RoleTester)
 	if len(noMemory.Variants) != 0 || len(noMemory.Prompt.VariantInstructions) != 0 {
-		t.Errorf("a tree with no group: variants = %+v, instructions = %q; want neither", noMemory.Variants, noMemory.Prompt.VariantInstructions)
+		t.Errorf("a tree with no group: variants = %+v, instructions = %+v; want neither", noMemory.Variants, noMemory.Prompt.VariantInstructions)
 	}
 
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("test"), Project: "test", Role: claim.RoleController})
@@ -213,7 +213,7 @@ func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
 	}
 	if len(controller.Variants) != 0 || len(controller.Prompt.VariantInstructions) != 0 {
-		t.Errorf("the controller: variants = %+v, instructions = %q; want neither", controller.Variants, controller.Prompt.VariantInstructions)
+		t.Errorf("the controller: variants = %+v, instructions = %+v; want neither", controller.Variants, controller.Prompt.VariantInstructions)
 	}
 }
 
@@ -230,12 +230,12 @@ func TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff(t *testing.T) {
 	off := memorySpecs(t, instructions)
 	drawn := memorySpawn(t, off, "LEGION-1", "LEGION-1", claim.RoleTester)
 	if !inMemory(drawn, instructions) {
-		t.Errorf("a recorded memory tree at mode off: variants = %+v, instructions = %q; want the memory arm and %q",
+		t.Errorf("a recorded memory tree at mode off: variants = %+v, instructions = %+v; want the memory arm and %q",
 			drawn.Variants, drawn.Prompt.VariantInstructions, instructions)
 	}
 	undrawn := memorySpawn(t, off, "LEGION-2", "LEGION-2", claim.RoleTester)
 	if len(undrawn.Variants) != 0 || len(undrawn.Prompt.VariantInstructions) != 0 {
-		t.Errorf("a tree with no draw at mode off: variants = %+v, instructions = %q; want neither",
+		t.Errorf("a tree with no draw at mode off: variants = %+v, instructions = %+v; want neither",
 			undrawn.Variants, undrawn.Prompt.VariantInstructions)
 	}
 }
@@ -248,7 +248,7 @@ func TestMemoryWithoutInstructionsAppendsNothingAndAFailedReadRefuses(t *testing
 	on := memorySpecs(t, "")
 	spec := memorySpawn(t, on, "LEGION-1", "LEGION-2", claim.RoleTester)
 	if !inMemory(spec, "") {
-		t.Errorf("an arm with no instructions: variants = %+v, instructions = %q; want the memory arm and none",
+		t.Errorf("an arm with no instructions: variants = %+v, instructions = %+v; want the memory arm and none",
 			spec.Variants, spec.Prompt.VariantInstructions)
 	}
 

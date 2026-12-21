@@ -41,7 +41,7 @@ from math import comb, sqrt
 from random import Random
 import unittest
 
-from live import DayCounts, confidence_sequence, in_holdback, read_live
+from live import DayCounts, captured_delivery, confidence_sequence, in_holdback, read_live
 
 
 REPLICATES = 2_000
@@ -115,6 +115,33 @@ def rate(count):
 
 
 class LiveReaderTest(unittest.TestCase):
+    def test_delivery_requires_captured_policy_not_a_message_or_delta(self):
+        compare = captured_delivery
+        self.assertEqual(compare("Use new rules.", '{"system":[{"type":"text","text":"Use new rules."}]}', api="anthropic-messages"), "MATCH")
+        self.assertEqual(compare("Use new rules.", '{"system":"Keep old rules.","messages":[{"role":"user","content":"Use new rules."}]}', api="anthropic-messages"), "MISMATCH")
+        self.assertEqual(compare("Use new rules.", '{"previous_response_id":"previous","input":[{"role":"developer","content":"Use new rules."}]}', api="openai-responses"), "UNKNOWN")
+        self.assertEqual(compare("Use new rules.", '{"input":[{"role":"user","content":"Proceed"},{"role":"developer","content":"Use new rules."}]}', api="openai-responses"), "MISMATCH")
+        self.assertEqual(compare("Use new rules.", '{"input":[{"role":"developer","content":"Use new rules."},{"role":"user","content":"Proceed"}]}', api="openai-responses"), "MATCH")
+        self.assertEqual(compare("Use new rules.", None, api="openai-responses"), "UNKNOWN")
+
+    def test_captured_policy_rejects_both_arm_texts_and_checks_removal(self):
+        compare = captured_delivery
+        capture = '{"system":"Context\\n\\nKeep old rules.\\n\\nUse new rules."}'
+        self.assertEqual(compare("Use new rules.", capture, api="anthropic-messages", other_texts=("Keep old rules.",)), "MISMATCH")
+        self.assertEqual(compare("", '{"system":"Context"}', api="anthropic-messages", other_texts=("Keep old rules.",)), "MATCH")
+
+    def test_unverified_children_are_counted_once_and_do_not_change_stopping(self):
+        outcomes = (DayCounts(28, 20, 10, 20, 0),)
+        empty = read_live(outcomes)
+        report = read_live(
+            outcomes,
+            unverified_children=(("child-a", "root-1"), ("child-a", "root-1"),
+                                 ("child-b", "root-1"), ("child-c", None),
+                                 ("child-d", "root-1"), ("child-d", "root-2")),
+        )
+        self.assertEqual(report.unverified_children_by_root, {"root-1": 2, None: 2})
+        self.assertEqual(report.primary, empty.primary)
+
     def test_benefit_cannot_stop_before_day_seven(self):
         day_six = DayCounts(6, 100, 30, 100, 0)
         pending = confidence_sequence((day_six,))

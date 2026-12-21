@@ -94,8 +94,8 @@ func (l Launch) Keys(tree, issue string) []string {
 // out judge every unit with none of this experiment's files, while each other experiment that
 // reaches them gives them its own arm as before.
 //
-// No mode is read: the mode decides which new units are drawn, and a unit already drawn into an
-// arm keeps that arm's files whatever the mode is now.
+// A unit already drawn into an arm keeps that arm's files whatever the mode is now. Only
+// intended-text recording depends on both the current declaration and the mode of the draw.
 func (l Launch) Arms(recorded map[string][]record.Assignment, tree, issue string, role claim.Role) Arms {
 	var arms Arms
 	for _, experiment := range l.declared {
@@ -106,17 +106,18 @@ func (l Launch) Arms(recorded map[string][]record.Assignment, tree, issue string
 		if experiment.Unit == config.ExperimentIssue {
 			unit = issue
 		}
-		drawn := ""
-		for _, assignment := range recorded[unit] {
-			if assignment.Experiment == experiment.Name {
-				drawn = assignment.Variant
+		rows := recorded[unit]
+		var drawn *record.Assignment
+		for i := range rows {
+			if rows[i].Experiment == experiment.Name {
+				drawn = &rows[i]
 			}
 		}
-		if drawn == "" {
+		if drawn == nil || drawn.Variant == "" {
 			continue
 		}
 		for _, variant := range experiment.Variants {
-			if variant.Name != drawn {
+			if variant.Name != drawn.Variant {
 				continue
 			}
 			arms.Variants = append(arms.Variants, arm(experiment, variant))
@@ -125,6 +126,8 @@ func (l Launch) Arms(recorded map[string][]record.Assignment, tree, issue string
 					Experiment: experiment.Name,
 					Arm:        variant.Name,
 					Path:       config.VariantInstructionsFile(l.stateDir, experiment.Name, variant),
+					LiveTrial: experiment.LiveTrial && experiment.Mode == config.ExperimentHash && experiment.Unit == config.ExperimentIssue &&
+						drawn.Mode == string(config.ExperimentHash) && drawn.Unit == string(config.ExperimentIssue) && !drawn.Carried,
 				})
 			}
 		}

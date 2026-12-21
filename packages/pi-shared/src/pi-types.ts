@@ -304,6 +304,7 @@ export interface SessionSwitchEvent {
 
 export interface BeforeAgentStartEvent {
   readonly prompt: string;
+  readonly systemPrompt?: readonly string[];
 }
 
 export interface ExtensionMessage {
@@ -318,6 +319,7 @@ export interface ExtensionMessage {
 export interface BeforeAgentStartResult {
   readonly message?: ExtensionMessage;
   readonly systemPrompt?: readonly string[];
+  readonly replaceSystemPromptPrefix?: boolean;
 }
 
 export interface ToolCallEvent {

@@ -624,7 +624,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
-	prompt, promptArms, err := runtime.ComposeLaunchPrompt(spec.Prompt, spec.Backend)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}

@@ -688,7 +688,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
 	l.roles = named.roles(r.issueRoles)
-	prompt, promptArms, err := runtime.ComposeLaunchPrompt(spec.Prompt, spec.Backend)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return launch{}, refuse("%w", err)
 	}

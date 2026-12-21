@@ -93,15 +93,13 @@ func TestAMemoryGroupPaneNamesTheMemoryOverlaysLast(t *testing.T) {
 		t.Errorf("the memory pane's system prompt =\n%s\nwant\n%s", prompt, want)
 	}
 	path := filepath.Join(runtime.SecretsDir(stateDir), runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix))
-	if !slices.Contains(pairs, runtime.SystemPromptArmsVariable+"="+path) {
-		t.Fatal("the pane was not told the location of its arm span manifest")
+	if slices.ContainsFunc(pairs, func(pair string) bool {
+		return strings.HasPrefix(pair, runtime.SystemPromptArmsVariable+"=")
+	}) {
+		t.Error("the legacy memory pane was given an arm span manifest")
 	}
-	manifest, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(manifest), `"experiment":"memory","arm":"memory"`) {
-		t.Fatalf("the pane's arm span manifest = %q, want memory:memory", manifest)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("legacy memory manifest %s: want no file, stat returned %v", path, err)
 	}
 }
 

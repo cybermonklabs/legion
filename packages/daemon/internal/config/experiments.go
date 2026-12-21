@@ -91,6 +91,8 @@ type Experiment struct {
 	// Unit is `unit`: what one draw covers and is recorded against, a tree or an issue. A block
 	// that names no unit is ExperimentTree.
 	Unit ExperimentUnit
+	// LiveTrial opts an issue-level hash experiment into recording intended prompt text.
+	LiveTrial bool
 	// Roles is `roles`, the Legion issue roles whose launches load this experiment's arms, in the
 	// file's order. A launch of a role the list leaves out loads none of this experiment's
 	// overlays or instructions, while its unit keeps the arm it was drawn into; the operator's and
@@ -401,6 +403,16 @@ func readExperiment(value *yaml.Node, key, name string) (Experiment, error) {
 			}
 			return Experiment{}, fmt.Errorf("%s.unit must be tree or issue (got %q)", key, unit)
 		}
+	}
+	liveTrial, err := readBool(fields["live_trial"], key+".live_trial")
+	if err != nil {
+		return Experiment{}, err
+	}
+	if liveTrial != nil && *liveTrial {
+		if experiment.Mode != ExperimentHash || experiment.Unit != ExperimentIssue {
+			return Experiment{}, fmt.Errorf("%s.live_trial requires mode: hash and unit: issue", key)
+		}
+		experiment.LiveTrial = true
 	}
 	if experiment.Mode == ExperimentHash {
 		if experiment.Unit != ExperimentIssue {

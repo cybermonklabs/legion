@@ -910,6 +910,13 @@ What each part is for:
   Set a separate `mode: on`, `unit: issue` declaration with `starts_at` equal to the holdback's exclusive `ends_at`.
   Its sole variant supplies the shipped text to new issues without enrolling them in either randomized phase.
   In Oh My Pi, give the holdback the same finite `endsAt` and set its `current` arm to the shipped rewrite.
+  To record trial intent, set `live_trial: true` on each randomized issue-level hash declaration.
+  Leave it unset for shipment and unrelated experiments.
+  An authenticated launch records the text it prepared, not a claim that the provider received it.
+  A Task child takes the trial from its authenticated worker through the runtime's agent roster.
+  A child without verified ancestry keeps its ordinary prompt and is reported separately, without an issue or arm.
+  Use a verified request capture to assess delivery.
+  A missing capture or a request that does not carry its full leading system policy leaves delivery unknown.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
   Before applying the configuration, deploy a daemon that accepts both hash mode and a dated `mode: on` with one variant.
   Remove the hash declarations and the dated shipment declaration before rolling back to an older daemon.

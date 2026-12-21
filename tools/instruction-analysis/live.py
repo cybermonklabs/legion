@@ -44,9 +44,12 @@ comparisons enters the primary stopping decision.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
+import json
 from math import comb, exp, fsum, inf, log, nextafter
+import re
 from typing import Literal
 
 
@@ -56,6 +59,78 @@ _EARLY_ALPHA_DENOMINATOR = 100 * (_LAST_LOOK - _FIRST_LOOK)
 _LAST_ALPHA_DENOMINATOR = 25
 _HOLDBACK_DAYS = 14
 _BUCKETS = 10_000
+
+
+def _captured_text(content: object) -> list[str] | None:
+    if isinstance(content, str):
+        return [content]
+    if not isinstance(content, list):
+        return None
+    texts = []
+    for block in content:
+        if not isinstance(block, dict) or not isinstance(block.get("text"), str):
+            return None
+        texts.append(block["text"])
+    return texts
+
+
+def captured_delivery(
+    assigned_text: str,
+    verified_body: str | bytes | None,
+    *,
+    api: str,
+    other_texts: Iterable[str] = (),
+) -> Literal["MATCH", "MISMATCH", "UNKNOWN"]:
+    """Check one authenticated, reconstructed CAPTURED request, never a hook.
+
+    The caller supplies the body only after verifying the capture's session,
+    turn, integrity and content encoding. A missing or incomplete carrier,
+    including a Responses delta with an unobserved prefix, is unknown.
+    """
+    if verified_body is None:
+        return "UNKNOWN"
+    try:
+        payload = json.loads(verified_body)
+    except (ValueError, UnicodeError):
+        return "UNKNOWN"
+    if not isinstance(payload, dict):
+        return "UNKNOWN"
+
+    if api == "anthropic-messages":
+        blocks = _captured_text(payload.get("system"))
+    elif api in ("openai-responses", "openai-codex-responses", "openai-completions"):
+        if payload.get("previous_response_id") is not None or payload.get("conversation") is not None:
+            return "UNKNOWN"
+        blocks = []
+        if "instructions" in payload:
+            instructions = _captured_text(payload["instructions"])
+            if instructions is None:
+                return "UNKNOWN"
+            blocks.extend(instructions)
+        messages = payload.get("input" if api != "openai-completions" else "messages")
+        if not isinstance(messages, list) or not messages:
+            return "UNKNOWN"
+        leading = True
+        for message in messages:
+            if not isinstance(message, dict) or message.get("type") in ("item_reference", "compaction", "compaction_summary"):
+                return "UNKNOWN"
+            leading = leading and message.get("role") in ("system", "developer")
+            if leading:
+                block = _captured_text(message.get("content"))
+                if block is None:
+                    return "UNKNOWN"
+                blocks.extend(block)
+    else:
+        return "UNKNOWN"
+    if blocks is None:
+        return "UNKNOWN"
+    alternatives = set(other_texts) - {assigned_text, ""}
+    passages = alternatives | ({assigned_text} if assigned_text else set())
+    if not passages:
+        return "UNKNOWN"
+    pattern = re.compile("|".join(map(re.escape, sorted(passages, key=lambda value: (-len(value), value)))))
+    found = {match.group() for block in blocks for match in pattern.finditer(block)}
+    return "MATCH" if not (found & alternatives) and (not assigned_text or assigned_text in found) else "MISMATCH"
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +230,7 @@ class LiveReading:
     system_prompt_holdback: OutcomeComparison | None = None
     developer_message_holdback: OutcomeComparison | None = None
     stale_holdback: OutcomeComparison | None = None
+    unverified_children_by_root: dict[str | None, int] = field(default_factory=dict)
 
 
 def _ordered_days(days: Iterable[DayCounts]) -> Iterator[DayCounts]:
@@ -291,8 +367,17 @@ def read_live(
     system_prompt_holdback_days: Iterable[DayCounts] = (),
     developer_message_holdback_days: Iterable[DayCounts] = (),
     stale_holdback_days: Iterable[DayCounts] = (),
+    unverified_children: Iterable[tuple[str, str | None]] = (),
 ) -> LiveReading:
-    """Stop using only primary_days, with one outcome per assigned issue."""
+    """Stop using only primary_days, with one outcome per assigned issue.
+
+    Supply unverified child journal observations as (session ID, process
+    root ID), using None when there is no single root. A session with
+    conflicting root IDs is counted once under None, never in an arm.
+    """
+    roots: dict[str, str | None] = {}
+    for session, root in unverified_children:
+        roots[session] = root if roots.get(session, root) == root else None
     primary = confidence_sequence(primary_days)
     primary_end = primary.stop_day or _LAST_LOOK
     holdback = system_prompt_holdback = developer_message_holdback = stale_holdback = None
@@ -332,4 +417,5 @@ def read_live(
         system_prompt_holdback=system_prompt_holdback,
         developer_message_holdback=developer_message_holdback,
         stale_holdback=stale_holdback,
+        unverified_children_by_root=dict(Counter(roots.values())),
     )

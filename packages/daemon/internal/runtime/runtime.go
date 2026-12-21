@@ -1609,6 +1609,7 @@ type VariantInstruction struct {
 	Experiment string
 	Arm        string
 	Path       string
+	LiveTrial  bool
 }
 
 // ObservationKind is what a runtime can say about a process.

@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -89,26 +88,25 @@ func TestComposePromptRecordsOnlyArmTextSpans(t *testing.T) {
 	t.Parallel()
 	files := writePromptFiles(t, t.TempDir(), [2]string{"role.md", "Rôle.\n"},
 		[2]string{"old.md", "Old text.\n\n"}, [2]string{"blank.md", " \n"})
-	prompt, manifest, err := ComposeLaunchPrompt(PromptParts{
-		RolePromptPaths: files[:1],
-		VariantInstructions: []VariantInstruction{
-			{Experiment: "trial", Arm: "old", Path: files[1]},
-			{Experiment: "control", Arm: "empty", Path: files[2]},
+	prompt, manifest, err := ComposeLaunchPrompt(&SpawnSpec{
+		Claim: "legion-demo-demo-2-tester", Generation: 3, Issue: "DEMO-2", Backend: BackendOmp,
+		Prompt: PromptParts{
+			RolePromptPaths: files[:1],
+			VariantInstructions: []VariantInstruction{
+				{Experiment: "trial", Arm: "old", Path: files[1], LiveTrial: true},
+				{Experiment: "control", Arm: "empty", Path: files[2], LiveTrial: true},
+			},
 		},
-	}, BackendOmp)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if prompt != "Rôle.\n\nOld text.\n\n " {
 		t.Fatalf("prompt = %q", prompt)
 	}
-	var arms []promptArmSpan
-	if err := json.Unmarshal([]byte(manifest), &arms); err != nil {
-		t.Fatal(err)
-	}
-	if len(arms) != 1 || arms[0].Experiment != "trial" || arms[0].Arm != "old" ||
-		arms[0].Start != 8 || arms[0].End != 17 || prompt[arms[0].Start:arms[0].End] != "Old text." {
-		t.Fatalf("arm spans = %+v, want trial:old at byte range [8,17)", arms)
+	const want = `{"claim":"legion-demo-demo-2-tester","generation":3,"issue":"DEMO-2","spans":[{"experiment":"trial","arm":"old","start":8,"end":17}]}`
+	if manifest != want {
+		t.Fatalf("arm manifest = %s, want %s", manifest, want)
 	}
 }
 

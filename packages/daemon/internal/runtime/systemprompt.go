@@ -37,6 +37,13 @@ type promptArmSpan struct {
 	End        int    `json:"end"`
 }
 
+type promptArmManifest struct {
+	Claim      claim.Token     `json:"claim"`
+	Generation uint64          `json:"generation"`
+	Issue      string          `json:"issue"`
+	Spans      []promptArmSpan `json:"spans"`
+}
+
 // ComposePrompt is the one text a launch's agent is started with: the role prompt files
 // concatenated, then the repository's role file under the daemon's own preamble
 // (RepositoryRolePreamble), then the addressing sentence, then an owner's plan guidance
@@ -48,20 +55,24 @@ type promptArmSpan struct {
 // daemon read: both runtimes and `legion controller start` write the result to a file and hand the
 // agent that file's path.
 func ComposePrompt(parts PromptParts) (string, error) {
-	prompt, _, err := composePrompt(parts, false)
+	prompt, _, err := composePrompt(&parts, false)
 	return prompt, err
 }
 
-func ComposeLaunchPrompt(parts PromptParts, backend Backend) (prompt, armsFile string, err error) {
-	prompt, spans, err := composePrompt(parts, Of(backend) == BackendOmp)
+// ComposeLaunchPrompt binds the eligible prompt spans to one launch. A tmux relaunch can reuse
+// the same path while the daemon issues a new generation for that claim.
+func ComposeLaunchPrompt(spec *SpawnSpec) (prompt, armsFile string, err error) {
+	prompt, spans, err := composePrompt(&spec.Prompt, Of(spec.Backend) == BackendOmp)
 	if err != nil || len(spans) == 0 {
 		return prompt, "", err
 	}
-	data, err := json.Marshal(spans)
+	data, err := json.Marshal(promptArmManifest{
+		Claim: spec.Claim, Generation: spec.Generation, Issue: spec.Issue, Spans: spans,
+	})
 	return prompt, string(data), err
 }
 
-func composePrompt(parts PromptParts, recordArms bool) (string, []promptArmSpan, error) {
+func composePrompt(parts *PromptParts, recordArms bool) (string, []promptArmSpan, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
 		text, err := os.ReadFile(path)
@@ -109,7 +120,7 @@ func composePrompt(parts PromptParts, recordArms bool) (string, []promptArmSpan,
 		if recordArms {
 			text := fragments[len(fragments)-1]
 			end := offset + len(text)
-			if strings.TrimSpace(text) != "" {
+			if instruction.LiveTrial && strings.TrimSpace(text) != "" {
 				spans = append(spans, promptArmSpan{instruction.Experiment, instruction.Arm, offset, end})
 			}
 			offset = end + 2

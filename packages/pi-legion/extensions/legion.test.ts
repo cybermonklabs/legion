@@ -251,6 +251,7 @@ const environmentKeys = [
   "LEGION_ISSUE",
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
+  "LEGION_SYSTEM_PROMPT_ARMS_FILE",
   "LEGION_SLACK_CHANNELS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
@@ -1222,6 +1223,270 @@ async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<Claim
   await pane.start();
   return pane;
 }
+
+describe("live arm launch", () => {
+  const prompt = "Role instructions.\n\nTrial instructions.";
+  const request = { payload: { instructions: prompt } };
+  const spans = [{ experiment: "trial", arm: "new", start: 20, end: 39 }];
+  const promptPath = (pane: ClaimPane, owner = pane.claimToken) =>
+    path.join(pane.stateDir, "secrets", `${owner}-system-prompt.md`);
+  const experimentEntries = (pane: Pick<ClaimPane, "entries">) =>
+    pane.entries.filter((entry) => entry.customType === "experiments");
+
+  async function writeArmManifest(
+    pane: ClaimPane,
+    file: string,
+    override?: { claim?: string; generation?: number; issue?: IssueKey }
+  ): Promise<void> {
+    await writeFile(file, prompt);
+    await writeFile(
+      `${file}.arms.json`,
+      JSON.stringify({
+        claim: pane.claimToken,
+        generation: pane.registration.generation,
+        issue: pane.registration.issue,
+        ...override,
+        spans,
+      })
+    );
+  }
+
+  test("waits for daemon registration and records the authenticated issue for that session only", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_trial_claim",
+      register: async () => {
+        await writeArmManifest(pane, promptPath(pane));
+        return Response.json(pane.registration);
+      },
+    });
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${promptPath(pane)}.arms.json`;
+    process.env.LEGION_ISSUE = "REPO-99";
+    await pane.start();
+    expect(experimentEntries(pane)).toEqual([]);
+
+    const providerRequest = hook(pane.handlers, "before_provider_request");
+    const other = sessionContext("ses_trial_other");
+    await providerRequest(request, other);
+    expect(experimentEntries(pane)).toEqual([]);
+
+    await providerRequest(request, pane.context);
+    expect(experimentEntries(pane)).toEqual([
+      {
+        type: "custom",
+        customType: "experiments",
+        data: {
+          v: 1,
+          live: {
+            experiment: "trial",
+            issueKey: "REPO-43",
+            arm: "new",
+            intendedText: "Trial instructions.",
+            surface: "system_prompt",
+          },
+        },
+      },
+    ]);
+  });
+
+  test("does not open the arm manifest if the daemon refuses the boot token", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      register: () => Response.json({ error: "invalid boot token" }, { status: 403 }),
+    });
+    await writeFile(promptPath(pane), prompt);
+    const manifest = `${promptPath(pane)}.arms.json`;
+    await writeFile(manifest, "not JSON");
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = manifest;
+
+    const { warnings } = await loggedWarnings(async () => {
+      await expect(pane.start()).rejects.toThrow("process would exit");
+    });
+    expect(warnings.filter((warning) => warning.message.includes("arm manifest"))).toEqual([]);
+    expect(experimentEntries(pane)).toEqual([]);
+  });
+
+  test("does not open the arm manifest if the session changes during registration", async () => {
+    let sessionId = "ses_trial_registering";
+    const pane = await claimPane({
+      role: "implementer",
+      sessionId,
+      register: () => {
+        sessionId = "ses_trial_replacement";
+        return Response.json(pane.registration);
+      },
+    });
+    await writeFile(promptPath(pane), prompt);
+    const manifest = `${promptPath(pane)}.arms.json`;
+    await writeFile(manifest, "not JSON");
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = manifest;
+    const context = {
+      ...pane.context,
+      sessionManager: { ...pane.context.sessionManager, getSessionId: () => sessionId },
+    };
+
+    const { warnings } = await loggedWarnings(async () =>
+      hook(pane.handlers, "session_start")({}, context)
+    );
+    expect(sessionId).toBe("ses_trial_replacement");
+    expect(warnings.filter((warning) => warning.message.includes("arm manifest"))).toEqual([]);
+    expect(experimentEntries(pane)).toEqual([]);
+  });
+
+  test("rejects an otherwise valid arm manifest at another claim's path", async () => {
+    const pane = await claimPane({ role: "implementer", sessionId: "ses_trial_wrong_owner" });
+    const other = promptPath(pane, roleToken("omp", "REPO-44", "implementer"));
+    await writeArmManifest(pane, other);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${other}.arms.json`;
+    await pane.start();
+
+    await hook(pane.handlers, "before_provider_request")(request, pane.context);
+    expect(experimentEntries(pane)).toEqual([]);
+  });
+
+  test.each([
+    ["claim", { claim: roleToken("omp", "REPO-43", "reviewer") }],
+    ["generation", { generation: 1 }],
+    ["issue", { issue: "REPO-44" }],
+  ] as const)(
+    "rejects a manifest with a different %s at the authenticated claim's path",
+    async (_field, override) => {
+      const pane = await claimPane({
+        role: "implementer",
+        issue: "REPO-43",
+        sessionId: "ses_trial_wrong_binding",
+      });
+      const file = promptPath(pane);
+      await writeArmManifest(pane, file, override);
+      process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+      await pane.start();
+
+      await hook(pane.handlers, "before_provider_request")(request, pane.context);
+      expect(experimentEntries(pane)).toEqual([]);
+    }
+  );
+
+  test.each([
+    ["current", "current", "Read the current passage.", true],
+    ["rewrite", "rewrite", "Read the rewritten passage.", true],
+    ["unverified ancestry", "rewrite", "Read the rewritten passage.", false],
+  ] as const)(
+    "prepares and journals the Task child for %s",
+    async (_case, arm, passage, verified) => {
+      const roster = testAgentRoster();
+      const registry = { list: () => roster };
+      const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+        registry
+      );
+      onTestFinished(() => {
+        globalRegistry.mockRestore();
+      });
+
+      const rootSessionId = "ses_task_trial_worker";
+      const worker = await claimPane({
+        role: "implementer",
+        issue: "REPO-43",
+        sessionId: rootSessionId,
+      });
+      const child = await createPi({ bindEnvoy: false });
+      legionExtension(child.pi);
+      const childContext: SessionContext = {
+        ...sessionContext("ses_task_trial_child", path.join(worker.stateDir, "child.jsonl")),
+        agent: { kind: "sub", id: "task-child" },
+        taskDepth: 1,
+      };
+      const childRef = {
+        id: "task-child",
+        kind: "sub" as const,
+        parentId: verified ? "worker" : "missing-parent",
+        session: childContext,
+        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
+      };
+      roster.push(
+        {
+          id: "worker",
+          kind: "main",
+          session: worker.context,
+          sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
+        },
+        childRef
+      );
+
+      const file = promptPath(worker);
+      const rootPrefix = "Private worker instructions.\n\n";
+      await writeFile(file, `${rootPrefix}${passage}\n\nPrivate worker suffix.`);
+      const manifest = `${file}.arms.json`;
+      await writeFile(
+        manifest,
+        JSON.stringify({
+          claim: worker.claimToken,
+          generation: worker.registration.generation,
+          issue: "REPO-43",
+          spans: [
+            {
+              experiment: "trial",
+              arm,
+              start: rootPrefix.length,
+              end: rootPrefix.length + passage.length,
+            },
+          ],
+        })
+      );
+      process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = manifest;
+      await worker.start();
+      await hook(child.handlers, "session_start")({}, childContext);
+
+      const ordinaryPrompt = ["Task child instructions."];
+      const beforeAgentStart = hook(child.handlers, "before_agent_start");
+      const prepared = (await beforeAgentStart(
+        { prompt: "Read the repository.", systemPrompt: ordinaryPrompt },
+        childContext
+      )) as { systemPrompt: readonly string[]; replaceSystemPromptPrefix?: boolean } | undefined;
+      const providerPrompt = prepared?.systemPrompt ?? ordinaryPrompt;
+      expect(prepared).toEqual(
+        verified
+          ? {
+              systemPrompt: [
+                "Task child instructions.",
+                passage,
+                "Live instruction trial claim is active.",
+              ],
+              replaceSystemPromptPrefix: true,
+            }
+          : undefined
+      );
+      expect(ordinaryPrompt).toEqual(["Task child instructions."]);
+      expect(experimentEntries(child)).toEqual([]);
+
+      await hook(child.handlers, "before_provider_request")(
+        { payload: { instructions: providerPrompt.join("\n\n") } },
+        childContext
+      );
+      expect(experimentEntries(worker)).toEqual([]);
+      expect(experimentEntries(child)).toEqual([
+        {
+          type: "custom",
+          customType: "experiments",
+          data: {
+            v: 1,
+            live: verified
+              ? {
+                  ancestry: "verified",
+                  rootSessionId,
+                  issueKey: "REPO-43",
+                  experiment: "trial",
+                  arm,
+                  intendedText: passage,
+                  surface: "system_prompt",
+                }
+              : { ancestry: "unverified", rootSessionId, issueKey: null },
+          },
+        },
+      ]);
+    }
+  );
+});
 
 const isRoleSetPath = (path: string): boolean =>
   path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
