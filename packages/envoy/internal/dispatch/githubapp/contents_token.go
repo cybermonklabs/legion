@@ -61,6 +61,16 @@ func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string)
 	return c.installationID(ctx, owner, repo)
 }
 
+// KnownRepositoryInstallation is the installation of owner/repo the shared cache holds fresh, with
+// no call to GitHub, and false where it holds none: a caller checks a hold on that installation
+// before it spends a token call, mint or renewal, the hold would make in vain.
+func (c *Client) KnownRepositoryInstallation(owner, repo string) (int64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	return c.repositories.fresh(owner + "/" + repo)
+}
+
 // repositoryScopedToken mints a token restricted to owner/repo and permission at access, on the
 // installation that covers the repository. Each failure after that installation is known is a
 // *ScopedMintError naming it.

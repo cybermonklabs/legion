@@ -288,7 +288,7 @@ func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	if gate == "installation" {
 		scope = githubapp.InstallationScope(h.github.installationID())
 	}
-	if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
 		h.t.Fatalf("record the %s budget limit: %v", gate, err)
 	}
 }

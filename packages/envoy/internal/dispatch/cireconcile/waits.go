@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -217,9 +218,12 @@ type pendingHeads struct {
 // listener that marks records verifyForget past the time it was due at, and beside the older
 // listener UnrecordedRetryMax after its last read, but never one a rate limit still holds (held),
 // whose hold can outlast either, a stamped head's among them: the pass waits on it until the limit
-// ends.
+// ends. A head a limit holds that another reader met, the verify loop's (heldHeads), is waited on
+// too, by its repository lower-cased, which the read of the heads compares without case, and
+// counted once where the pass waits on it as well.
 func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 	var pending pendingHeads
+	waited := map[heldKey]bool{}
 	for key, wait := range r.headWaits {
 		if wait.stamped && marks && !wait.held(now) {
 			// Beside a listener that marks records no read takes up a stamped head, so the pass
@@ -238,6 +242,7 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			pending.waitRepos = append(pending.waitRepos, key.repo)
 			pending.waitNumbers = append(pending.waitNumbers, int64(key.number))
 			pending.waitSHAs = append(pending.waitSHAs, key.sha)
+			waited[heldKeyOf(key.repo, strconv.Itoa(key.number), key.sha)] = true
 			continue
 		}
 		if !marks {
@@ -246,6 +251,15 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 			pending.readSHAs = append(pending.readSHAs, key.sha)
 			pending.readTimes = append(pending.readTimes, wait.readAt)
 		}
+	}
+	for _, key := range r.heldHeadsAt(now) {
+		number, err := strconv.ParseInt(key.number, 10, 64)
+		if err != nil || waited[key] {
+			continue
+		}
+		pending.waitRepos = append(pending.waitRepos, key.repo)
+		pending.waitNumbers = append(pending.waitNumbers, number)
+		pending.waitSHAs = append(pending.waitSHAs, key.sha)
 	}
 	return pending
 }
@@ -263,8 +277,9 @@ func (r *Reconciler) headFailed(head unreadHead, now time.Time) time.Duration {
 
 // headHeld remembers that the rate limit at stopped a read of head, where it is a limit on the
 // head's installation or one of its windows (holdUntil): the pass reads the head again when the
-// limit ends, with no failure of the head's counted. A limit on the App's ends the pass, and the
-// check before every read (limited) sees it, so it leaves the head's wait as it was.
+// limit ends, with no failure of the head's counted, and the verify loop reads it no sooner
+// (heldHeads). A limit on the App's ends the pass, and the check before every read (limited) sees
+// it, so it leaves the head's wait as it was.
 func (r *Reconciler) headHeld(head unreadHead, at *stop) {
 	until := holdUntil(at)
 	if until.IsZero() {
@@ -274,6 +289,7 @@ func (r *Reconciler) headHeld(head unreadHead, at *stop) {
 	wait.failures = 0
 	wait.readAt, wait.retryAt, wait.limitUntil = r.clock(), until, until
 	remember(&r.headWaits, head.key(), wait)
+	r.noteHeld(head.heldKey(), at)
 }
 
 // headRetryNextPass forgets any wait for head after a refused verify-stop clear, so the next pass

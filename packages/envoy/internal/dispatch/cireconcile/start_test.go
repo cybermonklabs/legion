@@ -539,7 +539,7 @@ func TestARollupReadIsHeldByTheInstallationsOwnRowAlone(t *testing.T) {
 			if row.window {
 				scope = githubapp.WindowScope(scope, "core", time.Now().Add(time.Hour))
 			}
-			if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+			if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
 				t.Fatalf("record a limit under %s: %v", scope, err)
 			}
 			from := h.github.count()

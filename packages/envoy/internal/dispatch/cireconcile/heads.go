@@ -38,9 +38,10 @@ const maxPages = 100
 // (ci_record_expires_at, checkExpired), and a head whose record is gone marks its issues
 // (markHead). VerifyRequests, MarkVerified and DoneVerifying answer a listener holding a
 // settlement until a GitHub read; MarkHeld tells that listener its request is held on a check
-// suite GitHub still runs, so the listener logs no ERROR for it. RetireVerify stops an obsolete
-// request's episode without answering it, and ClearVerifyStop restores a stopped head proved
-// current after a whole read.
+// suite GitHub still runs, and MarkDeferred that its answer waits for a rate limit's end, so the
+// listener logs no ERROR for it and gives no episode up inside that limit. RetireVerify stops an
+// obsolete request's episode without answering it, and ClearVerifyStop restores a stopped head
+// proved current after a whole read.
 // ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
 // a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
@@ -55,6 +56,7 @@ type Writer interface {
 	VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
+	MarkDeferred(context.Context, contracts.CIHead, uint64, int64, time.Time) (bool, error)
 	DoneVerifying(context.Context, contracts.CIHead, uint64) error
 	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
 	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)

@@ -60,8 +60,10 @@ type unreadHead struct {
 //
 // In both, a head is taken up only once its event is $1 seconds old (UnreadGrace), so its own
 // check runs' webhooks have reached the listener first. The heads the pass waits on (waits.go),
-// named by the arrays $3, $4 and $5, are left out, so a head waiting holds no place of the $2 a
-// pass takes up. Of the heads the pass has not read, the newest event comes first, beside either
+// named by the arrays $3, $4 and $5, are left out, their repository compared without case, as the
+// rows that win across its spellings are chosen (authoritativeRow), so a head waiting holds no
+// place of the $2 a pass takes up whichever spelling of its repository the row or the reader that
+// met its limit names. Of the heads the pass has not read, the newest event comes first, beside either
 // listener, so a head just pushed is read at the next pass however many heads older events left
 // unread: a new process, which waits on no head yet, reads the heads pushed since the heads the
 // process before it waited on ahead of those, rather than spending its bound on them first. Beside
@@ -81,7 +83,7 @@ const (
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
 		select 1 from unnest($3::text[], $4::bigint[], $5::text[]) as w(repo, number, sha)
-		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)
+		where lower(w.repo) = lower(h.repo) and w.number = h.number and w.sha = h.head_sha)
 	order by r.read_at nulls first, h.event_at desc nulls last, h.repo, h.number
 	limit $2`
 )
@@ -199,6 +201,7 @@ func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadH
 // stamp and the mark have committed, is the row's deadline cleared (clearExpiry).
 func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead) {
 	delete(r.headWaits, head.key())
+	delete(r.carriedRepairs, head.key())
 	// A name GitHub does not allow names no record (recordName).
 	exists := false
 	if owner, name, ok := r.recordName(head); ok {
@@ -755,7 +758,9 @@ func (r *Reconciler) Pass(ctx context.Context) {
 // is named at WARN and takes up nothing. The process's first read of them that succeeds is
 // followed by the start read of their records (readStart), with what this pass's read of the marks
 // answered, and that pass takes the heads up in the order the start read answers, which readStart
-// states.
+// states. A later pass runs the start read again for the heads it takes up whose rollup a rate
+// limit kept a start read from asking about, once that limit has ended (dueRollups), and keeps its
+// own order. Every pass reads whole each head a start read marked to repair (carriedRepairs).
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
 	r.forgetGivenUp(r.clock())
 	heads, held, err := r.unreadHeads(ctx, UnreadGrace, UnreadPerPass, r.clock(), c.marks, stamped)
@@ -768,6 +773,13 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	}
 	if !r.startRead {
 		heads = r.readStart(ctx, writer, heads, c, marks)
+	} else if due := r.dueRollups(heads, r.clock()); len(due) > 0 {
+		r.readStart(ctx, writer, due, c, marks)
+	}
+	for i := range heads {
+		if r.carriedRepairs[heads[i].key()] {
+			heads[i].readCarried = true
+		}
 	}
 	if hooks := r.hooks; hooks != nil && hooks.headsListed != nil {
 		hooks.headsListed(heads)
@@ -851,7 +863,11 @@ func (r *Reconciler) installationHeld(ctx context.Context, owner, name string, w
 // head as it was, and nil for every other outcome. A head of an installation in windowHeld, whose
 // heads a hold on one of its windows stopped this pass (takeUp), is stamped where its records
 // carry it, which asks GitHub nothing, and else left with no read, no failure and no wait of its
-// own: the hold did not meet the head, and the next pass takes it up as ever.
+// own: the hold did not meet the head, and the next pass takes it up as ever. A head a limit holds
+// that another read of it met (heldHeads), the verify loop's or this pass's own whose end came and
+// whose row another process moved on, is left unstamped and waited on, with no read. Where the
+// client's cache knows the repository's installation, that installation's own row is read before
+// the token is asked for, and a hold it finds is remembered on the head.
 //
 // The head is read from GitHub, and what GitHub answered written, only while it is still the head
 // of its open pull request by the row that wins across the case spellings of its repository
@@ -899,6 +915,14 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head)
 		return at
 	}
+	if at := r.heldStop(ctx, head.heldKey()); at != nil {
+		// A limit another read of the head met holds it, the verify loop's or this pass's own,
+		// whose end another process's answer moved on (heldStop): the head is waited on, as one
+		// this pass's read was stopped at, and the pass goes on.
+		r.leftUnstamped(ctx, writer, head)
+		r.headHeld(head, at)
+		return nil
+	}
 	if current, err := r.stillCurrent(ctx, r.Pool, head); err != nil || !current {
 		if err != nil && !r.cutShort(ctx, c) {
 			c.failed++
@@ -923,6 +947,18 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			"retry_in", retry.String(), "error", err)
 		r.leftUnstamped(ctx, writer, head)
 	}
+	// The installation's own row is checked before the token call where the shared cache knows
+	// the repository's installation: a mint or a renewal is an App call that row's hold makes in
+	// vain. The check after the token call stays, for an installation the cache does not know yet
+	// and a row recorded meanwhile. Either stop is remembered on the head (headHeld), so the pass
+	// does not take the head up again before the limit ends.
+	if installation, known := r.GitHub.KnownRepositoryInstallation(owner, name); known {
+		if at := r.limited(ctx, scopes(githubapp.InstallationScope(installation))...); at != nil {
+			r.leftUnstamped(ctx, writer, head)
+			r.headHeld(head, at)
+			return at
+		}
+	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		r.leftUnstamped(ctx, writer, head)
@@ -937,6 +973,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	scope := r.GitHub.TokenScope(token)
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
 		r.leftUnstamped(ctx, writer, head)
+		r.headHeld(head, at)
 		return at
 	}
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
@@ -1000,6 +1037,8 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head)
 		return nil
 	}
+	// A start read's repair of the head is done once one whole read of it landed.
+	delete(r.carriedRepairs, head.key())
 	var clearRefused bool
 	if first.Stopped {
 		// The stop is cleared under the key it was read under, which pull's may no longer be.

@@ -120,6 +120,9 @@ type fakeGitHub struct {
 	// arrived is what runs when the next request to one path arrives, before it is answered
 	// (onRequest): a test's step taken while a read of GitHub is in flight.
 	arrived map[string]func()
+	// once is what answers the next request to one path in place of every other answer the
+	// stand-in gives it, its routes, limits and failures among them (answerOnce).
+	once map[string]http.HandlerFunc
 }
 
 type unmintableInstallation struct {
@@ -547,10 +550,16 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	arrived := f.arrived[r.URL.Path]
 	delete(f.arrived, r.URL.Path)
+	once := f.once[r.URL.Path]
+	delete(f.once, r.URL.Path)
 	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
 	if arrived != nil {
 		arrived()
+	}
+	if once != nil {
+		once(w, r)
+		return
 	}
 	if beforeAnswer != nil {
 		beforeAnswer(r)
@@ -805,6 +814,30 @@ func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = stalled
+}
+
+// answerOnce answers the next request to path with answer alone, in place of every other answer
+// the stand-in gives it.
+func (f *fakeGitHub) answerOnce(path string, answer http.HandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	remember(&f.once, path, answer)
+}
+
+// cutShort answers with status, header and the first bytes of body, and then breaks the
+// connection: the answer declares body's whole length, and the reader meets an unexpected end of
+// its body, as an answer cut short in transit is.
+func cutShort(status int, header http.Header, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		for name, values := range header {
+			w.Header()[name] = values
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body[:len(body)/3])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // onRequest runs step when the next request to path arrives, on the stand-in's own goroutine and

@@ -474,7 +474,7 @@ func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
-	if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
 		t.Fatalf("record a limit on the App: %v", err)
 	}
 
@@ -1495,7 +1495,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 				t.Fatalf("the interrupted pass read the head from GitHub: %+v", asked)
 			}
 
-			if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+			if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
 				t.Fatalf("record a limit on the App: %v", err)
 			}
 			replacement := h.replica()
@@ -1528,7 +1528,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		issue := h.issueInRepository(gitHubRepository, pull.number)
 		h.pass()
 		h.expireRecord(gitHubRepository, pull.number, pull.sha)
-		if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+		if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		refreshed := false
@@ -1840,7 +1840,7 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 		h.attribute(gitHubRepository, 1700, pair)
 		h.attribute(gadgets, 1700, pair)
 		probes := h.probeWrites()
-		if err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
+		if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.AppScope, time.Hour); err != nil {
 			t.Fatalf("record a limit on the App: %v", err)
 		}
 		mark := h.lastMark()
@@ -2308,7 +2308,7 @@ func TestAWindowHoldEndsTheHeldInstallationsHeadsAndNotThePass(t *testing.T) {
 				t.Fatalf("the read that names X on the suites route: %d, %v", status, err)
 			}
 			x := githubapp.WindowScope(githubapp.InstallationScope(1), githubrate.Core, h.github.clock.Now().Add(15*time.Minute))
-			if err := h.reconciler.Limits.Record(h.ctx, x, 15*time.Minute); err != nil {
+			if _, err := h.reconciler.Limits.Record(h.ctx, x, 15*time.Minute); err != nil {
 				t.Fatalf("record X's hold: %v", err)
 			}
 			if row.secondPhase {
