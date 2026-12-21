@@ -223,9 +223,9 @@ func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *tes
 			letGo := func() { let.Do(func() { close(release) }) }
 			subject := contracts.LegacyAgentSubject("ses_first_watched")
 			proxy := testnats.StartProxy(t, testnats.URL(t))
-			client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1),
+			client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1),
 				WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
-				clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = held }))
+				clientOption(func(o *connectOpts) { o.jetStreamWatchTaken = held }))...)
 			if err != nil {
 				t.Fatal(err)
 			}

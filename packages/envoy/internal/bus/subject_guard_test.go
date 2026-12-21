@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -125,8 +124,6 @@ func unreadableCount(t *testing.T, registry *metrics.Registry, stream, writer st
 func publishAt(js nats.JetStreamContext, subject, value string, wrote *[]uint64) func(context.Context, uint64) (*nats.PubAck, error) {
 	return func(ctx context.Context, expected uint64) (*nats.PubAck, error) {
 		*wrote = append(*wrote, expected)
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
 		return js.PublishMsg(&nats.Msg{Subject: subject, Data: []byte(value)}, nats.ExpectLastSequencePerSubject(expected), nats.Context(ctx))
 	}
 }
@@ -204,7 +201,7 @@ func lonelyBucket(t *testing.T, bucket string) (nats.JetStreamContext, nats.KeyV
 	t.Helper()
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -309,7 +306,7 @@ func TestExpectEmptyGuardReadSubjectAnswersEachState(t *testing.T) {
 	subject := func(key string) string { return "$KV." + bucket + "." + key }
 	server, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
