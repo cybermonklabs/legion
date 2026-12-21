@@ -220,11 +220,12 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 // r4NativeBindAnswerValues adds to cfg, which compares left with right, a binding at each path of
 // each answer both sides hold under one name where the two values differ: the pair's own source
 // where cfg's binder already pairs the two values, an id each side's own row holds, or where each
-// is an id of one column of a row its own answer's window wrote (r4NativeWindowValueSources); the
-// window binding where both are times inside their own answers' windows, so written by the
-// requests that answered them; and the source binding where both are the two sides' times of one
-// column cfg's table bindings hold (TableTimestamps), or of one path of another answer that holds
-// them so. Any other pair stays a difference.
+// is an id of one column of a row its own answer's window wrote (r4NativeWindowValueSources), a
+// number only a table's own id (r4NativeBindNumberID); the window binding where both are times
+// inside their own answers' windows, so written by the requests that answered them; and the source
+// binding where both are the two sides' times of one column cfg's table bindings hold
+// (TableTimestamps), or of one path of another answer that holds them so. Any other pair stays a
+// difference.
 func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -306,6 +307,10 @@ func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation
 				for index := range min(len(lv), len(rv)) {
 					walk(fmt.Sprintf("%s[%d]", path, index), lv[index], rv[index])
 				}
+			case json.Number:
+				if rv, ok := rNode.(json.Number); ok {
+					r4NativeBindNumberID(cfg.IDBinder, &answer, path, l, r, lv, rv)
+				}
 			case string:
 				rv, ok := rNode.(string)
 				_, id := answer.IDPaths[path]
@@ -342,6 +347,28 @@ func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation
 		}
 		walk("$", lBody, rBody)
 		cfg.AnswerConfigs[name] = answer
+	}
+}
+
+// r4NativeBindNumberID binds, in answer, the numbers lv and rv the answers l and r hold at path: by
+// the pair's own source where binder already pairs them, or where each is the id of a row of one
+// table its own answer's window wrote (r4NativeWindowValueSources), an id the window's request drew,
+// as an event's is. A number that is only another column's value stays a difference: on a fresh
+// stack a count or a version is often the value of some row's foreign key too.
+func r4NativeBindNumberID(binder *identifierIDBinder, answer *identifierComparisonConfig, path string, l, r identifierObservedAnswer, lv, rv json.Number) {
+	if _, bound := answer.IDPaths[path]; bound || lv == rv {
+		return
+	}
+	if source, paired := binder.match(string(lv), string(rv)); paired {
+		answer.IDPaths[path] = source
+		return
+	}
+	right := r4NativeWindowValueSources(r.RequestEffects, string(rv))
+	for _, source := range r4NativeWindowValueSources(l.RequestEffects, string(lv)) {
+		if strings.HasSuffix(source, ".id") && slices.Contains(right, source) && binder.BindPair(string(lv), string(rv), source) == nil {
+			answer.IDPaths[path] = source
+			return
+		}
 	}
 }
 
