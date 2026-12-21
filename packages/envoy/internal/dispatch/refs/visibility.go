@@ -608,11 +608,17 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	return VisibilityMarker + `every kind */(` + visible + stale + `)`
 }
 
-// gatedEnd is VisibleEnd's predicate over an end of any kind (AnyKind), the far end of a graph
-// read's edge, with its read of `graph_nodes` behind the gate (authorOnlyGate) in SQL, tested on
-// the end's own kind.
+// GatedVisibleEnd is VisibleEnd with its read of `graph_nodes` behind the gate (authorOnlyGate),
+// tested on the end's own kind: an end whose kind the store admits no `author` for reads nothing,
+// and answers what VisibleEnd answers of it.
+func GatedVisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
+	return visibleEnd(kinds, kindExpr, idExpr, byRefKey, param, true)
+}
+
+// gatedEnd is GatedVisibleEnd over an end of any kind (AnyKind), the far end of a graph read's
+// edge.
 func gatedEnd(kindExpr, idExpr string, byRefKey bool, param string) string {
-	return visibleEnd(AnyKind, kindExpr, idExpr, byRefKey, param, true)
+	return GatedVisibleEnd(AnyKind, kindExpr, idExpr, byRefKey, param)
 }
 
 // VisibleNode is the predicate of a node whose kind is a column of the read's own query rather

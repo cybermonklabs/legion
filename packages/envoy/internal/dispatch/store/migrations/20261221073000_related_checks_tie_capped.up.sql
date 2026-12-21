@@ -1,0 +1,12 @@
+-- 20261221073000_related_checks_tie_capped.up.sql — whether a related-item check's answer reached
+-- its tie bound.
+--
+-- The check's statements read an item's vector only for the rows whose coordination sum ties
+-- another's near the page, at most a bound of them (api's relatedTieBound); a tied row past the
+-- bound keeps its coordination sum alone, so the page may order the rows of a tie otherwise than the
+-- exact rank would. tie_capped is true where the statement that answered the check marked its
+-- answer so, false where it did not, and null on a row written by a build that did not record it.
+--
+-- Adding a nullable column with no default writes no row: it takes ACCESS EXCLUSIVE on
+-- related_checks for the catalog change alone, a table no long read holds.
+alter table related_checks add column tie_capped boolean;

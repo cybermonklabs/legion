@@ -679,9 +679,9 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 // the union, the window and the fused score cost nothing per kind's full body; only the page's
 // own rows pay for one lateral fetch of their text and, after that, a snippet. totals is joined
 // outside the page, so a page past the end still answers how many rows the query matches. A search
-// at a cut runs this body over its own legs (search_as_of.go); the related-item check runs it, with
-// its keyword arms ranked by relatedCoordinationRank, over its own q and with the owners it leaves
-// out filtered out of kinds (searchKindsCTE). A search of the present runs searchBM25QueryBody.
+// at a cut runs this body over its own legs (search_as_of.go); the related-item check runs its
+// part after kinds (searchRankedBody) over its own q, legs and kinds CTE (relatedKeywordText). A
+// search of the present runs searchBM25QueryBody.
 //
 // Parameters of a search's form of it: $1 q, $2 project (empty for every project), $3 limit,
 // $4 firstTerm, $5 headlineOptions, $6 offset, $7 contracts.SearchKindDepth, $8 searchFusionK,
@@ -841,7 +841,15 @@ func searchLabelReadable(label string, unlabelledPasses bool) string {
 // The arms are a union whose first select names every column, so the derived table the filter
 // reads carries those names on to ranked below unchanged.
 func searchKindsCTE(arms, exclude string, seen int) string {
-	visible := refs.VisibleEnd(searchRowKinds, `case arms.kind when 'document' then 'artifact' else arms.kind end`, `arms.id::text`, false, searchParam(seen))
+	return searchKindsCTEOver(arms, exclude, refs.VisibleEnd(searchRowKinds, searchRowKindSQL, `arms.id::text`, false, searchParam(seen)))
+}
+
+// searchRowKindSQL is the node kind of an arms row: its kind, with `document` read as `artifact`.
+const searchRowKindSQL = `case arms.kind when 'document' then 'artifact' else arms.kind end`
+
+// searchKindsCTEOver is searchKindsCTE with visible, the predicate over an arms row that the
+// acting person may see it.
+func searchKindsCTEOver(arms, exclude, visible string) string {
 	if exclude != "" {
 		visible = `not (` + exclude + `) and ` + visible
 	}
@@ -1180,7 +1188,13 @@ func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 // (searchPageAndTailReading), whose total is marked as a lower bound where capped holds: the
 // capped read's at a cut (searchAsOfCappedQuery), whose legs hold only the matches it read.
 func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int, capped bool) string {
-	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
+	return searchRankedBody(searchKindsCTE(keywordLegs, exclude, seen), fused, texts, shown, seen, strconv.FormatBool(capped))
+}
+
+// searchRankedBody is searchQueryBodyReading after its kinds CTE, kinds, with capped the SQL of
+// the totals row's capped column.
+func searchRankedBody(kinds, fused, texts, shown string, seen int, capped string) string {
+	return kinds + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds
@@ -1191,7 +1205,7 @@ legs as (
 ` + fused + `totals as (
   select (select coalesce(sum(matches), 0) from (select max(matches) as matches from legs group by kind) each_kind) as total,
          (select count(*) from fused) as reachable,
-         ` + strconv.FormatBool(capped) + ` as capped
+         ` + capped + ` as capped
 ),
 ` + searchPageAndTailReading("legs", texts, shown, seen)
 }
@@ -1946,10 +1960,10 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 
 // buildSearchMeaningBody emits the selected meaning arms and the page over them and keywordLegs,
 // with the own-window legs of the kinds the present leaves out of its meaning arms
-// (searchOwnWindowLegs). The related-item check builds its statements with it; present search
-// follows searchMeaningArms with searchBM25MeaningPage. Window-owner joins inside the candidate
-// limit probe a primary key through a lateral LIMIT 1, preventing an expensive join when q is
-// inlined.
+// (searchOwnWindowLegs). The related-item check builds its meaning statements from the same parts
+// over its own kinds CTE (relatedMeaningText); present search follows searchMeaningArms with
+// searchBM25MeaningPage. Window-owner joins inside the candidate limit probe a primary key through
+// a lateral LIMIT 1, preventing an expensive join when q is inlined.
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
 	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
 	return searchMeaningArms(seen, scope, window, arms, searchMeaningWalkOfTheCheck) +
@@ -2210,6 +2224,11 @@ func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, s
 // searchMeaningRankedPageOver is searchMeaningRankedPage over legs, the CTE that hands fused and
 // legs_unique their rows from ranked: searchRankedLegs, or at the present searchOwnWindowLegs.
 func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds, legs string) string {
+	return searchMeaningRankedPageOf(searchKindsCTE(searchMeaningKindArms(keywordLegs, kinds), exclude, seen), fused, texts, shown, seen, legs, "false")
+}
+
+// searchMeaningKindArms is keywordLegs with the meaning arm of each kind the set kinds ranks.
+func searchMeaningKindArms(keywordLegs string, kinds searchKinds) string {
 	var arms strings.Builder
 	arms.WriteString(keywordLegs)
 	for index, kind := range searchIndexedKinds {
@@ -2218,7 +2237,13 @@ func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown strin
 			arms.WriteString(kind)
 		}
 	}
-	return searchKindsCTE(arms.String(), exclude, seen) + `ranked as (
+	return arms.String()
+}
+
+// searchMeaningRankedPageOf is searchMeaningRankedPageOver after its kinds CTE, kinds, with capped
+// the SQL of the totals row's capped column.
+func searchMeaningRankedPageOf(kinds, fused, texts, shown string, seen int, legs, capped string) string {
+	return kinds + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
@@ -2231,7 +2256,7 @@ func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown strin
 totals as (
   select (select count(*) from (select distinct kind, id from kinds) u) as total,
          (select count(*) from fused) as reachable,
-         false as capped
+         ` + capped + ` as capped
 ),
 ` + searchPageAndTailReading("legs_unique", texts, shown, seen)
 }

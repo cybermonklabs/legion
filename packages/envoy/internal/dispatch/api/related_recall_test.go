@@ -365,7 +365,11 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil)
+	statements, err := srv.relatedStatementsNow(ctx)
+	if err != nil {
+		return nil, err
+	}
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, statements.keyword, project, everyProjectViewer, picked, nil)
 	return response.Results, err
 }
 
