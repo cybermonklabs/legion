@@ -8,7 +8,7 @@
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
 - Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, a required CI check (`//.github/scripts:check_biome_sleeps`) reports each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
-  `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
+  `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout` ([the sleep patterns](../../.github/biome/no-test-sleep.grit)).
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
   `.github/scripts/check-biome-sleeps.sh` describes each check and exit status.
 

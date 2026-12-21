@@ -346,7 +346,7 @@ that did not test it.
 
 The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
 holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
-staging run, after a failed verdict; a red run with no such file has an unknown cause. Flaky-test
+staging run, after a failed verdict (`.github/workflows/ci.yaml`, step "Keep the failed targets"); a red run with no such file has an unknown cause. Flaky-test
 retries need each failed target's input
 keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
 and setup-only work runs again without the file, since the job listing alone shows those.

@@ -74,6 +74,8 @@ check() {
 export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
+# Every package calls all_files() to build its tree aggregates; a missing subpackage aggregate
+# fails its parent's load, so graph_inputs.py needs no separate aggregate-completeness case.
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
 check "the planted file modes" 60 .github/scripts/check-planted-modes.sh
 exit "$failed"

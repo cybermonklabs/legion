@@ -55,7 +55,7 @@ Other errors fail with the upstream diagnostic.
 No upstream build-system or regression-test changes are imported.
 
 The checked-in [installer](../../.github/actions/install-strace/install.sh) verifies the archive before extraction, applies each listed patch with zero fuzz, builds without debug info so the binary does not depend on its build directory, and publishes the complete installation by a same-parent staging rename.
-The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256.
+The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256 (`platform_fields` and `identity` in [the installer](../../.github/actions/install-strace/install.sh)).
 Version `6.8` alone never identifies the corrected binary.
 
 ## Hosted CI
@@ -68,6 +68,6 @@ Only main's [`ci-caches.yaml`](../../.github/workflows/ci-caches.yaml) fill save
 A runner image rollout changes the platform identity, so each new image builds from source until main fills its key.
 Launchpad is the single archive source, following the verified Ubuntu-download pattern of `install-zsh` rather than a CI-tool release-asset row.
 
-Each `test-x86_64` leg of `.github/workflows/ci.yaml` installs the recorder before `setup-bazel` and puts its `bin` directory first on `PATH`.
-The runtime-input census therefore hashes the same fixed binary and its resolved libraries into `LEGION_RUNNER_TOOLS` that `LEGION_PREPUSH_STRACE` names.
+Each nonempty `test-x86_64` leg of `.github/workflows/ci.yaml` installs the recorder before `setup-bazel` and puts its `bin` directory first on `PATH`.
+The runtime-input census therefore hashes the same fixed binary and its resolved libraries into `LEGION_RUNNER_TOOLS` that `LEGION_PREPUSH_STRACE` names (the "Install the prepush strace recorder" step and comment in [`ci.yaml`](../../.github/workflows/ci.yaml), the [`install-strace` action](../../.github/actions/install-strace/action.yml), and the [`setup-bazel` action](../../.github/actions/setup-bazel/action.yml)).
 The `test-arm64` and `test-browser` legs do not install it.
