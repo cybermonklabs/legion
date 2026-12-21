@@ -1,4 +1,5 @@
 import Cores.Workflow.ProofsAttest
+set_option maxErrors 100000
 
 /-!
 # What a return of failed inputs does to the tasks: `returnAttested`'s `returnInputs`
@@ -663,7 +664,8 @@ theorem enterMember_attests (q : Stepping) (u : Task) (p : Int64) (mb : Bool) (c
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   repeat' split
-  all_goals simp only [Id.run, pure, bind, tellEnded_attests, mootOwed_attests, waitMember_attests, enterReady_attests]
+  all_goals simp only [Id.run, pure, bind, emit_attests, tellEnded_attests, mootOwed_attests, waitMember_attests,
+    enterReady_attests]
 
 theorem enterMembers_attests (u : Task) (mb : Bool) (c : Handoff) (reason : String) :
     ∀ (ps : List Int64) (q : Stepping) (told : Notice),
