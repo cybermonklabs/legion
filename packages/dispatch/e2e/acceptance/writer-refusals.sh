@@ -167,14 +167,12 @@
 #                                                       the daemon: 403 ROLE_HOLDER_NOT_PROVEN; the
 #                                                       daemon's own broker token
 #                                                       (writer-refusals-broker.ts)
-#                 subscription-other                    DELETE /api/v1/issues/{key}/subscribers/
-#                                                       ses-watcher: ses-other 403 (person); alice's
-#                                                       cookie; then alice's personal token holding
-#                                                       person and listing no project removes
-#                                                       ses-watcher's subscription to an issue and a
-#                                                       document of a private project of hers on
-#                                                       /api/v1 and /api/v2: 204, and the fake Envoy
-#                                                       records each unsubscribe
+#                 subscription-other                    ses-other cannot remove ses-watcher from an
+#                                                       issue (403, person); alice's cookie can.
+#                                                       On v1 and v2: a visible document needs
+#                                                       person scope. A private project's issue
+#                                                       admits her scoped token; its document
+#                                                       answers 404 to the token and 204 to her cookie.
 #                 project-scope                         a message post on another project's issue (a
 #                                                       private one) on a token named to one project:
 #                                                       403 PROJECT_SCOPE; on its own project's issue
@@ -2125,12 +2123,17 @@ interests_of() {
 
 unsubscribe_total=0
 
+# read_unsubscribe_calls: saves the fake Envoy's complete unsubscribe log in $work/envoy.
+read_unsubscribe_calls() {
+  curl -fsS -o "$work/envoy" "${fake_envoy}/__fixture/unsubscribe-calls" 2>"$work/curl" ||
+    fixture_fail "read the fake Envoy's unsubscribe calls" "$(<"$work/curl")"
+}
+
 # count_unsubscribes SESSION TOPIC: sets unsubscribe_total to the number of calls the fake Envoy
 # recorded that unsubscribe SESSION from TOPIC (GET /__fixture/unsubscribe-calls), its answer in
 # $work/envoy.
 count_unsubscribes() {
-  curl -sS -o "$work/envoy" "${fake_envoy}/__fixture/unsubscribe-calls" 2>"$work/curl" ||
-    fixture_fail "read the fake Envoy's unsubscribe calls" "$(<"$work/curl")"
+  read_unsubscribe_calls
   unsubscribe_total="$(jq --arg s "$1" --arg t "$2" \
     '[.[] | select(.session_id == $s and (.topics | index($t)))] | length' "$work/envoy")"
 }
@@ -2716,15 +2719,13 @@ kept_claim_force() {
   row_pass "$row"
 }
 
-# subscription-other: ses-other on the shared bearer removing ses-watcher's subscription to an
-# issue is refused 403 OAUTH_SCOPE_REQUIRED naming the person scope, and alice's cookie removes it.
-# Then alice's personal token holding the person scope and listing no project removes ses-watcher's
-# subscription to an issue and to a project document of a private project of hers (make_project U)
-# on /api/v1 and /api/v2, the interests seeded again before each removal: each answers 204, and the
-# fake Envoy records one more unsubscribe of ses-watcher from that owner's topic.
+# INFRA-6654 keeps the person scope for removing another session's subscription. On both versions,
+# a visible document refuses a token without that scope and admits one with it. The visibility rule
+# in #9769 still hides a private document from a personal token, even the owner's. Her browser
+# sign-in can remove the subscription. The private project's issue still admits her scoped token.
 kept_subscription_other() {
-  local row="subscription-other" hidden version removal path topic before
-  local -a removals
+  local row="subscription-other" hidden version target path topic_base topic before
+  local visible_document visible_base private_issue issue_base private_document private_base
   reads_owner issue
   seed_interests "$(interests_of "$reads_base")"
   send DELETE "/api/v1${reads_path}/subscribers/${watcher_session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
@@ -2740,28 +2741,57 @@ kept_subscription_other() {
     return 0
   fi
   mint_personal_token kept-person '["person"]'
+  reads_owner document
+  visible_document="$reads_path"
+  visible_base="$reads_base"
   make_project U
   hidden="$side_project"
   reads_owner issue "$hidden"
-  removals=("${reads_path} ${reads_base}")
+  private_issue="$reads_path"
+  issue_base="$reads_base"
   reads_owner document "$hidden"
-  removals+=("${reads_path} ${reads_base}")
+  private_document="$reads_path"
+  private_base="$reads_base"
   make_private "$hidden"
   for version in v1 v2; do
-    for removal in "${removals[@]}"; do
-      path="/api/${version}${removal% *}/subscribers/${watcher_session}"
-      topic="${removal#* }.>"
-      seed_interests "$(interests_of "${removals[@]#* }")"
-      count_unsubscribes "$watcher_session" "$topic"
-      before="$unsubscribe_total"
-      request bearer:kept-person DELETE "$path"
-      if [[ "$status" != "204" ]]; then
-        row_fail "$row" "$status" "$(api_code)" "alice's personal token holding the person scope and listing no project, DELETE ${path} of private project ${hidden}, must answer 204: $(api_error)"
-        return 0
+    for target in visible-document private-issue private-document; do
+      case "$target" in
+        visible-document) path="$visible_document"; topic_base="$visible_base" ;;
+        private-issue) path="$private_issue"; topic_base="$issue_base" ;;
+        private-document) path="$private_document"; topic_base="$private_base" ;;
+      esac
+      path="/api/${version}${path}/subscribers/${watcher_session}"
+      topic="${topic_base}.>"
+      seed_interests "$(interests_of "$topic_base")"
+      read_unsubscribe_calls
+      before="$(jq -er 'length' "$work/envoy")"
+      case "$target" in
+        visible-document)
+          send DELETE "$path" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
+          kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED person || return 0
+          ;;
+        private-document)
+          request bearer:kept-person DELETE "$path"
+          kept_refused "$row" 404 ARTIFACT_NOT_FOUND || return 0
+          ;;
+      esac
+      if [[ "$target" != "private-issue" ]]; then
+        read_unsubscribe_calls
+        if ! jq -e --argjson n "$before" 'length == $n' "$work/envoy" >/dev/null; then
+          row_fail "$row" "$status" "ASSERT_KEPT" "DELETE ${path}: the refused request reached the fake Envoy's unsubscribe endpoint"
+          return 0
+        fi
       fi
-      count_unsubscribes "$watcher_session" "$topic"
-      if ((unsubscribe_total <= before)); then
-        row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "DELETE ${path}: the fake Envoy recorded no unsubscribe of ${watcher_session} from ${topic}"
+      if [[ "$target" == "private-document" ]]; then
+        person_send DELETE "$path"
+      else
+        request bearer:kept-person DELETE "$path"
+      fi
+      kept_admitted "$row" 204 || return 0
+      read_unsubscribe_calls
+      if ! jq -e --argjson n "$before" --arg s "$watcher_session" --arg t "$topic" \
+        '.[$n:] == [{session_id: $s, topics: [$t]}]' "$work/envoy" >/dev/null; then
+        row_fail "$row" "$status" "ASSERT_UNSUBSCRIBED" "DELETE ${path}: expected one unsubscribe of ${watcher_session} from ${topic}"
         return 0
       fi
     done
