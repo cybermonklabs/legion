@@ -19,60 +19,55 @@ namespace Workflow.Faults.OpenTwice
 
 /-- The copy's `waitAgent`, opening the start obligation twice. -/
 def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) : Stepping := Id.run do
-  let mut st := Workflow.mootAgentTask st t.id Core.EntrySuperseded
-  let identity := agentOfStep step start.claim
-  let owed : Owe := { (default : Owe) with
-    claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-    movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed }
-  let (held, st') := emit st { (default : Effect) with
-    kind := EffectAwaitAgent, owe := owed,
-    agentWait := { generation := st.s.generation, since, agent := identity.planned, claimAgent := identity.claim } }
-  st := st'
-  let opened := { (default : Effect).open with
-    kind := "start", subject := startSubject st.s.issue t.id t.«at» step.role, episode := held,
-    owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
+  let mut st := mootAgentTask st t.id Core.EntrySuperseded
+  let claim := start.claim
+  let o : Owe := { (default : Owe) with
+    claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, movedBack := start.movedBack,
+    report := start.report, reason := start.reason, failed := start.failed }
+  let a := agentOfStep step claim
+  let identity : AgentWaitIdentity :=
+    { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
+  let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
+  st := next
+  let w : AgentWaiter := { generation := identity.generation, task := t.id, place := t.«at», role := step.role,
+                           claim, agent := identity.agent, claimAgent := identity.claimAgent,
+                           since := identity.since, episode := id, childrenHeld := false, start := o }
+  st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
+    (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
+  let (ti, _) := taskIndex st.s.tasks t.id
+  st := { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitAgent } }
+  let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
+                              owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
   st := (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
-  st := (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
-  let waiter : AgentWaiter :=
-    { generation := st.s.generation, task := t.id, place := t.«at», role := step.role, claim := start.claim,
-      agent := identity.planned, claimAgent := identity.claim, since, episode := held, childrenHeld := false,
-      start := owed }
-  st := { st with
-    s.agentWaiters := put st.s.agentWaiters waiter
-      (fun a b => (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode)),
-    s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with wait := WaitAgent } }
-  return st
+  return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
 
 /-- The copy's `awaitAgent`, calling the faulted `waitAgent`. -/
 def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
   let (ti, ok) := taskIndex s.tasks start.task
-  if !ok then
-    return (s, [])
+  if !ok then return (s, [])
   let t := s.tasks.getD ti default
-  let (step, ok2) := stepAt t start.place
-  if !ok2 || t.«at» != start.place || t.state != TaskRunning || step.role != start.role ||
-      step.phase != start.phase || claimOf s t t.«at» != start.claim then
+  let (step, ok) := stepAt t start.place
+  if !ok || t.«at» != start.place || t.state != TaskRunning || t.wait == WaitAttestation || step.role != start.role ||
+      step.phase != start.phase || claimOf s t start.place != start.claim then
     return (s, [])
-  let mut found : Option (State × List Effect) := none
   let mut since := at_
   for w in s.agentWaiters do
-    if found.isSome then
-      continue
     if w.generation != s.generation || w.task != t.id || w.place != t.«at» then
       continue
     if w.episode != 0 && invalidAgentWait s w == "" then
-      found := some (s, [])
-    else if w.episode == 0 then
+      return (s, [])
+    if w.episode == 0 then
       since := w.since
-  match found with
-  | some r => return r
-  | none =>
-    let st : Stepping := { s, effects := [], «at» := at_ }
-    let st := Workflow.mootOwed st
-      (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    let st := Workflow.forgetRunningAgent st t.id
-    let st := waitAgent st t step start since
+  let mut st : Stepping := { s, effects := [], «at» := at_ }
+  if !startBusy s t step start.claim then
+    if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
+      return (s, [])
+    st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
     return (st.s, st.effects)
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+  st := forgetRunningAgent st t.id
+  st := waitAgent st t step start since
+  return (st.s, st.effects)
 
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart else Workflow.step s e
