@@ -236,7 +236,10 @@ func testLegionWindowIgnoresStaleVerification(t *testing.T) {
 			change := func(fails bool) {
 				switch name {
 				case "required_verification_stale_design_gate":
-					r.h.Exec(`update design_gate_publications set open=$1, published_at=clock_timestamp() where issue='ACME-1'`, !fails)
+					r.h.Exec(`with changed as (
+						update design_gate_publications set open=$1, published_at=clock_timestamp()
+						where issue='ACME-1' returning issue
+					) insert into design_gate_changes (issue) select issue from changed`, !fails)
 				default:
 					r.results.mu.Lock()
 					if name == "required_verification_stale_acceptance" {

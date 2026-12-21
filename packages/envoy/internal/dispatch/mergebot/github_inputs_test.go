@@ -156,7 +156,7 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 }
 
 func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
-	r, g := newLandingRig(t)
+	r, g := newLandingRigWithSize(t, 2)
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") == "success" {
 		t.Fatalf("landing used the old base for the second unit: merges=%v, check=%q", got, g.check("head-2"))
@@ -172,5 +172,8 @@ func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
 	r.step(t)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("a fresh read did not allow the next unit: merges=%v", got)
+	}
+	if !landed(t, r) || g.commits[g.main].Tree != "tree" {
+		t.Fatalf("landing did not finish on the tested tree: staging=%+v, base=%q", r.first(t), g.main)
 	}
 }
