@@ -96,10 +96,9 @@ oci.pull(
     ],
 )
 
-# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
+# The row of testnats.HubImage, the NATS server the event store's container tests start.
 oci.pull(
-    name = "ci_nats_2_15_4_alpine",
+    name = "ci_nats_hub",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
     image = "ghcr.io/cybermonklabs/legion/ci",
     platforms = [
@@ -130,9 +129,9 @@ use_repo(
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",
-    "ci_nats_2_15_4_alpine",
-    "ci_nats_2_15_4_alpine_linux_amd64",
-    "ci_nats_2_15_4_alpine_linux_arm64_v8",
+    "ci_nats_hub",
+    "ci_nats_hub_linux_amd64",
+    "ci_nats_hub_linux_arm64_v8",
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
