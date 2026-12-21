@@ -1169,15 +1169,13 @@ filegroup(
 
 # The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
 # binaries, as sources (bazel/go:srcs.bzl): the server the merge bot's staging proof builds with
-# the declared go in its tree (source_tree_git), and the two-build scenarios with the host go in
-# the checkout; the broker the two-build forward repair builds; and the merge window worker and
-# checker the staging proof builds beside the server.
+# the declared go in its tree (source_tree_git), and the merge window worker and checker the
+# staging proof builds beside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         ":dispatch",
-        "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-window",
     ],

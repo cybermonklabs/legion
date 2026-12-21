@@ -404,7 +404,8 @@ In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the
 - pack_envoy_binaries
 - smoke_test
 - the builds of the pi-legion suite
-- the two-build wrappers
+- the two builders of //packages/envoy/scripts
+- the cross-build targets of //packages/dispatch
 
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
 A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`, so the fill builds none of these, one a line:

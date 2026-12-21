@@ -15,8 +15,8 @@ through //bazel/go:wrapper.sh, the runner of every tagged or checked Go wrapper:
 tests (wrapper.sh --tagged), or over one named test, which require-one-go-test-pass.sh then
 requires to have passed alone (wrapper.sh --check).
 The inner is the go_test of the package compiled with the tag, which go_tagged_inner
-(//bazel/go:defs.bzl) writes, tagged ci-inner and manual, so only a public test runs it. With
-services, the runner runs under a rules_itest service_test that starts the servers first
+(//bazel/go:defs.bzl) writes, tagged ci-inner and manual, so only a public test runs it. The
+runner runs under a rules_itest service_test that starts the target's servers first
 (bazel/go/services.bzl), in the sandbox under block-network, composed as every shell service
 owner's is (service_runner_test, //bazel/sh:defs.bzl). With a deadline the whole run, the servers'
 start included, runs under //bazel/sh:deadline.sh, and the test is tagged deadline:<seconds>.
@@ -69,7 +69,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/sh:defs.bzl", "service_runner_test")
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
@@ -98,7 +98,6 @@ def dispatch_build_test(
         data = [],
         declare = {},
         args = [],
-        env_inherit = [],
         services = [],
         tags = [],
         **kwargs):
@@ -129,13 +128,15 @@ def dispatch_build_test(
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
-      env_inherit: variables the tests read from the leg.
-      services: the servers the target starts before the tests (bazel/go/services.bzl).
+      services: the servers the target starts before the tests (bazel/go/services.bzl), at least
+        one: every scenario boots Dispatch on a Postgres server of its own.
       tags: the target's tags.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
+    if not services:
+        fail("%s: name the servers the target starts (services), at least postgres" % name)
     if not builds and not base:
         fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
     if base != None and not _is_label(base):
@@ -148,7 +149,7 @@ def dispatch_build_test(
     for variable in commits:
         if variable not in builds:
             fail("%s: commits names %s, which is no variable of builds" % (name, variable))
-    env_inherit = env_inherit + [commits[v] for v in sorted(commits.keys()) if commits[v] not in env_inherit]
+    env_inherit = [commits[v] for v in sorted(commits.keys())]
 
     runner_args = []
     files = []
@@ -183,20 +184,6 @@ def dispatch_build_test(
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
-    if not services:
-        deadline_test(
-            name = name,
-            src = _RUNNER,
-            deadline = deadline,
-            args = runner_args,
-            data = files,
-            env = env,
-            env_inherit = job_url_inherit(env_inherit, test_tags(tags)),
-            tags = test_tags(tags),
-            **kwargs
-        )
-        return
-
     # The servers start inside the sandbox under block-network, through the composition every
     # shell service owner shares (service_runner_test): the target reads no job's server.
     service_runner_test(

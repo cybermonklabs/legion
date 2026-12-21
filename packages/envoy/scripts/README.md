@@ -2383,8 +2383,9 @@ each build `commits` names (`--commit`), then runs the scenario's inner test bin
 tests, or over one named test, which `require-one-go-test-pass.sh` (the target
 `:require_one_go_test_pass`, which holds the Go SDK's `test2json`, `//bazel/go:test2json`) then
 requires to have passed alone, from the test2json events it writes to
-`$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`, the target starts its own
-servers first (`bazel/go/services.bzl`).
+`$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. The target starts its own servers first, at
+least a Postgres server (`services`, `bazel/go/services.bzl`); the macro refuses a scenario that
+names none.
 
 `//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
 pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),

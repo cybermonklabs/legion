@@ -473,6 +473,9 @@ cmd_validate() {
 }
 
 cmd_prepare() {
+  # The records prepared appends to start empty, so a second prepare in one RUNNER_TEMP leaves no
+  # line of the first, and leg/images holds one line for each image this prepare builds.
+  rm -f -- "$legdir/images" "$legdir/newest-release"
   # gh-read.sh reads the job's start off the Runner.Worker process among its parents. A test under
   # Bazel has none (the Bazel server is no child of this step), so gh_read_test skips that case;
   # this step's shell is a child of the Runner.Worker, so the case runs here, first, early in the
@@ -660,8 +663,9 @@ stamp_leg() {
 
 # prepared <record> <variable> <value> <labels, one a line> [<note>]: announces the value prepare
 # readied for the labels (with the note, where given), exports it to this subcommand's Bazel
-# commands, and records it with the labels as one `<variable>=<value> <label>...` line of
-# leg/<record>, from which each later subcommand exports it (export_prepared).
+# commands, and appends it with the labels as one `<variable>=<value> <label>...` line to
+# leg/<record>, which cmd_prepare empties first and from which each later subcommand exports it
+# (export_prepared).
 prepared() {
   local record=$1 variable=$2 value=$3 readers=$4 note=${5:-}
   echo "ci-leg: $job leg $leg: $variable=$value$note, for:"

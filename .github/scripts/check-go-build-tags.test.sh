@@ -120,6 +120,23 @@ run_check "$root"
 check "exits 1 elsewhere" "$(is "$status" 1)"
 check "names the file elsewhere" "$(contains "$out" '^::error file=packages/a/capture_test.go::')"
 
+echo "case: only a test file names a tag the two-build servers build under"
+root=$(fixture test-only)
+printf '# gazelle:build_tags basebuild,twobuild\n' >> "$root/packages/a/BUILD.bazel"
+go_file "$root" packages/a/rows_test.go '//go:build twobuild'
+go_file "$root" packages/a/base_test.go '//go:build !basebuild'
+run_check "$root"
+check "exits 0 for test files" "$(is "$status" 0)"
+go_file "$root" packages/a/hooks.go '//go:build twobuild && linux'
+go_file "$root" packages/a/plain.go '//go:build !basebuild'
+run_check "$root"
+check "exits 1 for files that are no test" "$(is "$status" 1)"
+check "names the file built only under twobuild" \
+  "$(contains "$out" '^::error file=packages/a/hooks.go::packages/a/hooks.go: its //go:build line names twobuild, which only test files may name')"
+check "names the file a basebuild build leaves out" \
+  "$(contains "$out" '^::error file=packages/a/plain.go::packages/a/plain.go: its //go:build line names basebuild')"
+check "names no test file" "$(is "$(contains "$out" '_test.go::')" false)"
+
 echo "case: no Go file to read"
 root=$(fixture empty)
 rm "$root/packages/a/a.go"
