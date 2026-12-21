@@ -476,7 +476,7 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 // roles. It answers runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox
 // name can be built from.
 func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
@@ -556,7 +556,7 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 			return holders, nil
 		}
 		var issues []string
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = []string{issue}
 		}
 		read, err := r.slotHolders(ctx, issues)
@@ -678,7 +678,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 // the pod the Sandbox holds is not podUID: there is then no pod of that round to end. An issue
 // key no Sandbox name can be built from is an error.
 func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: replace the pod of %s: %w", issue, err)
 	}
@@ -709,7 +709,7 @@ func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due
 // A Sandbox of that uid Running with a live pod of its own, which is not being deleted, uses the
 // volume again: the act was not made.
 func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: read an act on the pod of %s: %w", issue, err)
 	}
@@ -857,7 +857,7 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 // pod as unread, and PodLacks answers no lack on it, so a start whose Sandbox cannot be read goes
 // on to its launch, whose own read of the Sandbox fails (relaunch, decodeSandbox).
 func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return nil, err
 	}

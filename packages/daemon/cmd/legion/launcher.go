@@ -27,7 +27,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 // reads the configuration back from the launcher's own command line, where nothing may connect.
 func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir>] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
+		Use:    "launcher --connect tcp://host:port --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url>]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
@@ -42,6 +42,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	privateDir := flags.String("private-dir", "", "the controller container's own memory-backed directory for each generation's credentials")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")
 	workspace := flags.String(launcher.WorkspaceFlag, "", "the issue's workspace the launcher reads and whose clone it sweeps, an absolute path, for a pod whose container works outside it (a virtual workspace); the launcher's own working directory when unset")
+	pool := flags.Bool(launcher.PoolFlag, false, "a warm pod's launcher, with --roles-dir: it says hello with the pod's pool token and serves no role until the daemon adopts the pod for an issue, sending the issue's secrets and workspace, which it writes before it provisions the workspace and starts its roles")
 	sessionInstance := flags.String("session-instance", "", "the Cloud SQL instance holding the session database: project:region:instance")
 	sessionDatabase := flags.String("session-database", "", "the session database in that instance")
 	sessionUser := flags.String("session-user", "", "the IAM login this pod signs in to the session database as")
@@ -55,7 +56,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		cfg := launcher.Config{
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
-			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace,
+			Stdout: stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
 			// Set in either form, so a disk given without the test database is refused rather
 			// than dropped.
 			TestPostgresDisk: *testPostgresDisk,

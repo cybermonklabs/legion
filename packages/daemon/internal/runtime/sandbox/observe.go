@@ -651,15 +651,30 @@ func (r *Runtime) fillWaitOf(pod *corev1.Pod) fillWait {
 	return fillWait{waiting: true, state: state, since: since}
 }
 
-// fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;
-// false for a pod whose workspace-init names none that parses.
+// fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there,
+// or for a warm pod, which runs no workspace-init, the one its vws sidecar names (--repo); false
+// for a pod that names none that parses.
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
 	value, named := initFlag(pod.Spec, "--repo")
+	if !named && poolGuestSpec(pod.Spec) {
+		value, named = sidecarFlag(pod.Spec, "--repo")
+	}
 	if !named {
 		return ghrepo.Repository{}, false
 	}
 	repo, err := ghrepo.Parse("--repo", value)
 	return repo, err == nil
+}
+
+// sidecarFlag is the value that follows flag in the command of spec's vws sidecar, and false
+// where that command holds no flag with a value after it.
+func sidecarFlag(spec corev1.PodSpec, flag string) (string, bool) {
+	for _, c := range spec.InitContainers {
+		if at := slices.Index(c.Command, flag); c.Name == vwsContainer && at >= 0 && at+1 < len(c.Command) {
+			return c.Command[at+1], true
+		}
+	}
+	return "", false
 }
 
 // provisionedIssue is the exact issue key the workspace-init container of spec names (--issue),

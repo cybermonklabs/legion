@@ -109,7 +109,7 @@ func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[s
 // read from the pod store, and false where the store holds no pod of that uid for issue or the pod
 // names none.
 func (r *Runtime) podRepository(issue, podUID string) (ghrepo.Repository, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return ghrepo.Repository{}, false
 	}

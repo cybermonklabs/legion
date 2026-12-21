@@ -36,7 +36,7 @@ var (
 // It is the informer's store and never an API call, as IssueSandbox is: the idle pass asks this
 // of every pod of the project on every tick.
 func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return runtime.PodImageUnread
 	}
@@ -114,7 +114,7 @@ func (r *Runtime) podLiveness(pod *corev1.Pod, uid types.UID, suspended, keptVol
 // rather than releasing it: a pod whose Sandbox cannot be read is one this daemon knows nothing
 // about, and guessing it gone would release a pod the runtime still runs.
 func (r *Runtime) IssueSandbox(issue string) (string, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return "", false
 	}
@@ -169,7 +169,7 @@ func releasedKept(u *unstructured.Unstructured) bool {
 // answers false, made before or after since in that second. The comparison errs toward a new
 // volume: a Sandbox made after since never reads as made before it.
 func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return false
 	}
@@ -231,7 +231,7 @@ func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, 
 // is read through storedPod, which answers no pod for a read that fails as for one that finds
 // none; the informer's store answers every read without an error, so that case is never met.
 func (r *Runtime) IssuePod(issue string) (string, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return "", false
 	}

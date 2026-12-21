@@ -360,6 +360,9 @@ type Runtime struct {
 	// marks is the REST client of the gateway-class mark's requests (Options.MarkClient, or the
 	// one New builds, markClient): each sent once, its answer returned to the writer.
 	marks rest.Interface
+	// pool is the runtime's warm pods' state (warmpool.go): the pool launchers connected to it, the
+	// warm pods a launch is adopting, and the adoptions the Sandbox store may not show yet.
+	pool *warmPool
 }
 
 // New builds the runtime from opts, starts its Sandbox and pod informers for ctx's lifetime, and
@@ -436,11 +439,11 @@ func checkSupervision(opts Options) error {
 // defaults, touching no cluster. A runtime it builds alone runs the image probe and nothing else
 // (newProber); configure adds supervision's requirements to it.
 func configureProber(opts Options) (*Runtime, error) {
-	// The three provisioning phases' bounds together (ProvisionBound): the fetch's clocked budget
-	// (workspace.FetchBudget: the cache wait, the bucket attempt, /tar's verification and the
-	// delta), which its stream from the repository cache runs outside of, the shared clone's own,
-	// and the issue's own checkout's.
-	provisionBound := workspace.FetchBudget + workspace.CloneTimeout + workspace.CheckoutTimeout
+	// The three provisioning phases' bounds together (workspace.ProvisionBound): the fetch's
+	// clocked budget (workspace.FetchBudget: the cache wait, the bucket attempt, /tar's
+	// verification and the delta), which its stream from the repository cache runs outside of, the
+	// shared clone's own, and the issue's own checkout's.
+	provisionBound := workspace.ProvisionBound
 	// The longest a launch try gives a pod to start (startBound), which the try's bound counts in
 	// awaitRoleLauncher's backstop (launchBound): the kept-volume bound where the microvm block
 	// keeps an issue pod's volume and that bound is longer than the boot timeout, and the boot
@@ -617,6 +620,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		pool: newWarmPool(),
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -694,12 +698,14 @@ func checkRequirements(what string, requirements corev1.ResourceRequirements) er
 
 // start runs the informers (startInformers) and then the GitHub credential refresher
 // (refreshGitHubCredentials) on ctx, the informers' lifetime, so it stops with the informers whose
-// pod store it walks.
+// pod store it walks, and the pass that keeps the warm pool (keepWarmPoolEvery), which also
+// deletes the warm pods a configuration that keeps none, or keeps none of their repository, left.
 func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}
 	go r.refreshGitHubCredentialsEvery(ctx, r.gitHubRefresh)
+	go r.keepWarmPoolEvery(ctx, warmPoolInterval)
 	return nil
 }
 
@@ -718,17 +724,17 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	services := c.informers.kube.CoreV1().Services(r.namespace)
 	r.sandboxFeed.resource, r.podFeed.resource, r.serviceFeed.resource = "Sandbox", "pod", "Service"
 	project := labelProject + "=" + r.project
-	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project,
+	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project, poolIssueIndexers(),
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return sandboxes.List(ctx, o)
 		},
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			return sandboxes.Watch(ctx, o)
 		})
-	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project,
+	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project, nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) { return pods.List(ctx, o) },
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, o) })
-	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "",
+	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "", nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return services.List(ctx, o)
 		},
@@ -773,11 +779,12 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 }
 
 // informer is a shared informer of the namespace's objects, those selector selects when it is set,
-// listed and watched through list and watch, with the outcome of every request recorded in f:
-// client-go's reflector retries a refused watch itself without calling the watch-error handler, so
-// only the requests themselves say whether the store is still being fed.
-func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string, list cache.ListWithContextFunc,
-	watchFn cache.WatchFuncWithContext,
+// listed and watched through list and watch, with the outcome of every request recorded in f, and
+// its store indexed by indexers (nil for none): client-go's reflector retries a refused watch
+// itself without calling the watch-error handler, so only the requests themselves say whether the
+// store is still being fed.
+func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string, indexers cache.Indexers,
+	list cache.ListWithContextFunc, watchFn cache.WatchFuncWithContext,
 ) cache.SharedIndexInformer {
 	selected := func(o metav1.ListOptions) metav1.ListOptions {
 		o.LabelSelector = selector
@@ -796,7 +803,7 @@ func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selec
 		},
 	}
 	return cache.NewSharedIndexInformerWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, client), example,
-		cache.SharedIndexInformerOptions{})
+		cache.SharedIndexInformerOptions{Indexers: indexers})
 }
 
 // feed is whether one informer's latest list or watch request to the API server succeeded. A
@@ -971,9 +978,10 @@ func (r *Runtime) storedPod(name string) *corev1.Pod {
 // the address it last held may already be a new pod's.
 //
 // The answer names whose claims can name the pod: an issue pod's exact issue key, read from its
-// workspace-init container (provisionedIssue), not from its issue label, which past 63 characters
-// is shortened and hashed; the controller's pod, by its labels (podKindOf); and neither for a
-// repository cache, which carries the project's label and provisions no issue.
+// workspace-init container, or from an adopted warm pod's issue label (podIssue), not from an
+// issue pod's label, which past 63 characters is shortened and hashed; the controller's pod, by
+// its labels (podKindOf); and neither for a repository cache, which carries the project's label
+// and provisions no issue, or a warm pod no issue has adopted.
 func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
 	for _, obj := range r.pods.GetStore().List() {
 		pod, ok := obj.(*corev1.Pod)
@@ -984,7 +992,7 @@ func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
 		for _, ip := range held {
 			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
 				caller := runtime.CallerPod{UID: string(pod.UID)}
-				if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+				if issue, provisioned := podIssue(pod); provisioned {
 					caller.Issue = issue
 				} else if kind, err := podKindOf(pod.Labels); err == nil {
 					_, caller.Controller = kind.(controllerPod)
@@ -1106,7 +1114,8 @@ func (r *Runtime) sandboxClient() dynamic.ResourceInterface {
 }
 
 // locatorFor is one role process's address in its pod: the pod's one container, `roles` in an
-// issue pod and `controller` in the controller's (podContainer).
+// issue pod and `controller` in the controller's (podContainer), in the claim's Sandbox, the warm
+// pod's where its issue adopted one (sandboxOf).
 func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, generation uint64) runtime.Locator {
 	podUID := string(uid)
 	return runtime.Locator{
@@ -1114,7 +1123,7 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 		Claim:       token,
 		Incarnation: runtime.SandboxIncarnation(podUID, generation),
 		Sandbox: &runtime.SandboxLocator{
-			Namespace: r.namespace, Name: SandboxName(token), PodUID: podUID, Container: podContainer(role), Generation: generation,
+			Namespace: r.namespace, Name: r.sandboxOf(token), PodUID: podUID, Container: podContainer(role), Generation: generation,
 		},
 	}
 }
@@ -1134,7 +1143,9 @@ func podContainer(role claim.Role) string {
 	return runtime.IssuePodContainer
 }
 
-// checkLocator refuses a locator this runtime did not mint.
+// checkLocator refuses a locator this runtime did not mint: one naming another namespace, or a
+// Sandbox that is neither the claim's own (SandboxName) nor a warm pod's, which a locator of a
+// claim whose issue adopted one names (sandboxOf), whether or not that warm pod is still there.
 func (r *Runtime) checkLocator(loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil {
 		return err
@@ -1144,7 +1155,7 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != SandboxName(loc.Claim):
+	case loc.Sandbox.Name != SandboxName(loc.Claim) && !strings.HasPrefix(loc.Sandbox.Name, poolNamePrefix):
 		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, SandboxName(loc.Claim))
 	}
 	return nil
@@ -1661,6 +1672,12 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
+			continue
+		}
+		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
+		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
+		// issue's tree (ensureSandbox), which it carries from then on.
+		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
 			continue
 		}
 		r.warnPodDrift(u)

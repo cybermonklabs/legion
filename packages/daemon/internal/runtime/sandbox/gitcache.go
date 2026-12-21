@@ -53,7 +53,9 @@ func (r *Runtime) gitCacheCA(ctx context.Context) ([]byte, error) {
 
 // gitCacheOf is the address on the git cache the workspace-init container of spec reads
 // (workspace.GitCacheURLVariable, which the runtime writes for a pod that mounts a virtual
-// workspace alone: initEnvironment), "" where it is told none.
+// workspace alone: initEnvironment), "" where it is told none. A warm pod runs no workspace-init,
+// and its launcher runs the provision at adoption with the same address, which its vws sidecar's
+// --git-cache and --repo name.
 func gitCacheOf(spec corev1.PodSpec) string {
 	for _, c := range spec.InitContainers {
 		if c.Name != initContainer {
@@ -65,5 +67,14 @@ func gitCacheOf(spec corev1.PodSpec) string {
 			}
 		}
 	}
-	return ""
+	if !poolGuestSpec(spec) {
+		return ""
+	}
+	base, named := sidecarFlag(spec, "--git-cache")
+	written, _ := sidecarFlag(spec, "--repo")
+	repo, err := ghrepo.Parse("--repo", written)
+	if !named || err != nil {
+		return ""
+	}
+	return gitCacheRepository(base, repo)
 }

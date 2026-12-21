@@ -240,6 +240,7 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
+		poolTokenVolume, storeTokenVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -347,6 +348,11 @@ type launch struct {
 	// own template's by decideMark's rule over a read of the Sandbox (writeLaunchTemplate),
 	// rendered by podTemplate on the template's metadata alone.
 	gatewayMark gatewayMark
+	// pool is set on the launch a warm pod is built from (guestLaunch) and on no launch of a
+	// claim: the pod of virtual's shape for spec.Repository with no issue, its launcher in --pool
+	// mode and every role's launcher token and gh files in a memory volume its launcher writes at
+	// adoption, in place of the role Secrets an issue pod projects (podKind's pool branches).
+	pool bool
 }
 
 // gatewayMark is the gateway-class label and fencing counter rendered on a pod template
@@ -675,7 +681,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
@@ -1040,22 +1046,28 @@ func kubeletEscape(text string) string {
 // deployment's trusted list in its root (ghconfig.PairsFile, ghconfig.PrepushRepositoriesFile), at
 // the volume's mode 0440, like every file of it. A role with no directory gets an empty directory
 // instead, the pairs file and the list included: a Secret projection with no items would project
-// every key of the Secret, the launcher token among them.
+// every key of the Secret, the launcher token among them. A warm pod (launch.pool) projects no
+// role Secret: each role's launcher token and gh files are memory volumes its launcher writes
+// when an issue adopts the pod, from the role's Secret as the daemon sends it then (adoptionFrame).
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
 	for _, role := range l.roles {
+		token := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
+			DefaultMode: new(int32(0o440)),
+		}}
+		if l.pool {
+			token = memory
+		}
 		roleVolumes = append(roleVolumes,
-			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
-				DefaultMode: new(int32(0o440)),
-			}}},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: token},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumePrivate, role), VolumeSource: memory},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
+		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 && !l.pool {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
 				Items:       items,

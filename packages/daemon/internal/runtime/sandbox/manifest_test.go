@@ -2117,8 +2117,8 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 // pod, the exchange identity's names among them where the deployment names an exchange audience —
 // are exactly what Legion's own pods carry, apart from the explicit static reservations
 // (expectStaticEnvironmentReservations). Role-init supplies LEGION_REVIEW_GIT later, and the
-// published Git environment names stay reserved. This covers every volume of every pod a launch
-// or the image probe runs, and every
+// published Git environment names stay reserved. This covers every volume of every pod a launch,
+// the image probe or the warm pool runs, and every
 // mount and initial environment variable of the containers the operator's pieces join (the
 // agent's and the probe's), with every optional piece the runtime adds configured and nothing of a
 // spec's or the operator's but the operator's own settings overlays, a composed name a role is
@@ -2199,6 +2199,10 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
+				// A warm pod carries the pool's own volumes, its pool token and its store token,
+				// which no issue's own pod does.
+				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
+				carry(guest, containerNamed(t, guest, issuePod{}.container()))
 			}
 			// The one path no container mounts: role-init binds the pod's test server log there in
 			// every role's namespace, over the file the worker image makes.

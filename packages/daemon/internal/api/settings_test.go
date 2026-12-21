@@ -291,6 +291,7 @@ var settingsExcluded = map[string]string{
 	"VirtualConfig.DiskSize":     "not shown yet: runtime.kubernetes.sandbox.virtual.disk_size, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
 	"VirtualConfig.Listing":      "not shown yet: runtime.kubernetes.sandbox.virtual.listing, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
 	"VirtualConfig.GitCache":     "not shown yet: runtime.kubernetes.sandbox.virtual.git_cache, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.WarmPool":     "not shown yet: runtime.kubernetes.sandbox.virtual.warm_pool, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
 
 	// The `answers` block and the tmux session database's file, which the loader reads and checks
 	// and no other daemon code reads yet.

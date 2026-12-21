@@ -224,6 +224,10 @@ type roleReplacement struct {
 	// optional is a path the image need not have: the role is given nothing there and the
 	// deleter has nothing to cover. A path the image has that neither can replace is a refusal.
 	optional bool
+	// readOnly is a roleBound the role reads and never writes, which role-init binds read-only
+	// (bindReadOnly) whatever the volume under it allows: the role's gh directory, which a warm
+	// pod's container mounts writable for its launcher's writes at adoption.
+	readOnly bool
 }
 
 // replaced is every path of an issue pod's roles container that a role's own mount namespace
@@ -253,6 +257,10 @@ func (c RoleCover) replaced() []roleReplacement {
 			from: func(role, _ string) string { return filepath.Join(role, name) },
 		}
 	}
+	readOnly := func(r roleReplacement) roleReplacement {
+		r.readOnly = true
+		return r
+	}
 	temporary := func(path, own string) roleReplacement {
 		return roleReplacement{
 			path: systemPath(path), kind: roleBound, carried: true, inHomes: true,
@@ -263,7 +271,7 @@ func (c RoleCover) replaced() []roleReplacement {
 		return roleReplacement{path: systemPath(path), kind: roleMemory, carried: true, optional: true}
 	}
 	replaced := []roleReplacement{
-		fixed(RoleGHDir, false),
+		readOnly(fixed(RoleGHDir, false)),
 		fixed(RolePrivateDir, false),
 		fixed(RoleStateDir, false),
 		// The agent-secrets directory is there only when the pod is enrolled with the secrets

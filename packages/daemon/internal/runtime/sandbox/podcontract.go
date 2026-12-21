@@ -250,7 +250,7 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 // launch's repository is known here. A launch then makes a fresh pod, which records
 // this daemon's contract. It is the informer's store and no decode (storedObject), as IssuePod is.
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return PodContract{}, false
 	}

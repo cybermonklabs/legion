@@ -846,8 +846,13 @@ type ghProjection struct {
 // all: one with none is a pod built without role, or no pod of this runtime's making. It reads the
 // volume, never its mount, so it reads the controller's pod in either of its layouts: the
 // single-role form mounts the volume at GHConfigDir and the roles-dir form under the controller's
-// directory of RolesDir.
+// directory of RolesDir. A warm pod's gh volume projects nothing fixed: its launcher writes every
+// file its role's Secret holds at each adoption (adoptionFrame), so it is read as no projection,
+// which no drift reads as moved.
 func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
+	if poolGuestSpec(pod.Spec) {
+		return ghProjection{}, false
+	}
 	name := roleVolume(claim.SlotVolumeGH, role)
 	at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
 	if at < 0 {

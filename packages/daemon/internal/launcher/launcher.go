@@ -118,6 +118,12 @@ type Config struct {
 	// WatchmanDir is the directory of the pod's watchman's socket, listener, statefile and log
 	// (serveWatchman); "" is WatchmanDir, which the worker image makes. A test names one of its own.
 	WatchmanDir string
+	// Pool says this launcher is a warm pod's (PoolFlag), in the roles-dir form: it holds no role's
+	// token at its start, says hello with the pod's pool token instead
+	// (<RolesDir>/PoolTokenDirName/LauncherTokenFile), and serves no role until the daemon adopts
+	// the pod for an issue (servePool). Workspace comes with the adoption, so the command line
+	// names none.
+	Pool bool
 }
 
 // cover is the cover of this launcher's pod (roleCoverFor), which role-init, the trimmer's deleter
@@ -180,6 +186,25 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
+	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
+	// it serves the pool connection first, and builds its managers from the tokens the adoption
+	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
+	// stays served for the pod's life, so the daemon's later adoptions rewrite the secrets it
+	// refreshes; it is stopped and waited for when Run returns.
+	if cfg.Pool {
+		poolCtx, stopPool := context.WithCancel(ctx)
+		workspace, served, err := servePool(poolCtx, cfg, address, pids)
+		defer func() {
+			stopPool()
+			if served != nil {
+				<-served
+			}
+		}()
+		if err != nil {
+			return err
+		}
+		cfg.Workspace = workspace
+	}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
@@ -769,6 +794,8 @@ func (c Config) validate() error {
 	}
 	if c.RolesDir == "" {
 		switch {
+		case c.Pool:
+			return errors.New("launcher: a warm pod's launcher runs the roles-dir form: it needs --roles-dir")
 		case c.Token == "":
 			return errors.New("launcher: no token")
 		case c.Role == "":
@@ -787,6 +814,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no roles")
 	case !filepath.IsAbs(c.RolesDir):
 		return fmt.Errorf("launcher: roles directory %q is not absolute", c.RolesDir)
+	case c.Pool && c.Workspace != "":
+		return errors.New("launcher: a warm pod's launcher is told its workspace when the daemon adopts the pod: no --" + WorkspaceFlag)
 	}
 	seen := map[string]bool{}
 	for _, role := range c.Roles {

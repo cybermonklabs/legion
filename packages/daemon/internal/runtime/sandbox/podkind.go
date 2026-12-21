@@ -362,8 +362,13 @@ func issueWorkspaceDir(repository ghrepo.Repository, issue string, virtual bool)
 }
 
 // labels carry the pod's tree and issue and no role: a role belongs to a process locator, not to a
-// shared issue pod.
+// shared issue pod. A warm pod (launch.pool) belongs to no tree or issue until one adopts it: it
+// carries the pool's marker in their place, and adoption adds the issue's label alone
+// (adoptionLabelOps).
 func (issuePod) labels(project string, l launch) map[string]string {
+	if l.pool {
+		return map[string]string{labelProject: project, labelPool: poolGuest}
+	}
 	return map[string]string{
 		labelProject: project,
 		labelTree:    labelValue(l.spec.Tree),
@@ -438,7 +443,9 @@ func (issuePod) secretAnnotations(l launch) map[string]string {
 // reservation, which adds nothing to the pod's: the scheduler counts a pod's request as the larger
 // of its main containers' sum and its largest init container. A pod that mounts a virtual
 // workspace runs the vws sidecar first (vwsSidecar), and its workspace-init is told --virtual and
-// sees the sidecar's mounts under VWSRoot.
+// sees the sidecar's mounts under VWSRoot. A warm pod (launch.pool) runs the sidecar alone: it
+// knows no issue to provision, and its launcher runs workspace-init as its child once an issue
+// adopts it (adoptionFrame), with the command this function renders for the adopting launch.
 func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	legion, resources := r.tools.Legion, k.resources(r)
 	command := []string{
@@ -460,6 +467,9 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		}
 		mounts = append(mounts, vwsMount(corev1.MountPropagationHostToContainer))
 		sidecar = []corev1.Container{r.vwsSidecar(l)}
+	}
+	if l.pool {
+		return sidecar
 	}
 	return append(sidecar, corev1.Container{
 		Name:            initContainer,
@@ -484,9 +494,21 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 // git cache checks with GitHub, from its file in ProvisionDir (--git-token-file,
 // issuePod.provision). It shares its mounts with the pod through VWSRoot. Its startup probe holds
 // workspace-init until vwsd answers on its admin socket, ready or unavailable. Its reservation is
-// its own, on top of the issue pod's (vwsResources).
+// its own, on top of the issue pod's (vwsResources). A warm pod's sidecar has the same command
+// line and reads both files from its store-token volume, mounted at both places, which holds
+// neither until the pod's launcher writes them at adoption.
 func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 	owner := fmt.Sprintf("%d:%d", podUser, podUser)
+	secrets := []corev1.VolumeMount{
+		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
+		{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
+	}
+	if l.pool {
+		secrets = []corev1.VolumeMount{
+			{Name: storeTokenVolume, MountPath: ProvisionDir, ReadOnly: true},
+			{Name: storeTokenVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
+		}
+	}
 	return corev1.Container{
 		Name:  vwsContainer,
 		Image: r.image,
@@ -501,12 +523,8 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 			PeriodSeconds:    1,
 			FailureThreshold: 120,
 		},
-		VolumeDevices: []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
-		VolumeMounts: []corev1.VolumeMount{
-			vwsMount(corev1.MountPropagationBidirectional),
-			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
-			{Name: vwsGitCacheVolume, MountPath: vwsGitCacheCADir, ReadOnly: true},
-		},
+		VolumeDevices:   []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
+		VolumeMounts:    append([]corev1.VolumeMount{vwsMount(corev1.MountPropagationBidirectional)}, secrets...),
 		Resources:       vwsResources(),
 		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0)), RunAsNonRoot: new(false)},
 	}
@@ -534,8 +552,23 @@ func vwsResources() corev1.ResourceRequirements {
 // git cache's CA in place of the repository cache's bearer (virtualProvisionItems), and adds the
 // vws sidecar's two volumes: git-cache-ca, the same Secret's git cache CA alone at the name vwsd
 // reads (vwsGitCacheCAFile), which the kubelet rewrites when the refresh writes a new CA, and the
-// raw block device, a generic ephemeral claim on the issue disk's class.
+// raw block device, a generic ephemeral claim on the issue disk's class. A warm pod mounts no
+// Secret: its store-token volume, a small memory volume the vws sidecar and the launcher mount,
+// takes the provisioning Secret's place and the git-cache-ca volume's, and its in-memory TMPDIR
+// is the provision's its launcher runs at adoption.
 func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
+	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
+	if l.pool {
+		disk := claimSpec(r.storageClass, l.virtual.DiskSize, l.kind, l.microVM)
+		disk.VolumeMode = new(corev1.PersistentVolumeBlock)
+		return []corev1.Volume{
+			{Name: storeTokenVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+				Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse(storeTokenSize)),
+			}}},
+			{Name: tempVolume, VolumeSource: memory},
+			{Name: vwsDiskVolume, VolumeSource: ephemeralDisk(disk)},
+		}
+	}
 	items := r.provisionItems()
 	if l.virtual != nil {
 		items = r.virtualProvisionItems()
@@ -609,18 +642,32 @@ func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
 // microVM pod's launcher is told so (microVMLauncher), the metadata endpoint's token mounted at
 // WorkloadIdentityDir, under RolesDir, where no role's namespace shows it. A pod that mounts a
 // virtual workspace mounts the vws sidecar's volume too, works in TreeRoot (launch.workingDir),
-// and tells its launcher the workspace, which it then reads in place of its working directory.
+// and tells its launcher the workspace, which it then reads in place of its working directory. A
+// warm pod's launcher (launch.pool) is told --pool and no workspace, which its adoption names, and
+// mounts under RolesDir, where no role's namespace shows them, the pod's pool token it says hello
+// with, the store-token volume it writes the git cache's token and CA into at adoption, and the
+// memory TMPDIR of the workspace provision it then runs (launcher.PoolTokenDirName and its
+// siblings).
 func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvVar, providersMounts []corev1.VolumeMount) corev1.Container {
 	shared := []corev1.VolumeMount{
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}
 	var flags []string
-	if l.virtual != nil {
+	var extra []corev1.VolumeMount
+	switch {
+	case l.pool:
+		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
+		flags = append(flags, "--"+launcher.PoolFlag)
+		extra = append(extra,
+			corev1.VolumeMount{Name: poolTokenVolume, MountPath: RolesDir + "/" + launcher.PoolTokenDirName, ReadOnly: true},
+			corev1.VolumeMount{Name: storeTokenVolume, MountPath: RolesDir + "/" + launcher.StoreTokenDirName},
+			corev1.VolumeMount{Name: tempVolume, MountPath: RolesDir + "/" + launcher.WorkspaceInitTempDirName},
+		)
+	case l.virtual != nil:
 		shared = append(shared, vwsMount(corev1.MountPropagationHostToContainer))
 		flags = append(flags, "--"+launcher.WorkspaceFlag, l.workspace)
 	}
-	var extra []corev1.VolumeMount
 	if r.testPostgres {
 		// The launcher serves the pod's own test database (launcher's testpg.go) and the roles
 		// container keeps its cluster here; no role's namespace shows this mount. Where the
@@ -647,7 +694,7 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 // proxy's flags. Its mounts are shared, each role's own volumes, the kind's extra mounts, then the
 // tokens, the providers and the operator's mounts, in that order.
 func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar, providersMounts, shared []corev1.VolumeMount, flags []string, extra []corev1.VolumeMount) corev1.Container {
-	roles, own := r.rolesDirLayout(l.roles)
+	roles, own := r.rolesDirLayout(l.roles, l.pool)
 	return corev1.Container{
 		Name:  k.container(),
 		Image: r.image,
@@ -666,21 +713,22 @@ func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar
 // names a writer audience (controllerPod.launcherContainer). command is the words that name the
 // form: --roles-dir RolesDir, then one --role (roleFlag) per role. mounts are each role's own
 // volumes under its directory of RolesDir (roleDir), at the names of launcher's layout: its
-// launcher token and its gh files read-only, its private and state directories, and its
+// launcher token and its gh files read-only, but writable in a warm pod (written), whose launcher
+// writes both at adoption, its private and state directories, and its
 // agent-secrets key directory
 // where the pod enrolls with the secrets broker; then the role homes volume at RoleHomesDir
 // (roleHomesVolumes), where role-init keeps each role's home overlay, temporary directories and
 // own config home. Nothing is mounted at the fixed paths a role reads its own at (GHConfigDir and
 // its siblings): role-init covers RolesDir in each role's namespaces and binds the role's own
 // back there, all but the launcher token, which no role's process sees.
-func (r *Runtime) rolesDirLayout(roles []claim.Role) (command []string, mounts []corev1.VolumeMount) {
+func (r *Runtime) rolesDirLayout(roles []claim.Role, written bool) (command []string, mounts []corev1.VolumeMount) {
 	command = []string{"--roles-dir", RolesDir}
 	for _, role := range roles {
 		command = append(command, roleFlag, string(role))
 		dir := roleDir(role)
 		mounts = append(mounts,
-			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: true},
-			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: dir + "/" + launcher.RoleGHDir, ReadOnly: true},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeLauncher, role), MountPath: dir + "/" + launcher.RoleLauncherDir, ReadOnly: !written},
+			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeGH, role), MountPath: dir + "/" + launcher.RoleGHDir, ReadOnly: !written},
 			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumePrivate, role), MountPath: dir + "/" + launcher.RolePrivateDir},
 			corev1.VolumeMount{Name: roleVolume(claim.SlotVolumeState, role), MountPath: dir + "/" + launcher.RoleStateDir},
 		)
@@ -777,13 +825,20 @@ func microVMLauncher(l launch, tokenDir string) (flags []string, mounts []corev1
 
 // mainVolumes is the role homes volume (roleHomesVolumes), then, for a pod that mounts a virtual
 // workspace, the vws sidecar's shared volume: a memory emptyDir that holds only its mount points
-// and sockets. Where the deployment serves the pod's own test database, the testpg volume its
-// cluster lives on follows, its disk claimed for launch l.
+// and sockets, and for a warm pod its pool token, the one Secret it projects, which names the pod
+// and no issue (poolSecretName). Where the deployment serves the pod's own test database, the
+// testpg volume its cluster lives on follows, its disk claimed for launch l.
 func (issuePod) mainVolumes(r *Runtime, l launch) []corev1.Volume {
 	volumes := roleHomesVolumes()
 	if l.virtual != nil {
 		volumes = append(volumes, corev1.Volume{Name: vwsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium: corev1.StorageMediumMemory, SizeLimit: new(resource.MustParse("16Mi")),
+		}}})
+	}
+	if l.pool {
+		volumes = append(volumes, corev1.Volume{Name: poolTokenVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: poolSecretName(l.name), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
+			DefaultMode: new(int32(0o440)),
 		}}})
 	}
 	if !r.testPostgres {

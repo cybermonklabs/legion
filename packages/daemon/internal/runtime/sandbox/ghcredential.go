@@ -34,9 +34,10 @@ import (
 const gitHubRefreshInterval = time.Minute
 
 // refreshGitHubCredentialsEvery runs refreshGitHubCredentials, then refreshCacheTokens, then
-// readCacheHealth, every interval until ctx ends: the informers' lifetime (start), so the walk never
-// reads a store nothing feeds. The walk uses the cache Secrets as they stand before that tick's
-// cache refresh.
+// readCacheHealth, then pushAdoptions, which sends each adopted warm pod's launcher the secrets the
+// refresh wrote into Secrets such a pod projects none of, every interval until ctx ends: the
+// informers' lifetime (start), so the walk never reads a store nothing feeds. The walk uses the
+// cache Secrets as they stand before that tick's cache refresh.
 func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval time.Duration) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -48,6 +49,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 			r.refreshGitHubCredentials(ctx)
 			r.refreshCacheTokens(ctx)
 			r.readCacheHealth(ctx)
+			r.pushAdoptions(ctx)
 		}
 	}
 }
@@ -181,7 +183,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if !refreshable(pod) {
 			continue
 		}
-		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+		if issue, provisioned := podIssue(pod); provisioned {
 			issues = append(issues, issue)
 		}
 	}
@@ -769,8 +771,8 @@ type slotHolder struct {
 }
 
 // slotHolders reads the stored claims of issues once, in any state (a retired holder's stored role
-// and generation still decide its slot's credential), and indexes them by Sandbox name and slot.
-// No issue named reads nothing.
+// and generation still decide its slot's credential), and indexes them by Sandbox name, the warm
+// pod's where the claim's issue adopted one (sandboxOf), and slot. No issue named reads nothing.
 func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
 	if len(issues) == 0 {
 		return map[slotKey]slotHolder{}, nil
@@ -782,7 +784,7 @@ func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey
 	holders := make(map[slotKey]slotHolder, len(claims))
 	for _, c := range claims {
 		if slot, ok := c.Token.Slot(); ok && c.Role != "" {
-			holders[slotKey{sandbox: SandboxName(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
+			holders[slotKey{sandbox: r.sandboxOf(c.Token), slot: slot}] = slotHolder{role: c.Role, generation: c.Generation}
 		}
 	}
 	return holders, nil
