@@ -9,18 +9,28 @@
 // which it joins the ask to; else, while a pending request holds one of the names, a
 // REQUEST_PENDING refusal naming it. So a live grant serves the command before any pending request
 // does, and a request of another lifetime never decides the command. On that refusal the use form
-// asks nothing more until the request it names is decided, and then asks for its own.
+// asks nothing more until the request it names is decided, and then asks for its own; and a later
+// run of the same ask waits a little longer after each such refusal before it asks again
+// (askBackoff), so a session that reruns it in a loop cannot spin on the broker.
 package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // pendingRequestWords is how the broker's REQUEST_PENDING names the pending request in its
@@ -110,8 +120,14 @@ func askAndWait(ctx context.Context, c *client, signer Signer, names, locations 
 // locations: a live grant, the command's own request, or the pending request the broker joined the
 // ask to. While a request that holds one of names and asks for anything else waits for a
 // decision, the broker refuses the ask REQUEST_PENDING naming it; the command then asks nothing
-// more until that request is decided (waitBehind), and asks again.
+// more until that request is decided (waitBehind), and asks again. Before its first ask it waits
+// out the backoff an earlier refusal of the same ask left (holdOff), and it records each such
+// refusal for the next run (askBackoff.refused).
 func askOrWait(ctx context.Context, c *client, signer Signer, names, locations []string, reason string, ttl *int, w *waitClock, src func() source, stderr io.Writer) (RequestResult, askEnd) {
+	backoff := askBackoffOf(c, names, locations, ttl)
+	if end := holdOff(ctx, c, signer, backoff, w, src, stderr); end != askGoesOn {
+		return RequestResult{}, end
+	}
 	// waitedOut is each request the command has waited out: a refusal that names one of them
 	// again is refused as it came, so a broker that answers otherwise than the requests it reads
 	// never keeps the command asking.
@@ -119,9 +135,15 @@ func askOrWait(ctx context.Context, c *client, signer Signer, names, locations [
 	for {
 		asked, _, err := c.CreateRequest(ctx, signer, names, reason, ttl, requestSessionID(), locations)
 		if err == nil {
+			backoff.clear()
 			return asked, askGoesOn
 		}
 		id, pending := pendingRequestOf(err)
+		if !pending {
+			backoff.clear()
+		} else {
+			backoff.refused(id, stderr)
+		}
 		if !pending || slices.Contains(waitedOut, id) {
 			refuse(stderr, "agent-secrets", src(), err)
 			return RequestResult{}, askRefused
@@ -136,6 +158,135 @@ func askOrWait(ctx context.Context, c *client, signer Signer, names, locations [
 			return RequestResult{}, end
 		}
 	}
+}
+
+// askBackoffFirst and askBackoffMost bound the wait askBackoff puts before a run's next ask: the
+// first refusal over a request asks for askBackoffFirst, and each later one over the same request
+// doubles it, up to askBackoffMost. A session that reruns one ask in a loop while another request
+// for one of its names waits so sends the broker at most one ask a minute, where it sent one a run.
+const (
+	askBackoffFirst = time.Second
+	askBackoffMost  = time.Minute
+)
+
+// askBackoff is the file in which a use command remembers that the broker refused its exact ask
+// REQUEST_PENDING, and when the same ask may be sent again: ${XDG_STATE_HOME:-$HOME/.local/state}/
+// agent-secrets/backoff/<key>, beside the machine cache (machineCacheDir), whose key is the SHA-256
+// of the broker's address as configured, this session's id (requestSessionID), the sorted names, the
+// sorted locations and the --ttl seconds, or none. Another broker, session, set of names, target or
+// lifetime is another ask, with a file of its own, so a refusal never delays an ask a live grant
+// answers. Its path is "" where no directory names it, and then the command keeps no backoff.
+type askBackoff struct {
+	path string
+}
+
+// backoffRecord is the content of an askBackoff file: the request the last ask was refused over,
+// the wait that refusal asked for, and the time from which the ask may be sent again.
+type backoffRecord struct {
+	Request string        `json:"request"`
+	Delay   time.Duration `json:"delay"`
+	Next    time.Time     `json:"next"`
+}
+
+// askBackoffOf is the backoff of the ask for names and locations under ttl to c's broker.
+func askBackoffOf(c *client, names, locations []string, ttl *int) askBackoff {
+	cache := machineCacheDir()
+	if cache == "" {
+		return askBackoff{}
+	}
+	lifetime := "none"
+	if ttl != nil {
+		lifetime = strconv.Itoa(*ttl)
+	}
+	ask, err := json.Marshal([]any{c.baseURL.Raw(), requestSessionID(), sortedOnce(names), sortedOnce(locations), lifetime})
+	if err != nil {
+		return askBackoff{}
+	}
+	sum := sha256.Sum256(ask)
+	return askBackoff{path: filepath.Join(filepath.Dir(cache), "backoff", hex.EncodeToString(sum[:]))}
+}
+
+// sortedOnce is values sorted, each once.
+func sortedOnce(values []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(values)))
+}
+
+// read is the backoff's record, and false where it has none it can read.
+func (b askBackoff) read() (backoffRecord, bool) {
+	if b.path == "" {
+		return backoffRecord{}, false
+	}
+	data, err := os.ReadFile(b.path)
+	if err != nil {
+		return backoffRecord{}, false
+	}
+	var r backoffRecord
+	if json.Unmarshal(data, &r) != nil || pathID("a request id", r.Request) != nil || r.Delay <= 0 {
+		return backoffRecord{}, false
+	}
+	return r, true
+}
+
+// refused records that the broker refused this ask over request id now: the next run waits
+// askBackoffFirst before it asks, or twice the last wait, up to askBackoffMost, where the last
+// refusal was over the same request. A record it cannot write is said on stderr, and the command
+// goes on: its next run asks at once.
+func (b askBackoff) refused(id string, stderr io.Writer) {
+	if b.path == "" {
+		return
+	}
+	delay := askBackoffFirst
+	if last, ok := b.read(); ok && last.Request == id {
+		delay = min(max(2*last.Delay, askBackoffFirst), askBackoffMost)
+	}
+	data, err := json.Marshal(backoffRecord{Request: id, Delay: delay, Next: pollNow().Add(delay)})
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(b.path), 0o700)
+	}
+	if err == nil {
+		err = writeFileAtomic(b.path, data)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "agent-secrets: the wait before this ask is sent again was not recorded (%v), so the next run asks at once\n", redact.File(err))
+	}
+}
+
+// clear removes the backoff: the broker answered this ask with something other than REQUEST_PENDING.
+func (b askBackoff) clear() {
+	if b.path != "" {
+		_ = os.Remove(b.path)
+	}
+}
+
+// holdOff waits out the backoff b before the run's first ask. Where the last ask was refused over a
+// request that still waits for a decision and the time to ask again has not come, the command asks
+// the broker nothing until then, within --wait, and says so; where --wait runs out first it says
+// that request still waits and answers askStillWaiting. A request decided, or one it cannot read,
+// ends the wait at once, since the broker's answer to a new ask then says what holds.
+func holdOff(ctx context.Context, c *client, signer Signer, b askBackoff, w *waitClock, src func() source, stderr io.Writer) askEnd {
+	last, ok := b.read()
+	if !ok || !pollNow().Before(last.Next) {
+		return askGoesOn
+	}
+	status, _, err := c.GetRequest(ctx, signer, last.Request, 0)
+	if err != nil || status.State != "pending" {
+		return askGoesOn
+	}
+	shownID := idWords(c.baseURL, last.Request)
+	if w.deadline().Before(last.Next) {
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s, which holds one or more of these secrets, is still waiting for approval; no new request was made and nothing was run. This command asks the broker for them again from %s, %s after it was last refused over that request. %s\n",
+			shownID, src(), last.Next.UTC().Format(time.RFC3339), last.Delay, statusHint(c.baseURL, last.Request))
+		return askStillWaiting
+	}
+	wait := last.Next.Sub(pollNow())
+	fmt.Fprintf(stderr, "agent-secrets: request %s to %s, which holds one or more of these secrets, is still waiting for approval; this command asks the broker for them again in %s\n", shownID, src(), wait.Round(time.Millisecond))
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	return askGoesOn
 }
 
 // waitBehind waits for the decision of request id, which the broker refused the command's ask

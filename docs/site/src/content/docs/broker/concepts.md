@@ -1648,7 +1648,10 @@ The broker evaluates every name
   approval: an App with no installation on an account in effect, a cut that leaves no permission
   but `metadata` and a repository the installation does not reach are each refused
   `422 PROFILE_MINT_REFUSED` then, and nobody is asked (the release of a grant answers the first
-  `502 MINT_FAILED`).
+  `502 MINT_FAILED`). An ask that a request already waiting for a person will join, or refuse
+  `REQUEST_PENDING`, puts no request to a person, so it gets no check: no token is minted and none
+  of the enrollment's checks is spent; if that request is decided before the ask takes its locks,
+  the ask is checked before it goes to a person.
   Where it reaches no verdict, the request waits for its approver as before and the release makes
   the refusal. GitHub gives no verdict when it is out of reach, when it answers a 5xx or a rate
   limit, and when it refuses the App itself with a `401`, `403` or `404`. The broker reaches no
@@ -1866,7 +1869,9 @@ The broker evaluates every name
   for that request to be decided, or cancels it (`agent-secrets cancel`) and asks again. The use
   form (`agent-secrets NAME -- <command>`) asks before it waits on any request, and on that
   refusal does the wait itself: it asks nothing more until the named request is decided, then asks
-  for its own. The one exception
+  for its own. A later run of the same command waits a little before it asks again, from 1 second,
+  doubling after each refusal over the same request up to a minute, so a session that reruns it
+  with `--wait 0s` cannot send the broker one refused ask a run. The one exception
   is a pending request whose record is signed for another broker address, another
   `BROKER_PUBLIC_URL`, such as a broker the session's box asked before it moved to this one: no
   person and no judge here can decide it, so when its session asks this broker again for one of
@@ -1905,7 +1910,9 @@ the same sign-in) for exactly the same names and target gets the same grant back
 anyone again and whatever request is pending, as long as the current policy still allows it. A
 request with `--ttl` gets only a grant whose request asked for exactly that lifetime; one with no
 `--ttl` gets a grant whose request asked for the default, or one that lasts at least the default
-from now.
+from now. The broker looks for such a grant again once it holds the request's locks, and an
+approval takes the same locks, so an identical request approved while the ask was under way
+answers it too, rather than a second request for the person.
 `GET /v1/enrollments/self` lists only grants whose enrollment is also live, under the same
 lease-outage rule as a release. One statement judges both, and checks each grant's expiry
 against the clock after the statement's snapshot, so an expired grant is not listed beside

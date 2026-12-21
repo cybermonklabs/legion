@@ -7,7 +7,11 @@ body: |-
   lifetime when it joined it. It now asks the broker first, and the broker answers a live grant
   first, then joins the ask only to a pending request of the same names, target and lifetime; any
   other pending request for one of the names refuses the ask `REQUEST_PENDING`, and the command
-  waits for that request's decision and then asks for its own. The notes in the sign-in's
+  waits for that request's decision and then asks for its own. After such a refusal a later run of
+  the same ask waits before it asks the broker again, from 1 second, doubling after each refusal
+  over the same request up to a minute, unless that request is decided first: a session rerunning it
+  with `--wait 0s` sends at most one ask a minute rather than one a run. The wait is kept in
+  `${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/backoff/`. The notes in the sign-in's
   `pending/` hold the request's id alone again, for the renewer.
 time: 2026-12-20T23:29:24Z
 custom:
