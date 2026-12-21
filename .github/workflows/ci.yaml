@@ -8,16 +8,11 @@ run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || ''
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
-  # Every event of a non-draft head, a label's too, runs the cheap checks (gate, targets, pr-title,
-  # build, the reached fast tests) and its ci-ok judges them; merge-window:held starts no build or
-  # test. A draft's events run gate, pr-title's report and ci-ok.
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
-  # The merge bot's staging pushes (ci-route.sh's group route): each staging's
-  # automation/merge-bot/<staging>/<n> starts that tree's CI.
   # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   push:
     branches: ['automation/merge-bot/**']
@@ -30,12 +25,17 @@ on:
         default: ""
       job:
         description: >-
-          The way to measure one lane: run that job alone, over its machine class's whole
-          population (test-arm64, test-x86_64 or test-browser), and no other test job. Leave it
-          empty only on a dispatch of main, which runs every job; a dispatch of any other ref must
-          name a job or two-builds-previous.
+          The way to measure one lane: run that job alone (test-arm64, test-x86_64 or
+          test-browser), over its machine class's whole population or the tests labels names, and
+          no other test job. Leave it empty only on a dispatch of main, which runs every job; a
+          dispatch of any other ref must name a job or two-builds-previous.
         type: string
         required: false
+      labels:
+        description: Space-separated labels of tests of job's class, read only with job, which then runs those alone.
+        type: string
+        required: false
+        default: ""
       fresh:
         description: Execute every selected test again (each leg's bazel test adds --nocache_test_results).
         type: boolean
@@ -140,12 +140,12 @@ jobs:
         id: route
         env:
           CI_JOB: ${{ inputs.job }}
+          CI_LABELS: ${{ inputs.labels }}
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
         run: |
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
           printf 'route=%s\n' "$(cat "$RUNNER_TEMP/route")" >> "$GITHUB_OUTPUT"
-      # This job's one fetch of history, which every job that reads history makes after checkout.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Fetch HEAD's and main's history, without their files
         timeout-minutes: 2
@@ -200,6 +200,7 @@ jobs:
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
+          CI_LABELS: ${{ inputs.labels }}
           CI_LEG_FRESH: ${{ inputs.fresh }}
         run: |
           route=$(cat "$RUNNER_TEMP/route")
@@ -210,7 +211,7 @@ jobs:
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
-          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --labels="$CI_LABELS" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok

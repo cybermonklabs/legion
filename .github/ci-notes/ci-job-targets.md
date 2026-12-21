@@ -46,7 +46,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarati
 | `group` | Merge group, authorized train dispatch, or the merge bot's staging push | Every required test, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
-| `named` | Dispatch naming a work job | That class's whole eligible population |
+| `named` | Dispatch naming a work job | That class's whole eligible population; with `labels`, exactly the tests it names, each of that class |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
 
@@ -66,6 +66,11 @@ The run follows the group route's rules, but for a re-run: `private-names` runs 
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
+`gh workflow run ci.yaml --ref <branch> -f job=test-arm64 -f labels='//a:x_test //b:y_test'` runs exactly those tests, partitioned, prepared and limited by the same rules as the class's whole run, and with `-f daily-comparison=true` each leg's daily pair compares the part's labels not tagged `external` and not withheld, as on every route ([the daily run with no cache](ci-caches.md#the-daily-run-with-no-cache)).
+The test Docker's canary, a `ci-step` test, then runs only where the labels name it or a `requires-docker` test.
+`targets.py` refuses the selection, naming each label and why, where a word holds a character outside the letters, digits and `*/@.-_:$~[]` of a word Bazel's query reads unquoted (a stated choice, narrower than the query needs: `quoted_set` writes each label between double quotes, where only a double quote would end it), and where a label is a target pattern or not this repository's, is no test, is another class's, is an inner test that only its wrapper runs, is an executable a `rig_binaries` collector holds, or is left out by another rule of the route.
+`ci-route.sh` refuses a dispatch that sets `labels` and names no job, which no other route reads, and `targets.py` refuses `labels` on any route but the named one too.
+An empty or blank `labels` is no labels: it leaves every route's selection as it is, since `ci.yaml` passes the input to `targets.py` on every route, as one argument (`--labels=<value>`), so a value that starts with `-` is refused by name rather than read as an option.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
 Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
 
@@ -273,7 +278,7 @@ The command runs four checks, each to its end and each under its own ceiling, an
 - the planted file modes, `.github/scripts/check-planted-modes.sh`, 60 seconds: every file the plant keeps under `tools/quality/internal/plant/testdata` is stored 100644 (`git ls-files -s`). The check reads git's index on the checkout, because a remote executor gives every input of a Bazel test mode 0555, so no Bazel test can read a stored mode. `//.github/scripts:check_planted_modes_test` tests the check on a scratch repository.
 
 `graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the pull-request selection widens on, never from a catalog.
-Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, and each pin an executed file names is an input of some test; some CI unit runs each test target; and the tree aggregates are whole.
+Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; some CI unit runs each test target; the tree aggregates are whole; and no test target without `external` takes a per-run value (a `GITHUB_` or `RUNNER_` variable but `GITHUB_ACTIONS`, or `LEGION_BASE_SHA`, `REGISTRY_HEAD_SHA`, `REGISTRY_BASE_SHA` or `REGISTRY_MODE`) through its `env` or `env_inherit`, a `ci-inner` or `ci-service-inner` test judged by the public test that runs it, and no `--test_env` line of `.bazelrc` or of a file it imports passes one.
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
 
@@ -323,6 +328,7 @@ A test that compares files at the base can read them from a change-base reposito
 The repository reads `LEGION_BASE_SHA`, or the no-base fact, from Bazel's environment, where the leg exports it, and holds the bytes the base holds at the paths it names, a file's or each file below a directory's, read from the checkout's objects.
 The test then reads the base inside the sandbox, and its key holds those bytes rather than the commit id, so a later base that holds the same bytes leaves its result cached.
 `//packages/dispatch:check_clones` reads the clone baseline that way, and `//packages/envoy/internal/dispatch/store:store_test` the Dispatch store's migrations, with which its apply-order test pairs the head's.
+`//tools/moves/registry:registry_test` reads the commits it checks the same way, from a repository of their own that `tools/moves/registry/history.bzl` makes from `REGISTRY_MODE`, `REGISTRY_BASE_SHA` and `REGISTRY_HEAD_SHA`; it reads whole trees at those commits, so its key holds the commits and it runs again on every head.
 
 `CI_COMPARISON_KIND=none` explicitly means there is no base.
 `.github/scripts/edited-migrations-base.sh` alone writes it, in place of a commit, for a run outside GitHub Actions that names no event; `.github/scripts/ci-leg.sh` exports it in place of `LEGION_BASE_SHA` and refuses it in Actions, since a run of ci.yaml always has its base.
@@ -341,7 +347,7 @@ So a draft's run still going when the pull request is marked ready runs to its e
 A cancelled run ends in about a minute: no job of it starts after the cancel, and a cancelled job skips its steps under `!cancelled()` (`ci-ok` and its judge step, off a merge group, and each test leg's evidence, upload and verdict).
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
-An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
+An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key, whatever labels either names.
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 
