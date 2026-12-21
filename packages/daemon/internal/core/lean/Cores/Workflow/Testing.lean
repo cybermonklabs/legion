@@ -29,6 +29,7 @@ def WaitsForHead : String := "head"
 def WaitsForHeadUnread : String := "head-unread"
 def WaitsForFenceUnmet : String := "fence-unmet"
 def WaitsForTestedHead : String := "tested-head"
+def WaitsForTaskWait : String := "task-wait"
 
 /-- Go's `testingMove`: one wait or one move back of the testing move at the tested head. -/
 structure TestingMove where
@@ -71,6 +72,8 @@ def unboundSentence (m : TestingMove) : String :=
   else if m.waitsFor == WaitsForTestedHead then
     s!"the move holds the task in testing: the tester's report on test record {m.record} named no commit, and the task's own pull request " ++
       "named no head when it was taken, so no head holds the check states that decide the step, and nothing moves the task"
+  else if m.waitsFor == WaitsForTaskWait then
+    s!"the task waits for {m.recorded}, and the check states at {m.head} decide the tester's report once it no longer does"
   else
     "these checks do not pass at " ++ m.head ++ ": " ++ "; ".intercalate (m.failing.map failingWords)
 
@@ -152,10 +155,11 @@ def formerHead (t : Task) (row : Row) (tested : String) : String × Bool :=
   if t.pullState != PullRequestOpen || t.pullHead == "" || t.pullHead == tested then ("", false)
   else (t.pullHead, t.pullReadAt > row.completed)
 
-/-- Go's `waitingTester`. -/
-def waitingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
+/-- Go's `standingTester`: the tester's row and run of the step `t` stands at where its report waits on the check
+states, whatever else `t` waits for but its attestation. -/
+def standingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
   let (step, ok) := stepAt t t.«at»
-  if !ok || t.state != TaskRunning || t.wait != "" || step.phase != Testing then
+  if !ok || t.state != TaskRunning || t.wait == WaitAttestation || step.phase != Testing then
     return (default, default, false)
   let (row, held) := rowOf s.rows t.id t.«at» step.role
   if !held || row.completed == 0 || !row.serialKnown || row.verdict != "" then
@@ -163,10 +167,20 @@ def waitingTester (s : State) (t : Task) : Row × Run × Bool := Id.run do
   let (entry, _) := entryRun s.runs t.id t.«at» step.role
   return (row, entry, true)
 
+/-- Go's `waitingTester`: a standing report whose task waits on nothing else. -/
+def waitingTester (s : State) (t : Task) : Row × Run × Bool :=
+  let (row, entry, ok) := standingTester s t
+  if !ok || t.wait != "" then (default, default, false) else (row, entry, true)
+
 /-- Go's `testingWaitOf`. -/
 def testingWaitOf (t : Task) (row : Row) (entry : Run) (head : String) : TestingWait :=
   { task := t.id, entry := entry.entry, completed := row.completed, record := row.record, serial := row.serial,
     tested := head, repo := t.pullRepo, number := t.pullNumber }
+
+/-- Go's `askTestingBound`: the bound of the report `w` names, asked and held pending. -/
+def askTestingBound (st : Stepping) (w : TestingWait) : Stepping :=
+  let st := (emit st { (default : Effect) with kind := EffectWaitBound, wait := w }).2
+  { st with s.waitBounds := st.s.waitBounds ++ [w] }
 
 /-- The move Go's `decideTesting` computes from the states held at `head` for a waiting report's `row`: a wait (its
 `waitsFor`), a return (its `failing`), or a pass (neither). Go computes it inline; the copy names it so that
