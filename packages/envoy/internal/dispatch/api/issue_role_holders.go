@@ -82,7 +82,10 @@ import (
 // So a writer that reads the set, decides, and writes loses no change of the fold made between its
 // read and its write. A by-session write that keeps every pair of the fold (such as a change of a
 // claim alone) leaves the revision, so a later write of those two routes that names it replaces
-// that write's set with no refusal. The daemon names none.
+// that write's set with no refusal. While issue_role_holders has drifted from the by-session fold
+// during a roll (migration 20261203183106_issue_role_holders_by_session), such a write stores the
+// fold again and raises the revision, so that later write is refused (409 ROLE_HOLDERS_CHANGED).
+// The daemon names none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
