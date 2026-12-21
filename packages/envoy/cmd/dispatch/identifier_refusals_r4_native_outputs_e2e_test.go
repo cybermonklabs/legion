@@ -2593,24 +2593,33 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 }
 
 // r4OutputsAccessObservation is one side's two reads of the accesslog case: the observation that
-// holds each read's access line, the side's log lines, each read's window, the access fields each
-// read's request source fixes, and the requests the side sent.
+// holds each read's whole answer on its window and its access line, the side's log lines, each
+// read's window, the access fields each read's request source fixes, the requests the side sent,
+// and the issue and document the reads name.
 type r4OutputsAccessObservation struct {
-	obs      r4Observation
-	logs     []string
-	windows  map[string]identifierTimeWindow
-	expected map[string]map[string]string
-	reqs     []identifierBuiltRequest
+	obs             r4Observation
+	logs            []string
+	windows         map[string]identifierTimeWindow
+	expected        map[string]map[string]string
+	reqs            []identifierBuiltRequest
+	issue, artifact string
 }
 
-// r4OutputsAccessConfig binds the matched and unmatched access lines of left and right: each line's
-// time to its request's window; host, address, peer and bytes to what each side's request source
-// fixes; the timings to each side's own window; db_calls exact to the head (toHead) and, from W to
-// B, whose releases run different numbers of statements for one request, to a non-negative count
-// on each side; and, where protect holds, D13's mounted route pattern, or '-' for the read no route
-// matched, as the right side's access path.
+// r4OutputsAccessConfig binds the matched and unmatched reads of left and right: each answer's
+// issue and document to the other side's through the binder, and each window's own bindings
+// (r4BindWindows); each access line's time to its request's window; host, address, peer and bytes
+// to what each side's request source fixes; the timings to each side's own window; db_calls exact
+// to the head (toHead) and, from W to B, whose releases run different numbers of statements for
+// one request, to a non-negative count on each side; and, where protect holds, D13's mounted route
+// pattern, or '-' for the read no route matched, as the right side's access path.
 func r4OutputsAccessConfig(left, right r4OutputsAccessObservation, protect, toHead bool) r4ComparisonConfig {
-	cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
+	cfg := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), LogRunScopedAttrs: map[string]func(string, string) error{}, LogTimestampAttrs: map[string]identifierTimestampBinding{}}
+	for _, pair := range []struct{ left, right, source string }{{left.issue, right.issue, "issues.key"}, {left.artifact, right.artifact, "artifacts.id"}} {
+		if pair.left != "" && pair.right != "" {
+			_ = cfg.IDBinder.BindPair(pair.left, pair.right, pair.source)
+		}
+	}
+	r4BindWindows(&cfg, left.obs, right.obs)
 	keys := []string{"host", "address", "peer", "bytes", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"}
 	if !toHead {
 		keys = append(keys, "db_calls")
@@ -2673,7 +2682,10 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/artifacts", Body: string(body),
 					Credential: credPersonalPerson, UserAgent: "r4-d13-upload-" + form.name,
 				})
-				if upload.status != http.StatusCreated {
+				var uploaded struct {
+					ID string `json:"id"`
+				}
+				if upload.status != http.StatusCreated || json.Unmarshal(upload.body, &uploaded) != nil || uploaded.ID == "" {
 					t.Fatalf("%s accesslog seed status=%d", role, upload.status)
 				}
 				name := form.value + ".md"
@@ -2682,22 +2694,24 @@ func r4NativeCaseOutputsAccessLog(t *testing.T, h *identifierRefusalsHarness) {
 					t.Fatalf("%s seed exact legacy filename: %v", role, err)
 				}
 				out := r4OutputsAccessObservation{
-					obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}},
+					obs:      r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Answers: map[string]identifierObservedAnswer{}},
 					windows:  map[string]identifierTimeWindow{},
 					expected: map[string]map[string]string{},
+					issue:    issue,
+					artifact: uploaded.ID,
 				}
-				for _, route := range []struct{ label, path string }{
-					{"matched", "/api/v1/issues/" + issue + "/artifacts/" + url.PathEscape(name)},
-					{"unmatched", "/api/v1/no-such-route/" + url.PathEscape(form.value)},
+				for _, route := range []struct{ label, path, pattern string }{
+					{"matched", "/api/v1/issues/" + issue + "/artifacts/" + url.PathEscape(name), "/api/v1/issues/{key}/artifacts/{slug}"},
+					{"unmatched", "/api/v1/no-such-route/" + url.PathEscape(form.value), ""},
 				} {
 					ua := "r4-d13-" + route.label + "-" + form.name
-					window := beginR4Window(t, s.Pool, role+" access log read")
 					req := identifierBuiltRequest{
 						Method: http.MethodGet, Path: route.path, Credential: credPersonalPerson, UserAgent: ua,
 					}
 					out.reqs = append(out.reqs, req)
-					ans, win, logs := s.sendBuilt(t, req)
-					r4ObserveWindow(&out.obs, route.label, window.end(t))
+					ans, observed, logs := r4NativeSendRouted(t, s, req, route.pattern)
+					out.obs.Answers[route.label] = observed
+					win := observed.Window
 					al := r4NativeFindAccessLine(t, logs, ua)
 					fields := parseSlogTextLine(al.Raw)
 					attrs := map[string]any{}
@@ -3178,22 +3192,11 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		}
 		_, out.reusedErr = r4NativeJSONErrorField(t, reusedAns.body)
 		_, out.commitErr = r4NativeJSONErrorField(t, commitAns.body)
-		refusalRow := func(label string, ans httpAnswer) r4TableRow {
-			code, message := r4NativeJSONErrorField(t, ans.body)
-			bind := strings.NewReplacer(out.ask, "<ask>", out.issue, "<issue>")
-			return r4TableRow{Key: "answer=" + label, Columns: map[string]any{
-				"status": float64(ans.status), "code": code, "error": bind.Replace(message),
-				"content_type": ans.header.Get("Content-Type"), "idempotency_key": ans.header.Get("Idempotency-Key"),
-				"replayed": ans.header.Get(contracts.IdempotencyReplayedHeader),
-			}}
-		}
 		out.obs = r4Observation{
-			Role:   role,
-			Tables: map[string][]r4TableRow{"key_refusals": {refusalRow("key_reused", reusedAns), refusalRow("key_committed", commitAns)}},
-			Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
+			Role:    role,
+			Answers: map[string]identifierObservedAnswer{"key_reused": reusedObs, "key_committed": commitObs},
+			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
-		r4ObserveWindow(&out.obs, "key_reused", reusedObs.RequestEffects)
-		r4ObserveWindow(&out.obs, "key_committed", commitObs.RequestEffects)
 		out.logs = map[string]r4OutputsRequestLog{"key_reused": reusedLog, "key_committed": commitLog}
 		r4OutputsObserveRequestLogs(&out.obs, out.logs)
 		return out
@@ -3436,9 +3439,10 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 	}
 	// The rehearsal holds the head's retry to the seeder's own retry of the key it committed.
 	var seederRetry httpAnswer
+	var seederRetryWin identifierTimeWindow
 	var seederRetryLines []string
 	if raw {
-		seederRetry, _, seederRetryLines = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
+		seederRetry, seederRetryWin, seederRetryLines = wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues", Body: string(body),
 			Credential: credPersonalPerson, IdempotencyKey: wKey,
 			UserAgent: h.nextUserAgent("d12-" + strings.ToLower(seederRole) + "-retry"),
@@ -3468,11 +3472,10 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 	r4OutputsRequireRequestLog(t, "H outputs/keyed-lost-answer", r4OutputsRequestLogOf(t, "H", retryReq, retryAns, retryWin, retryLogs))
 	after := captureEffectSnapshot(t, context.Background(), hUp.Stack.Pool, hUp.Stack.Probes, []string{"issues", "request_keys"})
 	if raw {
-		r4RequireRaw(t, "H D12 retry status", "D12", strconv.Itoa(seederRetry.status), strconv.Itoa(retryAns.status))
-		r4RequireRaw(t, "H D12 retry body", "D12", string(seederRetry.body), string(retryAns.body))
-		for _, name := range []string{"Idempotency-Key", contracts.IdempotencyReplayedHeader} {
-			r4RequireRaw(t, "H D12 retry "+name, "D12", seederRetry.header.Get(name), retryAns.header.Get(name))
+		retried := func(role string, ans httpAnswer, win identifierTimeWindow) r4Observation {
+			return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"retry": r4NativeObservedFromAnswer(http.MethodPost, ans, nil, win, "")}}
 		}
+		r4AssertRaw(t, "r4/outputs/keyed-lost-answer", retried(seederRole, seederRetry, seederRetryWin), retried("H", retryAns, retryWin), r4ComparisonConfig{})
 	} else {
 		if retryAns.status != http.StatusBadRequest {
 			t.Errorf("H D12 retry after W commit status=%d, want 400 LABELS_INPUT", retryAns.status)
@@ -3505,8 +3508,9 @@ func r4OutputsLine(line string, win identifierTimeWindow) r4LogEntry {
 // lists at its place under the same source, through cfg's binder; each line's time binds to its
 // side's window; each attribute logIDs names, and each column tableIDs names (<table>.<column>),
 // holds one of those IDs, by its source; each held_for lies within its side's window
-// (r4OutputsHeldFor); and each window both sides' answers of one name hold takes its own bindings
-// (r4BindWindows). Every other attribute and column is exact.
+// (r4OutputsHeldFor); each window both sides' answers of one name hold takes its own bindings
+// (r4BindWindows); and the metrics entry's timings bind to each side's run
+// (r4OutputsMetricsConfig). Every other attribute and column is exact.
 func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, right r4OutputsBackground, logIDs, tableIDs map[string]string) {
 	t.Helper()
 	if cfg.IDBinder == nil {
@@ -3546,6 +3550,7 @@ func r4OutputsBackgroundConfig(t *testing.T, cfg *r4ComparisonConfig, left, righ
 	}
 	maps.Copy(cfg.TableIDPaths, tableIDs)
 	r4BindWindows(cfg, left.obs, right.obs)
+	r4OutputsMetricsConfig(cfg, left.obs, right.obs)
 }
 
 // r4OutputsBackgroundConfigs is the W-to-B and B-to-H configurations of a background case
@@ -3592,39 +3597,222 @@ func r4OutputsHeldFor(lWin, rWin identifierTimeWindow) func(left, right string) 
 // (outbox/publisher.go countPublishFailure).
 const r4OutputsPublishFailures = "envoy_dispatch_outbox_publish_failures_total"
 
-// r4OutputsMetricProbes is each series of family that s's Dispatch process serves, a probe named by
-// its series (r4OutputsMetricSeries): on a stack its case starts, the counts of the case's own
-// outputs.
-func r4OutputsMetricProbes(t *testing.T, s *identifierRoleStack, family string) map[string]int64 {
+// r4OutputsMetricsStream is the stream whose one entry is a scrape of a case's stack's Dispatch
+// process (r4OutputsMetrics).
+const r4OutputsMetricsStream = "metrics"
+
+// r4OutputsMetricPrefix names Dispatch's own families: on a stack its case starts, they count that
+// case's outputs alone, where the process's and the Go runtime's series count the process.
+const r4OutputsMetricPrefix = "envoy_dispatch_"
+
+// r4OutputsMetrics scrapes s's Dispatch process into an entry within win whose attributes are its
+// envoy_dispatch_ series, each named by its name and labels as written and holding its value as
+// written (r4OutputsMetricSamples).
+func r4OutputsMetrics(t *testing.T, s *identifierRoleStack, win identifierTimeWindow) r4LogEntry {
 	t.Helper()
 	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url("/metrics"), "", http.Header{}, "")
 	if ans.status != http.StatusOK {
 		t.Fatalf("%s GET /metrics status=%d", s.Role, ans.status)
 	}
-	probes, err := r4OutputsMetricSeries(ans.body, family)
+	samples, err := r4OutputsMetricSamples(ans.body, r4OutputsMetricPrefix)
 	if err != nil {
-		t.Fatalf("%s read %s: %v", s.Role, family, err)
+		t.Fatalf("%s read /metrics: %v", s.Role, err)
 	}
-	return probes
+	attrs := make(map[string]any, len(samples))
+	for series, value := range samples {
+		attrs[series] = value
+	}
+	return r4LogEntry{Attrs: attrs, Window: win}
 }
 
-// r4OutputsMetricSeries is each sample of family in a Prometheus text exposition, by its series,
-// the family's name with its labels, as a count. A counter vector serves a series only once it has
-// counted, so a reason never counted is absent.
-func r4OutputsMetricSeries(body []byte, family string) (map[string]int64, error) {
-	out := map[string]int64{}
+// r4OutputsMetricSamples is each sample of a family named under prefix in a Prometheus text
+// exposition, by its series, its name with its labels as written, holding its value as written. A
+// value that is no number, and a series written twice, are refused.
+func r4OutputsMetricSamples(body []byte, prefix string) (map[string]string, error) {
+	out := map[string]string{}
 	for _, line := range strings.Split(string(body), "\n") {
-		series, value, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok || series != family && !strings.HasPrefix(series, family+"{") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, prefix) {
 			continue
 		}
-		n, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("series %s holds %q, which is no count", series, value)
+		end := strings.IndexByte(line, ' ')
+		if open := strings.IndexByte(line, '{'); open >= 0 && (end < 0 || open < end) {
+			_, rest, err := r4OutputsMetricLabels(line[open:])
+			if err != nil {
+				return nil, fmt.Errorf("sample %q: %w", line, err)
+			}
+			end = len(line) - len(rest)
 		}
-		out[series] = n
+		if end < 0 {
+			return nil, fmt.Errorf("sample %q holds no value", line)
+		}
+		series := line[:end]
+		value, _, _ := strings.Cut(strings.TrimSpace(line[end:]), " ")
+		if _, err := strconv.ParseFloat(value, 64); err != nil {
+			return nil, fmt.Errorf("series %s holds %q, which is no number", series, value)
+		}
+		if _, twice := out[series]; twice {
+			return nil, fmt.Errorf("series %s is written twice", series)
+		}
+		out[series] = value
 	}
 	return out, nil
+}
+
+// r4OutputsMetricLabels reads the label set that opens text, `{name="value",...}`, into its
+// name="value" pairs as written, and answers the text after it.
+func r4OutputsMetricLabels(text string) (pairs []string, rest string, err error) {
+	if !strings.HasPrefix(text, "{") {
+		return nil, text, nil
+	}
+	start, quoted := 1, false
+	for i := 1; i < len(text); i++ {
+		switch c := text[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && (c == ',' || c == '}'):
+			if i > start {
+				pairs = append(pairs, text[start:i])
+			}
+			start = i + 1
+			if c == '}' {
+				return pairs, text[i+1:], nil
+			}
+		}
+	}
+	return nil, "", errors.New("its label set is not closed")
+}
+
+// r4OutputsMetricSeriesParts is series's name and its name="value" pairs as written.
+func r4OutputsMetricSeriesParts(series string) (string, []string) {
+	name, labels, found := strings.Cut(series, "{")
+	if !found {
+		return series, nil
+	}
+	pairs, _, _ := r4OutputsMetricLabels("{" + labels)
+	return name, pairs
+}
+
+// r4OutputsMetricSeriesName is the series of name with pairs, as an exposition writes it.
+func r4OutputsMetricSeriesName(name string, pairs []string) string {
+	if len(pairs) == 0 {
+		return name
+	}
+	return name + "{" + strings.Join(pairs, ",") + "}"
+}
+
+// r4OutputsMetricLabel is the value pairs give label and its place among them, "" and -1 where
+// they name none.
+func r4OutputsMetricLabel(pairs []string, label string) (value string, at int) {
+	for i, pair := range pairs {
+		if quoted, ok := strings.CutPrefix(pair, label+"="); ok {
+			value, _ = strconv.Unquote(quoted)
+			return value, i
+		}
+	}
+	return "", -1
+}
+
+// r4OutputsMetricTiming reports whether series, among its side's samples, times that side's run:
+// a histogram's bucket or sum, a summary's quantile or sum, and a gauge in seconds. Counts, a
+// histogram's _count among them, count what the case did, the same on every build.
+func r4OutputsMetricTiming(series string, samples map[string]string) bool {
+	name, pairs := r4OutputsMetricSeriesParts(series)
+	if le, _ := r4OutputsMetricLabel(pairs, "le"); le != "" && strings.HasSuffix(name, "_bucket") {
+		return true
+	}
+	if quantile, _ := r4OutputsMetricLabel(pairs, "quantile"); quantile != "" {
+		return true
+	}
+	if base, ok := strings.CutSuffix(name, "_sum"); ok {
+		_, counted := samples[r4OutputsMetricSeriesName(base+"_count", pairs)]
+		return counted
+	}
+	return strings.HasSuffix(name, "_seconds")
+}
+
+// r4OutputsMetricTimingHolds is nil where series, a timing of its side's run, holds a non-negative
+// number and, as a histogram's bucket, no less than the bucket of a lower bound of its histogram
+// and, at +Inf, its histogram's _count.
+func r4OutputsMetricTimingHolds(series string, samples map[string]string) error {
+	value, err := strconv.ParseFloat(samples[series], 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+		return fmt.Errorf("%s holds %q, which is no non-negative number", series, samples[series])
+	}
+	name, pairs := r4OutputsMetricSeriesParts(series)
+	le, at := r4OutputsMetricLabel(pairs, "le")
+	base, isBucket := strings.CutSuffix(name, "_bucket")
+	if !isBucket || at < 0 {
+		return nil
+	}
+	bound, err := strconv.ParseFloat(le, 64)
+	if err != nil {
+		return fmt.Errorf("%s names a bound %q that is no number", series, le)
+	}
+	group := slices.Delete(slices.Clone(pairs), at, at+1)
+	for other, raw := range samples {
+		otherName, otherPairs := r4OutputsMetricSeriesParts(other)
+		otherLE, otherAt := r4OutputsMetricLabel(otherPairs, "le")
+		if otherName != name || otherAt < 0 || !slices.Equal(slices.Delete(slices.Clone(otherPairs), otherAt, otherAt+1), group) {
+			continue
+		}
+		otherBound, boundErr := strconv.ParseFloat(otherLE, 64)
+		otherValue, valueErr := strconv.ParseFloat(raw, 64)
+		if boundErr == nil && valueErr == nil && otherBound < bound && otherValue > value {
+			return fmt.Errorf("%s holds %s, less than the %s of the lower bound %s", series, samples[series], raw, otherLE)
+		}
+	}
+	if math.IsInf(bound, 1) {
+		count := r4OutputsMetricSeriesName(base+"_count", group)
+		if total, err := strconv.ParseFloat(samples[count], 64); err != nil || total != value {
+			return fmt.Errorf("%s holds %s, which is not its histogram's %s %q", series, samples[series], count, samples[count])
+		}
+	}
+	return nil
+}
+
+// r4OutputsMetricEntry is the samples the metrics entry of obs holds, nil where it holds none.
+func r4OutputsMetricEntry(obs r4Observation) map[string]string {
+	entries := obs.Logs[r4OutputsMetricsStream]
+	if len(entries) != 1 {
+		return nil
+	}
+	samples := make(map[string]string, len(entries[0].Attrs))
+	for series, value := range entries[0].Attrs {
+		samples[series], _ = value.(string)
+	}
+	return samples
+}
+
+// r4OutputsMetricsConfig binds, in cfg, which compares left with right, each series of their
+// metrics entries that times a side's run (r4OutputsMetricTiming) to that side's own run as a
+// non-negative number, a bucket also to its histogram (r4OutputsMetricTimingHolds), as an access
+// line's timings bind. Every other series, counts and every histogram's _count among them, stays
+// exact, every label set too, and a series one side lacks differs.
+func r4OutputsMetricsConfig(cfg *r4ComparisonConfig, left, right r4Observation) {
+	lSamples, rSamples := r4OutputsMetricEntry(left), r4OutputsMetricEntry(right)
+	if lSamples == nil || rSamples == nil {
+		return
+	}
+	if cfg.LogRunScopedAttrs == nil {
+		cfg.LogRunScopedAttrs = map[string]func(string, string) error{}
+	}
+	for series := range lSamples {
+		if _, both := rSamples[series]; !both || !r4OutputsMetricTiming(series, lSamples) || !r4OutputsMetricTiming(series, rSamples) {
+			continue
+		}
+		cfg.LogRunScopedAttrs[r4OutputsMetricsStream+"."+series] = func(string, string) error {
+			if err := r4OutputsMetricTimingHolds(series, lSamples); err != nil {
+				return fmt.Errorf("left %w", err)
+			}
+			if err := r4OutputsMetricTimingHolds(series, rSamples); err != nil {
+				return fmt.Errorf("right %w", err)
+			}
+			return nil
+		}
+	}
 }
 
 // TestIdentifierR4OutputsBackgroundLinesBindEachSide holds a background case's lines, kept whole
@@ -3825,7 +4013,10 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 				obs: r4Observation{
 					Role:    role,
 					Answers: map[string]identifierObservedAnswer{"answer": cObs},
-					Logs:    map[string][]r4LogEntry{"dest_refused": {r4OutputsLine(firstLine, win), r4OutputsLine(secondLine, win)}},
+					Logs: map[string][]r4LogEntry{
+						"dest_refused":         {r4OutputsLine(firstLine, win), r4OutputsLine(secondLine, win)},
+						r4OutputsMetricsStream: {r4OutputsMetrics(t, eph.Stack, win)},
+					},
 					Tables: map[string][]r4TableRow{
 						"events": {{
 							Key: "event=ask.answered",
@@ -3834,7 +4025,6 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 							},
 						}},
 					},
-					Probes: r4OutputsMetricProbes(t, eph.Stack, r4OutputsPublishFailures),
 					Window: win,
 				},
 				ids: map[string][]string{"asks.id": {askOut.ID}, "issues.key": {issueKey}, "events.id": {strconv.FormatInt(eventID, 10)}, "artifacts.id": {*askScope}},
@@ -3885,8 +4075,8 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 	if _, ok := hOut.refusedMap[badTopic]; !ok || len(hOut.refusedMap) != 1 {
 		t.Errorf("H D10 events.refused_destinations must retain raw lone-CR subject unchanged (keys=%d)", len(hOut.refusedMap))
 	}
-	if refused := hOut.obs.Probes[r4OutputsPublishFailures+`{reason="refused"}`]; refused != 1 {
-		t.Errorf("H D10 refusal counted %d times, want once", refused)
+	if refused := r4OutputsMetricEntry(hOut.obs)[r4OutputsPublishFailures+`{reason="refused"}`]; refused != "1" {
+		t.Errorf("H D10 refusal counted %q times, want once", refused)
 	}
 	var perms []r4PermittedTransform
 	if form.hasLoneCR {
@@ -4146,9 +4336,10 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 		obs := r4Observation{
 			Role: role,
 			Logs: map[string][]r4LogEntry{
-				"fallback":    {r4OutputsLine(refusedLine, win), r4OutputsLine(withdrawnLine, win)},
-				"dead_letter": {r4OutputsLine(deadLetterLine, win)},
-				"decide":      {r4OutputsLine(decideLine, win)},
+				"fallback":             {r4OutputsLine(refusedLine, win), r4OutputsLine(withdrawnLine, win)},
+				"dead_letter":          {r4OutputsLine(deadLetterLine, win)},
+				"decide":               {r4OutputsLine(decideLine, win)},
+				r4OutputsMetricsStream: {r4OutputsMetrics(t, s, win)},
 			},
 			Tables: map[string][]r4TableRow{
 				"comment_fallback_copies": {
@@ -4161,7 +4352,6 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 					}},
 				},
 			},
-			Probes: r4OutputsMetricProbes(t, s, r4OutputsPublishFailures),
 			Window: win,
 		}
 		r4ObserveWindow(&obs, "fallback", effects)
@@ -4289,8 +4479,8 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		apiLines    map[string]string
 		outboxLines map[string]string
 		allLines    []string
-		state       map[string]map[string]any
-		probes      map[string]int64
+		rows        map[string]map[string][]r4TableRow
+		metrics     r4LogEntry
 		ids         map[string][]string
 		window      identifierTimeWindow
 	}
@@ -4311,6 +4501,8 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			DispatchNATSURL: dispNATSProxy.URL(),
 		})
 		defer eph.stop(t)
+		// The window opens before the seeds, so every time the compared rows hold falls in it.
+		seeded := time.Now().UTC()
 
 		const sid = "r4-d36-sess"
 		if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{"capabilities": []string{"aside"}}); reg.status != http.StatusOK {
@@ -4320,6 +4512,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		issueByCtrl := map[string]string{}
 		commentByCtrl := map[string]string{}
 		earlierByCtrl := map[string]int64{}
+		commentEventByCtrl := map[string]int64{}
 
 		for _, tc := range controls {
 			ikey := r4NativeCreateIssueForced(t, eph.Stack, "D36 held "+tc.name)
@@ -4352,7 +4545,6 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		}
 
-		start := time.Now().UTC()
 		beforeLen := len(eph.Stack.Process.Output.String())
 		for _, tc := range controls {
 			ikey := issueByCtrl[tc.name]
@@ -4378,6 +4570,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 				`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' ORDER BY id DESC LIMIT 1`, ikey).Scan(&cmtEventID); err != nil {
 				t.Fatalf("%s find D36 comment event %s: %v", role, tc.name, err)
 			}
+			commentEventByCtrl[tc.name] = cmtEventID
 			fbDest := contracts.AgentTopicPrefix + "r4-d36-fb-" + tc.name
 			if tc.destLoneCR {
 				fbDest = badDest
@@ -4423,64 +4616,41 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 			return len(apiLines) == len(controls) && len(outboxLines) == len(controls)
 		})
 
-		state := map[string]map[string]any{}
+		rows := map[string]map[string][]r4TableRow{}
 		for _, tc := range controls {
 			var readBack string
-			var eventUnpublished bool
-			var eventAttempts int
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
-				`SELECT publish_error, published_at IS NULL, attempt_count FROM events WHERE id = $1`, earlierByCtrl[tc.name]).Scan(&readBack, &eventUnpublished, &eventAttempts); err != nil {
+				`SELECT publish_error FROM events WHERE id = $1`, earlierByCtrl[tc.name]).Scan(&readBack); err != nil {
 				t.Fatalf("%s read back D36 publish_error %s: %v", role, tc.name, err)
 			}
 			if readBack != tc.errText {
 				t.Errorf("%s D36 %s rewrote historical events.publish_error", role, tc.name)
 			}
-			// Whether the copy's next attempt is still ahead of the read depends on when the read lands
-			// in the outbox's claim and wait windows, so the case reads whether the outbox took and
-			// rescheduled the copy past its creation, which the seed set them equal at.
-			var copyPublished, copyUnsettled, copyRescheduled bool
-			var copyAttempts int
-			if err := eph.Stack.Pool.QueryRow(context.Background(), `
-				SELECT published, attempt_count, settled_at IS NULL, next_attempt_at > created_at
-				FROM comment_fallback_copies WHERE comment_id = $1`, commentByCtrl[tc.name]).Scan(&copyPublished, &copyAttempts, &copyUnsettled, &copyRescheduled); err != nil {
-				t.Fatalf("%s read D36 held fallback copy %s: %v", role, tc.name, err)
-			}
-			var deliveryStates string
-			if err := eph.Stack.Pool.QueryRow(context.Background(), `
-				SELECT coalesce(string_agg(state || '/' || attempt::text || '/' || duplicate::text, ',' ORDER BY attempt), '')
-				FROM comment_deliveries WHERE comment_id = $1`, commentByCtrl[tc.name]).Scan(&deliveryStates); err != nil {
-				t.Fatalf("%s read D36 held mention deliveries %s: %v", role, tc.name, err)
-			}
-			state[tc.name] = map[string]any{
-				"event_unpublished": eventUnpublished, "event_attempts": float64(eventAttempts),
-				"copy_published": copyPublished, "copy_attempts": float64(copyAttempts),
-				"copy_unsettled": copyUnsettled, "copy_rescheduled": copyRescheduled, "mention_deliveries": deliveryStates,
+			label := "control=" + tc.name
+			rows[tc.name] = map[string][]r4TableRow{
+				"events":                  r4OutputsRows(t, eph.Stack, "events", label, `id = $1`, earlierByCtrl[tc.name]),
+				"comment_fallback_copies": r4OutputsRows(t, eph.Stack, "comment_fallback_copies", label, `comment_id = $1`, commentByCtrl[tc.name]),
+				"comment_deliveries":      r4OutputsRows(t, eph.Stack, "comment_deliveries", label, `comment_id = $1 ORDER BY attempt`, commentByCtrl[tc.name]),
 			}
 		}
-		probes := map[string]int64{}
-		for _, gauge := range []string{"envoy_dispatch_mention_sends_held", "envoy_dispatch_outbox_fallback_copies_held"} {
-			line := r4NativeScrapeMetricLine(t, eph.Stack, gauge+" ")
-			n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, gauge)), 10, 64)
-			if err != nil {
-				t.Fatalf("%s read held gauge %s: %v", role, gauge, err)
-			}
-			probes[gauge] = n
-		}
+		metrics := r4OutputsMetrics(t, eph.Stack, identifierTimeWindow{})
 
 		ids := map[string][]string{}
 		for _, tc := range controls {
 			ids["comments.id"] = append(ids["comments.id"], commentByCtrl[tc.name])
-			ids["events.id"] = append(ids["events.id"], strconv.FormatInt(earlierByCtrl[tc.name], 10))
+			ids["events.id"] = append(ids["events.id"], strconv.FormatInt(earlierByCtrl[tc.name], 10), strconv.FormatInt(commentEventByCtrl[tc.name], 10))
 			ids["issues.key"] = append(ids["issues.key"], issueByCtrl[tc.name])
 		}
+		window := identifierTimeWindow{Start: seeded, End: time.Now().UTC()}
+		metrics.Window = window
 		return heldResult{
 			apiLines:    apiLines,
 			outboxLines: outboxLines,
 			allLines:    strings.Split(eph.Stack.Process.Output.String()[beforeLen:], "\n"),
-			state:       state,
-			probes:      probes,
+			rows:        rows,
+			metrics:     metrics,
 			ids:         ids,
-			window:      identifierTimeWindow{Start: start, End: time.Now().UTC()},
+			window:      window,
 		}
 	}
 
