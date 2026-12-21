@@ -1,0 +1,100 @@
+{
+  "entries": {
+    "packages/claude-envoy/tests/answers-hook.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls marker files and process entries written by a detached hook refresher subprocess and a live loopback server."
+    },
+    "packages/claude-envoy/tests/channel-fatal-exit.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Coordinates real spawned channel server child processes and loopback socket hubs whose clocks no fake timer reaches."
+    },
+    "packages/claude-envoy/tests/codex-delivery.test.ts": {
+      "category": "converted-by-pull-request",
+      "reason": "Its two sleeps are converted to fact waits by open pull request #8671, which removes this entry."
+    },
+    "packages/claude-envoy/tests/codex-reopen.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Bounds exit of spawned channel server subprocesses talking to loopback socket hubs across live restarts."
+    },
+    "packages/claude-envoy/tests/codex-session.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls kernel process listings and procfs environment files of real spawned shell child processes after exec."
+    },
+    "packages/claude-envoy/tests/codex-shared-real.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Drives real Codex app server binaries: polls procfs and files that real processes write, holds a model stand-in answer, and watches fixed windows in which no event may come."
+    },
+    "packages/claude-envoy/tests/envoy-channel-reopen.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Bounds exit and observes heartbeats of a real spawned channel server subprocess outside this process clock."
+    },
+    "packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Bounds exit of a real spawned channel server subprocess after a live reopen sequence."
+    },
+    "packages/claude-envoy/tests/mod-link.test.ts": {
+      "category": "converted-by-pull-request",
+      "reason": "Its one sleep, the connection poll, is converted to a fact wait by open pull request #8671, which removes this entry."
+    },
+    "packages/claude-envoy/tests/mod.test.ts": {
+      "category": "converted-by-pull-request",
+      "reason": "Its two connection polls are converted to fact waits by open pull request #8671, which removes this entry once they are gone."
+    },
+    "packages/claude-envoy/tests/open-asks-hook.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Paces reads from a real spawned hook subprocess standard output pipe so child writes fill the pipe."
+    },
+    "packages/claude-envoy/tests/process-exit.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls for an exit marker file or process exit from a real spawned child process."
+    },
+    "packages/envoy-client/src/__tests__/ci-results.live.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls real external broker and Dispatch server subprocesses and waits past a real server token expiry."
+    },
+    "packages/envoy-client/src/__tests__/dispatch-proxy-process.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Coordinates a spawned proxy subprocess and its shell child over live Unix sockets, signals, and readiness files."
+    },
+    "packages/envoy-client/src/__tests__/dispatch-proxy.test.ts": {
+      "category": "timing-as-subject",
+      "reason": "Keeps the two 300 ms silences after the first 10 bytes of an incomplete JSON 401 (JSON_401_CUT_AFTER_10), during which the proxy reads a body that never comes on a native Bun HTTP connection."
+    },
+    "packages/envoy-client/src/__tests__/dispatch-token-files.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls a log file written by a real spawned renamer child process rotating credentials during live HTTP reads."
+    },
+    "packages/envoy-client/src/__tests__/envoy-config.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Spawns child Bun and shell subprocesses to test kernel process-group termination on real OS signals."
+    },
+    "packages/envoy-client/src/__tests__/nats-credential.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls live TCP reconnects and auth callout refusals against real spawned NATS server and Go auth subprocesses."
+    },
+    "packages/envoy-client/src/__tests__/session-reply-grant.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls live NATS reply delivery and permission refusals across an external running NATS server process."
+    },
+    "packages/pi-envoy/extensions/envoy.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls live HTTP registration and NATS relay delivery against external NATS, Envoy listener, and stall proxy processes."
+    },
+    "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Delays a loopback HTTP stand-in answer to a real spawned Oh My Pi subprocess checking its own wall-clock bound."
+    },
+    "packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts": {
+      "category": "timing-as-subject",
+      "reason": "Its row tests that the spawned stand-in server still answers 11 s after the request, past Bun's default idle timeout of 10 s: the span is the subject."
+    },
+    "scripts/e2e/lib/dispatch-thread-pages.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Delays loopback HTTP answers to a real spawned probe child process measuring page read latency on its own clock."
+    },
+    "scripts/sessions/__tests__/message-wait.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Polls pg_locks until a separately spawned run blocks on the held parts table before the test deletes the session row."
+    }
+  }
+}

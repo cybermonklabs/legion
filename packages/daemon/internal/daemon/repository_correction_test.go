@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The repository an issue's record is corrected onto is Dispatch's own fact, and these tests read
@@ -87,7 +88,7 @@ func newCorrectionRig(t *testing.T) *correctionRig {
 		generation: correctionGeneration,
 	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		Clock: func() time.Time { return correctionMoment }}, quietLogger())
+		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, correctionProject, quietLogger())
 	recordCorrectionRoot(t, r.pool, r.records, correctionKey, "root", 0)
 	return r
@@ -578,7 +579,7 @@ func newRuntimeCorrectionRig(t *testing.T) (*correctionRig, *workflowRuntime, *d
 	w := &workflowRuntime{pool: pool, records: records, repositories: repos, defaultBranches: branches, installs: &installations{},
 		dispatch: &repositoryDispatch{}, dispatchProject: correctionProject, log: quietLogger()}
 	engine := workflow.New(records, workflow.Config{Project: correctionProject, Repositories: w, Steps: config.DesignGateOff.Steps(),
-		Clock: func() time.Time { return correctionMoment }}, quietLogger())
+		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, correctionProject, quietLogger())
 	r := &correctionRig{t: t, pool: pool, records: records, engine: engine, admission: admission, generation: correctionGeneration}
 	return r, w, branches

@@ -26,9 +26,8 @@ _GENERATED = [
 ]
 
 # Job test-arm64: the package's test script (`bun run test`). Two cases of
-# scripts/adopt-api-layout.test.ts run jj, and the Go generator's test pipes its output through
-# gofmt: both are declared tools, first on PATH.
-# Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
+# scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions without
+# one. Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
 # assembles; the install of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so
 # the copy holds it, built once from the committed entries (API_GENERATED).
 bun_test(
@@ -45,10 +44,6 @@ bun_test(
         "//skills:tree",
     ],
     overlay = API_GENERATED,
-    tools = [
-        "gofmt",
-        "jj",
-    ],
 )
 
 # What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
@@ -67,7 +62,6 @@ filegroup(
 bun_script_test(
     name = "typecheck",
     data = [":typecheck_files"],
-    tools = ["node"],
 )
 
 # Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
@@ -82,8 +76,7 @@ bun_script_test(
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
-# pipes each through gofmt (the declared tool, first on PATH) and compares it with the committed
-# file.
+# pipes each through the host's gofmt (on PATH) and compares it with the committed file.
 bun_script_test(
     name = "check_go",
     data = glob(
@@ -93,7 +86,6 @@ bun_script_test(
     deadline = 600,
     script = "check:go",
     tags = ["x86_64"],
-    tools = ["gofmt"],
 )
 
 # The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
@@ -194,6 +186,7 @@ filegroup(
         "fixtures/approval-readers/v2-reviews.json",
         "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
@@ -233,7 +226,6 @@ filegroup(
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
         "fixtures/daemon-notice/controller-wake.json",
-        "fixtures/whole-plan-refusals.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -513,7 +505,6 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/legion-wake-envelopes.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",

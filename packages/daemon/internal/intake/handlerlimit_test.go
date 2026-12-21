@@ -14,7 +14,7 @@ import (
 // The three rows of this file hold the relation dispatch://INFRA-1574 put in the place of the
 // fixed ten-minute intake handler limit: the limit one fact's handling runs under is derived from
 // the acknowledgement window that bounds each of that fact's reads, so a deployment which widens
-// worker_rpc_timeout_seconds widens the limit with it, instead of leaving a review's three
+// worker_rpc_timeout_seconds widens the limit with it, instead of leaving a review's two
 // bounded reads to fill a limit that never moved. The relation is worth a test of its own because
 // nothing in the daemon refuses a configuration that breaks it: a window wide enough for the
 // reads to outlast a fixed limit would simply have every review cut, over and over, with the cut
@@ -33,7 +33,7 @@ import (
 // hold every duration key to (maxTimerSeconds in
 // packages/daemon/internal/config/config.go, and the Positive rows of topLevelKeys in
 // packages/daemon/internal/config/keytable.go, which carry each duration key's own default). The table below ends on it
-// because the derivation multiplies its window by four and nothing refuses the product: a legal
+// because the derivation multiplies its window by three and nothing refuses the product: a legal
 // configuration must still yield a limit a caller can hold, so the largest legal window is the
 // one row that says the arithmetic does not overflow or wrap.
 const maxTimerWindow = 2_147_483 * time.Second
@@ -61,10 +61,10 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 	}{
 		{"the daemon's default worker_rpc_timeout_seconds", 5 * time.Second, defaultHandlerLimit, false},
 		{"the widest window any caller in this tree passes today", 30 * time.Second, defaultHandlerLimit, false},
-		{"the last window the floor covers", 2*time.Minute + 30*time.Second, defaultHandlerLimit, false},
-		{"the window of the issue, where a review's reads filled the old fixed limit", 200 * time.Second, 800 * time.Second, true},
-		{"a window of a quarter of an hour", 15 * time.Minute, 60 * time.Minute, true},
-		{"the largest window a legion.yaml may carry", maxTimerWindow, 4 * maxTimerWindow, true},
+		{"the last window the floor covers", 200 * time.Second, defaultHandlerLimit, false},
+		{"a window just above the floor", 300 * time.Second, 900 * time.Second, true},
+		{"a window of a quarter of an hour", 15 * time.Minute, 45 * time.Minute, true},
+		{"the largest window a legion.yaml may carry", maxTimerWindow, 3 * maxTimerWindow, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			limit, derived := HandlerLimitFor(row.window)
@@ -108,11 +108,11 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 		spec ConsumerSpec
 		want time.Duration
 	}{
-		{"a window above the floor derives the limit the daemon runs under", withWindow(200*time.Second, 0), 800 * time.Second},
+		{"a window above the floor derives the limit the daemon runs under", withWindow(300*time.Second, 0), 900 * time.Second},
 		{"a window the floor covers leaves the floor in place", withWindow(5*time.Second, 0), defaultHandlerLimit},
 		// A rig that cuts a handler in well under a second is the reason a caller-set limit is
 		// kept rather than widened to the derivation: those rows would wait out the floor.
-		{"a caller that sets a limit keeps exactly what it set", withWindow(200*time.Second, 600*time.Millisecond), 600 * time.Millisecond},
+		{"a caller that sets a limit keeps exactly what it set", withWindow(300*time.Second, 600*time.Millisecond), 600 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			normalized, err := normalizedSpec(row.spec)
@@ -131,7 +131,6 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 // name, with what each one reads: the reads boundedReadsPerFact counts, each of them cut at one
 // AckWait inside handleMessage and made one after another, so they add up rather than overlap.
 var reviewBoundedReads = map[string]string{
-	"ReviewBody":       "a truncated review-App review's full body, read from GitHub so the workflow can read the Legion footer the cap cut off (resolveReviewBody)",
 	"ReviewPermission": "whether the review's author may write to the repository, which is what lets the review decide a round (resolveReviewPermission)",
 }
 
@@ -141,9 +140,9 @@ var reviewBoundedReads = map[string]string{
 // are not counted, because boundedReadsPerFact is the most any one handling makes and no handling
 // here makes more than two: a Dispatch fact's read-back and then its one preparation.
 var otherFactBoundedReads = map[string]string{
-	"PrepareRepository":        "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all beside its read-back",
+	"PrepareRepository":        "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and the review resolver does not touch it: one read in all beside its read-back",
 	"PrepareArtifact":          "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all beside its read-back",
-	"ReadDispatchEvent":        "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, one fewer than a review's three",
+	"ReadDispatchEvent":        "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, as many as a review's",
 	"ReadDispatchProjectEvent": "a project rank cue reads one stored project event before it applies (readDispatchFact), instead of ReadDispatchEvent, and takes no preparation: one bounded window",
 	"WatchedRunReplaced":       "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
 }
@@ -151,11 +150,11 @@ var otherFactBoundedReads = map[string]string{
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
 // name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
 var consumerSpecNotReads = map[string]string{
-	"Now":             "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
 	"RankWatch":       "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
 	"WakeOutbox":      "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
 	"DispatchGivenUp": "the issue reconcile's wake a give-up of a Dispatch message calls once its transaction has committed, after the handling; it records the issue under a mutex, signals a channel and waits on nothing",
 	"DispatchGap":     "the issue reconcile's wake the creation of the Dispatch consumer past a gap calls, at an open of the consumers, outside every handling; it marks a flag under a mutex, signals a channel and waits on nothing",
+	"Connect":         "the dial of one fresh consumer name's own NATS connection, which the consumers make when they open, create or read a consumer (OpenConsumers, SetRepositories, SetRankProjects, Lag) on fresh names; no fact's handling calls it",
 }
 
 // recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot
@@ -219,7 +218,7 @@ func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
 		}
 	}
 
-	// And the count itself: a review's reads are the two the spec carries plus the one it does
+	// And the count itself: a review's reads are the one the spec carries plus the one it does
 	// not (recordedPullRequestRead), and that is the number the derivation gives a window each.
 	if counted := len(reviewBoundedReads) + recordedPullRequestRead; counted != boundedReadsPerFact {
 		t.Errorf("a review's handling makes %d bounded reads (%d function fields of ConsumerSpec and recordedPullRequest), while boundedReadsPerFact is %d: HandlerLimitFor gives each read a window, so the two must agree",
@@ -257,13 +256,12 @@ func (r *recordedDeadline) read() (called, hasDeadline bool, remaining time.Dura
 	return r.called, r.hasDeadline, r.remaining
 }
 
-// truncatedReviewApproval is the captured review envelope with its payload rewritten to carry a
-// review id and a truncated body, the two things resolveReviewBody asks of a review before it
-// reads GitHub for the full text; the capture names an author and an approval already, which is
-// what makes the review decide a round and so makes resolveReviewPermission read as well. The
-// payload is rewritten the way TestDecodingCarriesTheReviewOrder rewrites it: the envelope
-// carries its payload as JSON text, so the text is parsed, changed and written back.
-func truncatedReviewApproval(t *testing.T) []byte {
+// reviewApproval is the captured review envelope with its payload rewritten to carry a review id;
+// the capture names an author and an approval already, which is what makes the review decide a
+// round and so makes resolveReviewPermission read. The payload is rewritten the way
+// TestDecodingCarriesTheReviewOrder rewrites it: the envelope carries its payload as JSON text, so
+// the text is parsed, changed and written back.
+func reviewApproval(t *testing.T) []byte {
 	t.Helper()
 	var envelope map[string]any
 	if err := json.Unmarshal(capturedGitHubEnvelope(t, "review.json"), &envelope); err != nil {
@@ -274,7 +272,6 @@ func truncatedReviewApproval(t *testing.T) []byte {
 		t.Fatalf("parse the captured review's payload: %v", err)
 	}
 	payload["review_id"] = "5325101010"
-	payload["body_truncated"] = "true"
 	text, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatalf("encode the review's payload: %v", err)
@@ -298,15 +295,15 @@ func truncatedReviewApproval(t *testing.T) []byte {
 const readSlack = 5 * time.Second
 
 // This row is the witness on a real consumer that the derived limit is not just arithmetic: a
-// review fact, whose handling makes all three bounded reads, is published to the daemon's own
-// GitHub durable, and each step says what deadline it was handed. The two the spec carries each
-// get a whole acknowledgement window, and the handler — the last thing the handling reaches, past
-// every read — still has more than all three windows left, under the derived limit. That is the
-// claim the issue's change makes, and no unit test of HandlerLimitFor can make it: it depends on
-// handleMessage nesting each read's bound under the work context and on consumeMessage building
-// that work context from the spec's own limit.
+// review fact, whose handling makes both bounded reads, is published to the daemon's own GitHub
+// durable, and each step says what deadline it was handed. The one the spec carries gets a whole
+// acknowledgement window, and the handler — the last thing the handling reaches, past every read —
+// still has more than both windows left, under the derived limit. That is the claim the issue's
+// change makes, and no unit test of HandlerLimitFor can make it: it depends on handleMessage
+// nesting each read's bound under the work context and on consumeMessage building that work
+// context from the spec's own limit.
 //
-// It waits for nothing. The window is wide (ten minutes derives forty) exactly so that no
+// It waits for nothing. The window is wide (ten minutes derives thirty) exactly so that no
 // deadline here can pass while the row runs, and the fact is handled the moment it is delivered;
 // what the row measures are deadlines, not elapsed time.
 func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
@@ -314,20 +311,16 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	// A window of ten minutes derives a limit of forty, well above the floor, so what the
+	// A window of ten minutes derives a limit of thirty, well above the floor, so what the
 	// consumer runs under is the derivation and not defaultHandlerLimit. HandlerLimit is left
 	// unset for the same reason: the daemon sets none either.
 	spec.AckWait = 10 * time.Minute
 	limit, derived := HandlerLimitFor(spec.AckWait)
-	if want := 40 * time.Minute; limit != want || !derived {
+	if want := 30 * time.Minute; limit != want || !derived {
 		t.Fatalf("HandlerLimitFor(%s) = %s, %t; want %s and a derived limit, which is what this row runs the consumer under", spec.AckWait, limit, derived, want)
 	}
 
-	var body, permission, handler recordedDeadline
-	spec.ReviewBody = func(ctx context.Context, _ PullRequestReview) (string, error) {
-		body.record(ctx)
-		return "Captured review, restored from GitHub", nil
-	}
+	var permission, handler recordedDeadline
 	spec.ReviewPermission = func(ctx context.Context, _ PullRequestReview) (bool, error) {
 		permission.record(ctx)
 		return true, nil
@@ -344,14 +337,13 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	}))
 	defer stop()
 
-	published := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42.review", truncatedReviewApproval(t))
+	published := publishAt(t, js, "notifications.github.sjawhar.legion.pr.42.review", reviewApproval(t))
 	waitAcknowledged(t, stream, githubConsumerName(spec.Project), published)
 
 	for _, read := range []struct {
 		name     string
 		recorded *recordedDeadline
 	}{
-		{"the review's truncated body", &body},
 		{"the review author's repository permission", &permission},
 	} {
 		called, hasDeadline, remaining := read.recorded.read()
@@ -377,9 +369,9 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	if !hasDeadline {
 		t.Fatalf("the fact was applied under a context with no deadline, so nothing cuts a wedged handler")
 	}
-	// Past all three reads, the handler still has more than the three windows they could have
-	// taken: that headroom is the whole point of the fourth window, since the transaction it runs
-	// in and its wait on the apply lock are what nothing else bounds.
+	// Past both reads, the handler still has more than the two windows they could have taken: that
+	// headroom is the whole point of the third window, since the transaction it runs in and its
+	// wait on the apply lock are what nothing else bounds.
 	if reads := boundedReadsPerFact * spec.AckWait; remaining <= reads {
 		t.Errorf("the handler was given %s, which is no more than the %s a fact's %d bounded reads may take: the derived limit leaves one window above them",
 			remaining, reads, boundedReadsPerFact)

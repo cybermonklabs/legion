@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# Run the native local acceptance path from the target's tree of declared files (with-tools.sh's
-# source_tree, the working directory checkout.sh gives it), with the node_modules bun_checkout
-# published into that tree, on the listener, natsd and fixturebuckets Bazel built: $1 is the path,
-# from the root, of their directory (//packages/envoy/scripts:e2e_local_binaries), which the tree
-# holds too. The tree is the test's own, so out/e2e is too; the run's records go to the test's
-# undeclared outputs on success or failure.
+# Run the local acceptance path in the declared source tree and save its evidence.
 set -euo pipefail
 
-binaries=${1:?usage: e2e-local-bazel.sh <path from the root of the binaries directory>}
+workspace="${LEGION_TEST_CHECKOUT:?e2e_local requires the source_tree tool}"
+binaries="${TEST_SRCDIR:?e2e_local runs under Bazel}/_main/${1:?expected the binaries runfile}"
+cd "$workspace"
 status=0
-bash packages/envoy/scripts/e2e-local.sh --binaries "$PWD/$binaries" || status=$?
+bash packages/envoy/scripts/e2e-local.sh --binaries "$binaries" || status=$?
 if [ -d packages/envoy/out/e2e ]; then
   mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/e2e"
-  # Keep the run's records, not its JetStream store, FIFOs or lock file.
-  find packages/envoy/out/e2e -maxdepth 1 -type f ! -name run.lock \
+  # Keep the run's records, not its compiled binaries, JetStream store, FIFOs or lock file.
+  find packages/envoy/out/e2e -maxdepth 1 -type f \
+    ! -name listener ! -name natsd ! -name fixturebuckets ! -name run.lock \
     -exec cp -t "$TEST_UNDECLARED_OUTPUTS_DIR/e2e" -- {} +
 fi
 exit "$status"

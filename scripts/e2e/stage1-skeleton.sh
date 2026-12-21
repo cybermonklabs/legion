@@ -170,20 +170,11 @@ readyz_200() {
 # tmux on PATH; any other failure of mise, and no real tmux, fail loudly. Each daemon's PATH then
 # starts with its own launcher directory (legion_path, below), and that real binary stands right
 # behind it.
-# Under Bazel the first tmux is the declared tmux tool (the target's tools), whose directory
-# with-tools.sh puts under $TEST_SRCDIR first on PATH: Ubuntu's tmux behind the runner script of
-# bazel/deb/repositories.bzl, which starts with #! too but runs the real binary with the package's
-# own libraries, so this leaves it alone. mise reads which configs are trusted under
-# XDG_STATE_HOME, so this runs before the run moves that.
+# CI's tmux is the runner's apt binary, which this leaves alone. mise reads which configs are
+# trusted under XDG_STATE_HOME, so this runs before the run moves that.
 first_tmux=$(command -v tmux || true)
 mise_bin=$(command -v mise || true)
-declared_tmux=
-if [ -n "${TEST_SRCDIR:-}" ]; then
-  case "$first_tmux" in
-  "$TEST_SRCDIR"/*) declared_tmux=1 ;;
-  esac
-fi
-if [ -n "$first_tmux" ] && [ -z "$declared_tmux" ] && {
+if [ -n "$first_tmux" ] && {
   [ "$(head -c 2 "$first_tmux")" = "#!" ] || {
     [ -n "$mise_bin" ] && [ "$(readlink -f "$first_tmux")" = "$(readlink -f "$mise_bin")" ]
   }
@@ -314,7 +305,7 @@ retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_pa
 second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")
 
 # Beyond what boot needs, the file plants what the state's `settings` must show and must not
-# (LEGION-791): a review_round_cap the default would not answer, a github_apps block whose
+# (LEGION-791): an admission_p0_bound the default would not answer, a github_apps block whose
 # inline PEM fixture is the App key the state must never print, and an envoy_url carrying userinfo
 # at the default host and port, the credential the settings must mask. The loader takes github_apps
 # as the workflow configured and then wants projects too (resolveStage3: `projects must declare at
@@ -330,7 +321,6 @@ postgres_dsn: $LEGION_E2E_PG_DSN
 state_dir: $work/state
 operator_token_file: $work/operator-token
 admission_p0_bound: 3
-review_round_cap: 5
 # The wake pacing off (INFRA-976): this proof's waits are bounded, and at the default of 8 wakes a
 # minute every wake after the first would spend those waits queueing for its turn.
 worker_wakes_per_minute: 0
@@ -510,7 +500,7 @@ jq -e '(.capabilities | length) == 22
 # printed, its host included), and none of what the fixture planted as a credential, a credential
 # file or an App key — the App rides as its id and installations alone, and nothing anywhere in the
 # document reads as a PEM, a DSN, the planted password or a `user:password@` of any URL.
-jq -e '.settings.review_round_cap == 5
+jq -e '.settings.admission_p0_bound == 3
   and .settings.worker_boot_timeout_seconds == 120
   and .settings.runtime.name == "tmux"
   and .settings.envoy_url == "http://[a URL with credentials]"
@@ -518,7 +508,7 @@ jq -e '.settings.review_round_cap == 5
   and ([.. | strings | select(test("BEGIN|PRIVATE KEY|postgres://|fixture-envoy-password|://[^/@ ]+:[^/@ ]+@"))] | length) == 0
   and (.settings.github_apps.implement | keys) == ["app_id", "installations"]' \
   "$work/state1.json" || {
-  echo "the state does not carry the resolved settings with the fixture's review_round_cap, the masked envoy_url and no credential, credential file or App key"
+  echo "the state does not carry the resolved settings with the fixture's admission_p0_bound, the masked envoy_url and no credential, credential file or App key"
   exit 1
 }
 # The configured P0 bound (INFRA-5636, C3): `legion state`'s `P0:` line names 3 as the bound in

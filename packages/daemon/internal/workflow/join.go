@@ -278,9 +278,9 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //   - A step failed on the current head: the task returns once, to the earliest step the failed reports name: a
 //     tester's returnTo (record.PlanTask.JoinReturnTo), else the step returnTarget reads, the first
 //     of the type implementation before the join. Its trigger is a review's request for changes
-//     where the review failed, which counts one review round (recordRound), and the tester's fail
-//     where only the tester failed, which counts none. The task of the step it returns to carries
-//     every report of the join, each step's Handoff line, its verdict and the review's reason.
+//     where the review failed, and the tester's fail where only the tester failed. The task of the
+//     step it returns to carries every report of the join, each step's Handoff line, its verdict
+//     and the review's reason.
 //   - Each step passed on one head, the pull request's: the task moves on to the step after the
 //     join, the owner's acceptance on the default steps, whose task names that head with every
 //     report of the join.
@@ -528,7 +528,9 @@ func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.Ph
 // being its steps' phases rows in place order, a phase-finished for each step of the join in its
 // place, with that step's role, the phase its role runs as, its worker's summary and, from the
 // tester, its verdict. The last notice keeps the move's reason, including the pull requests named
-// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant.
+// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant,
+// which the walk of the senders of a person's decision reads
+// (TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord).
 func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.PhaseRow) []record.Notice {
 	if reports == nil || one.Kind == "" {
 		return []record.Notice{one}

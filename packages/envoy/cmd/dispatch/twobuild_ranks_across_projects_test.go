@@ -39,6 +39,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -360,6 +361,43 @@ func rankAcrossHasOwner(t *testing.T, ctx context.Context, database *store.Store
 	return exists
 }
 
+// rankAcrossTry is one try of owners' locks (store.TryLockOwners): the owners it took, and each
+// backend that held the lock of an owner it did not take as the try's failure was read
+// (rankAcrossOwnerHolders). A holder that has ended since is missing, and so is the holder of an
+// owner's row, which the try also takes while an earlier build that serialises on owner rows is
+// in the fleet; the rank-first release takes the advisory lock, so this row's fleet takes none.
+type rankAcrossTry struct {
+	Took    []store.Owner
+	Holders []string
+}
+
+// rankAcrossOwnerHolders names each backend that holds the owner lock of one of owners in this
+// database, in either mode: its pid, the lock's mode, its application_name, how long its
+// transaction has run, and the statement it runs or last ran.
+func rankAcrossOwnerHolders(t *testing.T, ctx context.Context, database *store.Store, owners ...store.Owner) []string {
+	t.Helper()
+	keys := make([]string, len(owners))
+	for i, owner := range owners {
+		keys[i] = owner.LockKey()
+	}
+	rows, err := database.Pool.Query(ctx, `select format('%s: backend %s (%s, %s, transaction %s old): %s', held.key, l.pid, l.mode,
+			a.application_name, now() - a.xact_start, left(regexp_replace(a.query, '\s+', ' ', 'g'), 200))
+		from unnest($2::text[]) as held (key)
+		join pg_locks l on l.locktype = 'advisory' and l.granted and l.objsubid = 2
+			and l.database = (select oid from pg_database where datname = current_database())
+			and l.classid::bigint = $1 and l.objid = (hashtext(held.key)::bigint & 4294967295)::oid
+		join pg_stat_activity a on a.pid = l.pid
+		order by held.key, l.pid`, store.OwnerLockNamespace, keys)
+	if err != nil {
+		t.Fatalf("read the holders of the owner locks of %v: %v", keys, err)
+	}
+	holders, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the holders of the owner locks of %v: %v", keys, err)
+	}
+	return holders
+}
+
 // rankAcrossHasRankKey reports whether the backend pid holds (granted) or waits for (not granted)
 // project's board rank key, the one-key advisory lock hashtext('issue-rank:' || project).
 func rankAcrossHasRankKey(t *testing.T, ctx context.Context, database *store.Store, pid uint32, project string, granted bool) bool {
@@ -446,9 +484,9 @@ func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.S
 }
 
 // failOnDeadlockLogged fails the test, as it ends, for each line of either build's log that names
-// SQLSTATE 40P01, a deadlock Postgres broke by ending one of its transactions. Registered before a
-// row starts its processes, it runs after their own cleanups have stopped them, so it reads each
-// log whole, and a row that failed on a deadlock's answer names the deadlock too.
+// a deadlock Postgres broke by ending one of its transactions (logLineNamesDeadlock). Registered
+// before a row starts its processes, it runs after their own cleanups have stopped them, so it
+// reads each log whole, and a row that failed on a deadlock's answer names the deadlock too.
 func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -458,12 +496,12 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 			}
 			var deadlocks []string
 			for line := range strings.Lines(p.Output.String()) {
-				if strings.Contains(line, "40P01") {
+				if logLineNamesDeadlock(line) {
 					deadlocks = append(deadlocks, strings.TrimSpace(line))
 				}
 			}
 			if len(deadlocks) > 0 {
-				t.Errorf("the %s logged a deadlock (SQLSTATE 40P01):\n%s", builds.buildName(p), strings.Join(deadlocks, "\n"))
+				t.Errorf("the %s logged a deadlock (SQLSTATE %s):\n%s", builds.buildName(p), pgerrcode.DeadlockDetected, strings.Join(deadlocks, "\n"))
 			}
 		}
 	})
@@ -475,8 +513,8 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 // q's rank key and y's owner lock and waits for x's. The test takes y's row and lets a go. The
 // move's rank try is then refused on q's rank key, and the move must give x up and wait for q's
 // rank key alone, holding nothing, so the release's move takes x and queues on y's row, and the
-// owners of a and moved are free; then the test lets y's row go. It answers the release's answer
-// and this build's. waited, where not nil, reads each of the move's two waits.
+// move holds a's and moved's owner locks no longer; then the test lets y's row go. It answers the
+// release's answer and this build's. waited, where not nil, reads each of the move's two waits.
 func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b rankAcrossBoard, startOlder func() *dispatchProcess, waited func(pid uint32, what string)) (older, current httpAnswer) {
 	t.Helper()
 	database := builds.database
@@ -533,10 +571,34 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 	if !rankAcrossHasOwner(t, ctx, database, olderPID, store.IssueOwner(b.x), true) {
 		t.Fatalf("the rank-first release's move queues on %s's row without %s's owner lock", b.y, b.x)
 	}
-	if taken, err := store.TryLockOwners(ctx, database.Pool, store.IssueOwner(b.a), store.IssueOwner(b.moved)); err != nil || len(taken) != 2 {
-		t.Fatalf("while this build's equal move waits for %s's rank key, a try of the owner locks of %s and %s took %v (%v); want both: the move gave them up",
-			b.q, b.a, b.moved, taken, err)
-	}
+	// The move gave up a's and moved's owner locks with x's. Other writers take an issue's owner
+	// lock too, one short transaction at a time, on clocks of their own: each build's window pass
+	// writes a document's owed block windows under its issue's lock (the rank-first release's
+	// refs.WriteDocumentWindows), and a document's settlement takes it for its version write. Such a
+	// writer queues on a lock the schedule holds and takes it as soon as the schedule lets it go, so
+	// one try can meet it. The try is made again until it takes both: once such a writer has the
+	// lock it holds it for its own short transaction, while a lock the move kept stays held until
+	// the test lets y's row go, which no try here outlasts. The try and the read of the holders run
+	// past ctx's end, which is the moment the wait gives up, so the wait's last reading, which it
+	// prints as it fails, names the holders.
+	reads := context.WithoutCancel(ctx)
+	testwait.Until(t, "a try of the owner locks of "+b.a+" and "+b.moved+", while this build's equal move waits for "+b.q+"'s rank key, to take both: the move gave them up",
+		func() (rankAcrossTry, bool) {
+			select {
+			case early := <-currentAnswered:
+				t.Fatalf("this build's equal move answered before the rank-first release's move finished: %s", early)
+			default:
+			}
+			owners := []store.Owner{store.IssueOwner(b.a), store.IssueOwner(b.moved)}
+			took, err := store.TryLockOwners(reads, database.Pool, owners...)
+			if err != nil {
+				t.Fatalf("try the owner locks of %s and %s: %v", b.a, b.moved, err)
+			}
+			if len(took) == len(owners) {
+				return rankAcrossTry{Took: took}, true
+			}
+			return rankAcrossTry{Took: took, Holders: rankAcrossOwnerHolders(t, reads, database, owners...)}, false
+		})
 	select {
 	case early := <-currentAnswered:
 		t.Fatalf("this build's equal move answered before the rank-first release's move finished: %s", early)

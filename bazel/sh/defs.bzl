@@ -55,7 +55,7 @@ also be.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "EXTERNAL_INHERIT", "SERVICES", "job_service_inherit", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "job_service_urls", "job_services_error", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # How long and how a test runs, which the service_test takes from the inner test.
@@ -162,7 +162,7 @@ def deadline_timeout(deadline, timeout = None, size = None):
 
     The category the test gives (its timeout, or else the one its size implies) when its seconds
     cover the deadline, and otherwise the shortest category whose seconds do. A deadline above
-    3,600 s takes eternal, whose seconds bazel/rc/ci.bazelrc's --test_timeout raises to cover it.
+    3,600 s takes eternal, whose seconds .bazelrc's --test_timeout raises to cover it.
 
     Args:
       deadline: the deadline, in whole seconds above 0.
@@ -257,7 +257,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
     given = service_env(target, services, env)
     service_env(target, job_services, env)
     data = {native.package_relative_label(label): label for label in [src] + service_data(services, list(data))}.values()
-    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_inherit(job_services))
+    env_inherit = with_job_urls(kwargs.pop("env_inherit", []), job_service_urls(job_services))
     run_attrs = {attr: kwargs.pop(attr) for attr in ["shard_count", "flaky", "visibility", "target_compatible_with"] if attr in kwargs}
     sh_test(
         name = name + "_run",
@@ -297,8 +297,8 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         )
 
 def job_url_inherit(env_inherit, tags):
-    """External tests alone inherit the job's service URLs and its PATH (EXTERNAL_INHERIT)."""
-    return with_job_urls(env_inherit or [], EXTERNAL_INHERIT) if "external" in tags else env_inherit or []
+    """External tests alone inherit the job's service URLs."""
+    return with_job_urls(env_inherit or [], JOB_URLS) if "external" in tags else env_inherit or []
 
 def _timed_service_impl(ctx):
     ctx.actions.symlink(output = ctx.outputs.executable, target_file = ctx.executable._deadline)
@@ -467,6 +467,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
             **run_attrs
         )
 
+def step_args(command, directory = "."):
+    """checkout.sh's args for a step: command run from directory, each word quoted (step_test)."""
+    return ["--in", directory, "--"] + [shell.quote(word) for word in command]
+
 def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
@@ -492,7 +496,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         src = "//bazel/sh:checkout.sh",
         deadline = deadline,
         data = data + ["//:bazel_pins"],
-        args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
+        args = step_args(command, directory),
         env = kwargs.pop("env", {}),
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,

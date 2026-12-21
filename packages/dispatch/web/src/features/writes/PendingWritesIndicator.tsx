@@ -34,6 +34,7 @@ import {
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
+import { EVERY_WRITE } from "./write-groups";
 import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
@@ -289,7 +290,7 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
-  const rows = useWriteSelection("indicator", shown);
+  const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
   // Before the early return, so it outlives the panel going while nothing is pending.
   const panel = usePanelFocusReturn();
   if (rows.length === 0) return null;
