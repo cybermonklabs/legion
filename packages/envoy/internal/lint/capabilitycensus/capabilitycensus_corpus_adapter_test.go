@@ -23,6 +23,8 @@ func (table corpusTable) census(pins string) Census {
 		DocsReads:       table.docsReads,
 		OutboundReads:   table.outboundReads,
 		Calls:           map[SiteKey]Call{},
+		Seams:           table.seams,
+		DepsFields:      table.depsFields,
 	}
 	for name, stop := range table.walk {
 		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop)}

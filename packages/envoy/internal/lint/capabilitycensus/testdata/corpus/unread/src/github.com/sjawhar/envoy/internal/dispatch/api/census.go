@@ -89,6 +89,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/unread/three-helpers", (*server).judgeThreeHelpers)
 	declareCapabilityJudge("POST /api/v2/unread/method-value", (*server).judgeMethodValue)
 	declareCapabilityJudge("POST /api/v2/unread/generic-instantiation", (*server).judgeGenericInstantiation)
+	declareCapabilityJudge("POST /api/v2/unread/type-param-method", (*server).judgeTypeParamMethod)
 	declareCapabilityJudge("POST /api/v2/unread/wait-group", (*server).judgeWaitGroup)
 	declareCapabilityJudge("POST /api/v2/unread/goroutine-channel", (*server).judgeGoroutineChannel)
 	declareCapabilityJudge("POST /api/v2/unread/judge-unfollowed", (*server).judgeTargetRead)

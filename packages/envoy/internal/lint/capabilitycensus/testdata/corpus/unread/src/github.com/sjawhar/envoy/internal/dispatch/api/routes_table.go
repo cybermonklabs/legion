@@ -52,6 +52,10 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/unread/type-param-method", Handler: s.handleTypeParamMethod, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/unread/wait-group", Handler: s.handleWaitGroup, Versions: onlyV2}
 })
 
@@ -113,6 +117,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_unread_three_helpers":         {{Method: http.MethodPost, Pattern: "/api/v2/unread/three-helpers"}},
 	"dispatch_unread_method_value":          {{Method: http.MethodPost, Pattern: "/api/v2/unread/method-value"}},
 	"dispatch_unread_generic_instantiation": {{Method: http.MethodPost, Pattern: "/api/v2/unread/generic-instantiation"}},
+	"dispatch_unread_type_param_method":     {{Method: http.MethodPost, Pattern: "/api/v2/unread/type-param-method"}},
 	"dispatch_unread_wait_group":            {{Method: http.MethodPost, Pattern: "/api/v2/unread/wait-group"}},
 	"dispatch_unread_goroutine_channel":     {{Method: http.MethodPost, Pattern: "/api/v2/unread/goroutine-channel"}},
 	"dispatch_unread_judge_unfollowed":      {{Method: http.MethodPost, Pattern: "/api/v2/unread/judge-unfollowed"}},

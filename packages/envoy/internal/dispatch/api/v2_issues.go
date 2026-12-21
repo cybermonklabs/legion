@@ -1296,10 +1296,9 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	unchanged := func(standing model.CheckResultRetracted) bool {
+	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, func(standing model.CheckResultRetracted) bool {
 		return retractionChangesNothing(body, actor, standing)
-	}
-	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
+	}); !ok {
 		return
 	}
 	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(),

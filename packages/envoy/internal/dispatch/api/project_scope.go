@@ -524,12 +524,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		// The document check behind reads the projects this reads (withRequestViewer), on the
 		// request the handler is then given.
 		viewed := r
-		viewer := func(context.Context) (model.Viewer, error) {
+		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resolvedCredential(r.Context()), func(context.Context) (model.Viewer, error) {
 			caller, _ := s.brokerCredentialActor(viewed)
 			viewed = requestWithViewer(viewed, caller)
 			return s.requestViewer(viewed.Context())
-		}
-		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resolvedCredential(r.Context()), viewer, &mounted, r); err != nil {
+		}, &mounted, r); err != nil {
 			s.writeHandlerError(w, viewed, err)
 			return
 		}

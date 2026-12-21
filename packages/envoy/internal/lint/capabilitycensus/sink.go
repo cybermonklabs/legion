@@ -185,8 +185,12 @@ func (r *reader) origin(n *node, o program.Origin) value {
 func (r *reader) read(n *node, read program.Read) value {
 	switch read.Kind {
 	case program.ReadFunc:
-		if target := r.nodes[r.prog.Function(n.fn.Package, read.Value)]; target != nil {
+		fn := r.prog.Function(n.fn.Package, read.Value)
+		if target := r.nodes[fn]; target != nil {
 			return value{kind: program.ReadFunc, target: target}
+		}
+		if fn == nil {
+			return value{kind: program.ReadInert}
 		}
 		return value{kind: program.ReadUnread, name: "function the census holds none of"}
 	case program.ReadCapture:

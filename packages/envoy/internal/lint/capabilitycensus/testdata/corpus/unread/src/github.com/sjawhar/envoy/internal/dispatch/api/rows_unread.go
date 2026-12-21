@@ -543,3 +543,34 @@ func checkOracle(ctx context.Context, issue string) error {
 	}
 	return oracle.LockedBy(issue)
 }
+
+func (s *server) handleTypeParamMethod(w http.ResponseWriter, r *http.Request) {
+	if err := checkTypeParam(stateRule(r.Header.Get("State"))); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+}
+
+func (s *server) judgeTypeParamMethod(input string) (*ruleAtCall, error) {
+	if err := checkTypeParam(stateRule(input)); err != nil {
+		return nil, err
+	}
+	return nil, nil
+}
+
+// stateRule is a rule a write runs through a method of a type parameter.
+type stateRule string
+
+func (rule stateRule) Refuse() error {
+	if rule == "closed" {
+		return errorf(apicode.IssueClosed, "the issue is closed")
+	}
+	return nil
+}
+
+// corpus: unread/type-param-method
+// It runs its rule through a method of its type parameter, which names no function in the
+// generic body.
+func checkTypeParam[R interface{ Refuse() error }](rule R) error {
+	return rule.Refuse()
+}

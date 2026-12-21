@@ -300,10 +300,11 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 		handler(funcvalues, 21, "POST /api/v2/forwards/flusher", "api.server.handleFlusher", "a code it cannot read"),
 		handler(funcvalues, 69, "POST /api/v2/forwards/open-step", "api.server.handleOpenStep", "a code it cannot read"),
 		handler(narrowing, 113, "POST /api/v2/forwards/generic-collect", "api.server.handleGenericCollect", "a code it cannot read"),
-		handler(narrowing, 130, "POST /api/v2/forwards/table-step", "api.server.handleTableStep", "a code it cannot read"),
+		reported(narrowing, 23, checkUnread, "api.runCaptured", "it calls its parameter step, which api.server.handleCapturedLocal passes the local variable step"),
 		handler(narrowing, 79, "POST /api/v2/forwards/closers-own", "api.server.handleClosersOwn", "a code it cannot read"),
 		handler(narrowing, 86, "POST /api/v2/forwards/closers-other", "api.server.handleClosersOther", "a code it cannot read"),
 		handler(narrowing, 97, "POST /api/v2/forwards/stopped-literal", "api.server.handleStoppedLiteral", "a code it cannot read"),
+		reported(narrowing, 98, checkUnread, "api.server.handleStoppedLiteral", "it calls stoppedStep(), a func value the census cannot follow"),
 		handler(onerow, 138, "POST /api/v2/forwards/keyed-twice", "api.scanKeyTwice", "404 NOT_FOUND"),
 		handler(onerow, 167, "POST /api/v2/forwards/updated", "api.updatedPinned", "404 NOT_FOUND"),
 		reported(onerow, 167, checkStop, "api.updatedPinned", "its one-row stop pins the statement 875b7d91512fb180, which a one-row stop cannot hold"),
@@ -342,6 +343,8 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 		handler(narrowed, 61, "POST /api/v2/forwards/later-own", "indexer.LaterOwn", "404 NOT_FOUND; beneath it indexer.LaterOwn ("+narrowed+":61) 404 NOT_FOUND"),
 		handler(narrowed, 66, "POST /api/v2/forwards/later-other", "indexer.LaterOther", "404 NOT_FOUND; beneath it indexer.LaterOther ("+narrowed+":66) 404 NOT_FOUND"),
 		handler(steps, 122, "POST /api/v2/forwards/queued-step", "indexer.QueuedStep", "404 NOT_FOUND; beneath it "+titleStep),
+		reported(steps, 144, checkUnread, "indexer.OpenStep", "it calls o.step, a func value the census cannot follow"),
+		reported(steps, 149, checkUnread, "indexer.OpenedStep", "it calls newOpened(pool).step, a func value the census cannot follow"),
 		handler(steps, 167, "POST /api/v2/forwards/kind-step", "indexer.KindStep", "404 NOT_FOUND; beneath it the function literal at "+steps+
 			":160 in package indexer ("+steps+":160) 404 NOT_FOUND"),
 		handler(steps, 20, "POST /api/v2/forwards/titler", "indexer.poolTitler.Title", "404 NOT_FOUND; beneath it indexer.poolTitler.Title ("+steps+":20) 404 NOT_FOUND"),
@@ -548,14 +551,15 @@ var counted = Census{
 // that maps to a code a refusal beneath it carries; and a 403
 // beneath an entry a judge names at-call. A rule of a method beside a walk-stopped one, of a
 // function in the walk-stopped decoder's file, of the route layer that runs that decoder, of a
-// caller that passes a stopped function a 403 code, inside work an errgroup runs, and of a 403
-// written with no code are reported too, and so is each way a Drops stop's signature can carry an
-// error out: an error result, an apicode.Code, a slice of structs with an error field, a type
-// that is an error by its value, a callback whose result is an error, a channel of errors, a
-// struct value with a callback field, an http.ResponseWriter, and a function of another package. A
-// refusal in work handed to detached work is not, nor a test against a type whose code no refusal
-// beneath the stop carries, nor a Drops stop that takes a context, a slice of structs that hold
-// any value and a pointer to a struct with a callback, and answers nothing.
+// caller that passes a stopped function a 403 code, inside work an errgroup runs, inside work
+// handed to detached work (a go statement is its caller's own work), and of a 403 written with no
+// code are reported too, and so is each way a Drops stop's signature can carry an error out: an
+// error result, an apicode.Code, a slice of structs with an error field, a type that is an error
+// by its value, a callback whose result is an error, a channel of errors, a struct value with a
+// callback field, an http.ResponseWriter, and a function of another package. A test against a
+// type whose code no refusal beneath the stop carries is not, nor a Drops stop that takes a
+// context, a slice of structs that hold any value and a pointer to a struct with a callback, and
+// answers nothing.
 func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	t.Parallel()
 	const (
@@ -582,6 +586,8 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 		handler(decode, 43, stopsB, "api.refuseForeignProject", "403 PROJECT_SCOPE"),
 		reported(group, 19, "rule", "api.server.readBoth", stopsB+": the function literal at internal/dispatch/api/group.go:19 in api.server.readBoth 403 PROJECT_SCOPE, "+
 			"from its handler, is not reached from its judge"),
+		reported(group, 30, "matrix", "api.refuseLater", stopsB+": api.refuseLater has no state in a capabilityMatrixStates literal"),
+		handler(group, 30, stopsB, "api.refuseLater", "403 PROJECT_SCOPE"),
 		reported(keyed, 7, "held", "api.server.settleKey", "the walk stop of api.server.settleKey holds api.server.settleKey 409 ISSUE_CLOSED (1); "+
 			"beneath it now api.server.settleKey 409 PRECONDITION_FAILED (1)"+pinned),
 		handler(limits, 14, stopsB, "api.server.limitName", "403 PROJECT_SCOPE"),
@@ -593,6 +599,7 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 		drops(54, "api.sweepTrees", "its result 1 ([]treeResult) can hold an error"),
 		drops(66, "api.failedTree", "its result 1 (treeFailure) can hold an error"),
 		drops(70, "api.eachTree", "its parameter store (func(string) error) is a func or a chan that can hold an error"),
+		reported(trees, 72, checkUnread, "api.eachTree", "it calls its parameter store, which a call of api.eachTree passes a value the census cannot follow"),
 		drops(78, "api.feedTrees", "its parameter failures (chan<- error) is a func or a chan that can hold an error"),
 		drops(84, "api.countTrees", "its parameter hooks (treeHooks) is a struct value with a func or a chan field that can hold an error"),
 		drops(88, "api.answerTrees", "its parameter w (http.ResponseWriter) is the answer's http.ResponseWriter"),
@@ -642,4 +649,32 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 	if got, want := census.insertTables(true), []string{"upserts"}; !slices.Equal(got, want) {
 		t.Errorf("the upsert stops name %q, want %q", got, want)
 	}
+}
+
+// A call through a func value or an interface that runs nothing a rule reads is followed as
+// calling nothing, so the census reports none of testdata/inert: a context's cancel function
+// called from a local and from a field it is stored in, a field only time.Now is written to,
+// time.Now passed to a parameter, a local function literal, a parameter's literal and a field's
+// literal that the summary keeps none of, a literal that calls itself through the variable it is
+// assigned to, and a method of an interface whose one type of the module runs nothing a rule reads
+// and whose other values are requests, also where a context's value carries it in a struct
+// (TimedFrom). A field is followed to what a local or another field it copies holds: a cancel
+// function a local holds, and a test seam the table names, whose copy is a test seam too, as is a
+// field only a setter no function of the program calls sets (Client.other). A test seam the table
+// names whose setter a function of the program calls (Gate.open, which Wire sets) is reported.
+func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
+	t.Parallel()
+	frame := corpusTable{statusAnswerers: frameStatusAnswerers, resultOnlyFuncs: frameResultOnlyFuncs, resultOnly: frameResultOnly,
+		seams: map[string]string{
+			"plantinert.options.hook": "only the test file of internal/dispatch/plantinert sets it",
+			"plantinert.Client.other": "only SetOtherForTest sets it, which no function of the program calls",
+			"plantinert.Gate.open":    "the census reports it: Wire, no test, calls its setter",
+		}}
+	pins := held(t, Census{}, "inert").Held
+	plant := "internal/dispatch/plantinert/inert.go"
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(frame.census(pins)), linttest.Unmatched, apiTree),
+		reported(plant, 147, checkUnread, "plantinert.Gate.Pass", "it calls g.open, a func value that is no function literal"),
+		reported(plant, 3, checkUnread, "plantinert.Gate.open", "Census.Seams names it a test seam, and plantinert.Gate.SetOpenForTest, which a function of "+
+			"the program calls, sets it"),
+	)
 }

@@ -548,7 +548,7 @@ func (r *run) layerFaults(stepReach map[string]bool) []finding {
 				continue
 			}
 			if judged == nil {
-				judged = r.walkFrom("", judge).reached()
+				judged = r.judgeWalkFrom(judge).reached()
 			}
 			if !judged[found.node.name] {
 				faults = append(faults, r.c.findingAt(wrap, checkLayers, fmt.Sprintf("%s, from its row of routeLayerTable (%s), is not reached from that row's judge %s, though judgeStep reaches it elsewhere. %s",

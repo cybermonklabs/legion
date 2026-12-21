@@ -39,6 +39,12 @@
 // and each write beneath it (writes.go), and counts each refusal its own body makes at a sink as
 // a rule all the same, since a status it writes is the answer.
 //
+// Nothing a walk cannot follow passes silently: on every walk, the pin walks beneath the stops
+// among them, a call no summary site matches, a call of an interface method whose implementations
+// the program cannot list, a call of a type parameter's method and a call through a func value the
+// walk cannot follow report at their place, as does an error type's own Is or As method whose
+// form the census cannot read (unread.go).
+//
 // The capability route itself writes nothing: the walk from its handler and from every judge
 // reports each statement off its read-only transaction that is no read, each lock and each
 // transaction's begin or end, each write that is no SQL and each call it cannot follow (writes.go).
@@ -114,6 +120,7 @@ const (
 	checkDrops  = "drops"
 	checkMatrix = "matrix"
 	checkInput  = "input"
+	checkUnread = "unread"
 )
 
 func judgePass(pass *analysis.Pass, table Census) error {
@@ -171,6 +178,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	judges, faults := c.judges()
 	findings = append(findings, faults...)
 	r := &run{c: c, stops: resolved, beneath: map[*node][]beneathRead{}, walks: map[string]*walk{}, convertedStops: map[*node][]string{}}
+	r.readUnread(table)
 	if table.RowIndependent != nil {
 		found, faults := c.readFirst(table.RowIndependent)
 		findings = append(findings, faults...)
@@ -200,6 +208,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, r.layerFaults(reaches[""].layers)...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
 	findings = append(findings, c.writes(table, judges)...)
+	findings = append(findings, r.unreadFaults()...)
 	return findings, held
 }
 

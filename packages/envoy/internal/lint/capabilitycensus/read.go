@@ -6,7 +6,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"iter"
 	"maps"
 	"net/http"
 	"slices"
@@ -15,7 +14,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
@@ -42,9 +40,8 @@ const (
 	// unreadRoutes is the subject of a fault of a route declaration the census reads no route off.
 	unreadRoutes = "routes"
 	// errgroupPath is the package whose Group runs each function its Go is given on a goroutine
-	// its caller waits for (Wait): the caller can answer with that function's error, through Wait
-	// or through what the function leaves in the caller's state, so the walk runs it as the
-	// caller's own work.
+	// its caller waits for (Wait), whose error the caller answers only through Wait's result: a
+	// judge's walk counts that function only where the caller carries Wait's result (unread.go).
 	errgroupPath = "golang.org/x/sync/errgroup"
 
 	fromHandler = "its handler"
@@ -187,6 +184,9 @@ type call struct {
 	walk       []*node
 	startup    []passedAt
 	implements map[*node][]string
+	// goes marks the call of a go statement: its function's result reaches no caller, so a judge's
+	// walk counts nothing it runs (walk.callees).
+	goes bool
 }
 
 // passedAt is a call of a function whose parameter holds a func value read elsewhere, by the
@@ -325,8 +325,10 @@ type reader struct {
 	returnsGuess   map[followKey][]value
 	returnsLow     int
 	returnsGrew    bool
-	// matches is whether each named type decides a match (decidesMatch), read once.
-	matches map[*types.Named]bool
+	// matches is whether each named type decides a match (decidesMatch), read once; matchers what
+	// each error type's own Is or As method matches (readMatchers).
+	matches  map[*types.Named]bool
+	matchers map[*node]*matcher
 	// production is each package path of the production closure (productionPath); attributed
 	// whether each held parameter is attributable, read once; and converted each module type a
 	// declared function converts to an interface (program.Package.Converted), by the function,
@@ -339,6 +341,15 @@ type reader struct {
 	declared map[string][]string
 	// layerTable is routeLayerTable read row by row, with the calls its rows settle (readLayers).
 	layerTable layerTable
+	// seams is Census.Seams; seamsMet each seam a walk read a stored value of (storedFuncs),
+	// seamStored each one a non-test file writes anything but a setter's parameter in, and
+	// seamSetters, by seam, each function that sets it and that a function of the program calls;
+	// storedNames each variable's or field's key as the census names it (storedName).
+	seams       map[string]string
+	seamsMet    map[string]bool
+	seamStored  map[string]bool
+	seamSetters map[string]map[*node]bool
+	storedNames map[string]string
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, table Census) *reader {
@@ -355,6 +366,8 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		funcsRead: map[funcsKey]funcs{}, returnsRead: map[followKey][]value{}, handedRead: map[handedKey][]value{},
 		returnsReading: map[followKey]int{}, returnsGuess: map[followKey][]value{}, matches: map[*types.Named]bool{},
 		attributed: map[paramKey]bool{}, converted: map[*program.Func][]string{}, declared: map[string][]string{},
+		seams: table.Seams, seamsMet: map[string]bool{}, seamStored: map[string]bool{}, seamSetters: map[string]map[*node]bool{},
+		storedNames: map[string]string{},
 	}
 	for _, pkg := range prog.Packages {
 		for _, each := range pkg.Converted {
@@ -778,8 +791,9 @@ func mentions(root ast.Node, name string) bool {
 	return found
 }
 
-// readCalls reads the calls each function's own body makes on its own goroutine and the literals
-// the walk enters with it: an api function's from its syntax, any other's from its summary.
+// readCalls reads the calls each function's own body makes and the literals the walk enters with
+// it, a go statement's and an asynchronous call's among them, which the walk reads as the caller's
+// own work: an api function's from its syntax, any other's from its summary.
 func (r *reader) readCalls(n *node) {
 	if n.api {
 		r.readOwnCalls(n)
@@ -788,20 +802,9 @@ func (r *reader) readCalls(n *node) {
 	if n.fn == nil {
 		return
 	}
-	detached := map[*program.Func]bool{}
 	for _, site := range n.fn.Calls {
-		if site.Call.Flags&program.InGo != 0 {
-			continue
-		}
-		if async(site) {
-			for _, argument := range site.Arguments {
-				for _, passed := range argument.Funcs {
-					detached[passed] = true
-				}
-			}
-		}
-		c := &call{site: site}
-		for callee := range callees(site) {
+		c := &call{site: site, goes: site.Call.Flags&program.InGo != 0}
+		for callee := range site.Targets() {
 			if each := r.nodes[callee]; each != nil && !each.renders && r.rowCallee(site, each) {
 				c.callees = append(c.callees, each)
 			}
@@ -810,27 +813,8 @@ func (r *reader) readCalls(n *node) {
 		n.calls = append(n.calls, c)
 	}
 	for _, fn := range r.held[n.fn] {
-		if !fn.Function.Goes && !detached[fn] {
-			n.literals = append(n.literals, r.nodes[fn])
-		}
+		n.literals = append(n.literals, r.nodes[fn])
 	}
-}
-
-// async reports whether a call hands the functions it is passed to another goroutine
-// (copylockorder.Callees): work a refusal of the request's never comes from. An errgroup.Group's
-// Go is not one (errgroupPath).
-func async(site *program.CallSite) bool {
-	name := site.Callee.Name[strings.LastIndex(site.Callee.Name, ".")+1:]
-	return (name == "Go" && site.Callee.Path != errgroupPath) || (name == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, site.Callee.Path))
-}
-
-// callees is each function a call may run, as copylockorder.Callees reads it, and each function an
-// errgroup.Group's Go is passed, which runs as its caller's own work (errgroupPath).
-func callees(site *program.CallSite) iter.Seq[*program.Func] {
-	if site.Callee.Path == errgroupPath && site.Callee.Name[strings.LastIndex(site.Callee.Name, ".")+1:] == "Go" {
-		return site.Targets()
-	}
-	return copylockorder.Callees(site)
 }
 
 // rowCallee reports whether callee is a function a call site may run: any, but for a call of
@@ -856,8 +840,7 @@ func (r *reader) rowCallee(site *program.CallSite, callee *node) bool {
 }
 
 // readOwnCalls reads an api function's calls from its syntax, each matched to the call the
-// summary keeps at its place, and the literals its body declares that the walk enters with it:
-// each but one a go statement or an asynchronous call is handed (async).
+// summary keeps at its place, and the literals its body declares that the walk enters with it.
 func (r *reader) readOwnCalls(n *node) {
 	var sites map[report.Site][]*program.CallSite
 	if n.fn != nil {
@@ -866,56 +849,36 @@ func (r *reader) readOwnCalls(n *node) {
 			sites[site.Site()] = append(sites[site.Site()], site)
 		}
 	}
+	goes := map[*ast.CallExpr]bool{}
 	ast.Inspect(n.body, func(visited ast.Node) bool {
 		switch x := visited.(type) {
-		case *ast.FuncLit, *ast.GoStmt:
-			return false
-		case *ast.CallExpr:
-			n.calls = append(n.calls, r.callOf(x, sites))
-		}
-		return true
-	})
-	var visit func(visited ast.Node) bool
-	visit = func(visited ast.Node) bool {
-		switch x := visited.(type) {
-		case *ast.GoStmt:
-			return false
 		case *ast.FuncLit:
 			if lit := r.byLit[x]; lit != nil {
 				n.literals = append(n.literals, lit)
 			}
 			return false
+		case *ast.GoStmt:
+			goes[x.Call] = true
 		case *ast.CallExpr:
-			if r.asyncCall(x) {
-				ast.Inspect(x.Fun, visit)
-				for _, argument := range x.Args {
-					if _, literal := ast.Unparen(argument).(*ast.FuncLit); !literal {
-						ast.Inspect(argument, visit)
-					}
-				}
-				return false
-			}
+			c := r.callOf(x, sites)
+			c.goes = goes[x]
+			n.calls = append(n.calls, c)
 		}
 		return true
-	}
-	ast.Inspect(n.body, visit)
-}
-
-func (r *reader) asyncCall(c *ast.CallExpr) bool {
-	fn := r.calledFunc(c)
-	return fn != nil && ((fn.Name() == "Go" && fn.Pkg().Path() != errgroupPath) || (fn.Name() == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, fn.Pkg().Path())))
+	})
 }
 
 // callOf is c with the functions it may run: those of the call the summary keeps at its place, but
-// a method that renders or unwraps a value, which answers for no refusal. A call of ruleAtCallOf
-// runs ruleAtCallOf alone.
+// a method that renders or unwraps a value, which answers for no refusal, and a function a call of
+// pgx is passed, which the sink follows into its returns where a collector calls it back
+// (calledBack) and no walk enters. A call of ruleAtCallOf runs ruleAtCallOf alone.
 func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSite) *call {
 	fn := r.calledFunc(c)
 	each := &call{expr: c, called: fn}
 	if site, ok := report.SiteOf(r.pass, c.Pos()); ok {
 		name := ""
 		if fn != nil {
-			name = funcName(fn)
+			name = r.siteName(fn)
 		}
 		for _, held := range sites[site] {
 			if held.Name == name && held.Call.Arity == len(c.Args) {
@@ -937,13 +900,28 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 		}
 		return each
 	}
-	for callee := range callees(each.site) {
+	targets := each.site.Targets()
+	if each.site.Callee.Path == pgxPath {
+		targets = each.site.Runs()
+	}
+	for callee := range targets {
 		if node := r.nodes[callee]; node != nil && !node.renders && r.rowCallee(each.site, node) {
 			each.callees = append(each.callees, node)
 		}
 	}
 	r.readImplements(each)
 	return each
+}
+
+// siteName is fn as a call site of the summary names what it calls (program.CallSite.Name):
+// funcName, but for a function or a concrete method of a package outside the program, which no
+// summary carries the name of, by its package's path.
+func (r *reader) siteName(fn *types.Func) string {
+	name := funcName(fn)
+	if recv := fn.Signature().Recv(); recv != nil && types.IsInterface(recv.Type()) || r.prog.Package(fn.Pkg().Path()) != nil {
+		return name
+	}
+	return fn.Pkg().Path() + strings.TrimPrefix(name, fn.Pkg().Name())
 }
 
 // readMappings reads which error types and package-level errors writeHandlerError and the
@@ -1398,8 +1376,9 @@ func (r *reader) accessPredicate(c *ast.CallExpr) string {
 }
 
 // readRefusals reads the refusals each body makes. A constructor is found only once the
-// constructors it returns are, and a type whose Unwrap returns a refusal is mapped as that refusal
-// only once the refusal is read, so the bodies are read again until neither changes.
+// constructors it returns are, and a type whose Unwrap returns a refusal, or whose Is or As matches
+// a mapped error (mapMatches), is mapped as that refusal only once the refusal is read, so the
+// bodies are read again until neither changes.
 func (r *reader) readRefusals(files []*ast.File) {
 	for _, name := range r.fixedWriters() {
 		for _, n := range r.named[name] {
@@ -1408,6 +1387,7 @@ func (r *reader) readRefusals(files []*ast.File) {
 			}
 		}
 	}
+	r.readMatchers()
 	for {
 		r.refusalVars = maps.Clone(r.mappedVars)
 		r.readRefusalVars(files)
@@ -1431,6 +1411,7 @@ func (r *reader) readRefusals(files []*ast.File) {
 				}
 			}
 		}
+		changed = r.mapMatches() || changed
 		if !changed {
 			return
 		}

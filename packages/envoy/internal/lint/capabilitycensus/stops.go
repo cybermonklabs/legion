@@ -129,6 +129,17 @@ type Census struct {
 	// of the capability route's writes passes, by site (the form the method's or the field's
 	// name, the ordinal among the function's Deps calls of that form), each with its reason.
 	Calls map[SiteKey]Call
+	// Seams are the test seams, each a func-typed variable or field that no non-test file of its
+	// package stores, by the census's name ("api.lockHook", "docs.Service.hook"), each with its
+	// reason: a call through one calls nothing on every walk, and a call through any other such
+	// variable or field the walks cannot follow (unread.go).
+	Seams map[string]string
+	// DepsFields are the func-typed fields of package api's Deps that only the copy from DepsInput
+	// stores, whose functions main wires in, by the census's name ("api.Deps.ResolveWriteDestinations"),
+	// each with what the write does with the field's error and results, checked against main's
+	// implementation: a call through one calls nothing on the walks of the rules (unread.go), and a
+	// field of that shape the table does not name reports.
+	DepsFields map[string]string
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
 	// its write writes, or no table for a statement that writes none.
@@ -291,6 +302,98 @@ var Stops = Census{
 	ThirdParty:      thirdParty,
 	Calls:           depsCalls,
 	Resolution:      resolutionWrites,
+	Seams:           testSeams,
+}
+
+// testSeams are the server closure's test seams (Census.Seams): each func-typed variable or field
+// that only test code sets, its package's test files or a setter only tests call, directly or
+// through the field a constructor copies it from. The census checks each entry at every head: one
+// that a non-test file stores, or that a function its program calls sets, is reported.
+var testSeams = map[string]string{
+	"api.deliveryHub.observe":                      "only test files of internal/dispatch/api set it",
+	"api.eventStreamRelay.afterRead":               "only test files of internal/dispatch/api set it",
+	"api.eventStreamRelay.aroundPage":              "only test files of internal/dispatch/api set it",
+	"api.eventStreamRelay.aroundRead":              "only test files of internal/dispatch/api set it",
+	"api.serverCommentsState.beforeCommentCommit":  "only test files of internal/dispatch/api set it",
+	"api.serverCommentsState.mentionLookupBound":   "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.adviceQueryHook":        "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.beforeCrossProjectRead": "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.beforeDuplicateRead":    "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.nearCopyRowID":          "only test files of internal/dispatch/api set it",
+	"api.serverWriteState.afterIssueLoad":          "only test files of internal/dispatch/api set it",
+	"api.serverWriteState.afterMentionCopyRule":    "only test files of internal/dispatch/api set it",
+	"api.serverWriteState.statusChangeAfterStep":   "only test files of internal/dispatch/api set it",
+	"architecture.Importer.afterCalledAt":          "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterFailureSuperseded": "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterFlightTaken":       "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterSourcesLocked":     "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterSyncRefusal":       "only test files of internal/dispatch/architecture set it",
+	"bus.Client.afterInstall":                      "only test files of internal/bus set it",
+	"bus.Client.beforeSubjectsKept":                "only test files of internal/bus set it",
+	"bus.connectOpts.afterCoreSendFlush":           "only test files of internal/bus set it",
+	"bus.connectOpts.afterPublishTransport":        "only WithAfterPublishTransport sets it, and only tests call that",
+	"bus.connectOpts.beforeCoreSendFlush":          "only test files of internal/bus set it",
+	"bus.connectOpts.beforeRequestFlush":           "only test files of internal/bus set it",
+	"bus.connectOpts.beforeRequestSend":            "only test files of internal/bus set it",
+	"bus.connectOpts.beforeRequestWait":            "only test files of internal/bus set it",
+	"bus.connectOpts.beforeStoredSend":             "only test files of internal/bus set it",
+	"bus.connectOpts.closedHook":                   "only test files of internal/bus set it",
+	"bus.connectOpts.jetStreamWatchTaken":          "only test files of internal/bus set it",
+	"bus.connectOpts.lifeEndGate":                  "only test files of internal/bus set it",
+	"bus.connectOpts.reconnectErrClock":            "only WithReconnectErrClock sets it, and only tests call that",
+	"bus.connectOpts.reconnectWaitTick":            "only test files of internal/bus set it",
+	"bus.connectOpts.signalledRecordRead":          "only test files of internal/bus set it",
+	"bus.connectOpts.watchRead":                    "only test files of internal/bus set it",
+	"docs.PgVersioned.beforeFold":                  "only test files of internal/dispatch/docs set it",
+	"docs.PgVersioned.storedHistoryHeld":           "only test files of internal/dispatch/docs set it",
+	"docs.Service.admissionRendered":               "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterAnchorRefresh":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterCaptureAuthorsTake":         "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterCaptureFork":                "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterForkRead":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterLiveCommit":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterMarkMiss":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterPublishRefused":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterReadWarm":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRetireLeft":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRetireReserved":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRoomClosePinned":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRoomCloseReserved":          "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRoomClosed":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleLock":                 "only AfterSettleLockForTest sets it, and only tests call that",
+	"docs.Service.afterSettleRead":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleReconcile":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleTreeRead":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleVersionRead":          "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleVersionWrite":         "only AfterSettleVersionWriteForTest sets it, and only tests call that",
+	"docs.Service.afterSettleWarm":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSocketAdmitted":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSocketIssueRead":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSocketPreload":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterStateLookup":                "only test files of internal/dispatch/docs set it",
+	"docs.Service.awaitingRetirement":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeAwarenessResolve":          "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeCloseBehindHeadLock":       "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeFailedEviction":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeFlushMeasure":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforePublish":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeRefusedAppendClose":        "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeSettleCommit":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeSettleStart":               "only BeforeSettleStartForTest sets it, and only tests call that",
+	"docs.Service.beforeSettleVersionRender":       "only test files of internal/dispatch/docs set it",
+	"docs.Service.betweenCloseSnapshotReads":       "only test files of internal/dispatch/docs set it",
+	"docs.Service.checkRendering":                  "only test files of internal/dispatch/docs set it",
+	"docs.Service.inServiceTransaction":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.retireEntered":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.settlementWoke":                  "only test files of internal/dispatch/docs set it",
+	"docs.awarenessWindows.beforeRaise":            "only test files of internal/dispatch/docs set it",
+	"docs.roomCatchUps.afterRead":                  "only test files of internal/dispatch/docs set it",
+	"docs.roomServer.awaitingCloseGate":            "only test files of internal/dispatch/docs set it",
+	"docs.roomSync.listening":                      "only test files of internal/dispatch/docs set it",
+	"events.Horizon.afterObservationBoundary":      "only test files of internal/dispatch/events set it",
+	"events.Horizon.afterObservationParked":        "only test files of internal/dispatch/events set it",
+	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
+	"pmdoc.readBackObserver":                       "only test files of internal/dispatch/pmdoc set it",
 }
 
 // resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
