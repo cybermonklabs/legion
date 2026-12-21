@@ -43,7 +43,8 @@ func TestNativeClockBuild(t *testing.T) {
 	if err != nil {
 		missing = append(missing, "native clock requires cache configuration: "+err.Error())
 	}
-	if out == "" || tools == "" || os.Getenv("CARRY_NATIVE_CLOCK_RECORDER") == "" || os.Getenv("CARRY_NATIVE_CLOCK_POLICY") == "" {
+	outputRoot := os.Getenv("CARRY_NATIVE_CLOCK_OUTPUT_ROOT")
+	if out == "" || tools == "" || outputRoot == "" || os.Getenv("CARRY_NATIVE_CLOCK_RECORDER") == "" || os.Getenv("CARRY_NATIVE_CLOCK_POLICY") == "" {
 		missing = append(missing, "native clock requires .github/scripts/prove-carry-native-clock.sh's receipt setup")
 	}
 	for _, message := range missing {
@@ -69,14 +70,32 @@ func TestNativeClockBuild(t *testing.T) {
 	// The launcher selects Bazel from the frozen fixture's own .bazelversion. Record that
 	// selected backend's release and install identity, and refuse any other release.
 	c.tool(t, "bazel", "version")
-	code, backend, stderr := c.bazel("info", "release", "install_base")
+	code, backend, stderr := c.bazel("info", "release", "install_base", "output_base", "repository_cache")
 	if code != 0 {
-		t.Fatalf("bazel info release install_base in the fixture: exit %d\n%s", code, tail(stderr))
+		t.Fatalf("bazel info release install_base output_base repository_cache in the fixture: exit %d\n%s", code, tail(stderr))
 	}
 	nativeClockWrite(t, filepath.Join(out, "native-bazel.txt"), []byte(backend))
 	pinned := strings.TrimSpace(testrepo.Read(t, c.dir, ".bazelversion"))
 	if !slices.Contains(strings.Split(backend, "\n"), "release: release "+pinned) {
 		t.Fatalf("the native Bazel backend is not the fixture's .bazelversion %s:\n%s", pinned, backend)
+	}
+	info := map[string]string{}
+	for line := range strings.Lines(backend) {
+		if key, value, ok := strings.Cut(strings.TrimSuffix(line, "\n"), ": "); ok {
+			info[key] = value
+		}
+	}
+	// The script's cleanup removes its scratch directory on every exit, and the nested output
+	// root with it, only while each nested server keeps its output base under that root.
+	nestedRoot, nestedBase := nativeClockResolved(outputRoot), nativeClockResolved(info["output_base"])
+	if !strings.HasPrefix(nestedBase, nestedRoot+string(filepath.Separator)) {
+		t.Fatalf("the nested Bazel's output base %q is not under CARRY_NATIVE_CLOCK_OUTPUT_ROOT %s:\n%s", nestedBase, nestedRoot, backend)
+	}
+	// The fixture's repositories come from the runner's repository cache, so its home rc must
+	// apply beside the policy rc.
+	want := nativeClockResolved(strings.TrimSuffix(strings.TrimPrefix(cachePolicy, "common --repository_cache="), "\n"))
+	if got := nativeClockResolved(info["repository_cache"]); got != want {
+		t.Fatalf("the nested Bazel's repository cache %q is not the runner's %s:\n%s", got, want, backend)
 	}
 	// Read Bazelisk's version/platform-to-content mapping, the same standard download cache
 	// setup-bazel fills. This identity belongs to the fixture-selected version, not the outer
@@ -374,6 +393,24 @@ func nativeClockCacheConfiguration() ([]byte, string, error) {
 		}
 	}
 	return nil, "", fmt.Errorf("%s sets no common --repository_cache=<absolute path>", path)
+}
+
+// nativeClockResolved is p cleaned, with the symlinks of its longest existing prefix resolved:
+// Bazel prints resolved paths, a configured path can pass through a symlink, and a directory
+// Bazel has not made yet is no mismatch.
+func nativeClockResolved(p string) string {
+	if p == "" {
+		return ""
+	}
+	p = filepath.Clean(p)
+	for dir, rest := p, ""; ; dir, rest = filepath.Dir(dir), filepath.Join(filepath.Base(dir), rest) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		if filepath.Dir(dir) == dir {
+			return p
+		}
+	}
 }
 
 // nativeClockRequireBuilt fails unless the native build's own event stream reports each derived

@@ -268,10 +268,21 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"missing diff", "missing base", "short base", "base without patches", "unclean path", "invalid declared base", "conflicting declared base"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string // a detail the refusal must name, beside bad-move-map
+	}{
+		{name: "missing diff"},
+		{name: "missing base"},
+		{name: "short base"},
+		{name: "base without patches"},
+		{name: "unclean path"},
+		{name: "invalid declared base"},
+		{name: "conflicting declared base", want: "it conflicts at " + strconv.Quote(patchFile)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			m, diff := f.m, f.diff
-			switch name {
+			switch tc.name {
 			case "missing diff":
 				m.Patches = []string{"absent.diff"}
 			case "missing base":
@@ -296,8 +307,8 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 			if !strings.Contains(out, "bad-move-map") {
 				t.Fatalf("invalid declaration was not refused:\n%s", out)
 			}
-			if name == "conflicting declared base" && (!strings.Contains(out, "it conflicts at "+strconv.Quote(patchFile)) || strings.Contains(out, "<nil>")) {
-				t.Fatalf("a patch that conflicts on its declared base is refused without naming %s:\n%s", patchFile, out)
+			if tc.want != "" && (!strings.Contains(out, tc.want) || strings.Contains(out, "<nil>")) {
+				t.Fatalf("the refusal does not name %q:\n%s", tc.want, out)
 			}
 			if testrepo.Git(t, f.dir, "status", "--porcelain") != "" {
 				t.Fatal("invalid declaration wrote the checkout")

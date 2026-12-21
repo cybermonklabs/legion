@@ -141,13 +141,21 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+# Bash runs the EXIT trap for a fatal signal with $? at 0, so each signal exits with its own
+# status first, and cleanup keeps it.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 mkdir "$scratch/bin" "$scratch/real-tools" "$scratch/wrappers" "$scratch/source" "$scratch/tmp" "$scratch/bazel"
 export CARRY_NATIVE_CLOCK_TOOLS="$scratch/real-tools"
 export CARRY_NATIVE_CLOCK_POLICY="$scratch/native.bazelrc"
 export CARRY_NATIVE_CLOCK_RECORDER="$scratch/wrappers/legion-carry"
+# Every nested Bazel keeps its output root, install base included, in this scratch, so cleanup's
+# rm -rf removes it on any exit; TestNativeClockBuild refuses an output base outside it.
+export CARRY_NATIVE_CLOCK_OUTPUT_ROOT="$scratch/bazel"
 # Local actions run two CPUs at a time, which bounds a cold run's compiles; --jobs stays the home
 # rc's, so remote cache lookups, which use no local CPU, wait in parallel.
-printf 'build --local_resources=cpu=2\n' > "$CARRY_NATIVE_CLOCK_POLICY"
+printf 'startup --output_user_root=%s\nbuild --local_resources=cpu=2\n' "$CARRY_NATIVE_CLOCK_OUTPUT_ROOT" > "$CARRY_NATIVE_CLOCK_POLICY"
 cp "$CARRY_NATIVE_CLOCK_POLICY" "$CARRY_NATIVE_CLOCK_OUTPUTS/native.bazelrc"
 cp "$self" "$CARRY_NATIVE_CLOCK_OUTPUTS/setup.sh"
 # The runner's HOME remains intact. The scenario requires its repository-cache configuration and
@@ -160,8 +168,6 @@ done > "$CARRY_NATIVE_CLOCK_OUTPUTS/compile-policy.txt"
 export GOPROXY='https://proxy.golang.org|direct' GOSUMDB=sum.golang.org
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 export TMPDIR="$scratch/tmp"
-# Nested Bazel's output root belongs to this scratch run, not the outer server running it.
-export TEST_TMPDIR="$scratch/bazel"
 # The outer checkout's verified backend digest must not constrain another graph's Bazel pin.
 unset GOTMPDIR BAZELISK_VERIFY_SHA256
 for tool in git go bazel sha256sum; do
@@ -191,8 +197,7 @@ git -C "$scratch/source" add -A
 source_tree=$(git -C "$scratch/source" write-tree)
 git -C "$scratch/source" rev-parse "$source_tree:tools" "$source_tree:packages/envoy/go.mod" > "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-source.txt"
 # The scenario runs as it runs by hand, outside a Bazel test: with TEST_SRCDIR set, testrepo builds
-# no legion-carry and wants the binary of a go_test's data, and with TEST_TMPDIR set, the nested
-# Bazel puts its output root there.
+# no legion-carry and wants the binary of a go_test's data.
 unset "${!TEST_@}" "${!RUNFILES_@}" "${!GTEST_@}" TESTBRIDGE_TEST_ONLY XML_OUTPUT_FILE JAVA_RUNFILES PYTHON_RUNFILES
 go version > "$CARRY_NATIVE_CLOCK_OUTPUTS/go-version.txt"
 go env -json GOVERSION GOROOT GOTOOLCHAIN GOOS GOARCH GOFLAGS GOWORK GOPROXY GOSUMDB GOCACHE GOMODCACHE GOPATH \

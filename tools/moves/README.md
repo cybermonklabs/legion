@@ -668,7 +668,8 @@ It checks target names, root-internal visibility, unchanged model visibility and
 Ordinary formatter tests and the default test target do not acquire this compile.
 
 The Bazel test `//tools/moves/cmd/legion-carry:native_clock_test` runs it through `.github/scripts/prove-carry-native-clock.sh`.
-Merge groups and the daily run select it, and a pull request runs it when its change reaches the test's inputs: a warm run takes about 370 seconds, under the 600 that would tag it `slow`.
+A pull request leaves it out, because it is `external` and its deadline gives it Bazel's `eternal` timeout; merge groups, the merge train and the daily run select it (`CONTRIBUTING.md`).
+A warm run takes about 370 seconds.
 It is tagged `named-opt-in`, so a dispatch that names `test-arm64` runs it only with `-f named-opt-in=true`.
 It fetches the pinned fixture and the repositories of the fixture's own Bazel, so it reads the network and is `external`: the test cache never answers it, and every run that selects it runs it.
 It is `exclusive`: a run whose nested actions the remote cache does not hold uses more than 10 GiB of the 16 GB runner.
@@ -678,11 +679,42 @@ It runs one quick control for each prerequisite with that one input taken away: 
 Each control must fail before any build and name its missing prerequisite.
 It then runs `TestNativeClockBuild` alone and requires it to run and pass, with no skipped, failed, extra or absent test result.
 Its nested Bazel commands run local actions two CPUs at a time (`--local_resources=cpu=2`) and keep the runner's `--jobs`, so a run whose actions the remote cache holds looks them up in parallel.
-The target's 2040-second deadline (`bazel/sh/deadline.sh`) bounds the whole run, and the script ends its own work 60 seconds before it, for its receipts, naming the step that overruns.
-The deadline is the least whole minute of at least 2040 seconds that also leaves 60 seconds plus 1.5 times the slowest measured run of the script, so a runner half again slower still passes.
+The target's deadline (`bazel/sh/deadline.sh`) bounds the whole run, and the script ends its own work 60 seconds before it, for its receipts, naming the step that overruns.
+`BUILD.bazel` states the deadline's rule beside it, with the measured run it rests on.
 `BAZELISK_HOME` is the Bazelisk launcher cache: Bazelisk selects the native Bazel from the frozen fixture's own `.bazelversion`.
 `HOME` must hold the `.bazelrc` whose repository-cache configuration the scenario requires; the target inherits both, and CI's `setup-bazel` sets them.
 The script writes its evidence under `$TEST_UNDECLARED_OUTPUTS_DIR/native-clock/` and its scratch under `TMPDIR`, which it removes on exit once every writer it started, nested Bazel servers among them, has stopped.
+Every nested Bazel keeps its output root, install base included, in that scratch: the policy rc that each nested command gets as a `--bazelrc` startup flag sets `--output_user_root`, and `TestNativeClockBuild` fails, naming the path, where `bazel info output_base` lies outside it.
+It also fails unless the nested Bazel's `repository_cache` is the one the runner's `.bazelrc` sets.
+A SIGKILL of the script runs no trap, so it leaves the scratch.
+
+The native query is the original one-deep reverse dependencies union changed Go directories, excluding the moved packages.
+For both the moved packages plus model and every importer package, it queries all `go_library`, `go_test` and `go_binary` rules.
+The two complete target sets are derived from this transformed pinned tree by that native query, not read from a list: the moved packages plus untouched `model`, and every importer package.
+A failed query, an empty set or a moved package or `model` with no Go target fails the scenario.
+The frozen clock proof recorded 10 moved/model targets and 300 importer targets on the same pinned tree; those counts are a historical baseline kept beside each derived count in `targets/derivation.json`, not a gate.
+Each derived set is saved and built whole with `bazel build --keep_going --target_pattern_file=<saved-derived-file>`, keeping its native BEP.
+The build's own events must report each derived base target completed successfully with an empty aspect; an aspect-only completion cannot satisfy it.
+Immediately before each actual build, after its queries, `states/before-build-<group>/` binds HEAD, index, full working diff and current configuration to that invocation; `states/after-build-<group>/` retains any changes the build generates.
+A missing query/build result or nonzero child exit cannot pass.
+
+`native-clock/` holds:
+
+- `commands/<tool>.<id>/command.json`, `stdout`, `stderr`, `exit`, `stdout.exit`, `stderr.exit` and `finished` for recorded CLI, Git, Go, Bazel and buildtools children, including children the real CLI starts.
+  Both stream writers are waited on by PID and must succeed; a failed evidence write cannot return command success.
+  Commands retain their complete argv, cwd, times and allowlisted effective policy, not a full environment or process listing.
+
+- `controls/<prerequisite>.jsonl`, `.stderr`, `.exit` and `.accepted.json` for each missing-prerequisite control, and `native-events.*` and `events-accepted.json` for the positive scenario.
+
+- `maps/` and `states/<stage>/` for actual maps and patches, commit/index/tree identities, status, full generated diffs and original/native-generated module and Bazel configuration states.
+
+- `targets/clock-build-*.txt` and `clock-build-*.bep.json` for each complete derived set and its build, with `targets/derivation.json` (derived counts, targets by package and the historical baseline) and the derivation's inputs, `targets/importer-rdeps.txt`, `changed-go-directories.txt`, `emptied-go-directories.txt` and `importer-packages.txt`.
+
+- Source identity, selected tool/module pins, actual tool build information and binary/SDK hashes, plus explicit compile/cache policy.
+  `compile-policy.txt` records the actual exported `GOMAXPROCS`, `GOFLAGS`, `GOTOOLCHAIN`, `GOWORK` and `GOENV` values, not an environment dump.
+  `native-bazel.txt` (the fixture-selected backend's release, install base, output base and repository cache), `native-bazel-metadata.txt` and `native-bazel.sha256` identify that backend independently of the outer checkout's backend.
+  The runner's own `.bazelrc` is hashed (`runner-bazelrc.sha256`), not copied, and only its repository-cache line is kept (`cache-policy.txt`), so authentication configuration is not published.
+
 Outside CI, run the target with its result taken from no cache:
 
 ```bash

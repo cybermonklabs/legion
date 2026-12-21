@@ -982,14 +982,21 @@ func newWholePatchSplit(t *testing.T, w wholeMap, patched string) (split, manife
 	if err != nil || native.Clean || !slices.Equal(native.Conflicted, []string{entryPath("alpha")}) {
 		t.Fatalf("fixture must produce a native patch conflict at entry alpha: %+v, %v", native, err)
 	}
-	m.Patches, m.PatchesBase = []string{"change.diff"}, s.base
+	return s, onMainPatched(t, &s, m, s.base, string(diff)), native
+}
+
+// onMainPatched commits m to main with diff as its one patch on patchesBase, and returns the
+// map it commits.
+func onMainPatched(t *testing.T, s *split, m manifest.Manifest, patchesBase, diff string) manifest.Manifest {
+	t.Helper()
+	m.Patches, m.PatchesBase = []string{"change.diff"}, patchesBase
 	data, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	registry := manifest.RegistryDir + "/" + m.ID + "/"
-	onMain(t, &s, map[string]string{registry + "manifest.json": string(data), registry + "change.diff": string(diff)}, nil, nil)
-	return s, m, native
+	onMain(t, s, map[string]string{registry + "manifest.json": string(data), registry + "change.diff": diff}, nil, nil)
+	return m
 }
 
 // The whole-file recovery must split the author's resolved content without applying a patch
@@ -1374,13 +1381,7 @@ func TestCarrySplitWholePatchMergesOverTheMergeBaseNotPatchesBase(t *testing.T) 
 	testrepo.Git(t, dir, "update-ref", "refs/heads/main", s.upstream)
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", s.base)
 	s.head = testrepo.Commit(t, dir, map[string]string{splitShared: head}, nil, "branch work")
-	m.Patches, m.PatchesBase = []string{"change.diff"}, patchesBase
-	data, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := manifest.RegistryDir + "/" + m.ID + "/"
-	onMain(t, &s, map[string]string{registry + "manifest.json": string(data), registry + "change.diff": string(diff)}, nil, nil)
+	m = onMainPatched(t, &s, m, patchesBase, string(diff))
 
 	o := runCarry(t, carry.Options{Dir: s.dir, Target: "main"})
 	if o.err != nil || o.code != 0 {

@@ -75,9 +75,7 @@ go_test(
 # every run that selects it runs it, and named-opt-in keeps it off a dispatch that names test-arm64
 # unless the dispatch asks for it. A cold run uses more than 10 GiB of the 16 GB runner, so it is
 # exclusive. Its Bazel and its cache configuration are the runner's (BAZELISK_HOME, HOME's
-# .bazelrc). The deadline is the scenario's bound, which the script ends its own work 60 seconds
-# before. It is the least whole minute of at least 2040 seconds that also leaves 60 seconds plus
-# 1.5 times the slowest measured run of this script, so a runner half again slower still passes.
+# .bazelrc).
 step_test(
     name = "native_clock_test",
     command = [
@@ -89,6 +87,10 @@ step_test(
         "//packages/envoy:go.mod",
         "//tools:tree",
     ],
+    # The scenario's bound, which the script ends its own work 60 seconds before: the least whole
+    # minute of at least 2040 seconds that also leaves 60 seconds plus 1.5 times the slowest
+    # measured run of the scenario, so a runner half again slower still passes. That run is
+    # 1,298.7 s, cold with no remote cache (run 50683450074): 60 + 1.5 * 1,298.7 = 2,008.05 s.
     deadline = 2040,
     env_inherit = [
         "BAZELISK_HOME",
