@@ -26,37 +26,20 @@ type OpenRun struct {
 }
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
-// (EventSettle), in order: the attestation settle and the owner's sign-offs, until the sign-off pass
-// moves nothing (settleSignOffsToRest), the end of the issue's own runs that are over, the release of its
-// own retro held for its children, the join of its own tasks whose join wait a re-admission carried,
-// and the return of each task whose own head's read lacks an input (returnLacking). The engine's
-// settle of a fact (SettleFact) reads the other issues of the tree too; what it decides of them stays
-// the engine's.
+// (EventSettle), in order: the attestation settle, whose rounds end with the owner's sign-offs
+// (settleAttestations), the end of the issue's own runs that are over, the release of its own retro
+// held for its children, the join of its own tasks whose join wait a re-admission carried, and the
+// return of each task whose own head's read lacks an input (returnLacking). The engine's settle of a
+// fact (SettleFact) reads the other issues of the tree too; what it decides of them stays the
+// engine's.
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.settleAttestations()
-	st.settleSignOffsToRest()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
 	st.joinCarried()
 	st.returnLacking()
 	return st.s, st.effects
-}
-
-// settleSignOffsToRest runs the owner's sign-off pass, and while it moves a task on a plan that
-// attests, the whole attestation settle over every task and the sign-off pass again, until the pass
-// moves none (CHECK's S4OnMain witness of 2026-12-20 11:55Z; Main's ruling). The pass records the
-// accepted step's head as the moved task's passed and joined head, which can leave any task that
-// needs it, or the moved task itself, with a join that is no longer current; the attestation settle
-// joins each such task again in the same settle, and none waits for the next event, since the rest
-// of the fact settles the issue no more (the engine's SettleFact settles each issue once per fact,
-// and agent_available runs no attestation settle). It ends: each round the pass moves a task off its
-// signed-off acceptance, and a task stands signed off only where its acceptance row completed in
-// this visit (SignedOff), so the pass moves each task's acceptance at most once.
-func (st *stepping) settleSignOffsToRest() {
-	for st.settleSignOffs() && st.s.Attests {
-		st.settleAttestations()
-	}
 }
 
 // returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
@@ -134,18 +117,17 @@ func (st *stepping) returnLacking() {
 // writes the task's passed and joined heads and holds a task that merges at the merge's gate, where
 // it waits for its attestation at the acceptance (the review of cybermonklabs/legion#11047, M1: the
 // core takes the sign-off's move on every plan). A hold refuses every sign-off, and a task that
-// stands anywhere else is left. It answers whether it moved a task; its callers settle the
-// attestations again until it moves none (settleSignOffsToRest).
+// stands anywhere else is left. Each round of the attestation settle ends with this pass
+// (settleAttestations).
 //
 // Obligations (C5): those of the moves it makes: a move opens what the entry of the task's next
 // place opens (the step obligation of the task it owes there, or the start obligation of a busy
 // agent's held start) and withdraws what that entry supersedes; a move past the task's last place
 // opens, closes and withdraws none.
-func (st *stepping) settleSignOffs() bool {
+func (st *stepping) settleSignOffs() {
 	if st.s.Lingers || signOffHeld(st.s) {
-		return false
+		return
 	}
-	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		if !SignedOff(st.s, t) {
@@ -158,9 +140,7 @@ func (st *stepping) settleSignOffs() bool {
 		owed := len(st.effects)
 		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
 		st.acceptedMove(step.Phase, t, owed)
-		moved = true
 	}
-	return moved
 }
 
 // signOffHeld says whether one of the three holds on the issue's acceptance holds it

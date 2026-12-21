@@ -414,7 +414,7 @@ theorem mout_refuseSpent {s : State} {t : Core.Time} {X : Stepping} {r : Report}
 theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) : MOut s (report s t r) := by
   have hN := hc.1
   have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact mout_refuse hk
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -427,6 +427,7 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mout_refuse hk
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mout_refuse (km_ite (km_ite (KeepsMerged.emit hk) (KeepsMerged.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mout_refuse hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mout_refuseSpent hk
     · rw [hw]; exact mout_refuse hk

@@ -72,10 +72,10 @@ theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, _, rfl⟩)⟩ <;> simp_all)
 
-/-- The settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation, which no
-task does at a merge, so it stands at a step of its line that is no merge. -/
-theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) := by
-  rw [MergedNeverBack.settleAttestations_eq]
+/-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
+which no task does at a merge, so it stands at a step of its line that is no merge. -/
+theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settlePass x) := by
+  rw [MergedNeverBack.settlePass_eq]
   split
   · exact h
   have hF : KeepsMain a (Workflow.finishAttested x) := KeepsMain.finishAttested h
@@ -137,21 +137,19 @@ theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : Keep
         (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)
   exact hP.1
 
-/-- The sign-off pass's loop (`signOffLoop`, INFRA-6532 S4): each task signed off moves on from its acceptance, a step
-of its line that is no merge. -/
-theorem KeepsMain.signOffLoop {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (signOffLoop x) :=
-  SignOffRest.signOffLoop_signed (KeepsMain a)
+/-- The sign-off pass (`settleSignOffs`, INFRA-6532 S4): each task signed off moves on from its acceptance, a step of
+its line that is no merge. -/
+theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_signed (KeepsMain a)
     (fun b ti t hb _ _ hcur hs => by
       obtain ⟨-, -, hok, hph⟩ := MergedNeverBack.signedOff_facts (l := b.s.tasks) (i := ti) (by rw [hcur]; exact hs)
       rw [hcur] at hok hph
       exact KeepsMain.acceptedMove (KeepsMain.moveOn hb (by rw [hcur]; exact hok) (by rw [hcur, hph]; decide)))
     x h.nodup h
 
-/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
-theorem KeepsMain.settleSignOffsToRest {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleSignOffsToRest x) :=
-  SignOffRest.settleSignOffsToRest_induct (KeepsMain a) (fun _ hy => KeepsMain.signOffLoop hy)
-    (fun _ _ hy _ _ => KeepsMain.settleAttestations hy) x h
-
+/-- The settle of the attestations: its round (the pass, then the sign-off pass), again until a round is quiet. -/
+theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsMain a) (fun _ hx => KeepsMain.settleSignOffs (KeepsMain.settlePass hx)) x h
 namespace DoneKept
 
 /-! ## What the statement reads of a step's output -/
@@ -463,7 +461,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     MainOut s (report s t r) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact mainOut_refuse hk
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -476,6 +474,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mainOut_refuse hk
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mainOut_refuse (kmn_ite (kmn_ite (KeepsMain.emit hk) (KeepsMain.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mainOut_refuse hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mainOut_refuseSpent hk
     · rw [hw]; exact mainOut_refuse hk

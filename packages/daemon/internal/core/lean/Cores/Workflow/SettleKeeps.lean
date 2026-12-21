@@ -5,7 +5,8 @@ import Cores.Workflow.SignOffRest
 # What the passes of a `Settle` keep, and the join of the carried joins
 
 No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Lingers`, `MergeCannotLand`,
-`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` and `Kept.releaseHeldRetro` prove it of the
+`OutOfWorkflow` or `TreeWaits` (`Kept`). `Kept.settleAttestations` (through each pass, `Kept.settlePass`) and
+`Kept.releaseHeldRetro` prove it of the
 attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
 time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
@@ -422,18 +423,15 @@ theorem Kept.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : 
   · exact h
   · exact h
 
-theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) := by
-  kept_unfold [Workflow.settleAttestations]
+theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
+  kept_unfold [Workflow.settlePass]
   repeat' kept_step
 
-theorem Kept.signOffLoop {st : Stepping} (h : Kept a st) : Kept a (signOffLoop st) :=
-  SignOffRest.signOffLoop_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
+theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSignOffs st) :=
+  SignOffRest.settleSignOffs_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
 
-/-- The sign-off pass run to rest: the pass, and the attestation settle between its rounds. -/
-theorem Kept.settleSignOffsToRest {st : Stepping} (h : Kept a st) : Kept a (settleSignOffsToRest st) :=
-  SignOffRest.settleSignOffsToRest_induct (Kept a) (fun _ hy => Kept.signOffLoop hy)
-    (fun _ _ hy _ _ => Kept.settleAttestations hy) st h
-
+theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
+  SettleRepeat.settle_inv (Kept a) (fun _ hx => Kept.settleSignOffs (Kept.settlePass hx)) st h
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]
   repeat' kept_step

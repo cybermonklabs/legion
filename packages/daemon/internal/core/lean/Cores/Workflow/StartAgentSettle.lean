@@ -275,12 +275,12 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s
     · have hf := (List.mem_filter.1 ho).2
       simp [hot] at hf
 
-/-- The settle of the attestations keeps the invariant, where every move on keeps it. -/
-theorem settleAttestations_keeps_of
+/-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
+theorem settlePass_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s := by
-  unfold settleAttestations
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settlePass st).s := by
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -329,23 +329,25 @@ theorem index_lt_of_signedOff {s : State} {l : List Task} {i : Nat} (h : signedO
     from Prod.ext rfl (stepAt_nil rfl)] at h
   simp at h
 
-/-- The sign-off pass's loop keeps the invariant, where every move on keeps it: each task signed off at its acceptance
-moves on (`moveOn`), and the loop changes nothing else (INFRA-6532 S4). -/
-theorem signOffLoop_keeps_of
+/-- The sign-off pass keeps the invariant, where every move on keeps it: each task signed off at its acceptance moves
+on (`moveOn`), and the pass changes nothing else (INFRA-6532 S4). -/
+theorem settleSignOffs_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (signOffLoop st).s :=
-  SignOffRest.signOffLoop_signed (fun b => AgentInv b.s)
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffs st).s :=
+  SignOffRest.settleSignOffs_signed (fun b => AgentInv b.s)
     (fun b ti t hb hlt _ _ _ => by rw [acceptedMove_s]; exact hmove b ti _ _ _ hlt hb) st h.2.2 h
 
-/-- The owner's sign-offs run to rest keep the invariant, where every move on keeps it: the pass, and the attestation
-settle between its rounds (INFRA-6532 S4). -/
-theorem settleSignOffsToRest_keeps_of
+/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated, keeps the invariant, where
+every move on keeps it. -/
+theorem settleAttestations_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffsToRest st).s :=
-  SignOffRest.settleSignOffsToRest_induct (fun b => AgentInv b.s) (fun y hy => signOffLoop_keeps_of hmove y hy)
-    (fun _ _ hy _ _ => settleAttestations_keeps_of hmove _ hy) st h
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
+  SettleRepeat.settle_inv (fun x => AgentInv x.s)
+    (fun x hx => settleSignOffs_keeps_of hmove _ (settlePass_keeps_of hmove x hx)) st h
+
+/-! ## The return pass -/
 
 theorem lastImplementation_default : lastImplementation (default : Task) = 0 := by decide
 

@@ -367,8 +367,8 @@ theorem ledger_keeps {P E : List (String × Int64)} {s s' : State} (hK : Keeps s
 
 /-- The answer of a read (main's E1, `answeredTask`) writes the task's joined inputs and the inputs its read compared
 alone. -/
-theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) :
-    Keeps s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest)) :=
+theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest compared : String) :
+    Keeps s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared)) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩,
     rel_set SamePull.refl ⟨rfl, rfl⟩⟩
 
@@ -1897,8 +1897,8 @@ theorem writeKeeps : WriteKeeps := by
       x ∉ (P ++ Q).filter (fun p => p ∉ ([] : List (String × Int64))) → x ∉ P :=
     fun _ hx => (Writes.not_mem_append_filter hx).1
   cases hW with
-  | readAnswer i inputs digest _ _ _ _ =>
-    exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs digest) hnil hL
+  | readAnswer i inputs digest compared _ _ _ _ =>
+    exact Writes.ledger_keeps (Writes.keeps_readAnswer _ i inputs digest compared) hnil hL
   | joinAnswer i head inputs hj => exact Writes.ledger_joinAnswer hN hj hL
   | startRun r hg hrun => exact Writes.ledger_startRun hg hrun hL
   | runEnd r _ hover =>

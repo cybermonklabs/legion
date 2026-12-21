@@ -1,5 +1,6 @@
 import Cores.Workflow.DoneOnly
 import Cores.Workflow.SignOffRest
+import Cores.Workflow.SettleRepeat
 
 /-!
 # The walk: every function of the copy makes a task done only through the gate
@@ -1038,13 +1039,12 @@ theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, _, rfl⟩)⟩; simp_all)
 
-/-- The settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
+/-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
 moved on where it runs and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of
 the loop writes only its own task but for tasks the finish makes done from passed (`SettleFrame.moveOn_frame`,
 `SettleFrame.rejoin_frame`): each move is of a task the gate of the walk did not make done. -/
-theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
-    KeepsDone a (settleAttestations x) := by
-  rw [SettleAttest.settleAttestations_eq]
+theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settlePass x) := by
+  rw [SettleAttest.settlePass_eq]
   split
   · exact h
   have hF : KeepsDone a (Workflow.finishAttested x) := KeepsDone.finishAttested h
@@ -1095,11 +1095,11 @@ theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
         (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)⟩
   exact hP.1
 
-/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
-theorem KeepsDone.settleSignOffsToRest {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settleSignOffsToRest x) :=
-  SignOffRest.settleSignOffsToRest_induct (KeepsDone a) (fun _ hy => KeepsDone.signOffLoop hy)
-    (fun _ _ hy _ _ => KeepsDone.settleAttestations hy) x h
-
+/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated until a round changes nothing,
+makes a task done only through the gate, as each round does. -/
+theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
+    KeepsDone a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsDone a) (fun _ hx => KeepsDone.settleSignOffs (KeepsDone.settlePass hx)) x h
 theorem KeepsDone.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsDone a x) : KeepsDone a (tellLateReview x ti entry c row) := by
   ok_unfold [Workflow.tellLateReview]
@@ -1112,6 +1112,8 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
 
 /-- info: 'Workflow.KeepsDone.finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsDone.finishPass
+/-- info: 'Workflow.KeepsDone.settlePass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms KeepsDone.settlePass
 /-- info: 'Workflow.KeepsDone.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsDone.settleAttestations
 

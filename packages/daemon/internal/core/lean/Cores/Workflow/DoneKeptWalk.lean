@@ -844,23 +844,21 @@ theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true))
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at h
   simpa using h.1
 
-theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
-    KeepsPast a (settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' kp_step
   all_goals exact attests_of_guard (by assumption)
 
 /-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
 task's done reads. -/
-theorem KeepsPast.signOffLoop {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (signOffLoop x) :=
-  SignOffRest.signOffLoop_of (KeepsPast a)
+theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_of (KeepsPast a)
     (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
 
-/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
-theorem KeepsPast.settleSignOffsToRest {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffsToRest x) :=
-  SignOffRest.settleSignOffsToRest_induct (KeepsPast a) (fun _ hy => KeepsPast.signOffLoop hy)
-    (fun _ _ hy _ _ => KeepsPast.settleAttestations hy) x h
-
+/-- The settle of the attestations: its round (the pass, then the sign-off pass), again until a round is quiet. -/
+theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
+    KeepsPast a (settleAttestations x) :=
+  SettleRepeat.settle_inv (KeepsPast a) (fun _ hx => KeepsPast.settleSignOffs (KeepsPast.settlePass hx)) x h
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by
   ok_unfold [Workflow.tellLateReview]
@@ -873,6 +871,8 @@ theorem KeepsPast.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
 
 /-- info: 'Workflow.KeepsPast.moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsPast.moveOn
+/-- info: 'Workflow.KeepsPast.settlePass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms KeepsPast.settlePass
 /-- info: 'Workflow.KeepsPast.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms KeepsPast.settleAttestations
 

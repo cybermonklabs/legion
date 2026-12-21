@@ -520,21 +520,20 @@ theorem AddsOwes.acceptedMove {a x y : Stepping} {p : Phase} {t : Task} (hx : Ad
     · exact Or.inl h1
     · exact Or.inr (OwedBy.strip hs.symm h1)
 
-/-- The attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) := by
-  ok_unfold [Workflow.settleAttestations]
+/-- One attestation pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
+theorem AddsOwes.settlePass {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settlePass x) := by
+  ok_unfold [Workflow.settlePass]
   repeat' adds_step
 
 /-- The sign-off pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
-theorem AddsOwes.signOffLoop {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (signOffLoop x) :=
-  SignOffRest.signOffLoop_concrete (AddsOwes a)
+theorem AddsOwes.settleSignOffs {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffs x) :=
+  SignOffRest.settleSignOffs_concrete (AddsOwes a)
     (fun _ _ _ hK _ => AddsOwes.acceptedMove hK (AddsOwes.moveOn (endingOf_not_stopped _ _ _ _ _) hK)) x h
 
-/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
-theorem AddsOwes.settleSignOffsToRest {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleSignOffsToRest x) :=
-  SignOffRest.settleSignOffsToRest_induct (AddsOwes a) (fun _ hy => AddsOwes.signOffLoop hy)
-    (fun _ _ hy _ _ => AddsOwes.settleAttestations hy) x h
-
+/-- The attestation settle of a `Settle`, its round repeated (the pass, then the sign-off pass), emits no run-end effect
+and owes a task only by an owe. -/
+theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
+  SettleRepeat.settle_inv (AddsOwes a) (fun _ hx => AddsOwes.settleSignOffs (AddsOwes.settlePass hx)) x h
 /-- The release pass of a `Settle` emits no run-end effect and owes a task only by an owe. -/
 theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]

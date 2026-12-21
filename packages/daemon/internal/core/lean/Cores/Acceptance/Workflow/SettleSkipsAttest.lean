@@ -44,15 +44,14 @@ theorem joinedTask_wait (t : Task) : (joinedTask t).wait = t.wait := by
 /-- `settle_passes`' statement, with `skipAttest` for `settle`, fails on `soloCase`. -/
 theorem skip_fails_settle_passes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A A' B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ SettlePasses.SignOffsRested A A' ∧
-          RunsEnded none A' B ∧ HeldReleased B C ∧ JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
+      ∃ A B C D : Stepping,
+        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+          JoinedAgain C D ∧ skipAttest s t = (D.s, D.effects) := by
   intro h
-  obtain ⟨A, A', B, C, D, hA, hA', hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
+  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h SettleFrame.soloCase.s 300 (by decide)
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
     chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
-  rw [signOffsRested_none hA' (by rw [hAc]; decide +kernel)] at hB
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
     rw [hAc]
     decide +kernel

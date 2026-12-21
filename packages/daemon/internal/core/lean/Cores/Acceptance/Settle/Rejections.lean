@@ -33,9 +33,13 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
-  obtain ⟨A, A', B, C, D, hA, hA', hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
-  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  have hA0 := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
+  have hK := hA.kept
+  have hid := hA.ids
+  have hAc := hA.is_the_copy (by decide)
+  have hA0 : A.s.tasks.getD 0 default = { completeCase.s.tasks.getD 0 default with state := TaskDone, wait := "" } := by
+    rw [hAc]
+    decide +kernel
   have hlen : A.s.tasks.length = 1 := by
     have := congrArg List.length hid
     simp only [List.length_map] at this
@@ -45,16 +49,6 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
     have := congrArg Task.state hA0
     rw [ha] at this
     simpa using this
-  have hAA : A' = A := signOffsRested_none hA' fun k hk hs => by
-    rw [hlen] at hk
-    have hk0 : k = 0 := by omega
-    subst hk0
-    have h2 := hs.2.1
-    rw [ha] at h2
-    simp only [List.getD_cons_zero] at h2
-    rw [haS] at h2
-    exact absurd h2 (by decide)
-  rw [hAA] at hB
   have hB' : B = _ := hB
   have hBt : B.s.tasks = A.s.tasks := by rw [hB']
   have hBo : B.s.outOfWorkflow = false := by rw [hB']; exact hK.2.2.2.2.2.1
