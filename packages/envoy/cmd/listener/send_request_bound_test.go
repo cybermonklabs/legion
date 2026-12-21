@@ -9,7 +9,7 @@ import (
 // whatever its size, so every deployed build keeps each value; the 350 ms test build
 // (shortBudgetListenerBinary) scales each down by a tenth, and the alone rigs' 2 h build
 // (aloneListenerBinary) scales each up, so a bound of a second or more is past the 1800 s deadline
-// of //packages/envoy/cmd/listener:listener_test and listener_group1_test there and still inside
+// of //packages/envoy/cmd/listener:listener_test and its parts there and still inside
 // the build's own budget. This binary sets no sendRequestBudgetBuild, so the known-session
 // record's write keeps its second.
 func TestARouteBoundIsExactAtProductionsBudgetAndScalesWithATestBuildsBudget(t *testing.T) {

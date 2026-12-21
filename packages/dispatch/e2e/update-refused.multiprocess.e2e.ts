@@ -2,8 +2,6 @@
  *  what builds on it, keeps its other edits and tells the person: the mounted document page
  *  restores each pending row in IndexedDB, Dispatch A judges it, and the page admits again and
  *  reloads, on two processes over one Postgres */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
@@ -48,7 +46,7 @@ import {
   seedPendingEdits,
 } from "./kept-edits";
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
-import { type Browser, expect, type Page, type TestInfo, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Page, type TestInfo, test } from "./test";
 
 /**
  * The document page's pending rows under the page-update check. Each row opens one document as
@@ -140,9 +138,12 @@ async function storedState(artifactId: string): Promise<Uint8Array> {
   return stored;
 }
 
-/** A fresh issue of the corpus document, and its document's stored state. */
+/** A fresh issue of the corpus document, and its document's stored state. Every issue of this
+ *  file holds that one spec, and the near-copy gate scores the spec with the title, so each create
+ *  is a near copy of any committed before it. It is forced past the gate, which no row here tests,
+ *  so rows that seed at once never depend on which create commits first. */
 async function seededDocument(title: string) {
-  const issue = await createIssue({ project: "REFUSE", spec: SEED, title });
+  const issue = await createIssue({ force: true, project: "REFUSE", spec: SEED, title });
   return {
     id: issue.primary_artifact_id,
     key: issue.key,
@@ -424,10 +425,32 @@ async function listedSetAside(page: Page, artifactId: string, setAside: readonly
   return { panel, tab };
 }
 
+/** `routedPage` with its context's clock installed before the page's first navigation, so a check
+ *  that the page sends nothing more runs the page's timers on (`runPageTimers`) instead of waiting
+ *  for them. A later page of the same context takes the same clock: open it with `routedPage`. */
+async function clockedPage(
+  context: BrowserContext
+): Promise<{ readonly page: Page; readonly transport: DocumentTransport }> {
+  const routed = await routedPage(context);
+  await routed.page.clock.install();
+  return routed;
+}
+
+/** Runs the clock of the context of each of `pages` `QUIET_MS` on, so that every timer the page
+ *  holds due by then fires: the provider's reconnect, the re-admission after a refusal, a deadline.
+ *  A send a timer makes is written before this returns, so the page's sends counted after it are
+ *  what a wait of `QUIET_MS` would have counted. Playwright keeps one clock for each browser
+ *  context (`page.clock` is its context's), so two pages of one context run on once, together.
+ *  Each context's clock was installed before its first page loaded (`clockedPage`). */
+async function runPageTimers(...pages: Page[]): Promise<void> {
+  const contexts = new Set(pages.map((page) => page.context()));
+  await Promise.all([...contexts].map((context) => context.clock.runFor(QUIET_MS)));
+}
+
 /** Checks that what the page holds in memory, in its document's text and in its pending store, and
- *  what it sends, keeps `kept` and sets aside each of `setAside`, for `QUIET_MS` after the frame
- *  numbered `after`; that the server stores the text of each of `kept`; and that the page shows
- *  what Dispatch A's room holds. */
+ *  what it sends after the frame numbered `after` while its timers run `QUIET_MS` on, keeps `kept`
+ *  and sets aside each of `setAside`; that the server stores the text of each of `kept`; and that
+ *  the page shows what Dispatch A's room holds. */
 async function holdsWhatTheServerKept(
   page: Page,
   transport: DocumentTransport,
@@ -482,8 +505,8 @@ async function holdsWhatTheServerKept(
     )
     .toBe(true);
   // The page has settled on what the server kept; what it must not do now is send any of
-  // the set-aside rows, which only a watch of this length shows.
-  await sleep(QUIET_MS);
+  // the set-aside rows, on any timer it holds.
+  await runPageTimers(page);
   for (const row of setAside) {
     expect(
       transport.clientSendCounts(row.range, after),
@@ -551,7 +574,7 @@ async function refusedRow(
 
   const context = await contextOn(browser, "a");
   try {
-    const { page, transport } = await routedPage(context);
+    const { page, transport } = await clockedPage(context);
     const refused = () => refusalCloses(transport).length > 0;
     if (mode === "update") {
       transport.holdClientFrames((frame) => !refused() && carriesClocks(frame, rows.d.range));
@@ -873,9 +896,9 @@ async function secondRefusalAndDiscard(
     "Discard removed the entry's rows from the store, and only those"
   ).toEqual(storedBefore.filter((row) => row.key[1] !== x).map((row) => row.key));
   await storedSetAside(page, document.id, [rows.b, second]);
-  // What the page must not do after the Discard is send a row it still sets aside, which only a
-  // watch of this length shows.
-  await sleep(QUIET_MS);
+  // What the page must not do after the Discard is send a row it still sets aside, on any timer
+  // it holds.
+  await runPageTimers(page);
   for (const row of setAside) {
     expect(
       transport.clientSendCounts(row.range, beforeDiscard),
@@ -889,7 +912,7 @@ test.beforeEach(async () => {
 });
 
 // SLOW(>=2s): two pages refused, each admitted again and reloaded, one of them refused a second
-// time and reloaded again, each watched for 30 s after each for any send of what it set aside.
+// time and reloaded again, each page's timers run 30 s on after each before its sends are read.
 test("a refused pending row and the rows built on it are set aside and listed, the rest kept and sent, through a second refusal and a Discard", async ({
   browser,
 }, testInfo) => {
@@ -904,7 +927,7 @@ test("a refused pending row and the rows built on it are set aside and listed, t
   ]);
 });
 
-// SLOW(>=2s): two tabs, two refusals and a 30 s watch of both for any send of the refused row.
+// SLOW(>=2s): two tabs, two refusals, and both tabs' timers run 30 s on before their sends are read.
 test("a second tab restores the first tab's stored refused row, sends it once, sets it aside and sends nothing more; the open tab receives nothing of it", async ({
   browser,
 }, testInfo) => {
@@ -912,7 +935,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
   const document = await seededDocument("A refused row restored by a second tab");
   const context = await contextOn(browser, "a");
   try {
-    const first = await routedPage(context);
+    const first = await clockedPage(context);
     await first.page.goto(`/issues/${document.key}/spec`);
     await expect(documentEditor(first.page)).toContainText(REQUIREMENT_BODY);
     await expect(connectionStatus(first.page)).toHaveAccessibleName("connected");
@@ -997,6 +1020,7 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       "the first tab's frame is held"
     ).toBe(true);
 
+    // The context's clock, installed with the first tab, is this tab's too.
     const second = await routedPage(context);
     await second.page.goto(`/issues/${document.key}/spec`);
     await expect
@@ -1048,9 +1072,9 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     await admittedSocket(first.transport, firstRefused);
     const afterFirst = lastFrameIndex(first.transport);
     await expect.poll(() => refusalLogLines("a", document.id).length, { timeout: 15_000 }).toBe(2);
-    // Both tabs have handled the refusal; only a watch of this length shows that neither
-    // tab sends the refused row a third time.
-    await sleep(QUIET_MS);
+    // Both tabs have handled the refusal; neither may send the refused row a third time, on any
+    // timer it holds.
+    await runPageTimers(first.page, second.page);
     expect(second.transport.clientSendCounts(range, afterSecond), "the second tab, after").toEqual({
       step2: 0,
       update: 0,
@@ -1106,7 +1130,7 @@ async function refusedDepthRow(
   ).toBe(true);
   const context = await contextOn(browser, "a");
   try {
-    const { page, transport } = await routedPage(context);
+    const { page, transport } = await clockedPage(context);
     await openWithPendingRows(page, document, [
       [x, [row.update]],
       [x + 1, [dependent.update]],
@@ -1163,8 +1187,8 @@ async function refusedDepthRow(
   }
 }
 
-// SLOW(>=2s): three documents refused at once, each admitted again and reloaded, each watched for
-// 30 s after both.
+// SLOW(>=2s): three documents refused at once, each admitted again and reloaded, each page's
+// timers run 30 s on after both before its sends are read.
 test("a pending row past a depth bound (a node attribute nested 101 deep, a mark attribute nested 100 deep or a node 1,001 levels deep) is refused, and it and the row built on it are set aside and never sent again", async ({
   browser,
 }, testInfo) => {

@@ -561,6 +561,16 @@ function mergeTranscript(
   return { holders, observedTakes, sends, timeline };
 }
 
+/** The store's converter, one function for the life of the page: assistant-ui drops every
+ *  converted message and converts the whole transcript again whenever the store's
+ *  `convertMessage` is a different function (`ExternalStoreThreadRuntimeCore`), and each new
+ *  message object re-renders its turn. A converter written in the render made every render of
+ *  this component - a view going behind another, a pane's controls changing - re-render every
+ *  turn of the transcript. */
+function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
+  return message;
+}
+
 /**
  * Everything that reads the conversation, in one component so a boundary can be put around it.
  *
@@ -696,7 +706,7 @@ export function AgentRuntimeThread({
   const runtime = useExternalStoreRuntime({
     // The frames already arrive in assistant-ui's own message shape, so the store's converter
     // is the identity: `conversation.ts` is the one place the session's wire shape is read.
-    convertMessage: (message: ThreadMessageLike) => message,
+    convertMessage: keepMessage,
     // Never running, and said so: left out, assistant-ui reads a running trailing assistant
     // message as a running thread, and while a thread runs without the `queue` capability it
     // disables Send and swallows Enter. Dispatch's runtime starts no run - the session decides

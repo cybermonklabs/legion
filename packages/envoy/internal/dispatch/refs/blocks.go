@@ -1122,6 +1122,17 @@ const DocumentWindowKind = "document_block"
 // partial predicate for, whatever a parameter holds (writeWindows).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
+// blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
+// QueueBlockEmbeddingStates queues, of the windows of kind $1 under owner key $2: each block a
+// window covers, and whether every window covering it holds a vector of its current text.
+const blockEmbeddingStatesStatement = `
+		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
+		from embeddings e cross join unnest(e.covers) as covered(block_id)
+		where e.kind = $1 and e.kind in ` + WindowKinds + `
+		  and split_part(e.id, '#', 1) = $2
+		group by covered.block_id
+	`
+
 // BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
 // are kind kind under ownerKey: model.BlockEmbedded for a block every window covering it holds
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
@@ -1135,16 +1146,29 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+WindowKinds+`
-		  and split_part(e.id, '#', 1) = $2
-		group by covered.block_id
-	`, kind, ownerKey)
+	rows, err := q.Query(ctx, blockEmbeddingStatesStatement, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
+	return scanBlockEmbeddingStates(rows, kind, ownerKey)
+}
+
+// QueueBlockEmbeddingStates queues in b the read BlockEmbeddingStates makes of the blocks of the
+// owner whose windows are kind kind under ownerKey, for a caller that reads several owners' at
+// once (api's describedTexts). Once b's results close with no error, *states holds what
+// BlockEmbeddingStates answers; a failure of the read is the error the close answers, worded as
+// BlockEmbeddingStates words it.
+func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string) {
+	b.Queue(blockEmbeddingStatesStatement, kind, ownerKey).Query(func(rows pgx.Rows) error {
+		read, err := scanBlockEmbeddingStates(rows, kind, ownerKey)
+		*states = read
+		return err
+	})
+}
+
+// scanBlockEmbeddingStates reads rows, the answer of blockEmbeddingStatesStatement for the windows
+// of kind kind under ownerKey, into the states BlockEmbeddingStates answers.
+func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]string, error) {
 	defer rows.Close()
 	states := map[string]string{}
 	for rows.Next() {
@@ -1194,12 +1218,11 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	if err != nil {
 		return err
 	}
-	nodes, _, _ := uniqueBlocks(blocks)
 	// The state is read from document_block_versions inside the statement, which also clears the
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
 	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes)), blockState{
+		DocumentWindows(title, markdown, blocks), blockState{
 			query: `update document_block_versions v set windows_owed_at = null
 			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
 			args: []any{artifactID},
@@ -1238,6 +1261,13 @@ const settleUnindexedDocumentWindowsStatement = `
 		where v.artifact_id = u.artifact_id and u.windows_owed_at is not null
 	)
 	select exists (select 1 from unindexed)`
+
+// DocumentWindows builds the windows for a document in the same order as its block index.
+// Blocks with ids the index does not use are omitted.
+func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []itemblocks.Window {
+	nodes, _, _ := uniqueBlocks(blocks)
+	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
+}
 
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its
 // blocks embed: the one reader of it is the window arm's write above, whose document is stored.

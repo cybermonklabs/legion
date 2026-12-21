@@ -358,9 +358,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// this grant is 407 in the broker's words, which a command reads from its proxy, and
 		// a read that did not happen is 503 and says nothing of why. The line is logged
 		// against the grant the connection was opened for, which is the only grant this
-		// request has a name for.
+		// request has a name for, with why that grant is no longer live (endedOf).
 		status, code, why := s.grantRefusal(reads, "connection", err)
-		s.refuse(w, r, info.callFor(pair{}), status, code, why)
+		refused := info.callFor(pair{})
+		refused.ended = endedOf(err)
+		s.refuse(w, r, refused, status, code, why)
 		return
 	}
 	// Until handledFor answers, a refusal's line names the connection's own grant, as this
@@ -530,30 +532,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp {
-		allowed := request.ConnectHost == s.gitHubAPIHost
-		var reason string
-		switch secret.GitHubOperations {
-		case "":
-			allowed = allowed &&
-				(request.Method == http.MethodGet || request.Method == http.MethodHead) &&
-				proxyrules.PathUnder("/app", request)
-			if !allowed {
-				reason = "the App's JSON Web Token goes into GET and HEAD under /app on " + s.gitHubAPIHost + " alone"
-			}
-		case githubname.OperationsWebhookDeliveries:
-			allowed = allowed && webhookDeliveryAllowed(r, request)
-			if !allowed {
-				reason = "the App's JSON Web Token with operations " + githubname.OperationsWebhookDeliveries + " goes only into GET /app/hook/deliveries with per_page, cursor and status query keys, or bodyless POST /app/hook/deliveries/<decimal-id>/attempts with no query on " + s.gitHubAPIHost
-			}
-		default:
-			allowed = false
-			reason = "the App's JSON Web Token has unsupported operations " + secret.GitHubOperations
-		}
-		if !allowed {
-			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused, reason)
-			return
-		}
+	if holdsPlaceholder && secret.GitHubValue == githubname.ValueApp &&
+		(request.ConnectHost != s.gitHubAPIHost ||
+			(request.Method != http.MethodGet && request.Method != http.MethodHead) ||
+			!proxyrules.PathUnder("/app", request)) {
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeAppTokenRefused,
+			"the App's JSON Web Token goes into GET and HEAD under /app on "+s.gitHubAPIHost+" alone")
+		return
 	}
 	if revokePath := fold.ASCII(request.Path); holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue != githubname.ValueApp &&
 		(revokePath == "/installation/token" || strings.HasPrefix(revokePath, "/installation/token/")) {
@@ -935,52 +920,6 @@ func (s *Server) scopeTokenRefused(ctx context.Context, refuser scopeTokenRefuse
 	}
 }
 
-// webhookDeliveryAllowed checks the webhook operations selected in place of the default App scope.
-// POST bodies are refused by their actual HTTP framing, including unknown-length chunked bodies.
-// No body is read or buffered.
-func webhookDeliveryAllowed(r *http.Request, request *proxyrules.Request) bool {
-	const deliveries = "/app/hook/deliveries"
-	if !proxyrules.PathUnder(deliveries, request) {
-		return false
-	}
-	switch request.Method {
-	case http.MethodGet:
-		if request.Path != deliveries {
-			return false
-		}
-		query, err := url.ParseQuery(request.Query)
-		if err != nil {
-			return false
-		}
-		for key := range query {
-			if key != "per_page" && key != "cursor" && key != "status" {
-				return false
-			}
-		}
-		return true
-	case http.MethodPost:
-		if request.Query != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-			return false
-		}
-		id, found := strings.CutPrefix(request.Path, deliveries+"/")
-		if !found {
-			return false
-		}
-		id, found = strings.CutSuffix(id, "/attempts")
-		if !found || id == "" {
-			return false
-		}
-		for i := range len(id) {
-			if id[i] < '0' || id[i] > '9' {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
-}
-
 // commandSide is the command's side of one carried call, which the call's watcher ends as well
 // as the service's. Cancelling the call's context does not end it, for two reasons:
 //
@@ -1302,6 +1241,10 @@ type call struct {
 	// grant could be read for it (presentedPlaceholder), which the refusal of that read names,
 	// and "" for every other call and for a password that is no placeholder.
 	presented string
+	// ended is what the broker's row says of the grant a refused read found not live
+	// (requests.EndedGrant, endedOf), which the refusal of that read names, and nil for every
+	// other call and for a password no row holds.
+	ended *requests.EndedGrant
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
@@ -1358,36 +1301,54 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // socket), never a header, so a refusal names who sent it even where it comes before the proxy
 // password proved a grant, as PROXY_CREDENTIAL_INVALID and GRANT_NOT_LIVE do: the address of the
 // command, or of whatever between it and the broker rewrote the connection's source.
+//
+// A refusal of a grant that is not live, where the broker still holds the row of the password's
+// placeholder (c.ended), names what that row says: the grant as placeholder_grant and its
+// session and runtime where no grant was proved, the caller naming them where one was, and in
+// both cases why the grant is not live (not_live), when that end came (ended_at) and who revoked
+// the grant (revoked_by), where someone did. The command that keeps sending a placeholder of an
+// ended grant often reaches the broker through a front door, whose address is then the client's,
+// so the grant's session is what names that command. None of it is the caller's text: each is
+// the broker's own record of the grant.
 func (s *Server) refusalFields(id string, c call, r *http.Request, status int, code, reason string) []any {
 	line := answer.RefusalLine{ID: id, Status: status, Code: code, Method: r.Method,
 		CallerClass: answer.CallerAirlock, Caller: callerOf(c.grant), Correlation: answer.CorrelationID(r)}
 	if c.chosen.name != "" {
 		line.Secrets.Note(c.chosen.name)
 	}
-	trailing := make([]any, 0, 14)
+	trailing := make([]any, 0, 20)
+	// The session and the runtime the grant's enrollment names (a pod's uid for a pod's
+	// enrollment), as the tunnel's line names them (dialFields), each where the grant names one:
+	// a minted capability's grant belongs to no enrollment, and names no runtime.
+	session, runtime, placeholderGrant := c.grant.SessionID, c.grant.RuntimeID, c.placeholderGrant
 	if c.grant.GrantID != "" {
 		trailing = append(trailing, "issue", c.grant.Issue)
 		if c.grant.CheckRunID != "" {
 			trailing = append(trailing, "ci_check_run_id", c.grant.CheckRunID)
 		}
-		// The session and the runtime the grant's enrollment names (a pod's uid for a pod's
-		// enrollment), as the tunnel's line names them (dialFields), each where the grant names
-		// one: a minted capability's grant belongs to no enrollment, and names no runtime.
-		if c.grant.SessionID != "" {
-			trailing = append(trailing, "session", c.grant.SessionID)
-		}
-		if c.grant.RuntimeID != "" {
-			trailing = append(trailing, "runtime", c.grant.RuntimeID)
-		}
+	} else if c.ended != nil {
+		session, runtime, placeholderGrant = c.ended.SessionID, c.ended.RuntimeID, c.ended.GrantID
+	}
+	if session != "" {
+		trailing = append(trailing, "session", session)
+	}
+	if runtime != "" {
+		trailing = append(trailing, "runtime", runtime)
 	}
 	if slot := c.chosen.namedSlot(); slot != "" {
 		trailing = append(trailing, "slot", slot)
 	}
-	if c.placeholderGrant != "" {
-		trailing = append(trailing, "placeholder_grant", c.placeholderGrant)
+	if placeholderGrant != "" {
+		trailing = append(trailing, "placeholder_grant", placeholderGrant)
 	}
 	if c.presented != "" {
 		trailing = append(trailing, "placeholder_sha256_prefix", c.presented)
+	}
+	if c.ended != nil {
+		trailing = append(trailing, "not_live", c.ended.Why, "ended_at", c.ended.At)
+		if c.ended.RevokedBy != "" {
+			trailing = append(trailing, "revoked_by", c.ended.RevokedBy)
+		}
 	}
 	return line.Fields([]any{
 		"host", c.host,

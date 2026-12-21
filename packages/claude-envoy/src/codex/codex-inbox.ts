@@ -377,7 +377,10 @@ export function uuidV7Time(id: string): number | undefined {
  * run that started at most `QUEUE_RUN_MAX_MS` before Codex made the message's version-7 client
  * id, and not after. The runs of one session never overlap: the delivery hands Codex one message
  * at a time and waits for each `codex queue` to exit (`./codex-delivery`, `./codex-cli`), and a
- * run makes its id after its record is kept. So of the records of one text, the latest that
+ * run makes its id after its record is kept. An id names only the millisecond it was made in, and
+ * a run can exit within that millisecond, so `codexTakes` (`./codex-takes`) starts no other run
+ * until the clock has left the millisecond the last one ended in: each record is kept in a later
+ * millisecond than every id of the run before it. So of the records of one text, the latest that
  * started at or before the id was made is that message's run, also where two messages of the
  * same text were queued within `QUEUE_RUN_MAX_MS`. A person who types the same text gets an id of
  * another version.

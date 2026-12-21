@@ -1,7 +1,8 @@
 /** The framing of a document socket (`/ws/doc/`): what a frame a page or the server sends there
  *  carries, for a row or helper that reads those frames. It holds no policy on what a frame may
- *  change, and imports nothing that reaches `./psql`, since `e2e/visual-guard.ts` imports it and
- *  `e2e/visual.e2e.ts` requires that of what it imports.
+ *  change, and imports nothing that reaches `./psql`, since `e2e/corpus-guard.ts` imports it,
+ *  `e2e/visual.e2e.ts` reaches that through `e2e/visual-guard.ts`, and requires that of what it
+ *  imports.
  *
  *  `documentFrame` is what `documentTransport` (`e2e/editor.ts`) reads of each frame: its
  *  Hocuspocus document and message type, for a Yjs sync message its kind, its update and the

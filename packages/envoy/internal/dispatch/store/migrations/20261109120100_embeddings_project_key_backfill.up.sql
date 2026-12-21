@@ -1,3 +1,4 @@
+-- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:a145ac80d7d373301fdcb7b36a05e55ff612c099a6630fef3dc7a89c68d6e9d0
 -- 20261109120100_embeddings_project_key_backfill.up.sql — how far the labelling of the rows
 -- stored before 20261109120000 has got, and nothing else: one row holding the keyset cursor
 -- and whether the pass is finished.
@@ -8,7 +9,7 @@
 -- the stored rows have to be labelled once. The pass itself is
 -- store.FillEmbeddingProjectKeys, which the boot starts in the background in committed batches
 -- under the lease embeddings-project-key-fill (api.RunEmbeddingProjectKeyFill,
--- cmd/dispatch/main.go), so one process of a roll labels and the other skips, and this
+-- cmd/dispatch/startup_store_loops.go), so one process of a roll labels and the other skips, and this
 -- migration is the one row it records its place in, as 20261101182501 is for document_search's
 -- fill.
 --
@@ -66,7 +67,8 @@
 --     project_key from the row's owner, whichever release's statement inserted it.
 --
 -- This migration creates one table and inserts its one row. It reads no large table, takes no
--- lock that grows with any table, and commits in milliseconds; its census answers 0.
+-- lock that grows with any table.
+-- replaces: 20261109120100_embeddings_project_key_backfill.up.sql sha256:c8e12a0103520cd6f4d2e5b77b6219e3faaf89471e5edf60ae55fe6636b813a1
 create table embeddings_project_key_backfill (
   singleton boolean primary key default true check (singleton),
   kind text not null default '',

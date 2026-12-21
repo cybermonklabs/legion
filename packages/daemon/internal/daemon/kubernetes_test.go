@@ -85,6 +85,24 @@ func defaultRepositoryCache(t *testing.T) sandbox.RepositoryCache {
 	return cache
 }
 
+// The runtime's Dispatch project is the configuration's project, the project its issues rows are
+// recorded under, which the gateway-class mapping's read of the shown claims names; never the
+// claim project token the runtime labels its Sandboxes with.
+func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	if cfg.Project == "" || cfg.Project == "test" {
+		t.Fatalf("the test configuration's project is %q; the check needs one apart from the claim project token", cfg.Project)
+	}
+	if opts.DispatchProject != cfg.Project {
+		t.Errorf("sandboxOptions gives the Dispatch project %q, want the configuration's project %q", opts.DispatchProject, cfg.Project)
+	}
+}
+
 // noRepositories is a cache set that names none, for a test whose runtime makes no cache.
 func noRepositories() []ghrepo.Repository { return nil }
 
@@ -372,7 +390,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, logger, o) }()
+	go func() { done <- run(ctx, cfg, logger, bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -522,7 +540,7 @@ func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) 
 	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, repositoriesGitHub(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, quietLogger(), o) }()
+	go func() { done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {

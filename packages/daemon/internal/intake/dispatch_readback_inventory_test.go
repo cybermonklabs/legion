@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json TestEveryDispatchFactIsReadBackBeforeItApplies builds the check state's pair (checkStatePair, dispatch_readback_rig_test.go) from the check form Envoy's golden writes
-
 import (
 	"encoding/json"
 	"fmt"

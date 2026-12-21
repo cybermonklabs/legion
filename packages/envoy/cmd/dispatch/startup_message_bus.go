@@ -47,6 +47,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
+		// Timer that stays while connected, also woken by connection changes.
 		go presence.follow(state.ctx, natsClient, clk, logger)
 	}
 
