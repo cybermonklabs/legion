@@ -262,6 +262,7 @@ go_test(
         "facts_of_a_task_test.go",
         "finished_attester_on_main_test.go",
         "finished_member_handover_test.go",
+        "first_join_rejoin_test.go",
         "first_message_wake_test.go",
         "first_start_test.go",
         "first_step_test.go",
