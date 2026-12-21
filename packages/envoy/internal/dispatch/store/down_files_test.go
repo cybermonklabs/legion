@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"path"
 	"slices"
 	"strings"
@@ -17,44 +18,58 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// checkDownFiles compares each schema before the up file and after its down file. Each case
-// starts from a clone so a previous down file cannot change its starting schema or data.
+// checkDownFiles compares the schema before each up file and after its down file. Keep the
+// rolled-back copy on success so the next migration also checks the data the down file left.
 func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder) (ran []string, failures []error) {
 	t.Helper()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
+	}
 	admin := adminDatabaseURL(t)
+	load := func() ([]pgmigrate.Migration, error) { return migrations, nil }
+	var store *Store
 	for i, migration := range migrations {
 		if migration.DownName == "" {
 			continue
 		}
-		t.Run(migration.DownName, func(t *testing.T) {
-			var predecessor int
-			if i > 0 {
-				predecessor = migrations[i-1].Version
+		var predecessor int
+		if i > 0 {
+			predecessor = migrations[i-1].Version
+		}
+		if store == nil {
+			// The version-zero template contains only the version table, which both dumps
+			// must include. The up file under test is never part of the starting clone.
+			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
+		} else if err := store.migrateSet(ctx, load, predecessor); err != nil {
+			t.Fatalf("migrate the rolled-back database through the migration before %s: %v", migration.Name, err)
+		}
+		databaseURL := store.Pool.Config().ConnString()
+		before := schemaDump(t, databaseURL)
+		if err := store.migrateSet(ctx, load, migration.Version); err != nil {
+			t.Fatalf("migrate through %s: %v", migration.Name, err)
+		}
+		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
+		}
+		// Like psql, run the statements outside a transaction.
+		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
+		_ = conn.Close(ctx)
+		ran = append(ran, migration.DownName)
+		if applied != nil {
+			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
+		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+			failures = append(failures, fmt.Errorf(
+				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
+				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
+		} else {
+			if _, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = $1", migration.Version); err != nil {
+				t.Fatalf("delete the version row of %s after its down file: %v", migration.Name, err)
 			}
-			// At version zero the ladder prepares only the version table, which both
-			// dumps must include. The up file under test is never part of the clone.
-			store := openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
-			databaseURL := store.Pool.Config().ConnString()
-			before := schemaDump(t, databaseURL)
-			if err := store.applyMigration(ctx, migrations, migration); err != nil {
-				t.Fatalf("migrate through %s: %v", migration.Name, err)
-			}
-			conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-			if err != nil {
-				t.Fatalf("connect to apply %s: %v", migration.DownName, err)
-			}
-			// Like psql, run the statements outside a transaction.
-			applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
-			_ = conn.Close(ctx)
-			ran = append(ran, migration.DownName)
-			if applied != nil {
-				failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-			} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
-				failures = append(failures, fmt.Errorf(
-					"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
-					migration.DownName, migration.Name, migration.Name, migration.DownName, diff))
-			}
-		})
+			continue
+		}
+		store.Pool.Close()
+		store = nil
 	}
 	return ran, failures
 }
