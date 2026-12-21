@@ -45,9 +45,9 @@
 #   - later-version: on the third issue, while a (`implementer:a reviewer:ar`) runs its first step,
 #     version 2 adds f, which needs nothing, changes the steps of g, which waits for a, and removes
 #     k, which waits for a: Legion takes it, f's first step is given to its agent, g waits with its
-#     new steps, and k is gone, never started; version 3, which changes the steps of the running a,
-#     is refused 409 PLAN_REFUSED with the one reason `task a is running, so a later version can
-#     change only its text.`, and a keeps the steps it started with;
+#     new steps, and k is gone, never started; version 3 moves A's running implementer and
+#     changes its next step. Legion takes it and dispatch steps shows the same running attempt
+#     under its new position;
 #   - cycle-refused: on the fourth issue, at admitted, a plan whose a needs b and b needs a is
 #     refused 409 PLAN_REFUSED among whose reasons is `task a needs itself: a needs b, b needs a.`,
 #     and the issue holds no plan row.
@@ -123,8 +123,8 @@
 #                              the line of task e;
 #   y-own-agent                the key k taken off y's step, which then has an agent of its own:
 #                              step-waits-for-agent fails on y's step, which does not wait for k;
-#   v3-changes-g               version 3 changes only the waiting g: later-version fails on its
-#                              answer, 200;
+#   v3-keeps-a                 version 3 leaves A's steps unchanged: later-version fails on
+#                              the unchanged line;
 #   cycle-cut                  a needs nothing: cycle-refused fails on its answer, 200;
 #   joined-shared-agent        a and b given the one key k: joined-concurrent fails on b's step,
 #                              which waits for k;
@@ -213,9 +213,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-controls='c-needs-nothing, rows-deleted, node-task-deleted, y-own-agent, v3-changes-g, cycle-cut, joined-shared-agent, joined-needs-attested, joined-first-need-only, joined-return-both, joined-old-rejoin, joined-tester-new-session, joined-review-early, joined-review-rejoin, joined-stale-evidence, joined-own-pass-is-attested, joined-old-pass-attests, joined-merge-never, joined-merge-rejoin, joined-retro-start-lost, joined-merger-start-lost, joined-replay-state-lost and joined-one-task-replaced'
+controls='c-needs-nothing, rows-deleted, node-task-deleted, y-own-agent, v3-keeps-a, cycle-cut, joined-shared-agent, joined-needs-attested, joined-first-need-only, joined-return-both, joined-old-rejoin, joined-tester-new-session, joined-review-early, joined-review-rejoin, joined-stale-evidence, joined-own-pass-is-attested, joined-old-pass-attests, joined-merge-never, joined-merge-rejoin, joined-retro-start-lost, joined-merger-start-lost, joined-replay-state-lost and joined-one-task-replaced'
 case "${TASKS_CONTROL:-}" in
-  '' | c-needs-nothing | rows-deleted | node-task-deleted | y-own-agent | v3-changes-g | cycle-cut | \
+  '' | c-needs-nothing | rows-deleted | node-task-deleted | y-own-agent | v3-keeps-a | cycle-cut | \
     joined-shared-agent | joined-needs-attested | joined-first-need-only | joined-return-both | joined-old-rejoin | \
     joined-tester-new-session | joined-review-early | joined-review-rejoin | joined-stale-evidence | \
     joined-own-pass-is-attested | joined-old-pass-attests | joined-merge-never | joined-merge-rejoin | \

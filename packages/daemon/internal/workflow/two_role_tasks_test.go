@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -326,14 +325,8 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 // task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
 // and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
 // Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
-// changes the steps of the running a and is refused with the one reason that names a, and a keeps
-// the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
-// done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
-// of k ever starts.
-//
-// The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
-// every change of a running task, under which version 3 is taken and the assertion of the refusal
-// fails).
+// replaces A's unstarted review with a test. That test completes A, then G's tester
+// advances to its new review. K never starts.
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -364,18 +357,14 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 		t.Fatalf("task g's steps after version 2 = %v, want tester:g reviewer:gr", got)
 	}
 
-	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
-
-	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
-	}
-	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
-		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
+	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock)))
+	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "tester:at"}) {
+		t.Fatalf("task a's selected steps after version 3 = %v, want implementer:a tester:at", got)
 	}
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
@@ -383,8 +372,8 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(2))
-	if a, g := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "a"), startsOfTask(t, pool, root.Key, claim.RoleReviewer, "g"); len(a) != 1 || len(g) != 1 {
-		t.Fatalf("the reviewer's starts of %s are a's %+v and g's %+v, want a's review, then g's on its changed steps", root.Key, a, g)
+	if a, g := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "a"), startsOfTask(t, pool, root.Key, claim.RoleReviewer, "g"); len(a) != 0 || len(g) != 1 {
+		t.Fatalf("the reviewer's starts of %s are a's %+v and g's %+v, want only g's new review", root.Key, a, g)
 	}
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "k"); len(starts) != 0 {
 		t.Fatalf("the tester's starts of k = %+v, want none: k never started", starts)

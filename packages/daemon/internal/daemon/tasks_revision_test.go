@@ -278,13 +278,14 @@ func TestRegisterPlanRevisesFutureStepsAndNextAttempt(t *testing.T) {
 		}
 	})
 	t.Run("the tie keeps the running step rather than the completed step", func(t *testing.T) {
-		r := newTasksRig(t, false)
-		artifact := startRevisionPlan(t, r, planOf("implementer", "tester"))
+		r := newRevisionRig(t)
+		role := revisionRole("probe", "testing", revisionFirstModel)
+		artifact := startRevisionPlan(t, r, role+planOf("implementer", "probe"))
 		implementer, work := revisionPrompt(r, "a", phase.Implementing)
 		r.implement(implementer, work)
-		tester, _ := revisionPrompt(r, "a", phase.Testing)
-		active := revisionRun(t, r, "a", claim.RoleTester)
-		takeRevision(t, r, artifact, planOf("tester", "implementer", "reviewer"), 2)
+		tester, _ := revisionPrompt(r, "a", phase.Step)
+		active := revisionRun(t, r, "a", claim.Role("probe"))
+		takeRevision(t, r, artifact, role+planOf("probe", "implementer", "reviewer"), 2)
 		assertRevisionKeepsRun(t, r, active, tester)
 	})
 }
@@ -348,6 +349,35 @@ func TestRegisterPlanEndsOnlyARemovedRunningStep(t *testing.T) {
 		assertRemovedRevisionAttempt(t, r, artifact, removed, reviewer, review)
 		r.test(tester, test)
 	})
+	t.Run("remove a review that is still waiting for its agent", func(t *testing.T) {
+		r := newTasksRig(t, false)
+		p := tasksPlan{
+			order: []string{"a", "b", "z"},
+			needs: map[string][]string{"z": {"a", "b"}},
+			steps: map[string]string{"a": "implementer reviewer:shared", "b": "implementer reviewer:shared tester", "z": "tester"},
+		}
+		artifact := startRevisionPlan(t, r, r.planText(p))
+		a, aStep := revisionPrompt(r, "a", phase.Implementing)
+		b, bStep := revisionPrompt(r, "b", phase.Implementing)
+		r.implement(a, aStep)
+		reviewer, review := revisionPrompt(r, "a", phase.Reviewing)
+		active := revisionRun(t, r, "a", claim.RoleReviewer)
+		r.implement(b, bStep)
+		testwait.Eventually(t, "B's review waiting for A to release the reviewer", func() bool {
+			return r.taskRows()["b"].wait == record.StepWaitAgent
+		})
+		p.steps["b"] = "implementer tester"
+		takeRevision(t, r, artifact, r.planText(p), 2)
+		tester, test := revisionPrompt(r, "b", phase.Testing)
+		assertRevisionKeepsRun(t, r, active, reviewer)
+		var reviews int
+		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts where issue = $1 and task = 'b' and role = 'reviewer'`,
+			r.key).Scan(&reviews); err != nil || reviews != 0 {
+			t.Fatalf("removing a waiting review created a run of B's reviewer: %d rows, %v", reviews, err)
+		}
+		r.review(reviewer, review)
+		r.test(tester, test)
+	})
 }
 
 func TestRegisterPlanRevisionSurvivesBacklogPauseAndTodo(t *testing.T) {
@@ -398,6 +428,13 @@ func TestRegisterPlanRevisionSurvivesBacklogPauseAndTodo(t *testing.T) {
 	takeRevision(t, r, artifact, third, 3)
 	assertRevisionKeepsRun(t, r, reviewing, reviewer)
 	assertRevisionKeepsRun(t, r, quiet, b)
+	status, body = r.d.request(http.MethodPost, "/legion/v1/project/pause",
+		api.ProjectPauseRequest{GrantID: owner.grant(), Reason: "an architect cannot pause the project"}, false)
+	if status != http.StatusForbidden || !strings.Contains(string(body), "CONTROLLER_REQUIRED") {
+		t.Fatalf("the architect's pause = %d %s, want 403 CONTROLLER_REQUIRED", status, body)
+	}
+	assertRevisionKeepsRun(t, r, reviewing, reviewer)
+	assertRevisionKeepsRun(t, r, quiet, b)
 
 	before := r.repo.Head(t, review.branch)
 	if before == "" || before != r.lasts["a"] {
@@ -416,7 +453,11 @@ func TestRegisterPlanRevisionSurvivesBacklogPauseAndTodo(t *testing.T) {
 	personStatus("backlog")
 	testwait.Eventually(t, "the backlog pause and release of A's admission slot", func() bool {
 		issue := readIssue(t, r.st.Pool(), r.key)
-		return issue.DispatchStatus == "backlog" && !record.KeepsSlot(*issue)
+		var held bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from slots where issue = $1)`, r.key).Scan(&held); err != nil {
+			t.Fatalf("read the backlog issue's slot: %v", err)
+		}
+		return issue.DispatchStatus == "backlog" && !held
 	})
 	if got := r.repo.Head(t, review.branch); got != before {
 		t.Fatalf("the backlog move wrote %s on A's branch at %s", got, before)

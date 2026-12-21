@@ -79,7 +79,7 @@ The first issue gets the example plan:
 | `tasks-at-one-time` | first | `a` and `b` run at one time, each later task starts once its needs passed their own steps, and the issue merges with every launch in its one pod |
 | `steps-read` | first | `dispatch steps` prints each task, its needs and the state of each step, while `a` and `b` run and again once the issue is done |
 | `step-waits-for-agent` | second: `x` and `y` each `implementer:k`, `z` a `tester` that needs both | `y`'s step waits until the agent `k` is free, and then runs in `k`'s one session |
-| `later-version` | third | version 2 adds, changes and removes tasks that have not started, and is taken, and version 3 changes the running task `a` and is refused `409 PLAN_REFUSED` |
+| `later-version` | third | version 2 adds, changes and removes tasks that have not started; version 3 moves A's running implementer and changes its next step. `dispatch steps` shows the retained attempt at its new position. |
 | `cycle-refused` | fourth | a plan where `a` needs `b` and `b` needs `a` is refused `409 PLAN_REFUSED`, and no plan row is written |
 
 ### The joined case
@@ -145,7 +145,7 @@ A control is one of two kinds:
 | `rows-deleted` | the driver's | `tasks-at-one-time`, which ends `UNKNOWN` |
 | `node-task-deleted` | the driver's | `steps-read` |
 | `y-own-agent` | the driver's | `step-waits-for-agent` |
-| `v3-changes-g` | the driver's | `later-version` |
+| `v3-keeps-a` | the driver's | `later-version` |
 | `cycle-cut` | the driver's | `cycle-refused` |
 | `joined-shared-agent` | the driver's | `joined-concurrent` |
 | `joined-needs-attested` | source edit | `joined-start-after-own-pass` |

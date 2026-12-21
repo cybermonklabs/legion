@@ -442,8 +442,9 @@ func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 
 func TestRegisterPlanNamesAllRunningAndWaitingSteps(t *testing.T) {
 	h, _, statuses := planHarness(t)
-	const key = "LEGION-208"
+	const key = "LEGION-212"
 	seedAWaitsForTheTester(t, h, key)
+	statuses.documents[planDoc] = key
 	architect := newLiveClaim(t, h, key, claim.RoleArchitect)
 	statuses.givePlan(planDoc, 2,
 		needing(taskBlock("a", "tester"), "x"),
@@ -451,7 +452,9 @@ func TestRegisterPlanNamesAllRunningAndWaitingSteps(t *testing.T) {
 		taskBlock("x", "implementer"),
 		needing(taskBlock("z", "reviewer"), "a m"))
 
-	response := registerPlan(h, architect.grant(t), key, planDoc, 2)
+	response := h.request(http.MethodPost, "/legion/v1/plans/register", PlanRegisterRequest{
+		GrantID: architect.grant(t), Issue: key, ArtifactID: planDoc, Version: 2,
+	}, http.Header{"Legion-Plugin-Contract": {fmt.Sprint(DaemonAPIVersion())}})
 	if response.Code != http.StatusOK {
 		t.Fatalf("register the revision: %d %s", response.Code, response.Body)
 	}

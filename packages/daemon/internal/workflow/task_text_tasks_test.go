@@ -337,15 +337,9 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	holdsText(t, "returned implementer of a", lastStart(t, pool, root.Key, claim.RoleImplementer), aNow, aWas)
 }
 
-// A version that changes the text of one running task and the steps of another is refused whole
-// and writes nothing: while a and b run (twoRunning), a version that changes a's text and adds a
-// review to b's steps is refused with the one reason of b, and the plan, its versions, the issue
-// and the outbox stand as they stood, so the task a's implementer holds is sent with a's old text.
-//
-// The fault it catches is a refusal that writes part of the version (its control: planGiven writing
-// a's new text before it refuses the change of b's steps, under which a holds "Do a. Write its
-// manual too." after the refusal).
-func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing(t *testing.T) {
+// A version can select new text for A and a new future step for B in the same write,
+// while both implementers carry on at their current attempts.
+func TestAVersionChangesOneTasksTextAndAnotherRunningTasksStepsTogether(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -354,19 +348,22 @@ func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing
 	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
-	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", append(slices.Clone(bSteps), "reviewer:rb"), "Do c."))
-
-	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("b")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("the version that changes a's text and b's steps = %+v, want refused with the one reason of b, %+v", result.Refusal, want)
-	}
+	nextB := append(slices.Clone(bSteps), "reviewer:rb")
+	mustTake(t, "version 2 with both revisions", applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", nextB, "Do c.")))
 	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
-	if !reflect.DeepEqual(after.plan, before.plan) || !slices.Equal(after.versions, before.versions) || !reflect.DeepEqual(after.issue, before.issue) ||
-		after.outbox != before.outbox {
-		t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
-			after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
+	if got, ok := after.plan.TaskOf("a"); !ok || got.BlockText != aNow {
+		t.Fatalf("version 2 did not select A's text: %+v", got)
 	}
-	if sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held); sent != held {
-		t.Fatalf("the send of a's held task after the refused version = %q, want it as its start wrote it, %q", sent, held)
+	if got := stepWords(t, pool, engine, root.Key, "b"); !slices.Equal(got, nextB) {
+		t.Fatalf("version 2 selected B's steps %v, want %v", got, nextB)
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskRunning, stepPlace(1))
+	if after.outbox != before.outbox+1 {
+		t.Fatalf("version 2 queued %d rows, want only the selected plan record", after.outbox-before.outbox)
+	}
+	if sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held); !strings.Contains(sent, aNow) {
+		t.Fatalf("A's next delivery after version 2 lacked its revised text: %q", sent)
 	}
 }
 

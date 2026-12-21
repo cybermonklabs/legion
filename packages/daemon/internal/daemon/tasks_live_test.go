@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -85,8 +84,8 @@ var tasksControls = map[string]string{
 	// the key k taken off y's step, so that the step has an agent of its own and starts at the
 	// gate beside x's.
 	"y-own-agent": "step-waits-for-agent",
-	// version 3 changes only the waiting g, which Legion takes.
-	"v3-changes-g": "later-version",
+	// Version 3 is taken without changing A's line.
+	"v3-keeps-a": "later-version",
 	// the cycle cut: a needs nothing.
 	"cycle-cut": "cycle-refused",
 	// the joined plan gives a and b the one key k, so b's step waits for k while a's runs.
@@ -572,33 +571,30 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 	}
 }
 
-// The versions of the plan of later-version, as the engine's test of the check writes them
-// (TestALaterVersionAddsChangesAndRemovesTasks): version 1 has a, which runs, and g, k and z, which
-// wait; version 2 adds f, which needs nothing and z now needs, changes g's steps and removes k;
-// version 3 changes the steps of the running a, and the control's version 3 changes only the
-// waiting g.
+// The versions of the plan of later-version: version 2 changes the waiting work.
+// Version 3 moves the running implementer after a new planner and changes its
+// future reviewer to a tester. The control leaves A's line unchanged.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g", "k": "tester:k", "z": "implementer:z"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
-	changeV3G = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g tester:gt", "z": "implementer:z"}}
+		steps: map[string]string{"a": "planner implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
 )
 
 // laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
 // changes the steps of g, which has not started, and removes k, which has not started, is taken:
 // f's first step is given to its agent, g waits with its changed steps, and k is gone, never
-// started. Version 3, which changes the steps of the running a, is refused 409 PLAN_REFUSED with
-// the one reason that names a (stepplan.RunningTaskChanged), and a keeps the steps it started with.
+// started. Version 3 changes A's selected line without interrupting its implementer.
+// Dispatch shows the retained attempt under the moved definition.
 func (l *tasksLive) laterVersion() {
 	l.t.Helper()
 	artifact := l.givePlanText(l.planText(changeV1))
 	l.tasksNow("at version 1")
 	l.openGate(phase.Implementing)
-	l.firstStepOf("a")
+	worker, _ := l.firstStepOf("a")
+	starts, session := l.startsOf("a"), worker.session
 	l.tasksNow("while a's first step runs")
 
 	version := l.nextVersion(artifact, l.planText(changeV2))
@@ -627,30 +623,31 @@ func (l *tasksLive) laterVersion() {
 	l.note("f runs, g waits with the steps %v, and k is gone and never started", l.stepWords("g"))
 
 	third := l.planText(changeV3)
-	if l.control == "v3-changes-g" {
-		third = l.planText(changeV3G)
-		l.note("control v3-changes-g: version 3 changes only the waiting g, to %s", changeV3G.steps["g"])
+	if l.control == "v3-keeps-a" {
+		third = l.planText(changeV2)
+		l.note("control v3-keeps-a: version 3 leaves A's line unchanged")
 	}
 	version = l.nextVersion(artifact, third)
 	status, body = l.registerPlan(artifact, version)
 	l.note("register_plan of version %d: %d %s", version, status, strings.TrimSpace(body))
-	running := stepplan.RunningTaskChanged("a")
-	want := []api.PlanReason{{Task: running.Task, Reason: running.Reason}}
-	if status != http.StatusConflict {
-		l.t.Fatalf("register_plan of version %d of %s = %d %s, want 409 PLAN_REFUSED with the one reason %+v", version, artifact, status, body, want)
+	if status != http.StatusOK {
+		l.t.Fatalf("register_plan of version %d of %s = %d %s, want 200", version, artifact, status, body)
 	}
-	var refusal api.PlanRefusal
-	decodeInto(l.t, "the refusal of register_plan", body, &refusal)
-	if len(refusal.Reasons) == 0 {
-		l.nothingRead("the refusal of version %d names no reason: %s", version, body)
+	if got := l.stepWords("a"); !slices.Equal(got, strings.Fields(changeV3.steps["a"])) {
+		l.t.Fatalf("task a's steps after version %d = %v, want %s", version, got, changeV3.steps["a"])
 	}
-	if refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		l.t.Fatalf("register_plan of version %d = %d %s, want 409 PLAN_REFUSED with the one reason %+v", version, status, body, want)
+	if got, current := l.startsOf("a"), l.d.claim(worker.token).Session; got != starts || current != session {
+		l.t.Fatalf("version %d interrupted A: starts %d -> %d, session %s -> %s", version, starts, got, session, current)
 	}
-	if got := l.stepWords("a"); !slices.Equal(got, strings.Fields(changeV1.steps["a"])) {
-		l.t.Fatalf("task a's steps after version %d was refused are %v, want the steps it started with, %s", version, got, changeV1.steps["a"])
+	const plannedA = "task a needs []: 1 planner not started, 2 implementer:a running, 3 tester:at not started"
+	if out, err := l.readStepsUntil(func(key, out string) error {
+		if !slices.Contains(taskLinesOf(out), plannedA) {
+			return fmt.Errorf("the plan of %s is missing %q", key, plannedA)
+		}
+		return nil
+	}); err != nil {
+		l.t.Fatalf("read the selected plan through dispatch steps: %v; output:\n%s", err, out)
 	}
-	l.note("version %d was refused with the one reason of a; a keeps the steps %s", version, changeV1.steps["a"])
 }
 
 // cycleReason is the reason that names the cycle of the plan of cycle-refused, a needing b and b

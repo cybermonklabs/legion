@@ -243,16 +243,8 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 // agent's, version 2 adds f (`implementer`, needing nothing, which z now needs in place of k),
 // changes g's steps to `implementer reviewer` and removes k, neither of which has started: Legion
 // takes it, f runs in the same transaction, g waits with its two steps, and k is gone, never
-// started. Version 3 changes the steps of the running a and is refused with the one reason that
-// names a, and a keeps the steps it started with: its implementation passes, on stepRoot's #42 on
-// the issue's branch, which a holds, and its review approved, a is done at step 2, its last. g,
-// whose need is done, starts on a branch of its own and runs its changed steps, its implementation,
-// on g's own pull request, moving it to its new review under its own reviewer; no tester ever
-// starts.
-//
-// The fault it catches is a version that changes what runs, or that loses a task it adds or
-// changes (its control: version 3 changing only the waiting g again, which Legion takes, so the
-// assertion of the refusal fails).
+// started. Version 3 changes a's future reviewer to a tester without a new start for a's
+// implementer. After A's implementation and test pass, G runs the new reviewer step.
 func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -283,18 +275,18 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 		t.Fatalf("task g's steps after version 2 = %v, want implementer:g reviewer:gr", got)
 	}
 
-	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
-
-	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+	starts := len(startsSince(t, pool, root.Key, 0))
+	mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock)))
+	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "tester:at"}) {
+		t.Fatalf("task a's selected steps after version 3 = %v, want implementer:a tester:at", got)
 	}
-	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
-		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
+	if now := len(startsSince(t, pool, root.Key, 0)); now != starts {
+		t.Fatalf("version 3 queued work for a step: %d starts before and %d after", starts, now)
 	}
 
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
@@ -306,12 +298,12 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	if _, ok := tasks["k"]; ok {
 		t.Fatalf("the plan of %s holds k once a is done", root.Key)
 	}
-	want := []claim.Token{agentClaim(t, root.Key, "rev-x"), agentClaim(t, root.Key, "reviewer")}
+	want := []claim.Token{agentClaim(t, root.Key, "reviewer")}
 	if got := startClaims(t, pool, root.Key, claim.RoleReviewer); !slices.Equal(got, want) {
-		t.Fatalf("the reviewer's starts of %s name the claims %v, want %v: a's review, then g's on its changed steps", root.Key, got, want)
+		t.Fatalf("the reviewer's starts of %s name the claims %v, want %v: only g's new reviewer", root.Key, got, want)
 	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
-		t.Fatalf("the tester's starts of %s = %+v, want none: k never started", root.Key, starts)
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "k"); len(starts) != 0 {
+		t.Fatalf("the tester's starts of k = %+v, want none: K never started", starts)
 	}
 }
 
