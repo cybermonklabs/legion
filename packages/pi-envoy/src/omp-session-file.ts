@@ -224,13 +224,17 @@ export class SessionFileCalls<T extends ChildTimes> {
     this.#walk = new BranchCalls(work, keeper, scope);
   }
 
-  /** The newest `count` calls, else all of them, once what the branch gained is read; undefined,
-   *  with no event given to the work, where `current` says the read no longer matters, and the
-   *  next read reads what this one would have. */
-  read(count: number | undefined, current: () => boolean): Promise<BranchCall[] | undefined> {
-    const read = this.#reads.then(() => this.#read(count, current));
-    this.#reads = read.catch(() => undefined);
-    return read;
+  /** Reads what the branch gained since the last read: false, with no event given to the work,
+   *  where `current` says the read no longer matters, and the next read reads what this one would
+   *  have. */
+  read(current: () => boolean): Promise<boolean> {
+    return this.#serial(() => this.#read(current));
+  }
+
+  /** The branch's calls, oldest first, once what it gained is read (`read`); undefined where
+   *  `current` says the read no longer matters. */
+  calls(current: () => boolean): Promise<BranchCall[] | undefined> {
+    return this.#serial(async () => ((await this.#read(current)) ? this.#walk.calls() : undefined));
   }
 
   /** The `task` calls the branch read so far holds no result of. */
@@ -238,26 +242,30 @@ export class SessionFileCalls<T extends ChildTimes> {
     return this.#walk.openTasks();
   }
 
-  async #read(
-    count: number | undefined,
-    current: () => boolean
-  ): Promise<BranchCall[] | undefined> {
+  /** Runs `work` once every read asked before it ended. */
+  #serial<R>(work: () => Promise<R>): Promise<R> {
+    const run = this.#reads.then(work);
+    this.#reads = run.catch(() => undefined);
+    return run;
+  }
+
+  async #read(current: () => boolean): Promise<boolean> {
     const live = this.#source.live();
     if (live !== undefined) {
-      if (!current()) return undefined;
+      if (!current()) return false;
       this.#readLive(live);
       for (const result of this.#source.results()) {
         if (this.#walk.holds(result.toolCallId)) this.#source.confirmed(result.toolCallId);
         else this.#walk.heard(result);
       }
-      return this.#walk.calls(count);
+      return true;
     }
     const offset = this.#offset;
     const gained =
       this.#readWhole || this.#from !== "stored" ? undefined : await this.#gained(offset);
     if (!current()) {
       this.#offset = offset;
-      return undefined;
+      return false;
     }
     const read = gained === undefined ? undefined : journalEntries(gained);
     if (read !== undefined) this.#open(read.firstAt);
@@ -265,7 +273,7 @@ export class SessionFileCalls<T extends ChildTimes> {
       this.#readWhole = true;
       this.#offset = 0;
       const whole = journalEntries((await this.#gained(0)) ?? "");
-      if (!current()) return undefined;
+      if (!current()) return false;
       this.#readWhole = false;
       this.#restart("stored");
       this.#open(whole.firstAt);
@@ -273,7 +281,7 @@ export class SessionFileCalls<T extends ChildTimes> {
       for (const entry of whole.entries) this.#ids.add(text(entry.id) ?? "");
       this.#leaf = text(whole.entries.at(-1)?.id);
     }
-    return this.#walk.calls(count);
+    return true;
   }
 
   /** Reads the live branch `entries` on from the last read of it, or whole where it no longer

@@ -44,6 +44,7 @@ afterEach(() => {
 });
 
 const TODO_INIT = "toolu_01Qp61yCmycChJ46FaGLHY6P";
+const TODO_NEXT = "toolu_01SgGBAMrW9u1xy9ZU2mWtUQ";
 const TASK = "toolu_0139ELP6Uw79tYSxqVy41nYw";
 const READ = "toolu_01FLWpfzJ6ipYeup92pyYYeX";
 const WAIT = "toolu_01E39tb7vLaqWVaFkavqnCmr";
@@ -102,6 +103,7 @@ function session(
 ) {
   const watched = new Set<string>();
   const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
+    branch: () => branch,
     changed,
     live: {
       confirmed: () => undefined,
@@ -175,6 +177,15 @@ function results(frames: readonly AgentStreamFrame[]): Map<string, AgentStreamTo
     if (frame.kind === "tool-result") found.set(frame.result.toolCallId, frame.result);
   }
   return found;
+}
+
+/** The status the page of the child `id`'s own rows gives each of its calls, oldest first. */
+async function pageCalls(publisher: AgentStreamPublisher, id: string) {
+  publisher.noteViewer();
+  const cursor = publisher.mintCursor(JSON.stringify(["c", id]));
+  if (cursor === undefined) throw new Error(`no cursor for ${id}'s page`);
+  const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
+  return [...calls(page.frames).values()].map(({ status }) => status);
 }
 
 /** An assistant message holding one call, as Oh My Pi's journal keeps it. */
@@ -269,20 +280,37 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
 
     // A call that started work ends at its work's end, and one that started none at its result.
-    const childrenEnd = Math.max(...tools.subagents().map(({ endedAt }) => endedAt ?? 0));
+    const children = tools.subagents();
+    const childrenEnd = Math.max(...children.map(({ endedAt }) => endedAt ?? 0));
     const byResult = results(frames);
+    // A task call's result shows each child it started as its row does: its title, kind and
+    // state, and the cursor of its own rows that the subagents frame gives it.
     expect(byResult.get(TASK)).toMatchObject({
       endedAt: childrenEnd,
       status: "completed",
-      view: { children: ["ChronicPerch", "DefiniteSparrow"], kind: "subagent" },
+      view: {
+        children: ["ChronicPerch", "DefiniteSparrow"],
+        kind: "subagent",
+        started: children.map(({ agent, id, state, title, transcript }) => ({
+          agent,
+          id,
+          state,
+          title,
+          transcript,
+        })),
+      },
     });
+    expect(children.map(({ transcript }) => transcript)).toEqual([
+      expect.any(String),
+      expect.any(String),
+    ]);
     expect(byResult.get(READ)).toMatchObject({
       endedAt: resultOf(branch, READ).timestamp,
       status: "completed",
     });
   });
 
-  test("a task call whose children run in the background is in progress with no end until a record ends each child, and then ends at its children's end", () => {
+  test("a task call whose children run in the background is in progress with no end until a record ends each child, its result drawn again as each one ends, and then ends at its children's end", () => {
     const branch = recorded();
     const firstEnd = branch.findIndex((each) => each.customType === "async-result");
     const lastEnd = branch.findIndex((each) => each.message?.toolCallId === WAIT);
@@ -291,12 +319,28 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(calls(frames).get(TASK)?.status).toBe("in_progress");
     expect(results(frames).get(TASK)).toMatchObject({ status: "in_progress" });
     expect(results(frames).get(TASK)?.endedAt).toBeUndefined();
+    const started = () => {
+      const view = results(publisher.replay("s1").frames).get(TASK)?.view;
+      return view?.kind === "subagent" ? view.started?.map(({ id, state }) => [id, state]) : [];
+    };
 
+    // The first child's end leaves the call in progress, and its result goes out again with
+    // that child's new state.
     for (const entry of branch.slice(firstEnd, lastEnd)) tools.entry(entry);
-    expect(tools.takeRedraws()).toEqual([]);
+    expect(tools.takeRedraws()).toEqual([TASK]);
+    publisher.redrawResult("frames", TASK);
+    expect(started()).toEqual([
+      ["ChronicPerch", "completed"],
+      ["DefiniteSparrow", "pending"],
+    ]);
     tools.entry(branch[lastEnd]);
     expect(tools.takeRedraws()).toEqual([TASK]);
     expect(tools.takeRedraws()).toEqual([]);
+    publisher.redrawResult("frames", TASK);
+    expect(started()).toEqual([
+      ["ChronicPerch", "completed"],
+      ["DefiniteSparrow", "completed"],
+    ]);
     const childrenEnd = Math.max(...tools.subagents().map(({ endedAt }) => endedAt ?? 0));
     expect(childrenEnd).toBeGreaterThan(resultOf(branch, TASK).timestamp);
     expect(results(publisher.replay("s1").frames).get(TASK)).toMatchObject({
@@ -305,7 +349,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
   });
 
-  test("a todo result's whole list is its view and the session's plan, each entry as its phase holds it", () => {
+  test("a todo result's whole list is its view with what it changed in the list before it, also where the replay lacks that list, and the session's plan, each entry as its phase holds it", () => {
     const branch = recorded();
     const { publisher, tools } = restored(branch);
     const asListed = (toolCallId: string) =>
@@ -316,8 +360,12 @@ describe("Oh My Pi's tool calls in the live view", () => {
           status: task.status,
         }))
       );
+    const viewOf = (frames: readonly AgentStreamFrame[], toolCallId: string) =>
+      results(frames).get(toolCallId)?.view;
 
-    expect(results(publisher.replay("s1").frames).get(TODO_INIT)?.view).toEqual({
+    // The first update adds every entry.
+    expect(viewOf(publisher.replay("s1").frames, TODO_INIT)).toEqual({
+      changes: asListed(TODO_INIT).map(({ content, status }) => ({ content, to: status })),
       kind: "plan",
       plan: { entries: asListed(TODO_INIT) },
     });
@@ -326,6 +374,25 @@ describe("Oh My Pi's tool calls in the live view", () => {
       "pending",
       "pending",
     ]);
+    const next = {
+      changes: [
+        { content: "read a.txt", from: "in_progress", to: "completed" },
+        { content: "count its letters", from: "pending", to: "in_progress" },
+      ],
+      kind: "plan",
+      plan: { entries: asListed(TODO_NEXT) },
+    } as const;
+    expect(viewOf(publisher.replay("s1").frames, TODO_NEXT)).toEqual(next);
+    // A replay whose ring starts after the first update reads that update's list from the
+    // branch.
+    const afterFirst = branch.findIndex((each) => each.message?.toolCallId === TODO_INIT) + 1;
+    const later = session(branch);
+    later.tools.restore(branch, afterFirst);
+    later.publisher.restore(transcriptMessages(branch, branch.slice(afterFirst)).messages);
+    later.publisher.noteViewer();
+    const replayed = later.publisher.replay("s1").frames;
+    expect(results(replayed).has(TODO_INIT)).toBe(false);
+    expect(viewOf(replayed, TODO_NEXT)).toEqual(next);
     const { plan, toolCallId } = tools.plan();
     expect({ plan, toolCallId }).toEqual({
       plan: { entries: asListed(TODO_LAST) },
@@ -337,6 +404,112 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(
       publisher.replay("s1", ["plan"]).frames.filter(({ kind }) => kind === "plan")
     ).toMatchObject([{ plan: { entries: asListed(TODO_LAST) }, toolCallId: TODO_LAST }]);
+
+    // Oh My Pi's statuses past ACP's reach the list as the contract names them: blocked, with its
+    // blocker's words, and abandoned (`TodoStatus`, `modes/rpc/wire/rpc-wire.generated.ts:398`
+    // at the pinned release; the blocker set at `tools/todo.ts:527-528`).
+    const tasks = [
+      { blocker: "waits on the key", content: "deploy", status: "blocked" },
+      { content: "roll back", status: "abandoned" },
+    ];
+    tools.ended(
+      "t9",
+      "todo",
+      { details: { op: "update", phases: [{ name: "Ship", tasks }] } },
+      false,
+      9_000
+    );
+    expect(tools.plan().plan.entries).toEqual([
+      { blocker: "waits on the key", content: "deploy", phase: "Ship", status: "blocked" },
+      { content: "roll back", phase: "Ship", status: "abandoned" },
+    ]);
+  });
+
+  test("a turn the session's records start leaves out a done list and each child an earlier turn ended, and one a background child's async-result starts keeps that child, live and in a restore alike", () => {
+    const fixture = recorded();
+    const at = Date.parse(fixture.at(-1)?.timestamp ?? "") + 1_000;
+    const said = (role: string, text: string, offset: number, stopReason?: string) =>
+      journal({
+        content: [{ text, type: "text" }],
+        role,
+        timestamp: at + offset,
+        ...(stopReason && { stopReason }),
+      });
+    const turns = [
+      said("user", "Sleep in the background", 0),
+      journal({ ...assistantCall("t9", "todo", "Planning", at + 1_000), stopReason: "toolUse" }),
+      journal(
+        toolResult("t9", "todo", at + 1_100, {
+          op: "init",
+          phases: [{ name: "Tasks", tasks: [{ content: "sleep", status: "completed" }] }],
+        })
+      ),
+      journal({ ...assistantCall("k9", "task", "Delegating", at + 1_200), stopReason: "toolUse" }),
+      journal(
+        toolResult("k9", "task", at + 1_300, {
+          async: { jobId: "Late", state: "running", type: "task" },
+          progress: [{ assignment: "Sleep", id: "Late", status: "running" }],
+        })
+      ),
+      // A steer between the run's calls joins its turn.
+      said("user", "Keep going", 1_400),
+      said("assistant", "Done.", 2_000, "stop"),
+      // The child's end, delivered to the idle session, starts a turn of its own, and the end it
+      // reports came before the record.
+      {
+        customType: "async-result",
+        details: {
+          jobs: [
+            {
+              agentId: "Late",
+              jobId: "Late",
+              settledAtMs: at + 20_000,
+              status: "completed",
+              type: "task",
+            },
+          ],
+        },
+        id: "late",
+        startedTurn: true,
+        timestamp: new Date(at + 30_000).toISOString(),
+        type: "custom_message",
+      },
+      said("assistant", "Late slept.", 31_000, "stop"),
+      said("user", "Report", 60_000),
+    ];
+    /** What the frames pin: the call of the list's newest update, else how many entries it has,
+     *  and each child with its state. */
+    interface Pins {
+      readonly plan: string | number;
+      readonly subagents: readonly (readonly string[])[];
+    }
+    const pins = (tools: OmpAgentStreamTools): Pins => ({
+      plan: tools.plan().toolCallId ?? tools.plan().plan.entries.length,
+      subagents: tools.subagents().map(({ id, state }) => [id, state]),
+    });
+    const live = restored(fixture).tools;
+    expect(pins(live)).toEqual({
+      plan: TODO_LAST,
+      subagents: [
+        ["ChronicPerch", "completed"],
+        ["DefiniteSparrow", "completed"],
+      ],
+    });
+    const expected = new Map<number, Pins>([
+      [0, { plan: 0, subagents: [] }],
+      [5, { plan: "t9", subagents: [["Late", "running"]] }],
+      [7, { plan: 0, subagents: [["Late", "completed"]] }],
+      [9, { plan: 0, subagents: [] }],
+    ]);
+    turns.forEach((entry, index) => {
+      live.entry(entry);
+      const wanted = expected.get(index);
+      if (wanted === undefined) return;
+      const branch = [...fixture, ...turns.slice(0, index + 1)];
+      const read = session(branch).tools;
+      read.restore(branch, 0);
+      expect([index, pins(live), pins(read)]).toEqual([index, wanted, wanted]);
+    });
   });
 
   test("a task call's two children are linked to it and end as the async-result and wait records say, each starting when its own session's header was written, never at its call's start", async () => {
@@ -366,7 +539,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
       title: "Print the hostname using bash",
       toolCallId: TASK,
     });
-    expect(hostname?.outcome).toContain("Hostname: `example-host`");
+    // Its row shows how it ended, and none of its final words.
+    expect(hostname).not.toHaveProperty("outcome");
     // The parent's records give no start; each child's own file, read through the storage as a
     // worker's is, gives its header's.
     expect([date?.startedAt, hostname?.startedAt]).toEqual([undefined, undefined]);
@@ -461,7 +635,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const live: Entry = {
       type: "message",
       timestamp: new Date(10_000).toISOString(),
-      message: { role: "user", timestamp: 10_000 },
+      // A reply of the run still going on, so no turn starts after the list was done.
+      message: { role: "assistant", timestamp: 10_000 },
     };
     const branch = [...behindCut, live];
     const { tools } = session(branch);
@@ -498,17 +673,9 @@ describe("Oh My Pi's tool calls in the live view", () => {
       },
     });
     expect(tools.updated(TASK, "task", progress("running"), 5_100)).toBe(true);
-    const running = {
-      activity: "Printing current date",
-      recentCalls: [
-        { kind: "search", status: "completed", toolName: "grep" },
-        { kind: "read", status: "failed", title: "Reading notes", toolName: "read" },
-        { kind: "execute", status: "completed", title: "Checking the clock", toolName: "bash" },
-      ],
-      state: "running",
-      toolCount: 4,
-    };
+    const running = { activity: "Printing current date", state: "running", toolCount: 4 };
     expect(tools.subagents()).toMatchObject([running]);
+    // Its row shows what it does now and how many calls it made.
     // The parent's progress says the child runs, but not since when.
     expect(tools.subagents()[0]?.startedAt).toBeUndefined();
 
@@ -734,10 +901,10 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
   });
 
-  test("a child whose run exited 0 but whose merge failed reads failed with its error, as Oh My Pi's own rule reads it, whichever record of its end comes first", () => {
+  test("a child whose run exited 0 but whose merge failed reads failed, as Oh My Pi's own rule reads it, whichever record of its end comes first", () => {
     const { tools } = session([]);
     tools.restore([], 0);
-    const states = () => tools.subagents().map(({ id, outcome, state }) => [id, state, outcome]);
+    const states = () => tools.subagents().map(({ id, state }) => [id, state]);
     // Oh My Pi settles each inline child's progress row from its result: `completed` only for a
     // zero exit with no error. An aborted run is cancelled, neither completed nor failed
     // (`task/result-summary.ts:56-57` at the pinned tag).
@@ -766,10 +933,10 @@ describe("Oh My Pi's tool calls in the live view", () => {
       2_000
     );
     const ended = [
-      ["Merged", "failed", "merge conflict in a.txt"],
-      ["Broke", "failed", "exited"],
-      ["Stopped", "incomplete", undefined],
-      ["Done", "completed", "All done."],
+      ["Merged", "failed"],
+      ["Broke", "failed"],
+      ["Stopped", "incomplete"],
+      ["Done", "completed"],
     ];
     expect(states()).toEqual(ended);
 
@@ -808,7 +975,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(statusOf("t2", [{ exitCode: 0, id: "Also", output: "Done." }])).toBe("completed");
   });
 
-  test("a child's last calls take their status from its own file, a backgrounded one in progress until the file records its job's end", async () => {
+  test("a child's own calls on its page take their status from its own file, a backgrounded one in progress until the file records its job's end", async () => {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
     const childFile = path.join(root, "session", "Kid.jsonl");
@@ -835,7 +1002,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       )
     );
     let changes = 0;
-    const { tools } = session([], sessionFile, () => {
+    const { publisher, tools } = session([], sessionFile, () => {
       changes += 1;
     });
     tools.restore([], 0);
@@ -853,14 +1020,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
     tools.updated(TASK, "task", progress("running"), 1_000);
     await until("the child's file read", () => changes >= 1);
-    expect(tools.subagents()[0]?.recentCalls).toEqual([
-      {
-        kind: "execute",
-        status: "in_progress",
-        title: "Sleeping for 2400 seconds",
-        toolName: "bash",
-      },
-    ]);
+    expect(await pageCalls(publisher, "Kid")).toEqual(["in_progress"]);
 
     appendFileSync(
       childFile,
@@ -874,9 +1034,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
     tools.updated(TASK, "task", progress("completed"), 2_000);
     await until("the child's file read again", () => changes >= 2);
-    expect(tools.subagents()[0]?.recentCalls).toMatchObject([
-      { status: "completed", toolName: "bash" },
-    ]);
+    expect(await pageCalls(publisher, "Kid")).toEqual(["completed"]);
   });
 
   test("a child's file read on from its last read takes a line written in two parts whole, and an entry that starts another branch reads that branch", async () => {
@@ -904,7 +1062,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
     writeFileSync(childFile, line(call) + line(backgrounded) + ended.slice(0, 40));
     let changes = 0;
-    const { tools } = session([], sessionFile, () => {
+    const { publisher, tools } = session([], sessionFile, () => {
       changes += 1;
     });
     tools.restore([], 0);
@@ -921,20 +1079,20 @@ describe("Oh My Pi's tool calls in the live view", () => {
         ],
       },
     });
-    const statuses = () => tools.subagents()[0]?.recentCalls?.map(({ status }) => status);
+    const statuses = () => pageCalls(publisher, "Kid");
 
     tools.updated(TASK, "task", progress(1), 1_000);
     await until("the child's file read", () => changes >= 1);
-    expect(statuses()).toEqual(["in_progress"]);
+    expect(await statuses()).toEqual(["in_progress"]);
 
     appendFileSync(childFile, ended.slice(40));
     tools.updated(TASK, "task", progress(2), 2_000);
-    await until("the rest of the line read", () => statuses()?.[0] === "completed");
+    await until("the rest of the line read", async () => (await statuses())[0] === "completed");
 
     const failed = { ...toolResult("k1", "bash", 30, {}), isError: true };
     appendFileSync(childFile, line({ ...journal(failed), id: "c4", parentId: "c1" }));
     tools.updated(TASK, "task", progress(3), 3_000);
-    await until("the other branch read", () => statuses()?.[0] === "failed");
+    await until("the other branch read", async () => (await statuses())[0] === "failed");
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([
       ["Kid", "running"],
       ["Sib", "running"],
@@ -942,7 +1100,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect([tools.omittedSubagents(), tools.runningOmittedSubagents()]).toEqual([0, 0]);
   });
 
-  test("a background call reads the same status in the session's rows as on a child's page and card, one whose result is an error while its job ran on included", async () => {
+  test("a background call reads the same status in the session's rows as on a child's page, one whose result is an error while its job ran on included", async () => {
     const background = (jobId: string) => ({ async: { jobId, state: "running", type: "bash" } });
     const erred = { ...toolResult("k2", "bash", 30, background("bg_2")), isError: true };
     const records = [
@@ -986,14 +1144,13 @@ describe("Oh My Pi's tool calls in the live view", () => {
       1_000
     );
     await until("the child's file read", () => changes >= 1);
-    expect(tools.subagents()[0]?.recentCalls?.map(({ status }) => status)).toEqual(inRows);
     const cursor = publisher.mintCursor(JSON.stringify(["c", "Kid"]));
     if (cursor === undefined) throw new Error("no cursor for the child's page");
     const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
     expect(["k1", "k2"].map((id) => results(page.frames).get(id)?.status)).toEqual(inRows);
   });
 
-  test("a task call in a child's own file is in progress on the child's page and card until each of its background children ends", async () => {
+  test("a task call in a child's own file is in progress on the child's page until each of its background children ends", async () => {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
     const childFile = path.join(root, "session", "Kid.jsonl");
@@ -1049,29 +1206,21 @@ describe("Oh My Pi's tool calls in the live view", () => {
       if (cursor === undefined) throw new Error("no cursor for the child's page");
       const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
       const result = results(page.frames).get("n1");
-      return {
-        card: tools.subagents()[0]?.recentCalls?.map(({ status }) => status),
-        page: result?.status,
-        pageEnd: result?.endedAt,
-      };
+      return { page: result?.status, pageEnd: result?.endedAt };
     };
 
     progress(1, 1_000);
     await until("the child's file read", () => changes >= 1);
-    expect(await statuses()).toEqual({
-      card: ["in_progress"],
-      page: "in_progress",
-      pageEnd: undefined,
-    });
+    expect(await statuses()).toEqual({ page: "in_progress", pageEnd: undefined });
 
     appendFileSync(childFile, lines(records.slice(3)));
     progress(2, 2_000);
     await until("the child's file read again", () => changes >= 2);
     // The task call ends at the end of the last of its children, not at its own result's.
-    expect(await statuses()).toEqual({ card: ["completed"], page: "completed", pageEnd: 40 });
+    expect(await statuses()).toEqual({ page: "completed", pageEnd: 40 });
   });
 
-  test("a call whose child ended before its result reads incomplete on the child's page and card, and in progress while the child runs", async () => {
+  test("a call whose child ended before its result reads incomplete on the child's page, and in progress while the child runs", async () => {
     const root = scratch();
     const sessionFile = path.join(root, "session.jsonl");
     const childFile = path.join(root, "session", "Kid.jsonl");
@@ -1101,20 +1250,11 @@ describe("Oh My Pi's tool calls in the live view", () => {
       1_000
     );
     await until("the child's file read", () => changes >= 1);
-    const statuses = async () => {
-      const cursor = publisher.mintCursor(JSON.stringify(["c", "Kid"]));
-      if (cursor === undefined) throw new Error("no cursor for the child's page");
-      const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
-      return {
-        card: tools.subagents()[0]?.recentCalls?.map(({ status }) => status),
-        page: calls(page.frames).get("k1")?.status,
-      };
-    };
-    expect(await statuses()).toEqual({ card: ["in_progress"], page: "in_progress" });
+    expect(await pageCalls(publisher, "Kid")).toEqual(["in_progress"]);
 
     tools.entry({ customType: "session_exit", type: "custom" });
     expect(tools.subagents()[0]?.state).toBe("incomplete");
-    expect(await statuses()).toEqual({ card: ["incomplete"], page: "incomplete" });
+    expect(await pageCalls(publisher, "Kid")).toEqual(["incomplete"]);
   });
 
   test("a child's own task call's child is listed under that call while it runs and once it ended, its page read from its file in the child's directory", async () => {
@@ -1203,7 +1343,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
   ];
 
   test.each(BOUNDARIES)(
-    "%s gives a child's own subagent, read after it, and its call on the child's page and card the child's end",
+    "%s gives a child's own subagent, read after it, and its call on the child's page the child's end",
     async (_name, boundary, status) => {
       const root = scratch();
       const sessionFile = path.join(root, "session.jsonl");
@@ -1238,16 +1378,10 @@ describe("Oh My Pi's tool calls in the live view", () => {
         page: (messages, earlier, ended) =>
           publisher.adapterPage("s1", messages, earlier, ended).page,
       });
-      const card = tools
-        .subagents()
-        .find(({ id }) => id === "BadCaterpillar")
-        ?.recentCalls?.find(({ toolName }) => toolName === "task");
       expect({
-        card: card?.status,
         grandchild: tools.subagents().find(({ id }) => id === GRANDCHILD)?.state,
         page: results(page?.frames ?? []).get(CHILD_TASK)?.status,
       }).toEqual({
-        card: status,
         grandchild: status === "incomplete" ? "incomplete" : "running",
         page: status,
       });
@@ -1271,12 +1405,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
         1_000
       );
     const states = () => pair.tools.subagents().map(({ id, state }) => [id, state]);
-    const card = (id: string) =>
-      pair.tools
-        .subagents()
-        .find((child) => child.id === id)
-        ?.recentCalls?.map(({ status }) => status);
-    return { ...pair, card, fileOf, run, states };
+    return { ...pair, fileOf, run, states };
   }
 
   /** A child's own `task` call `toolCallId` at `at` that started the child `id` in the
@@ -1307,18 +1436,16 @@ describe("Oh My Pi's tool calls in the live view", () => {
   }
 
   test("a child's end ends the work its own records started, its background task child and its background job, and no sibling's", async () => {
-    const { card, fileOf, run, states, tools, watched } = delegating(["C", "S"]);
+    const { fileOf, publisher, run, states, tools, watched } = delegating(["C", "S"]);
     writeFileSync(
       fileOf("C"),
       fileLines([...delegated("n1", "G", 1_100), ...backgrounded("b1", "bg_c", 1_300)])
     );
     writeFileSync(fileOf("S"), fileLines(backgrounded("b2", "bg_s", 1_100)));
     run();
-    await until(
-      "both children's files and the grandchild's watch",
-      () => card("C")?.length === 2 && card("S")?.length === 1 && watched.has(fileOf("C", "G"))
-    );
-    expect([card("C"), card("S")]).toEqual([["in_progress", "in_progress"], ["in_progress"]]);
+    await until("the grandchild's watch", () => watched.has(fileOf("C", "G")));
+    const pages = async () => [await pageCalls(publisher, "C"), await pageCalls(publisher, "S")];
+    expect(await pages()).toEqual([["in_progress", "in_progress"], ["in_progress"]]);
 
     tools.ended(
       TASK,
@@ -1332,7 +1459,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       ["S", "running"],
       ["G", "incomplete"],
     ]);
-    expect([card("C"), card("S")]).toEqual([["incomplete", "incomplete"], ["in_progress"]]);
+    expect(await pages()).toEqual([["incomplete", "incomplete"], ["in_progress"]]);
     expect([...watched]).toEqual([fileOf("S")]);
   });
 
@@ -1448,6 +1575,54 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([["Kid", "running"]]);
   });
 
+  // The release reserves a child's name ignoring its letter case and keeps the request's case in
+  // the name it gives (`task/output-manager.ts:123-145` at the pinned tag): with `Kid` running, a
+  // request for `kid` is written as `kid-2`.
+  test("an open task call's child is found at the name the release gave it past a child of another letter case", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    mkdirSync(path.join(root, "session"));
+    const header = (id: string) =>
+      `${JSON.stringify({ id, timestamp: new Date(1_500).toISOString(), type: "session" })}\n`;
+    for (const id of ["kid-2", "Other"]) {
+      writeFileSync(path.join(root, "session", `${id}.jsonl`), header(id));
+    }
+    const requested = {
+      content: [
+        {
+          arguments: { tasks: ["kid", "Other"] },
+          id: "n2",
+          intent: "Delegating",
+          name: "task",
+          type: "toolCall",
+        },
+      ],
+      role: "assistant",
+      timestamp: 2_000,
+    };
+    const branch = [
+      journal(assistantCall("k1", "task", "Delegating", 1_000)),
+      journal(
+        toolResult("k1", "task", 1_100, {
+          async: { jobId: "Kid", state: "running", type: "task" },
+          progress: [{ assignment: "Sleep", id: "Kid", status: "running" }],
+        })
+      ),
+      journal(requested),
+    ];
+    const { tools } = session(branch, sessionFile);
+    tools.restore(branch, 0);
+    // `Other` is looked for after `kid`, so once it is kept the look for `kid` has ended.
+    await until("the requested children looked for", () =>
+      tools.subagents().some(({ id }) => id === "Other")
+    );
+    expect(tools.subagents().map(({ id, toolCallId }) => [id, toolCallId])).toEqual([
+      ["Kid", "k1"],
+      ["kid-2", "n2"],
+      ["Other", "n2"],
+    ]);
+  });
+
   test("a child its parent's records name only as pending runs in the subagents frame from its own file's first record, at that record's time", async () => {
     const { fileOf, run, tools, watched } = delegating(["C"]);
     mkdirSync(path.join(path.dirname(fileOf("C")), "C"), { recursive: true });
@@ -1460,16 +1635,14 @@ describe("Oh My Pi's tool calls in the live view", () => {
     run();
     await until(
       "the grandchild's own file read",
-      () => tools.subagents().find(({ id }) => id === "G")?.recentCalls?.length === 1
+      () => tools.subagents().find(({ id }) => id === "G")?.startedAt !== undefined
     );
-    // It runs from that record, its card lists its own call and names its page, and its file is
-    // watched while it runs.
+    // It runs from that record, names its page, and its file is watched while it runs.
     expect([
       tools.subagents().find(({ id }) => id === "G"),
       watched.has(fileOf("C", "G")),
     ]).toMatchObject([
       {
-        recentCalls: [{ title: "Sleeping", toolName: "bash" }],
         startedAt: 1_500,
         state: "running",
         toolCallId: "n1",
@@ -1544,6 +1717,70 @@ describe("Oh My Pi's tool calls in the live view", () => {
       ["Kid", "running"],
       ["Sib", "running"],
       ["G", "incomplete"],
+    ]);
+  });
+
+  /** A session whose earlier process started the background child `J` at 1_000 and exited at
+   *  2_500, after a later process took the session up at 2_000, so the release keeps that exit off
+   *  the branch; the later process exited at 3_000 on it. Its branch, and every entry of its file
+   *  in the file's order, which `sessionFile` holds. */
+  function exitedApart(sessionFile: string) {
+    const exit = (id: string, at: number) => ({
+      customType: "session_exit",
+      id,
+      timestamp: new Date(at).toISOString(),
+      type: "custom",
+    });
+    const called = journal(assistantCall("t1", "task", "Delegating", 1_000));
+    const started = journal(
+      toolResult("t1", "task", 1_100, {
+        async: { jobId: "J", state: "running", type: "task" },
+        progress: [{ assignment: "J", id: "J", status: "running" }],
+      })
+    );
+    const later = journal({
+      content: [{ text: "Taking over", type: "text" }],
+      role: "assistant",
+      timestamp: 2_000,
+    });
+    const branch = [
+      { ...called, parentId: null },
+      { ...started, parentId: called.id },
+      { ...later, parentId: started.id },
+      { ...exit("x2", 3_000), parentId: later.id },
+    ];
+    const entries = [...branch.slice(0, 3), { ...exit("x1", 2_500), parentId: started.id }];
+    entries.push(...branch.slice(3));
+    writeFileSync(sessionFile, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    return { branch, entries };
+  }
+
+  /** Each subagent `tools` lists, with its state and end. */
+  function ends(tools: OmpAgentStreamTools) {
+    return tools.subagents().map(({ endedAt, id, state }) => ({ endedAt, id, state }));
+  }
+
+  test("a restore ends an earlier process's work at the exit that process left off the branch before anything is drawn, though a later process's exit on the branch is read first", () => {
+    const sessionFile = path.join(scratch(), "session.jsonl");
+    const { branch, entries } = exitedApart(sessionFile);
+    const { tools } = session(branch, sessionFile);
+    tools.restore(branch, 0, [], entries);
+    expect(ends(tools)).toEqual([{ endedAt: 2_500, id: "J", state: "incomplete" }]);
+  });
+
+  test("a move back to a session whose records were kept ends an earlier process's work at the exit that process left off the branch before the records the move gained are drawn", () => {
+    const sessionFile = path.join(scratch(), "session.jsonl");
+    const { branch, entries } = exitedApart(sessionFile);
+    const { tools } = session(branch, sessionFile);
+    tools.restore([], 0);
+    tools.movedBack(branch, entries);
+    for (const entry of branch) tools.entry(entry);
+    tools.exitsOffBranch();
+    const drawn = ends(tools);
+    tools.takeUp([]);
+    expect([drawn, ends(tools)]).toEqual([
+      [{ endedAt: 2_500, id: "J", state: "incomplete" }],
+      [{ endedAt: 2_500, id: "J", state: "incomplete" }],
     ]);
   });
 
@@ -1650,14 +1887,15 @@ describe("Oh My Pi's tool calls in the live view", () => {
         { details: { progress: [{ assignment: "Sleep", id: "Kid", status: "running" }] } },
         1_000
       );
-    const card = () => pair.tools.subagents()[0]?.recentCalls?.map(({ toolName }) => toolName);
-    return { ...pair, card, childFile, run };
+    // The first record of the child's own file, which a read of it gives the work, is its start.
+    const fileRead = () => pair.tools.subagents()[0]?.startedAt !== undefined;
+    return { ...pair, childFile, fileRead, run };
   }
 
   test("a reader stopped while the host serves another session still answers a child's page but watches no file until the next event of the records", async () => {
-    const { card, childFile, publisher, run, tools, watched } = pausable();
+    const { childFile, fileRead, publisher, run, tools, watched } = pausable();
     run();
-    await until("the child's file read", () => card()?.[0] === "bash");
+    await until("the child's file read", fileRead);
     tools.stop();
     expect([...watched]).toEqual([]);
     const cursor = publisher.mintCursor(JSON.stringify(["c", "Kid"]));
@@ -1691,15 +1929,15 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(calls(page.frames).has("n1")).toBe(true);
     await until(
       "the new child's own file read",
-      () => tools.subagents().find(({ id }) => id === "G")?.recentCalls?.length === 1
+      () => tools.subagents().find(({ id }) => id === "G")?.startedAt !== undefined
     );
     expect([...watched]).toEqual([]);
   });
 
   test("a streamed update that changes no work leaves the watches as they are, and one that changes the work sets them again", async () => {
-    const { card, childFile, run, tools, watched } = pausable();
+    const { childFile, fileRead, run, tools, watched } = pausable();
     run();
-    await until("the child's file read", () => card()?.[0] === "bash");
+    await until("the child's file read", fileRead);
     tools.stop();
     tools.updated("b1", "bash", { content: [{ text: "Building", type: "text" }] }, 1_100);
     expect([...watched]).toEqual([]);
@@ -1726,11 +1964,11 @@ describe("Oh My Pi's tool calls in the live view", () => {
   });
 
   test("a read the stop cut off is read again whole once the reader watches the child again", async () => {
-    const { card, run, tools } = pausable();
+    const { fileRead, run, tools } = pausable();
     run();
     tools.stop();
     tools.entry(journal(assistantCall("x1", "read", "Reading", 50)));
-    await until("the child's file read after the stop", () => card()?.[0] === "bash");
+    await until("the child's file read after the stop", fileRead);
   });
 
   test("a file read cut off before it was done leaves what it read to the next read, the whole file where the branch moved", async () => {
@@ -1762,7 +2000,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
     const read = async (cutAt?: number) => {
       let checks = 0;
-      const calls = await reader.read(undefined, () => {
+      const calls = await reader.calls(() => {
         checks += 1;
         return checks !== cutAt;
       });
@@ -2367,10 +2605,7 @@ describe("a subagent's call results its own binding heard end", () => {
       ["C"]
     );
     const read = async () =>
-      (await reader.read(undefined, () => true))?.map(({ status, toolCallId }) => [
-        toolCallId,
-        status,
-      ]);
+      (await reader.calls(() => true))?.map(({ status, toolCallId }) => [toolCallId, status]);
     const kept = () => [...source.results("C")].map(({ toolCallId }) => toolCallId);
     return { kept, read, sub };
   };

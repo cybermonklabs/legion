@@ -339,6 +339,15 @@ import { STOP_WITHDRAWN_ENTRY, type StopWithdrawn } from "../src/stop-withdrawn"
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
+  type TranscriptBranchPosition,
+  type TranscriptBranchRebuild,
+  transcriptBranchDecision,
+  transcriptBranchId,
+  transcriptBranchLeaf,
+  transcriptHistoryStart,
+  transcriptMayHaveHistory,
+} from "../src/transcript-branch";
+import {
   DISPATCH_FIRST_ENTRY,
   discardedEntryId,
   isControllerStartTurn,
@@ -353,14 +362,7 @@ import {
   RUNTIME_CONTEXT_ENTRY,
   retriedReplyEvents,
   runtimeTranscriptOrder,
-  type TranscriptBranchPosition,
-  type TranscriptBranchRebuild,
-  transcriptBranchDecision,
-  transcriptBranchId,
-  transcriptBranchLeaf,
   transcriptEntryId,
-  transcriptHistoryStart,
-  transcriptMayHaveHistory,
   transcriptMessage,
   transcriptMessages,
   USER_TURN_ORIGIN_ENTRY,
@@ -4351,6 +4353,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const served = () =>
         sessionOpen(session) ? activeSessionContext?.sessionManager : undefined;
       const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
+        branch: () => served()?.getBranch?.(),
         changed: () => publishAgentStreamTools(session),
         live: liveRuns.source(session),
         mint: (body) => created.mintCursor(body),
@@ -4379,9 +4382,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return ring;
   };
-  /** Sends the to-do list and the subagents a session's records hold, each kept for a replay
-   *  that names it and published at once when it changed while a viewer watches, and shows again
-   *  each result whose background job a record settled. */
+  /** Sends the to-do list and the subagents a session's records pin, each kept for a replay that
+   *  names it and published at once when it changed while a viewer watches, and shows again each
+   *  result whose background job a record settled or one of whose children changed. */
   const publishAgentStreamTools = (session: string): void => {
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
@@ -4429,7 +4432,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     held.timer.unref?.();
   };
   /** Reads `branch` into the tool records of `ring` again, its live part from `liveStart`, with
-   *  the jobs the host runs and has just ended. */
+   *  the jobs the host runs and has just ended, and every entry of the session's file the host
+   *  holds, for the exits of earlier processes off the branch. */
   const restoreAgentStreamTools = (
     ring: AgentStreamPublisher,
     context: SessionContext,
@@ -4444,7 +4448,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         liveStart,
         snapshot === undefined || snapshot === null
           ? undefined
-          : [...snapshot.running, ...snapshot.recent]
+          : [...snapshot.running, ...snapshot.recent],
+        context.sessionManager.getEntries()
       );
   };
   /** Gives `ring` the newest turn boundary the session's records read hold, so each call at or
@@ -4677,12 +4682,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   /** The host moved back to `session` while a viewer kept its ring, which takes it up as a restore
    *  does (`OmpAgentStreamTools.takeUp`): what the session gained while the host was away is read
    *  first, another process's records among them, as the release loads the session's file anew on
-   *  the move (`session/session-manager.ts:6624`). */
+   *  the move (`session/session-manager.ts:6624`), then each exit of an earlier process the file
+   *  holds off the branch, before any of it is published (`OmpAgentStreamTools.movedBack`). */
   const takeUpKeptStream = (session: string, context: SessionContext): void => {
     const ring = agentStreams.get(session);
     const tools = ring === undefined ? undefined : agentStreamTools.get(ring);
     const snapshot = context.getAsyncJobSnapshot?.();
     if (tools === undefined || snapshot === undefined || snapshot === null) return;
+    const manager = context.sessionManager;
+    tools.movedBack(manager.getBranch?.() ?? [], manager.getEntries());
     recordStreamBranchEvents(session, context);
     tools.takeUp([...snapshot.running, ...snapshot.recent]);
     publishAgentStreamTools(session);
@@ -4806,6 +4814,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             "journal"
           );
         }
+        tools?.exitsOffBranch();
       }
       endAgentStreamTurns(stream, session, false);
       const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);

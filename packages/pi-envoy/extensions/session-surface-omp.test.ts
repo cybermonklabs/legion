@@ -1933,19 +1933,27 @@ for (const hold of ["model request", "tool call"] as const) {
         expect(rows.filter((row) => row.text.includes(note))).toEqual([cardRow]);
         expect(rows.filter((row) => row.text.startsWith("Envoy notice:"))).toEqual([]);
       };
-      /** The conversation's rows from the prompt on, without the session's event rows (a date
-       *  reminder, a notice), which `drawnOnce` reads. */
+      /** The conversation's rows from the prompt on, with the notice of how a reply ended
+       *  (`e:omp:failed:`) and without the session's other event rows (a date reminder, a
+       *  notice), which `drawnOnce` reads. */
       const turnOf = (rows: readonly Row[]): Row[] => {
         const from = rows.findIndex((row) => row.role === "user" && row.text === prompt);
         expect(from).toBeGreaterThanOrEqual(0);
-        return rows.slice(from).filter((row) => !row.id.startsWith("e:"));
+        return rows
+          .slice(from)
+          .filter((row) => !row.id.startsWith("e:") || row.id.startsWith("e:omp:failed:"));
       };
 
       const liveRows = rowsOf(session.frames.map((each) => each.frame));
       drawnOnce(liveRows);
       const turn = turnOf(liveRows);
       // The interrupted prompt's rows: the prompt and its aborted reply, and for the tool, the
-      // call and its aborted result before that reply.
+      // call and its aborted result before that reply. RPC `abort` is a person's interrupt
+      // (`modes/rpc/rpc-mode.ts:2278-2282`, `session.abort({ reason: USER_INTERRUPT_LABEL })`),
+      // whose flag the release stamps on the aborted reply's `errorId`
+      // (`session/agent-session.ts:17800`, `:7104-7106`; `packages/ai/src/error/flags.ts:40`),
+      // and the terminal draws no line under such a reply, so no notice follows it.
+      expect(turn.filter((row) => row.id.startsWith("e:omp:failed:"))).toEqual([]);
       expect(turn.map((row) => row.role)).toEqual(
         hold === "model request"
           ? ["user", "assistant", "user", "assistant"]

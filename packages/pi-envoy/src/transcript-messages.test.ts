@@ -183,6 +183,36 @@ function ompPublisher() {
   return { published, publisher };
 }
 
+// Oh My Pi delivers a background job's end in an `async-result` message whose details list each
+// job it reports, a `task` job by the agent it ran (`session/async-job-delivery.ts:173-200` at the
+// pinned release); the fixture's is one a session recorded.
+test("an async-result names the children whose end it reports, by the ids the subagents frame gives them, live and in a replay", () => {
+  const recorded = readFileSync(
+    join(import.meta.dir, "../test/fixtures/omp-subagents/session.jsonl"),
+    "utf8"
+  )
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .find((entry) => entry.customType === "async-result");
+  if (recorded === undefined) throw new Error("the fixture holds no async-result");
+  const { jobs } = recorded.details as { readonly jobs: readonly unknown[] };
+  // A background command's job runs no child.
+  const delivered = {
+    ...recorded,
+    details: { jobs: [...jobs, { jobId: "bg_1", status: "completed", type: "bash" }] },
+  };
+  const live = ompPublisher();
+  live.publisher.record(SUBJECT, transcriptMessage(delivered), false);
+  const sent = live.published.findLast((frame) => frame.kind === "message");
+  expect(sent?.kind === "message" && sent.message.subagentIds).toEqual(["ChronicPerch"]);
+
+  const read = ompPublisher();
+  read.publisher.restore(transcriptMessages([delivered], [delivered]).messages);
+  const replayed = read.publisher.replay("s1").frames.find((frame) => frame.kind === "message");
+  expect(replayed?.kind === "message" && replayed.message.subagentIds).toEqual(["ChronicPerch"]);
+});
+
 /** A row a viewer holds: its id, place, model and parts. */
 interface Row {
   readonly at: number;

@@ -3,8 +3,8 @@
 // through the stand-in process `../test/omp-lifecycle-host` with sequences only the release's own
 // order allows, and after every event a small model of what the release holds (the oracle) is read
 // against what a viewer of the session sees: the live subagents frame and a fresh replay, each
-// child's card, and the status and end of each call that started work. A failure prints the seed
-// and the shortest sequence that still breaks the same invariant the same way.
+// child's card and its own page, and the status and end of each call that started work. A failure
+// prints the seed and the shortest sequence that still breaks the same invariant the same way.
 //
 // The stated limit of invariant 5: an end no record holds, a switch's cancel or one a frame gives
 // alone, reads the time it arrived within the process that saw it, live and on every replay; each
@@ -18,20 +18,21 @@
 // with a new seed than the fixed one below.
 import { describe, expect, spyOn, test } from "bun:test";
 import {
-  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
+  type AgentStreamStartedChild,
   type AgentStreamSubagent,
   agentStreamSubagentEnded,
+  agentStreamSubagentPinned,
 } from "@legion/contracts";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
-import { until } from "@legion/test-fixtures/wait";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
 import * as ompSessionFile from "../src/omp-session-file";
 import { settle, useExtensionHarness } from "../test/extension-harness";
 import { advanceRowGeneration, natsState, resetNatsStandIn } from "../test/listener-stand-in";
 import {
   type Binding,
+  childPage,
   clockAt,
   controlsOf,
   Disk,
@@ -41,6 +42,7 @@ import {
   published,
   replay,
   SESSION_EXIT,
+  waitFor,
 } from "../test/omp-lifecycle-host";
 import { RowSessionStorage } from "../test/session-storage";
 
@@ -167,7 +169,7 @@ interface ModelRun {
   judged?: Judgment;
 }
 
-/** A call of a subagent's own, which its card lists. */
+/** A call of a subagent's own, which its page lists. */
 type OwnCall =
   | { readonly kind: "read" }
   | { readonly kind: "bash"; readonly job: string; readonly process: number }
@@ -262,6 +264,37 @@ class Model {
     readonly at: number;
     readonly retry: Extract<Step, { readonly k: "reply" }>["retry"];
   }[] = [];
+  /** Of each session, its turns as its own records give them: when the newest started, and
+   *  whether the session's run has ended. */
+  readonly turns = new Map<SessionKey, { at?: number; ended: boolean }>();
+
+  turnsOf(session: SessionKey): { at?: number; ended: boolean } {
+    let turns = this.turns.get(session);
+    if (turns === undefined) {
+      turns = { ended: true };
+      this.turns.set(session, turns);
+    }
+    return turns;
+  }
+
+  /** A prompt of `session`'s agent written at `at`, which starts a turn where its run had ended
+   *  (`packages/agent/src/agent-loop.ts:730`), and joins the run's turn while it goes on. */
+  prompted(session: SessionKey, at: number): void {
+    const turns = this.turnsOf(session);
+    if (turns.ended) turns.at = at;
+    turns.ended = false;
+  }
+
+  /** A reply of `session`'s agent that makes a call: its run goes on (`:2527-2529`). */
+  called(session: SessionKey): void {
+    this.turnsOf(session).ended = false;
+  }
+
+  /** A reply of `session`'s agent that stopped with no call left, failed or was aborted, or the
+   *  exit of its process, which ends its run (`:2454-2500`, `session/agent-session.ts:6244`). */
+  replied(session: SessionKey): void {
+    this.turnsOf(session).ended = true;
+  }
 
   wrote(at: number, session = this.session, process = this.process): void {
     const key = `${process}:${session}`;
@@ -685,6 +718,7 @@ function advance(model: Model, event: Event, at: number): void {
         parent?.calls.push({ agent: key, kind: "task" });
       }
       model.wrote(at);
+      if (parent === undefined) model.called(model.session);
       return;
     }
     case "launch": {
@@ -725,6 +759,7 @@ function advance(model: Model, event: Event, at: number): void {
       model.jobs.push(job);
       owner?.calls.push({ job: job.id, kind: "bash", process: job.process });
       model.wrote(at, session);
+      if (owner === undefined) model.called(session);
       return;
     }
     case "settle": {
@@ -801,6 +836,7 @@ function advance(model: Model, event: Event, at: number): void {
         start: at,
       });
       model.wrote(at, agent.session);
+      model.called(model.session);
       return;
     }
     case "park": {
@@ -814,6 +850,7 @@ function advance(model: Model, event: Event, at: number): void {
     case "abort":
       for (const each of foregroundAborts(model, heard)) advance(model, { ...event, ...each }, at);
       model.wrote(heard);
+      model.replied(model.session);
       return;
     case "switch": {
       for (const each of foregroundAborts(model, heard)) advance(model, { ...event, ...each }, at);
@@ -846,6 +883,9 @@ function advance(model: Model, event: Event, at: number): void {
       model.visited.add(session);
       model.jobs.push({ call: `f${++model.calls}`, id: "bg_1", owner: "Main", process, session });
       model.wrote(at + FOREIGN_WRITES, session, process);
+      model.prompted(session, at);
+      model.called(session);
+      model.replied(session);
       return;
     }
     case "exited": {
@@ -855,11 +895,14 @@ function advance(model: Model, event: Event, at: number): void {
       for (const hold of late.holds) hold(late.at);
       model.wrote(late.at, late.session, late.process);
       model.wrote(at);
+      model.replied(model.session);
       return;
     }
     case "reply":
       model.replies.push({ at: at + 1, retry: step.retry, session: model.session });
       model.wrote(step.retry === "held" ? at + 3 : at + 4);
+      model.prompted(model.session, at);
+      model.replied(model.session);
       return;
     case "restart": {
       // The exit records `session_exit` in the session the host is on and in each subagent's
@@ -870,7 +913,10 @@ function advance(model: Model, event: Event, at: number): void {
       // until it is in the session's file (`exited`).
       const exited = new Set<string>();
       if (step.clean) {
-        if (step.late !== true) model.wrote(at, model.session);
+        if (step.late !== true) {
+          model.wrote(at, model.session);
+          model.turnsOf(model.session).ended = true;
+        }
         for (const agent of model.agents.values()) {
           if (agent.process !== model.process || !agent.bound) continue;
           exited.add(agent.key);
@@ -910,11 +956,14 @@ function advance(model: Model, event: Event, at: number): void {
         // The record that starts a later run has the shape of one a run takes in mid-turn (a
         // custom message the run takes as its input, `session/agent-session.ts:6531-6537`; an IRC
         // wake's and a mid-run interrupt's alike, `session/irc-bridge.ts:299-351`), so a reader
-        // tells the two apart only by a record of the run before. A run cancelled before its turn
-        // started wrote none, so a restart reads the later run as part of it, from its start.
+        // tells the two apart only by a record of the run before's end. A run whose records hold
+        // no end wrote none: one cancelled before its turn started, and one a move cut while it
+        // waited on its own work, whose pausing reply ended no turn (`session/agent-session.ts:
+        // 8875-8886`) and whose resumable abort writes nothing (`task/executor.ts:3893-3906`). A
+        // restart reads the later run as part of it, from its start.
         const before = agent.runs.at(-2);
         const last = agent.runs.at(-1);
-        if (last !== undefined && before !== undefined && !before.hooked && !before.recorded) {
+        if (last !== undefined && before !== undefined && !before.recorded) {
           agent.runs.splice(-2, 2, { ...last, start: before.start });
         }
         const run = agent.runs.at(-1);
@@ -1040,9 +1089,25 @@ interface View {
   readonly subagents: readonly AgentStreamSubagent[];
   /** Each call's newest result frame: its status and end. */
   readonly results: ReadonlyMap<string, { readonly status?: string; readonly endedAt?: number }>;
+  /** The children each call's newest result frame says it started (`startedOf`). */
+  readonly started: ReadonlyMap<string, readonly AgentStreamStartedChild[]>;
   /** The notices of the conversation's rows, each row its newest frame, none from before the
    *  newest conversation-cleared fence, in place order. */
   readonly notices: readonly Notice[];
+}
+
+/** The children each call's newest result frame of `frames` says it started, with their state,
+ *  which a child's row keeps once it leaves the `subagents` frame. */
+function startedOf(
+  frames: readonly AgentStreamFrame[]
+): Map<string, readonly AgentStreamStartedChild[]> {
+  const started = new Map<string, readonly AgentStreamStartedChild[]>();
+  for (const frame of frames) {
+    if (frame.kind !== "tool-result") continue;
+    const view = frame.result.view;
+    if (view?.kind === "subagent") started.set(frame.result.toolCallId, view.started ?? []);
+  }
+  return started;
 }
 
 function viewOf(frames: readonly AgentStreamFrame[]): View {
@@ -1062,7 +1127,37 @@ function viewOf(frames: readonly AgentStreamFrame[]): View {
     const words = parts.flatMap((part) => ("text" in part ? [part.text] : [])).join(" ");
     return [{ after: ordered[index - 1]?.id, at, id, words }];
   });
-  return { notices, results, subagents: frame?.kind === "subagents" ? frame.subagents : [] };
+  const subagents = frame?.kind === "subagents" ? frame.subagents : [];
+  return { notices, results, started: startedOf(frames), subagents };
+}
+
+/** A child's own page: the status it gives each of the child's calls, oldest first, and the
+ *  children each of those calls says it started. */
+interface Page {
+  readonly statuses: readonly (string | undefined)[];
+  readonly started: ReadonlyMap<string, readonly AgentStreamStartedChild[]>;
+}
+
+/** What a viewer sees after an event: live, on a fresh replay, and on each child's own page. */
+interface Views {
+  readonly live: View;
+  readonly replayed: View;
+  readonly pages: ReadonlyMap<string, Page>;
+}
+
+/** The status a page of a child's own rows gives each of its calls, oldest first: its result's,
+ *  else its call's. */
+function pageStatuses(frames: readonly AgentStreamFrame[]): (string | undefined)[] {
+  const calls = new Map<string, string | undefined>();
+  const results = new Map<string, string | undefined>();
+  for (const frame of frames) {
+    if (frame.kind === "tool-result") results.set(frame.result.toolCallId, frame.result.status);
+    if (frame.kind !== "message") continue;
+    for (const part of frame.message.parts) {
+      if (part.type === "tool-call") calls.set(part.toolCallId, part.status);
+    }
+  }
+  return [...calls].map(([id, status]) => (results.has(id) ? results.get(id) : status));
 }
 
 /** One generated sequence run against the extension, with the model kept beside it. */
@@ -1445,9 +1540,10 @@ class Trial {
         const process = await OmpProcess.start(model.process - 1, this.disk, this.current);
         this.processes.push(process);
         await process.main.hook("session_start");
-        await until(
+        await waitFor(
           "the new process's control subscription",
-          () => controlsOf(this.current) > before
+          () => controlsOf(this.current) > before || undefined,
+          () => `${controlsOf(this.current)} control subscriptions, ${before} before the restart`
         );
         return;
       }
@@ -1591,11 +1687,11 @@ class Trial {
 
   /** What a viewer of the session the host is on sees: what it saw live since its last replay,
    *  that replay with each frame published after it applied, and a fresh replay, read until both
-   *  stay put, since a child's own file is read in turns. Each read first lets every child polled
-   *  through the storage find its growth (`polls`). A viewer that comes back after its watch
-   *  lapsed, or follows the host to another session or process, replays first, as a
-   *  `replay-needed` frame asks it to. */
-  async views(reconnect: boolean): Promise<{ readonly live: View; readonly replayed: View }> {
+   *  stay put, since a child's own file is read in turns; then the page of each child with calls
+   *  of its own. Each read first lets every child polled through the storage find its growth
+   *  (`polls`). A viewer that comes back after its watch lapsed, or follows the host to another
+   *  session or process, replays first, as a `replay-needed` frame asks it to. */
+  async views(reconnect: boolean): Promise<Views> {
     if (reconnect || this.#base?.session !== this.current) this.#base = undefined;
     let previous = "";
     for (let read = 0; read < 20; read += 1) {
@@ -1620,11 +1716,25 @@ class Trial {
       ]);
       if (now === previous) {
         this.#base = { frames, from, session: this.current };
-        return { live, replayed };
+        return { live, pages: await this.#pages(replayed), replayed };
       }
       previous = now;
     }
     throw new Error("the views never settled");
+  }
+
+  /** The page of each child of the session with calls of its own, where its card in `view` gives
+   *  a page that answers. */
+  async #pages(view: View): Promise<ReadonlyMap<string, Page>> {
+    const pages = new Map<string, Page>();
+    for (const agent of this.model.here()) {
+      const cursor = view.subagents.find((card) => card.id === agent.name)?.transcript;
+      if (agent.calls.length === 0 || cursor === undefined) continue;
+      const frames = await childPage(this.current, cursor);
+      if (frames === undefined) continue;
+      pages.set(agent.name, { started: startedOf(frames), statuses: pageStatuses(frames) });
+    }
+    return pages;
   }
 
   async stop(): Promise<void> {
@@ -1655,7 +1765,7 @@ function expectedOf(agent: ModelAgent): {
   return { end: run.end, state: shownEnd(run) };
 }
 
-/** The status the card lists for a subagent's own call. */
+/** The status a subagent's own page gives its own call. */
 function ownCallStatus(model: Model, call: OwnCall): string {
   if (call.kind === "read") return "completed";
   if (call.kind === "task") {
@@ -1669,11 +1779,12 @@ function ownCallStatus(model: Model, call: OwnCall): string {
 }
 
 /** The invariants, read through what a viewer sees of the session the host is on. */
-function check(trial: Trial, views: { readonly live: View; readonly replayed: View }): Violation[] {
+function check(trial: Trial, views: Views): Violation[] {
   const model = trial.model;
   const found: Violation[] = [];
   const flag = (invariant: number, kind: string, subject: string, detail: string) =>
     found.push({ detail, invariant, kind, subject });
+  const turnAt = model.turnsOf(model.session).at;
   for (const [name, view] of [
     ["live", views.live],
     ["replay", views.replayed],
@@ -1694,6 +1805,37 @@ function check(trial: Trial, views: { readonly live: View; readonly replayed: Vi
       const card = cards.get(agent.name);
       const tag = `${name}: ${agent.key}`;
       const want = expectedOf(agent);
+      // (4) A child leaves the `subagents` frame once a turn of the session started after its
+      // end (`agentStreamSubagentPinned`), and the result of the call that started it keeps its
+      // state, a child's own call's on that child's page.
+      const pinned = agentStreamSubagentPinned(
+        { endedAt: want.end, state: want.state === "running" ? "running" : want.state },
+        turnAt
+      );
+      if (!pinned) {
+        if (card !== undefined) {
+          const detail = `${tag} reads ${card.state} after the turn that started at ${turnAt}`;
+          flag(4, "ended child still listed", agent.key, detail);
+          continue;
+        }
+        // A foreground call returns only once its child's run is finalized or its turn aborted,
+        // which its child's frame gives, so one whose process ended before that has no result,
+        // and only a result names its children with their states (`resultView`); its arguments
+        // name them alone.
+        const unreturned = run?.judged === undefined && agent.framed !== true;
+        if (agent.foreground && agent.process !== model.process && unreturned) continue;
+        const parent = agent.parent === undefined ? undefined : model.agent(agent.parent).name;
+        const page = parent === undefined ? undefined : views.pages.get(parent);
+        if (parent !== undefined && page === undefined) continue;
+        const started = (page ?? view).started
+          .get(agent.call)
+          ?.find((each) => each.id === agent.name);
+        if (started?.state !== want.state) {
+          const detail = `${tag}'s call lists it ${started?.state}, the release holds ${want.state}`;
+          flag(3, `dropped ${want.state} child reads ${started?.state}`, agent.key, detail);
+        }
+        continue;
+      }
       if (run === undefined) {
         // A child its call named and the release never launched: waiting while its job runs,
         // ended once the job was cancelled. A foreground one has no job, and once its process
@@ -1760,15 +1902,6 @@ function check(trial: Trial, views: { readonly live: View; readonly replayed: Vi
         const detail = `${tag} ended at ${first}, then at ${card.endedAt}`;
         flag(6, "end shown twice", agent.key, detail);
       }
-      // A card lists the child's own last calls, each by the work it started.
-      const listed = card.recentCalls?.map(({ status }) => status) ?? [];
-      const own = agent.calls
-        .slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls)
-        .map((call) => ownCallStatus(model, call));
-      if (listed.length === own.length && JSON.stringify(listed) !== JSON.stringify(own)) {
-        const detail = `${tag} lists ${JSON.stringify(listed)}, the release holds ${JSON.stringify(own)}`;
-        flag(own.includes("in_progress") ? 2 : 3, "card calls", agent.key, detail);
-      }
     }
     for (const job of model.jobs) {
       if (job.session !== model.session || job.owner !== "Main") continue;
@@ -1821,6 +1954,16 @@ function check(trial: Trial, views: { readonly live: View; readonly replayed: Vi
         const detail = `${name}: the ${reply.retry} reply at ${reply.at} shows ${shown?.words}, the terminal ${want}`;
         flag(7, `${reply.retry} reply's notice`, id, detail);
       }
+    }
+  }
+  // A child's page lists its own calls, each by the work it started.
+  for (const agent of model.here()) {
+    const listed = views.pages.get(agent.name)?.statuses;
+    if (listed === undefined) continue;
+    const own = agent.calls.map((call) => ownCallStatus(model, call));
+    if (listed.length === own.length && JSON.stringify(listed) !== JSON.stringify(own)) {
+      const detail = `${agent.key}'s page lists ${JSON.stringify(listed)}, the release holds ${JSON.stringify(own)}`;
+      flag(own.includes("in_progress") ? 2 : 3, "page calls", agent.key, detail);
     }
   }
   // (7) Every notice reads alike live and on a replay: there or not, its words and its place.
@@ -2020,9 +2163,12 @@ const RUNS = Number(process.env.LIFECYCLE_RUNS ?? 600);
 const LENGTH = 20;
 
 /** The storages a sequence runs under: a take-up reads the earlier process's records through the
- *  session's storage, so a sequence with a restart runs under file storage and SQL storage alike. */
+ *  session's storage, so a sequence with a restart, or with another process that takes a session
+ *  up (`foreign`), runs under file storage and SQL storage alike. */
 function storagesOf(events: readonly Event[]): Storage[] {
-  return events.some((event) => event.k === "restart") ? ["files", "rows"] : ["files"];
+  return events.some((event) => event.k === "restart" || event.k === "foreign")
+    ? ["files", "rows"]
+    : ["files"];
 }
 
 describe("Oh My Pi's subagent lifecycle, under generated interleavings", () => {
@@ -2035,7 +2181,8 @@ function row(step: Step, timing: Partial<Pick<Event, "idle" | "long" | "skew">> 
   return { idle: false, skew: 0, ...step, ...timing };
 }
 
-/** The shortest sequences the generator found breaking an invariant at 85f52678, each kept. */
+/** The shortest sequences the generator found breaking a reload's, a switch's or a late frame's
+ *  rule, each kept. */
 const KEPT: readonly (readonly [string, readonly Event[]])[] = [
   [
     "a same-file reload keeps a running child's end",
@@ -2204,7 +2351,7 @@ const KEPT: readonly (readonly [string, readonly Event[]])[] = [
   ],
 ];
 
-describe("Oh My Pi's subagent lifecycle, at the shortest sequences that broke it at 85f52678", () => {
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a reload, a switch and a late frame", () => {
   for (const [name, events] of KEPT) {
     test(name, async () => {
       for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
@@ -2281,7 +2428,137 @@ describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a revived 
   }
 });
 
-/** The shortest sequences the generator found breaking an invariant at e19658af, each kept. */
+/** The sequences of a subagent run that outlives the host's moves: a wake run's grandchild runs
+ *  on after a `/resume` away and back, past the host's retention of the wake's cancelled job, and
+ *  the first run of such a grandchild that ends after the move back reaps its own work. */
+const CARRIED: readonly (readonly [string, readonly Event[]])[] = [
+  [
+    "a grandchild a wake run started reads running after the host leaves past its watch and the list's retention and comes back",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "frame", status: "completed" }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ agent: "H@a", k: "launch" }),
+      row({ k: "switch", update: false }, { idle: true }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "aborted" }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }, { idle: true, long: true }),
+    ],
+  ],
+  [
+    "a grandchild's first run that ends after the host left and came back reaps its own job",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "stop" }),
+      row({ agent: "A@a", k: "frame", status: "completed" }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ k: "gspawn", name: "H", parent: "A@a" }),
+      row({ agent: "H@a", k: "launch" }),
+      row({ agent: "H@a", k: "bind" }),
+      row({ agent: "H@a", k: "begin" }),
+      row({ k: "bash", owner: "H@a" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+      row({ agent: "H@a", k: "end", pause: false, stop: "aborted" }),
+    ],
+  ],
+];
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a subagent run that outlives the host's moves", () => {
+  for (const [name, events] of CARRIED) {
+    test(name, async () => {
+      for (const storage of ["files", "rows"] as const) {
+        expect(await trial(events, storage)).toEqual([]);
+      }
+    });
+  }
+});
+
+/** The sequences of the wake-start limit: after a restart, a run whose records hold no end reads
+ *  as one run with the run that a wake in an earlier process gave it. */
+const MERGED: readonly (readonly [string, readonly Event[]])[] = [
+  [
+    "a first run a move cut while it waited on its own work reads as one run with a later wake after a crash",
+    [
+      row({ foreground: false, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ k: "bash", owner: "A@a" }),
+      row({ agent: "A@a", k: "end", pause: true, stop: "stop" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "frame", status: "aborted" }),
+      row({ k: "switch", update: false }),
+      row({ agent: "A@a", k: "wake" }),
+      row({ clean: false, k: "restart" }),
+    ],
+  ],
+];
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of the wake-start limit", () => {
+  for (const [name, events] of MERGED) {
+    test(name, async () => {
+      for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+    });
+  }
+});
+
+/** The sequences of a foreground child whose call a clean restart left with no result, which a
+ *  prompt after the restart leaves out of the turn it starts: no row gives the child's state. */
+const DROPPED: readonly (readonly [string, readonly Event[]])[] = [
+  [
+    "a launched foreground child a clean restart ended leaves the list once a prompt after the restart starts a turn, its call left with no result",
+    [
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ clean: true, k: "restart" }),
+      row({ k: "reply", retry: "recovered" }),
+    ],
+  ],
+  [
+    "…the restart's exit landing late, and after a switch away and back",
+    [
+      row({ foreground: true, k: "spawn", names: ["B"] }),
+      row({ agent: "B@a", k: "launch" }),
+      row({ clean: true, k: "restart", late: true }),
+      row({ k: "exited" }),
+      row({ k: "reply", retry: "recovered" }),
+      row({ k: "switch", update: false }),
+      row({ k: "switch", update: false }),
+    ],
+  ],
+  [
+    "…a launched foreground child whose own aborted reply ended its run before the restart",
+    [
+      row({ foreground: true, k: "spawn", names: ["A"] }),
+      row({ agent: "A@a", k: "launch" }),
+      row({ agent: "A@a", k: "bind" }),
+      row({ agent: "A@a", k: "begin" }),
+      row({ agent: "A@a", k: "end", pause: false, stop: "aborted" }),
+      row({ clean: true, k: "restart" }),
+      row({ k: "reply", retry: "recovered" }),
+    ],
+  ],
+];
+
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a child a restart ended before the next turn", () => {
+  for (const [name, events] of DROPPED) {
+    test(name, async () => {
+      for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
+    });
+  }
+});
+
+/** The shortest sequences the generator found breaking a rule of a move's cut and the end frame
+ *  that comes after it, each kept. */
 const FOUND: readonly (readonly [string, readonly Event[]])[] = [
   [
     "an end frame of a child the release never launched keeps the end its job's cancel gave, the host back on the session",
@@ -2344,7 +2621,7 @@ const FOUND: readonly (readonly [string, readonly Event[]])[] = [
     ],
   ],
   [
-    "a child's own background job that settles reads completed on its card",
+    "a child's own background job that settles reads completed on its page",
     [
       row({ foreground: false, k: "spawn", names: ["A"] }),
       row({ agent: "A@a", k: "launch" }),
@@ -2772,7 +3049,7 @@ const FOUND: readonly (readonly [string, readonly Event[]])[] = [
   ],
 ];
 
-describe("Oh My Pi's subagent lifecycle, at the shortest sequences that broke it at e19658af", () => {
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of a move's cut and a later end frame", () => {
   for (const [name, events] of FOUND) {
     test(name, async () => {
       for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);
@@ -2788,15 +3065,15 @@ describe("Oh My Pi's subagent lifecycle, at the shortest sequences that broke it
     ];
     const outcomes = [];
     for (const stop of ["stop", "error"] as const) {
-      const ended = row({ agent: "A@a", k: "end", pause: false, stop });
-      outcomes.push(await trial([...busy, ended], "files"));
+      const paused = row({ agent: "A@a", k: "end", pause: true, stop });
+      outcomes.push(await trial([...busy, paused], "files"));
     }
-    expect(outcomes).toEqual(["invalid", "invalid"]);
+    expect(outcomes).toEqual([[], []]);
   });
 });
 
-/** The shortest sequences the generator found breaking an invariant at 415eeb74 once it gave
- *  another process's take-up, a late exit and a retried reply, each kept. */
+/** The shortest sequences the generator found once it gave another process's take-up, a late
+ *  exit and a retried reply, each kept. */
 const SHAPES: readonly (readonly [string, readonly Event[]])[] = [
   [
     "a job another process ran under the id of this process's job a move cut ends at that process's newest record as the host comes back, though the host's list still names the cut job",
@@ -2935,7 +3212,7 @@ const SHAPES: readonly (readonly [string, readonly Event[]])[] = [
   ],
 ];
 
-describe("Oh My Pi's subagent lifecycle, at the shortest sequences of another process, a late exit and a retried reply that broke it at 415eeb74", () => {
+describe("Oh My Pi's subagent lifecycle, at the shortest sequences of another process, a late exit and a retried reply", () => {
   for (const [name, events] of SHAPES) {
     test(name, async () => {
       for (const storage of storagesOf(events)) expect(await trial(events, storage)).toEqual([]);

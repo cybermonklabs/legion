@@ -17,6 +17,7 @@ import * as sessionFile from "../src/omp-session-file";
 import type { EnvoyModule } from "../test/envoy-module";
 import { createPi, sessionContext, useExtensionHarness } from "../test/extension-harness";
 import { natsState, responseWithRegistration } from "../test/listener-stand-in";
+import { RowSessionStorage } from "../test/session-storage";
 import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
@@ -806,7 +807,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a move to another branch publishes each of its calls with the status that branch's records give it, the recorded session's exit off the branch included", async () => {
+  test("a move to another branch publishes each of its calls with the status that branch's records give it, the recorded session's exit off the branch included, before any read of its stored transcript", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -814,7 +815,8 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
     const session = "ses_tools_moved";
-    const recorded = readFileSync(SESSION_FILE, "utf8")
+    const text = readFileSync(SESSION_FILE, "utf8");
+    const recorded = text
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as BranchEntry);
@@ -823,7 +825,26 @@ describe("envoy OMP extension", () => {
       recorded.findIndex((entry) => entry["customType"] === "async-result")
     );
     let branch: readonly BranchEntry[] = recorded.slice(0, 1);
-    const context = managed(session, () => branch);
+    // The session's stored transcript answers no read until the move is drawn, so the exit can
+    // come only from the entries the host holds, every branch's, as the release's session
+    // manager keeps them; each child's own file reads as the fixture holds it.
+    const storage = new RowSessionStorage();
+    storage.append(SESSION_FILE, text);
+    for (const id of ["ChronicPerch", "DefiniteSparrow"]) {
+      const child = path.join(path.dirname(SESSION_FILE), "session", `${id}.jsonl`);
+      storage.append(child, readFileSync(child, "utf8"));
+    }
+    const held = Promise.withResolvers<void>();
+    storage.held.set(SESSION_FILE, held.promise);
+    const base = managed(session, () => branch);
+    const context = {
+      ...base,
+      sessionManager: {
+        ...base.sessionManager,
+        getEntries: () => recorded,
+        getStorage: () => storage,
+      },
+    };
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
     try {
@@ -838,10 +859,12 @@ describe("envoy OMP extension", () => {
       );
       // The recorded session's exit, which the moved branch leaves off, ended the work of the
       // process that wrote it, which this process never saw start.
-      expect(result).toMatchObject({
-        result: { endedAt: Date.parse("2026-12-18T08:47:14.550Z"), status: "incomplete" },
-      });
+      expect([storage.read.has(SESSION_FILE), result]).toMatchObject([
+        false,
+        { result: { endedAt: Date.parse("2026-12-18T08:47:14.550Z"), status: "incomplete" } },
+      ]);
     } finally {
+      held.resolve();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });

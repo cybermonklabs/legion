@@ -51,12 +51,58 @@ const PROGRESS_STATES: Readonly<Record<string, AgentStreamSubagentState>> = {
   running: "running",
 };
 
-/** How a reply that ended a turn says the run ended, by its stop: an abort cut it. */
+/** How a reply that failed or was aborted ended its run, whatever calls it holds: an abort cut
+ *  it. */
 const REPLY_ENDS: Readonly<Record<string, AgentWorkEnd>> = {
   aborted: "incomplete",
   error: "failed",
-  stop: "completed",
 };
+
+/** How the reply `message` ended its run, the one rule of a run's live `agent_end`, of a child's
+ *  records and of the session's turns: a failed or aborted reply ended it whatever calls it holds
+ *  (`packages/agent/src/agent-loop.ts:2454-2500`), and a reply with any other stop, `length` and
+ *  `toolUse` among them, completed it where it holds no call, since the release goes on past a
+ *  reply's calls (`:2527-2529`, `:2646-2658`) and ends the run at a reply with none. Undefined
+ *  where the run goes on, and for a message that is no reply. */
+export function replyEnd(message: unknown): AgentWorkEnd | undefined {
+  const reply = fields(message);
+  const stop = reply?.role === "assistant" ? text(reply.stopReason) : undefined;
+  if (stop === undefined) return undefined;
+  if (Object.hasOwn(REPLY_ENDS, stop)) return REPLY_ENDS[stop];
+  const calls =
+    Array.isArray(reply?.content) &&
+    reply.content.some((part) => fields(part)?.type === "toolCall");
+  return calls ? undefined : "completed";
+}
+
+/** Whether `message` is the result of a `yield` that answers for the run, past which the release
+ *  aborts the run, so the reply that called it ended the run `completed`, as the run's `agent_end`
+ *  gives live (`replyEnd`): one that is no error and whose details are no incremental section's
+ *  success (`session/agent-session.ts:18668-18680`, `:6458-6464`,
+ *  `packages/agent/src/agent-loop.ts:2664-2666`). */
+export function terminalYield(message: unknown): boolean {
+  const result = callResult(message);
+  if (result?.toolName !== "yield" || result.isError) return false;
+  const details = fields(result.details);
+  const sections = details?.type;
+  return !(
+    details?.status === "success" &&
+    Array.isArray(sections) &&
+    sections.length > 0 &&
+    sections.every((section) => typeof section === "string")
+  );
+}
+
+/** Whether `message`, as a binding hears it end or the journal keeps it, starts a turn of its
+ *  session: a prompt, or a delivery, an `async-result` or an IRC message among them, that the
+ *  session records as starting a turn (`startedTurn`, `session/session-entries.ts:499-500`, set
+ *  as the message ends, before the extensions hear it, `session/agent-session.ts:6531-6537`,
+ *  `:7166-7170`); one recorded without a turn, as an IRC message to an idle session in plan mode
+ *  (`session/irc-bridge.ts:346-349`), runs nothing. */
+export function startsTurnMessage(message: unknown): boolean {
+  const heard = fields(message);
+  return heard?.role === "user" || (heard?.role === "custom" && heard.startedTurn === true);
+}
 
 export function isTime(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -70,6 +116,35 @@ export function isCount(value: unknown): value is number {
 export function entryTime(raw: unknown): number | undefined {
   const at = Date.parse(String(fields(raw)?.timestamp));
   return Number.isFinite(at) ? at : undefined;
+}
+
+/** Whether the journal entry `raw` is a message a run takes as its input (`startsTurnMessage`):
+ *  a custom message entry is the record of a `custom` message. Only `startedTurn` is read of
+ *  one: its `content` may stand before a compaction's cut, where a read goes to the store. */
+export function turnInput(raw: unknown): boolean {
+  const entry = fields(raw);
+  if (entry?.type === "custom_message") return entry.startedTurn === true;
+  return entry?.type === "message" && startsTurnMessage(entry.message);
+}
+
+/** The child a job snapshot names, by the id the session's work keeps it under: a `task` job's
+ *  agent; undefined for a job of another type, which runs no child, and one that names none. */
+function snapshotChild(job: Record<string, unknown>): string | undefined {
+  if (job.type !== undefined && job.type !== "task") return undefined;
+  return text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id);
+}
+
+/** The children the `async-result` message `record` reports the end of, by the id the session's
+ *  work keeps each under, in its order; none for any other record. */
+export function asyncResultChildren(record: Record<string, unknown>): string[] {
+  if (record.customType !== ASYNC_RESULT) return [];
+  const jobs = fields(record.details)?.jobs;
+  if (!Array.isArray(jobs)) return [];
+  return jobs.flatMap((item) => {
+    const job = fields(item);
+    const id = job === undefined ? undefined : snapshotChild(job);
+    return id === undefined ? [] : [id];
+  });
 }
 
 /** The background job a call's result or live update names (`details.async`). Oh My Pi's own
@@ -254,11 +329,11 @@ export interface ChildKeeper<T extends ChildTimes> {
   /** What it keeps of the new child `id`, made from the first record that names it. */
   readonly make: (id: string, record: Record<string, unknown>, since: number | undefined) => T;
   /** A record of the kept child `id` that is no older than the child's state: a `task` call's
-   *  progress row (`progress`), or an end, with the outcome it gives (`outcome`). */
+   *  progress row (`progress`), or an end. */
   readonly heard?: (
     id: string,
     child: T,
-    record: { readonly progress?: Record<string, unknown>; readonly outcome?: string }
+    record: { readonly progress?: Record<string, unknown> }
   ) => void;
   /** How far this process's own events give the runs of the child `id`, undefined where none
    *  does: then its records give its state. */
@@ -293,7 +368,7 @@ function recordGives<T extends ChildTimes>(
  *   (`task/executor.ts:5417`, `:5456` and `:5461` at 18.18.6-sami.20261219-064046, the release
  *   `.omp-pin` names);
  * - a job snapshot ends the job it names, and gives the child a `task` job runs, which its
- *   `agentId` names, its state, end and outcome, each dated by the record;
+ *   `agentId` names, its state and end, each dated by the record;
  * - the jobs the host lists when it takes the session up give each of them its state, and the
  *   take-up ends the work no event of the serving process saw start (`AgentWork.takeUp`);
  * - a child's own file's first record, written at `at`, is that child's start: a child still
@@ -416,6 +491,12 @@ export function noteRuns<T>(
         work.restarted(id, run.start);
       }
     }
+    // A run the release went on with after the end its own `agent_end` gave, as it does with its
+    // reminder to answer through `yield`, runs again from the start it had, as the same run
+    // (`OmpLiveRuns`).
+    if (run === last && !fresh && noted.ended && run.end === undefined && !noted.stopped) {
+      work.running(id, undefined, { sameRun: true });
+    }
     if (run.end !== undefined && (fresh || !noted.ended || (noted.stopped && !run.stopped))) {
       if (!run.stopped) work.ended(id, { at: run.end, state: run.state ?? "completed" });
       if (run.stopped || run.first) work.processGone(run.end, id);
@@ -484,16 +565,12 @@ function noteTask<T extends ChildTimes>(
     const kept = child(id, result, end);
     const live = keeper.live?.(id) !== undefined;
     const ended = noteEnd(work, keeper, id, end, { at, child: true });
-    if ((ended || live) && kept !== undefined) {
-      keeper.heard?.(id, kept, {
-        outcome: failed ? (error ?? text(result.output)) : text(result.output),
-      });
-    }
+    if ((ended || live) && kept !== undefined) keeper.heard?.(id, kept, {});
   }
 }
 
 /** The jobs a `wait` result or an `async-result` message written at `at` reports (Oh My Pi's job
- *  snapshots): each task job's state, end and outcome, for the child it runs, and each other
+ *  snapshots): each task job's state and end, for the child it runs, and each other
  *  job's end. A snapshot that a child runs after its end, as a job a later run of a child Oh My
  *  Pi kept alive registers (`attachIrcWakeTurnMonitor`, `task/executor.ts:3553-3581`), starts
  *  that run at the record's time. */
@@ -516,7 +593,7 @@ function noteSnapshots<T extends ChildTimes>(
       if (id !== undefined && state !== "running") work.ended(id, { at: settledAt, state });
       continue;
     }
-    const id = text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id) ?? "";
+    const id = snapshotChild(job) ?? "";
     const child = work.facts(id);
     if (state === "running") {
       const ran = work.state(id)?.state;
@@ -533,12 +610,7 @@ function noteSnapshots<T extends ChildTimes>(
       settledAt: isTime(job.settledAtMs) ? job.settledAtMs : undefined,
     });
     if ((!ended && !live) || child === undefined) continue;
-    keeper.heard?.(id, child, {
-      outcome:
-        state === "completed"
-          ? text(job.resultText)
-          : (text(job.errorText) ?? text(job.resultText)),
-    });
+    keeper.heard?.(id, child, {});
   }
 }
 
@@ -727,6 +799,9 @@ export class BranchCalls<T extends ChildTimes> {
    *  yet, by id, a child's job by the child's: while one runs, a reply that stops normally or
    *  fails pauses the run (`#replied`). */
   readonly #undelivered = new Set<string>();
+  /** When the newest reply of a child's own session ended, which the results of its calls follow
+   *  (`#replied`). */
+  #replyAt: number | undefined;
 
   constructor(work: AgentWork<T>, keeper: ChildKeeper<T>, scope?: readonly string[]) {
     this.#work = work;
@@ -739,18 +814,10 @@ export class BranchCalls<T extends ChildTimes> {
     const at = entryTime(raw);
     // A child's own file dates the processes before the session's take-up as its own records do.
     if (at !== undefined && this.#scope !== undefined) this.#work.recorded(at);
-    // A prompt runs the session it is handed to, and so does a delivery, an `async-result` or an
-    // IRC message among them, that the session records as starting a turn (`startedTurn`,
-    // `session/session-entries.ts:499-500`, set at `session/agent-session.ts:6531-6537`); one
-    // recorded without a turn, as an IRC message to an idle session in plan mode
-    // (`session/irc-bridge.ts:346-349`), runs nothing.
-    const runs =
-      (entry?.type === "custom_message" && entry.startedTurn === true) ||
-      (entry?.type === "message" && fields(entry.message)?.role === "user");
     const record = jobRecord(raw);
     // A process's own end is no activity of the session, and dates no end it gives.
     if (record?.kind !== "exit") {
-      this.#dated(at, runs);
+      this.#dated(at, turnInput(raw));
       this.#replied(entry, at);
     }
     if (record !== undefined) {
@@ -786,24 +853,21 @@ export class BranchCalls<T extends ChildTimes> {
   }
 
   /** Gives the work a child's own session's newest record (`AgentWork.replied`): a reply that
-   *  ended a turn, by its stop and the time the release stamped at its end
-   *  (`session/agent-session.ts:7161-7163`), else none. A reply that stopped normally with calls
-   *  goes on to run them (`packages/agent/src/agent-loop.ts:2527-2529`), so it ended no turn; one
-   *  that stopped normally or failed while a job the child's calls started had not been delivered
-   *  paused the run (`AgentWork.paused`), as the release goes on from it once the job's
-   *  `async-result` is in (`session/agent-session.ts:5344-5358`, `:8876-8888`). */
+   *  ended its run (`replyEnd`), by how it ended and the time the release stamped at its end
+   *  (`session/agent-session.ts:7161-7163`), and a terminal `yield` result, which ended its run at
+   *  the reply that called it (`terminalYield`), else none. One that stopped normally or failed
+   *  while a job the child's calls started had not been delivered paused the run
+   *  (`AgentWork.paused`), as the release goes on from it once the job's `async-result` is in
+   *  (`session/agent-session.ts:5344-5358`, `:8876-8888`). */
   #replied(entry: Record<string, unknown> | undefined, at: number | undefined): void {
     const child = this.#scope?.at(-1);
     if (child === undefined) return;
     const message = entry?.type === "message" ? fields(entry.message) : undefined;
-    const stop = message?.role === "assistant" ? text(message.stopReason) : undefined;
-    const calls =
-      Array.isArray(message?.content) &&
-      message.content.some((part) => fields(part)?.type === "toolCall");
-    const turnEnd =
-      stop !== undefined && Object.hasOwn(REPLY_ENDS, stop) && !(stop === "stop" && calls);
-    const state = turnEnd && stop !== undefined ? REPLY_ENDS[stop] : undefined;
-    const ended = isTime(message?.completedAt) ? message.completedAt : at;
+    const stamped = isTime(message?.completedAt) ? message.completedAt : at;
+    if (message?.role === "assistant") this.#replyAt = stamped;
+    const yielded = terminalYield(message);
+    const state = yielded ? "completed" : replyEnd(message);
+    const ended = yielded ? this.#replyAt : stamped;
     if (state !== undefined && state !== "incomplete" && ended !== undefined) {
       // A job that ended before the reply, as the end of the run before reaps it, ran no longer
       // then, though no record delivered it.
@@ -886,10 +950,9 @@ export class BranchCalls<T extends ChildTimes> {
     noteWork(this.#work, { at, kind: runs ? "prompted" : "seen" }, this.#keeper, this.#scope);
   }
 
-  /** The newest `count` calls, else all of them. */
-  calls(count?: number): BranchCall[] {
-    const calls = count === undefined ? this.#calls : this.#calls.slice(-count);
-    return calls.map(({ intent, returned, started, toolCallId, toolName }) => {
+  /** The branch's calls, oldest first. */
+  calls(): BranchCall[] {
+    return this.#calls.map(({ intent, returned, started, toolCallId, toolName }) => {
       const result =
         returned === undefined
           ? undefined

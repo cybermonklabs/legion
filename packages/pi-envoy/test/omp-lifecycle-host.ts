@@ -11,6 +11,7 @@ import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
+  type AgentStreamHistoryPage,
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts";
@@ -554,6 +555,21 @@ export function published(session: string, from = 0): AgentStreamFrame[] {
   return frames;
 }
 
+/** Waits until `read` gives what it waits for, as `until` does; a wait that ends at the row's
+ *  guard also says what `seen` reads then, since `read`'s own last reading is only that nothing
+ *  came. */
+export async function waitFor<T>(
+  what: string,
+  read: () => T | undefined,
+  seen: () => string
+): Promise<T> {
+  try {
+    return (await until(what, read)) as T;
+  } catch (error) {
+    throw new Error(`${(error as Error).message}; it saw ${seen()}`, { cause: error });
+  }
+}
+
 /** The reply on `inbox` once it came. */
 async function answerOn(inbox: string): Promise<unknown> {
   const read = () => {
@@ -561,7 +577,14 @@ async function answerOn(inbox: string): Promise<unknown> {
     return answer === undefined ? undefined : JSON.parse(decoder.decode(answer.data));
   };
   await settle();
-  return read() ?? until(`the answer on ${inbox}`, read);
+  return (
+    read() ??
+    waitFor(
+      `the answer on ${inbox}`,
+      read,
+      () => `${natsState.published.length} messages published, none on ${inbox}`
+    )
+  );
 }
 
 /** Arms `session` for a viewer that reads the subagents frame, and answers a fresh replay. */
@@ -569,7 +592,11 @@ export async function replay(session: string): Promise<readonly AgentStreamFrame
   const subject = agentStreamControlSubject(session);
   const control =
     natsState.controls.get(subject) ??
-    (await until(`the control subscription of ${session}`, () => natsState.controls.get(subject)));
+    (await waitFor(
+      `the control subscription of ${session}`,
+      () => natsState.controls.get(subject),
+      () => `control subscriptions of ${[...natsState.controls.keys()].join(", ") || "none"}`
+    ));
   const inbox = `inbox-lifecycle-model-${++inboxes}`;
   control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
   control.push(
@@ -577,6 +604,28 @@ export async function replay(session: string): Promise<readonly AgentStreamFrame
     inbox
   );
   return ((await answerOn(inbox)) as { readonly frames: readonly AgentStreamFrame[] }).frames;
+}
+
+/** The frames of the page of a child's own rows that `cursor` names, as a viewer of `session`
+ *  asks for it from the child's card, once the reads its answer makes ended; undefined where no
+ *  answer came, as for a child whose session holds no record yet. The answer reads the child's
+ *  session itself. */
+export async function childPage(
+  session: string,
+  cursor: string
+): Promise<readonly AgentStreamFrame[] | undefined> {
+  const control = natsState.controls.get(agentStreamControlSubject(session));
+  if (control === undefined) return undefined;
+  const inbox = `inbox-lifecycle-model-${++inboxes}`;
+  control.push(
+    JSON.stringify({ before: cursor, type: "history", v: AGENT_STREAM_PROTOCOL }),
+    inbox
+  );
+  await settle();
+  const answer = natsState.published.find(({ subject }) => subject === inbox);
+  return answer === undefined
+    ? undefined
+    : (JSON.parse(decoder.decode(answer.data)) as AgentStreamHistoryPage).frames;
 }
 
 /** How many control subscriptions `session`'s subject had: a new process opens its own. */

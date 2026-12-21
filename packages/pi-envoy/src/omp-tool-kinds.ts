@@ -5,11 +5,13 @@ import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamPlan,
   type AgentStreamPlanEntry,
+  type AgentStreamStartedChild,
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   agentStreamChildrenView,
   agentStreamFirstLine,
+  agentStreamPlanUpdate,
   agentStreamQuestionView,
   capAgentStreamLine,
   capAgentStreamList,
@@ -222,6 +224,26 @@ export function planSnapshot(raw: unknown): PlanSnapshot | undefined {
   return plan && { plan, ...(toolCallId && { toolCallId }) };
 }
 
+/** The list `branch` held right before the update the `todo` call `toolCallId` made: the newest
+ *  list a record before that call's result holds whole (`planSnapshot`), a person's edit of it
+ *  included, empty where none does; undefined where the branch holds no such result. */
+export function planBefore(
+  branch: readonly unknown[],
+  toolCallId: string
+): AgentStreamPlan | undefined {
+  const at = branch.findLastIndex((raw) => {
+    const entry = fields(raw);
+    const message = entry?.type === "message" ? fields(entry.message) : undefined;
+    return message?.role === "toolResult" && message.toolCallId === toolCallId;
+  });
+  if (at === -1) return undefined;
+  for (let index = at - 1; index >= 0; index -= 1) {
+    const snapshot = planSnapshot(branch[index]);
+    if (snapshot !== undefined) return snapshot.plan;
+  }
+  return EMPTY_PLAN.plan;
+}
+
 /** The files an edit's result changed, as Oh My Pi's ACP mapper reads them
  *  (`extractDiffToolCallContent`): each per-file result, else the details, with its text before
  *  and after. A snapshot Oh My Pi pruned for size gives no diff. */
@@ -241,10 +263,22 @@ function editChanges(details: Record<string, unknown>): FileChange[] {
   return changes;
 }
 
-/** What only a call's result says, by its kind, from the result's own details. */
+/** What a result's view reads beyond the result itself: the session's list right before a `todo`
+ *  call's update (`planBefore`), undefined where the records that say are out of reach; and each
+ *  child a `task` call started, as its row shows it, undefined for one the session does not
+ *  keep. */
+export interface ResultRecords {
+  readonly planBefore: () => AgentStreamPlan | undefined;
+  readonly startedChild: (id: string) => AgentStreamStartedChild | undefined;
+}
+
+/** What only a call's result says, by its kind, from the result's own details: a to-do update
+ *  with what it changed in the list before it, and a `task` call's children each as its row shows
+ *  it now. */
 export function resultView(
   name: string,
-  message: Record<string, unknown>
+  message: Record<string, unknown>,
+  records: ResultRecords
 ): AgentStreamToolResultView | undefined {
   const details = fields(message.details);
   if (details === undefined) return undefined;
@@ -262,7 +296,11 @@ export function resultView(
     }
     case "plan": {
       const plan = message.isError === true ? undefined : todoPlan(details);
-      return plan === undefined ? undefined : { kind: "plan", plan };
+      if (plan === undefined) return undefined;
+      const previous = records.planBefore();
+      return previous === undefined
+        ? { kind: "plan", plan }
+        : agentStreamPlanUpdate(previous, plan);
     }
     case "subagent": {
       if (!Array.isArray(details.progress)) return undefined;
@@ -270,7 +308,8 @@ export function resultView(
         details.progress.flatMap((raw) => {
           const id = text(fields(raw)?.id);
           return id === undefined ? [] : [id];
-        })
+        }),
+        records.startedChild
       );
     }
     default:

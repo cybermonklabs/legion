@@ -15,7 +15,9 @@ const EXIT_MARK = JSON.stringify(SESSION_EXIT);
  * the exits of the processes before this one: each read reads the whole lines the storage gained
  * since the last, and `found` hears each exit the branch the records are read along does not hold,
  * with the time that exit recorded, once. Reads run one at a time; one asked during a read runs
- * after it.
+ * after it. The entries of the session's file the host holds give their exits at once, at a
+ * restore and at a move back (`restore`, `moved`), so the work they end is never drawn without
+ * them.
  */
 export class StoredExits {
   readonly #key: () => string | undefined;
@@ -40,21 +42,34 @@ export class StoredExits {
     this.#found = found;
   }
 
-  /** The branch the records are read along is `branch` now: the times of the exits read before
-   *  that it does not hold, for the work read again to take. An entry's kind is read off the
-   *  entry alone, since a message behind a compaction's cut reads its body from the release's
-   *  store. */
-  restore(branch: readonly unknown[]): number[] {
-    const held = new Set<string>();
-    for (const raw of branch) {
-      const entry = fields(raw);
-      const id = text(entry?.id);
-      if (id !== undefined && entry?.type === "custom" && entry.customType === SESSION_EXIT) {
-        held.add(id);
-      }
-    }
-    this.#branch = held;
-    return [...this.#exits].flatMap(([id, at]) => (held.has(id) ? [] : [at]));
+  /** The branch the records are read along is `branch` now, and `entries` every entry of the
+   *  session's file the host holds, each branch's: keeps each exit among them, and gives the times
+   *  of every exit read that `branch` does not hold, for the work read again to take. */
+  restore(branch: readonly unknown[], entries: readonly unknown[]): number[] {
+    this.#branch = exitIds(branch);
+    for (const entry of entries) this.#keep(entry);
+    return [...this.#exits].flatMap(([id, at]) => (this.#branch.has(id) ? [] : [at]));
+  }
+
+  /** The host moved back to the session, whose work kept what it read: as `restore`, but gives
+   *  only the exits off `branch` that no read gave before, oldest first. */
+  moved(branch: readonly unknown[], entries: readonly unknown[]): number[] {
+    this.#branch = exitIds(branch);
+    return entries
+      .flatMap((entry) => {
+        const exit = this.#keep(entry);
+        return exit === undefined || this.#branch.has(exit.id) ? [] : [exit.at];
+      })
+      .sort((one, other) => one - other);
+  }
+
+  /** Keeps `entry` where it is an exit no read gave before, by its id with the time it recorded:
+   *  that exit, else none. */
+  #keep(entry: unknown): SessionExit | undefined {
+    const exit = exitOf(entry);
+    if (exit === undefined || this.#exits.has(exit.id)) return undefined;
+    this.#exits.set(exit.id, exit.at);
+    return exit;
   }
 
   /** Reads what the storage gained since the last read. */
@@ -100,12 +115,40 @@ export class StoredExits {
       } catch {
         continue;
       }
-      const id = text(fields(entry)?.id);
-      const record = jobRecord(entry);
-      if (id === undefined || record?.kind !== "exit" || record.at === undefined) continue;
-      if (this.#exits.has(id)) continue;
-      this.#exits.set(id, record.at);
-      if (!this.#branch.has(id)) this.#found(record.at);
+      const exit = this.#keep(entry);
+      if (exit !== undefined && !this.#branch.has(exit.id)) this.#found(exit.at);
     }
   }
+}
+
+/** The ids of the `session_exit` entries of `branch`. */
+function exitIds(branch: readonly unknown[]): Set<string> {
+  const held = new Set<string>();
+  for (const entry of branch) {
+    const id = exitId(entry);
+    if (id !== undefined) held.add(id);
+  }
+  return held;
+}
+
+/** The id of `entry` where it is a `session_exit`, read off the entry alone, since a message
+ *  behind a compaction's cut reads its body from the release's store. */
+function exitId(entry: unknown): string | undefined {
+  const found = fields(entry);
+  if (found?.type !== "custom" || found.customType !== SESSION_EXIT) return undefined;
+  return text(found.id);
+}
+
+/** A `session_exit` entry: its id, and the time it recorded. */
+interface SessionExit {
+  readonly id: string;
+  readonly at: number;
+}
+
+/** The exit `entry` holds; none for any other entry and for one that gives no time. */
+function exitOf(entry: unknown): SessionExit | undefined {
+  const id = exitId(entry);
+  const record = id === undefined ? undefined : jobRecord(entry);
+  if (id === undefined || record?.kind !== "exit" || record.at === undefined) return undefined;
+  return { at: record.at, id };
 }

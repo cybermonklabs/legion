@@ -1,17 +1,18 @@
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamHistoryPage,
+  type AgentStreamStartedChild,
   type AgentStreamSubagent,
-  type AgentStreamSubagentCall,
   type AgentStreamToolStatus,
   agentStreamFirstLine,
+  agentStreamPlanDone,
   agentStreamSubagentEnded,
+  agentStreamSubagentPinned,
   capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts";
 import {
   type AgentStreamHostCall,
-  type AgentStreamHostImage,
   type AgentStreamToolCallFields,
   type AgentStreamToolDescriber,
   type AgentStreamToolResultFields,
@@ -19,12 +20,13 @@ import {
 } from "@legion/pi-shared/agent-stream";
 import { AgentWork, type AgentWorkResult } from "@legion/pi-shared/agent-work";
 import type { HostSessionStorage } from "@legion/pi-shared/pi-types";
-import { activityOf, cardCall, recentCallsOf, recentKey } from "./omp-child-cards";
+import { OmpCallRecords } from "./omp-call-records";
+import { activityOf, recentKey } from "./omp-child-cards";
+import { imageIn, messageImages } from "./omp-images";
 import {
   type BranchCall,
   type ChildKeeper,
   type ChildTimes,
-  callResult,
   entryTime,
   isCount,
   isTime,
@@ -36,7 +38,6 @@ import {
   type OpenTaskCall,
   openTaskCalls,
   type RunsNoted,
-  TOOL_EXECUTION_START,
   workEnded,
 } from "./omp-jobs";
 import type { OmpLiveSource } from "./omp-live-runs";
@@ -55,50 +56,18 @@ import {
   fields,
   ompToolKind,
   type PlanSnapshot,
+  planBefore,
   planSnapshot,
   resultView,
   text,
   todoPlan,
 } from "./omp-tool-kinds";
-import { transcriptHistoryStart, transcriptMessages } from "./transcript-messages";
+import { OmpTurns } from "./omp-turns";
+import { transcriptHistoryStart } from "./transcript-branch";
+import { transcriptMessages } from "./transcript-messages";
 
-/** Oh My Pi's prefix for an image its session file keeps in its blob store, not inline. */
-const BLOB_REFERENCE = "blob:";
-
-/** The key an image's cursor names its message by: a tool result by its call, any other message
- *  by its role and time. */
-function imageOwner(message: Record<string, unknown>): string | undefined {
-  if (message.role === "toolResult") {
-    const toolCallId = text(message.toolCallId);
-    return toolCallId === undefined ? undefined : `r:${toolCallId}`;
-  }
-  return typeof message.role === "string" && isTime(message.timestamp)
-    ? `m:${message.role}:${message.timestamp}`
-    : undefined;
-}
-
-/** The inline base64 bytes of an image part, and its type. */
-function inlineImage(
-  raw: unknown
-): { readonly data: string; readonly mimeType: string } | undefined {
-  const part = fields(raw);
-  if (part?.type !== "image") return undefined;
-  const data = text(part.data);
-  const mimeType = text(part.mimeType);
-  return data === undefined || mimeType === undefined || data.startsWith(BLOB_REFERENCE)
-    ? undefined
-    : { data, mimeType };
-}
-
-interface CallRecord {
-  startedAt?: number;
-  endedAt?: number;
-  intent?: string;
-  ended?: "completed" | "failed";
-}
-
-/** What the session keeps of a child beyond the state of its work, which is `AgentWork`'s: its
- *  card, and its own file, which holds its own children. */
+/** What the session keeps of a child beyond the state of its work, which is `AgentWork`'s: what
+ *  its row shows of it, and its own file, which holds its own children. */
 interface Child extends ChildTimes {
   readonly title: string;
   readonly agent: string | undefined;
@@ -109,14 +78,8 @@ interface Child extends ChildTimes {
   /** The ids of the children whose own files hold the file that recorded it, root first, and that
    *  file's own child last; empty for the session's own records. */
   readonly scope: readonly string[];
-  /** What the newest record of the end it has says: its output, or what failed. */
-  outcome?: string;
   toolCount?: number;
   activity?: string;
-  /** Its last calls as Oh My Pi's progress lists them, until its own file is read. */
-  recentCalls?: readonly AgentStreamSubagentCall[];
-  /** Its last calls as its own file holds them, which progress then no longer replaces. */
-  fileCalls?: readonly BranchCall[];
   transcript?: string;
   /** `recentKey` of the newest progress, and whether the child had ended, at the last read of its
    *  own file. */
@@ -146,6 +109,8 @@ export interface OmpAgentStreamHost {
   readonly sessionFile: () => string | undefined;
   /** The session's own storage, which holds its subagents' sessions (`getStorage`). */
   readonly storage: () => HostSessionStorage | undefined;
+  /** The session's active branch, or undefined once its host serves another session. */
+  readonly branch: () => readonly unknown[] | undefined;
   /** The records changed outside any host event: a child's own session was read. */
   readonly changed: () => void;
   /** Follows the child's session at the key `path`, made or not yet, calling `changed` when it
@@ -168,20 +133,12 @@ export interface OmpCursorSource {
   ) => AgentStreamHistoryPage;
 }
 
-/** The older part of a restored branch whose call starts are read only when a page needs one. */
-interface UnreadStarts {
-  readonly branch: readonly unknown[];
-  /** Entries before this index are not read yet. */
-  end: number;
-  /** A message stamped before this time may be among them. */
-  readonly before: number;
-}
-
 /**
  * What one Oh My Pi session's records say of its tool calls beyond their names and text, for its
  * publisher: each call's kind, title, status, times and views (`describer`), its to-do list
- * (`plan`), the subagents it started (`subagents`), the results whose status a later record moved
- * (`takeRedraws`), and the answers to the cursors and images those carry (`answer`, `image`).
+ * (`plan`), the subagents it started (`subagents`), each as the session's newest turn pins it
+ * (`OmpTurns`), the results whose status or children a later record moved (`takeRedraws`), and
+ * the answers to the cursors and images those carry (`answer`, `image`).
  * Everything is read from Oh My Pi's own structured records: the calls' arguments and `intent`,
  * the live `tool_execution_*` events, the journal's `tool_execution_start` entries, each result's
  * `details`, the `async-result` messages and `wait` results, and each child's session file, and
@@ -193,13 +150,19 @@ interface UnreadStarts {
  */
 export class OmpAgentStreamTools {
   readonly #host: OmpAgentStreamHost;
-  readonly #calls = new Map<string, CallRecord>();
-  #unread: UnreadStarts | undefined;
+  readonly #calls = new OmpCallRecords();
   #plan: PlanSnapshot = EMPTY_PLAN;
+  /** The session's turns as its records read so far give them, and whether its newest turn
+   *  started after the newest update of its list. */
+  readonly #turns = new OmpTurns();
+  #turnSincePlan = false;
   /** The calls whose status the work they started moved since the last `takeRedraws`. */
   readonly #moved = new Set<string>();
+  /** The children each call that started any showed in its result when the publisher last drew
+   *  it (`#startedNow`). */
+  #startedDrawn = new Map<string, string>();
   readonly #work: AgentWork<Child>;
-  /** Keeps a card of each of the session's own children (`#keeper`). */
+  /** Keeps each of the session's own children (`#keeper`). */
   readonly #sessionKeeper = this.#keeper(() => this.#host.sessionFile(), []);
   /** How the session follows the file of each kept child that runs or whose own records started
    *  work that runs: by a poll of the storage, while no binding of this process reports the
@@ -215,9 +178,16 @@ export class OmpAgentStreamTools {
   /** Whether `stop` came after the last event of the records: no file is watched until the next
    *  one, since only those come while the host serves the session. */
   #stopped = false;
-  /** The child whose own rows a page is being built of, so its images name its file, and what its
-   *  own file gives each of its calls. */
-  #scope: { readonly child: string; readonly calls: ReadonlyMap<string, BranchCall> } | undefined;
+  /** The child whose own rows a page is being built of, so its images name its file, what its
+   *  own file gives each of its calls, and its own branch, from which a to-do update's previous
+   *  list is read. */
+  #scope:
+    | {
+        readonly child: string;
+        readonly calls: ReadonlyMap<string, BranchCall>;
+        readonly branch: readonly unknown[];
+      }
+    | undefined;
   /** The ring key of the newest assistant message read, and of the newest a `session_exit` read
    *  since the last `takeExitedTurn` follows. */
   #newestReply: string | undefined;
@@ -225,6 +195,9 @@ export class OmpAgentStreamTools {
   /** The exits of the processes before this one that the session's stored transcript holds off
    *  its branch. */
   readonly #exits: StoredExits;
+  /** The exits a move back found off the branch that no read gave before, each to end its work
+   *  once the records the move gained are read (`movedBack`, `exitsOffBranch`). */
+  #offBranch: number[] = [];
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
@@ -251,7 +224,9 @@ export class OmpAgentStreamTools {
     // entry's body would come back from Oh My Pi's store a second time.
     images: (message, content) => {
       const found = fields(message);
-      return found === undefined ? undefined : this.#images(found, content);
+      return found === undefined
+        ? undefined
+        : messageImages(found, content, this.#scope?.child ?? "");
     },
     result: (message, content) => this.#describeResult(message, content),
   };
@@ -259,59 +234,66 @@ export class OmpAgentStreamTools {
   /**
    * Reads `branch` again from its start: the call starts of its live part (from `liveStart`, the
    * part the publisher restores) now and those before it when a page asks, its newest to-do list,
-   * the time of each of its records, and the events of every subagent and background job the live
-   * part's records report. Behind a compaction's cut Oh My Pi keeps in memory a message's role,
-   * tool name and error flag and the newest to-do snapshot whole (`entriesKeptWholeOnPath`), which
-   * the to-do walk reads, and a result's details only in its store, so a subagent or a job
-   * recorded only there is not read. The exits of processes before this one that the session's
-   * stored transcript holds off the branch end their work (`AgentWork.lateExit`), and so do those
-   * a later read finds (`entry`). The host's `jobs` (its running and recently ended jobs, the
-   * session's own) end each piece of work they list as ended, an end its `async-result` message
-   * has not recorded yet included, and the take-up ends each piece no event of the serving
+   * the time of each of its records, the turns its live part starts (`OmpTurns`), and the events
+   * of every subagent and background job the live part's records report. Behind a compaction's
+   * cut Oh My Pi keeps in memory a message's role, tool name and error flag and the newest to-do
+   * snapshot whole (`entriesKeptWholeOnPath`), which the to-do walk reads, and a result's details
+   * only in its store, so a subagent or a job recorded only there is not read. The exits of
+   * processes before this one that the session's file holds off the branch, among `entries`
+   * (every entry of it the host holds, each branch's; the branch alone by default) or read before,
+   * end their work (`AgentWork.lateExit`) before anything is drawn, and so do those a later read
+   * of its stored transcript finds (`entry`). The host's `jobs` (its running and recently ended
+   * jobs, the session's own) end each piece of work they list as ended, an end its `async-result`
+   * message has not recorded yet included, and the take-up ends each piece no event of the serving
    * process saw start, with all the work below it, read now or from a child's file later
    * (`AgentWork.takeUp`); the live progress of the session's `task` calls that its journal keeps
    * none of names their children first. Every child file read before is let go of, its watch
    * stopped. The events a restore maps move no call to draw again: the publisher draws a restored
    * session from these records.
    */
-  restore(branch: readonly unknown[], liveStart: number, jobs?: readonly OmpJob[]): void {
+  restore(
+    branch: readonly unknown[],
+    liveStart: number,
+    jobs?: readonly OmpJob[],
+    entries: readonly unknown[] = branch
+  ): void {
     this.stop();
-    this.#calls.clear();
     this.#claimed.clear();
     this.#work.clear();
     this.#plan = EMPTY_PLAN;
+    this.#turns.clear();
+    this.#turnSincePlan = false;
     this.#newestReply = undefined;
     this.#exitedReply = undefined;
+    this.#offBranch = [];
     for (const entry of branch) {
       const at = entryTime(entry);
       if (at !== undefined) this.#work.recorded(at);
     }
-    for (let index = liveStart; index < branch.length; index += 1) this.#noteCall(branch[index]);
-    this.#unread =
-      liveStart > 0
-        ? {
-            before: entryTime(branch[liveStart]) ?? Number.POSITIVE_INFINITY,
-            branch,
-            end: liveStart,
-          }
-        : undefined;
+    this.#calls.restore(branch, liveStart);
+    let planAt = -1;
     for (let index = branch.length - 1; index >= 0; index -= 1) {
       const snapshot = planSnapshot(branch[index]);
       if (snapshot === undefined) continue;
       this.#plan = snapshot;
+      planAt = index;
       break;
     }
     for (let index = liveStart; index < branch.length; index += 1) {
+      if (this.#turns.note(branch[index])) this.#turnSincePlan = index > planAt;
       this.#noteRecord(branch[index]);
     }
     for (const { at, partialResult, toolCallId, toolName } of this.#host.live.progress()) {
       this.#noteProgress(toolCallId, toolName, partialResult, at);
     }
-    for (const at of this.#exits.restore(branch)) this.#work.lateExit(at, this.#host.live.owned);
+    for (const at of this.#exits.restore(branch, entries)) {
+      this.#work.lateExit(at, this.#host.live.owned);
+    }
     if (jobs !== undefined) this.#takeUp(jobs);
     this.#stopped = false;
     this.#syncWatches();
     this.#moved.clear();
+    this.#startedDrawn = this.#startedNow();
     this.#claimRequested(
       [],
       this.#host.sessionFile(),
@@ -321,11 +303,30 @@ export class OmpAgentStreamTools {
     this.#exits.read();
   }
 
+  /** The host moved back to the session while its records were kept, its branch now `branch`,
+   *  and `entries` every entry of its file the host holds, each branch's: each exit among them off
+   *  the branch that no read gave before ends its work once the records the move gained are read
+   *  (`exitsOffBranch`), before anything of them is drawn and before the take-up, so no end those
+   *  records give is drawn before an earlier process's exit moves it back. */
+  movedBack(branch: readonly unknown[], entries: readonly unknown[]): void {
+    this.#offBranch = this.#exits.moved(branch, entries);
+  }
+
+  /** Ends the work of each exit a move back found off the branch (`movedBack`), as an exit read
+   *  late does. Read where the records pass its time instead, such an exit would end work the
+   *  next process ran before it, a child of that process with no start of its own among it, which
+   *  its recorded end could then no longer end. */
+  exitsOffBranch(): void {
+    for (const at of this.#offBranch.splice(0)) this.#work.lateExit(at, this.#host.live.owned);
+  }
+
   /** The host moved back to the session while its records were kept, which takes the session up
    *  as a restore does: the records it gained while the host was away count as an earlier
-   *  process's where they lie in no serving of this one (`entry`), and the host's `jobs` end each
-   *  piece of work no event of the current serving saw start that they leave out. */
+   *  process's where they lie in no serving of this one (`entry`), the exits off the branch end
+   *  their work (`exitsOffBranch`), and the host's `jobs` end each piece of work no event of the
+   *  current serving saw start that they leave out. */
   takeUp(jobs: readonly OmpJob[]): void {
+    this.exitsOffBranch();
     this.#takeUp(jobs);
     this.#stopped = false;
     this.#syncWatches();
@@ -349,10 +350,11 @@ export class OmpAgentStreamTools {
    * (`task/index.ts:2098`, `session/agent-session.ts:6286-6289` at the pinned release), so once
    * its process ended only the call's arguments and the child's own file name it. That file lies
    * beside `parentFile`, at the first id the release gives the name that no other child of the
-   * session holds: the name, then `-2`, `-3`, after the spawner's id and a dot for a child's own
-   * call (`task/output-manager.ts:130-147`). A stored file makes the child, which the file's read
-   * starts and the take-up ends (`AgentWork.child`); a name with no file never ran. A call whose
-   * work the records give already is left as they give it.
+   * session holds in any letter case, keeping the request's own case: the name, then `-2`, `-3`,
+   * after the spawner's id and a dot for a child's own call (`task/output-manager.ts:130-145`).
+   * A stored file makes the child, which the file's read starts and the take-up ends
+   * (`AgentWork.child`); a free name with no file never ran. A call whose work the records give
+   * already is left as they give it.
    */
   #claimRequested(
     scope: readonly string[],
@@ -378,9 +380,15 @@ export class OmpAgentStreamTools {
         for (let suffix = 1; ; suffix += 1) {
           const id = suffix === 1 ? base : `${base}-${suffix}`;
           const key = childSessionKey(parentFile, id);
-          if (key === undefined || !(await sessionStored(storage, key))) break;
+          if (key === undefined) break;
+          const stored = await sessionStored(storage, key);
           if (generation !== this.#generation) return;
-          if (this.#work.state(id) !== undefined) continue;
+          const folded = id.toLowerCase();
+          const held =
+            this.#work.state(id) !== undefined ||
+            this.#work.children().some((child) => child.id.toLowerCase() === folded);
+          if (held) continue;
+          if (!stored) break;
           this.#work.child(id, call.toolCallId, () => keeper.make(id, {}, call.at), {
             at: call.at,
             scope,
@@ -399,16 +407,20 @@ export class OmpAgentStreamTools {
 
   /** One journal entry the session appended after those read: a record of its time, as a restore
    *  reads each, which counts only where it lies in no serving of this process
-   *  (`AgentWork.recorded`), one another process wrote while the host was away; and a time to read
-   *  the session's stored transcript again for an exit an earlier process appended off the branch
-   *  (`StoredExits`). */
+   *  (`AgentWork.recorded`), one another process wrote while the host was away; the turn it
+   *  starts (`OmpTurns`); and a time to read the session's stored transcript again for an exit an
+   *  earlier process appended off the branch (`StoredExits`). */
   entry(raw: unknown): void {
     const at = entryTime(raw);
     if (at !== undefined) this.#work.recorded(at);
-    this.#noteCall(raw);
+    if (this.#turns.note(raw)) this.#turnSincePlan = true;
+    this.#calls.note(raw);
     this.#noteRecord(raw);
     const snapshot = planSnapshot(raw);
-    if (snapshot !== undefined) this.#plan = snapshot;
+    if (snapshot !== undefined) {
+      this.#plan = snapshot;
+      this.#turnSincePlan = false;
+    }
     this.#stopped = false;
     this.#syncWatches();
     this.#exits.read();
@@ -428,9 +440,7 @@ export class OmpAgentStreamTools {
 
   /** The host's `tool_execution_start`, at `at`. */
   started(toolCallId: string, intent: unknown, at: number): void {
-    const call = this.#call(toolCallId);
-    call.startedAt ??= at;
-    call.intent ??= text(intent);
+    this.#calls.started(toolCallId, intent, at);
   }
 
   /** The host's `tool_execution_update`, at `at`: a `task` call's progress, while it runs and
@@ -463,9 +473,7 @@ export class OmpAgentStreamTools {
 
   /** The host's `tool_execution_end`, at `at`. */
   ended(toolCallId: string, toolName: string, result: unknown, isError: boolean, at: number): void {
-    const call = this.#call(toolCallId);
-    call.endedAt ??= at;
-    call.ended = isError ? "failed" : "completed";
+    const call = this.#calls.ended(toolCallId, isError, at);
     const details = fields(result)?.details;
     noteWork(
       this.#work,
@@ -474,7 +482,10 @@ export class OmpAgentStreamTools {
     );
     if (toolName === "todo" && !isError) {
       const plan = todoPlan(details);
-      if (plan !== undefined) this.#plan = { plan, toolCallId };
+      if (plan !== undefined) {
+        this.#plan = { plan, toolCallId };
+        this.#turnSincePlan = false;
+      }
     }
     this.#stopped = false;
     this.#syncWatches();
@@ -506,48 +517,107 @@ export class OmpAgentStreamTools {
   }
 
   /** The calls whose status the work they started moved since the last take (`AgentWork`'s
-   *  `callsMoved`), each once: the publisher shows the result of each again (`redrawResult`). */
+   *  `callsMoved`), and those any of whose children their result lists changed, as its row shows
+   *  it (`#startedNow`), each once: the publisher shows the result of each again
+   *  (`redrawResult`). */
   takeRedraws(): string[] {
-    const moved = [...this.#moved];
+    const moved = new Set(this.#moved);
     this.#moved.clear();
-    return moved;
+    const drawn = this.#startedNow();
+    for (const [toolCallId, started] of drawn) {
+      if (this.#startedDrawn.get(toolCallId) !== started) moved.add(toolCallId);
+    }
+    this.#startedDrawn = drawn;
+    return [...moved];
   }
 
-  /** The session's to-do list as its runtime last wrote it: empty where it wrote none. */
+  /** Each call that started a child the work keeps, with its children as its result's row shows
+   *  them now (`#startedChild`), as a key that changes with any of them. */
+  #startedNow(): Map<string, string> {
+    const byCall = new Map<string, AgentStreamStartedChild[]>();
+    for (const { id, toolCallId } of this.#work.children()) {
+      const started = this.#startedChild(id);
+      if (started === undefined) continue;
+      const listed = byCall.get(toolCallId);
+      if (listed === undefined) byCall.set(toolCallId, [started]);
+      else listed.push(started);
+    }
+    return new Map(
+      [...byCall].map(([toolCallId, started]) => [toolCallId, JSON.stringify(started)])
+    );
+  }
+
+  /** The child `id` as the row of the call that started it shows it: its title, kind, state and
+   *  the cursor of its own rows, the one the `subagents` frame gives it; undefined for a child the
+   *  work does not keep. */
+  #startedChild(id: string): AgentStreamStartedChild | undefined {
+    const child = this.#work.facts(id);
+    const state = this.#work.state(id)?.state;
+    if (child === undefined || state === undefined) return undefined;
+    const transcript = this.#transcriptOf(id, child);
+    return {
+      id,
+      state,
+      title: child.title,
+      ...(child.agent && { agent: child.agent }),
+      ...(transcript && { transcript }),
+    };
+  }
+
+  /** The cursor of the child `id`'s own rows, minted once, where its session keeps a file. */
+  #transcriptOf(id: string, child: Child): string | undefined {
+    if (child.transcript === undefined && child.path !== undefined) {
+      child.transcript = this.#host.mint(JSON.stringify(["c", id]));
+    }
+    return child.transcript;
+  }
+
+  /** The session's to-do list as the `plan` frame pins it: as its runtime last wrote it, empty
+   *  where it wrote none, and empty once a turn started after the update that left it done
+   *  (`agentStreamPlanDone`). */
   plan(): PlanSnapshot {
-    return this.#plan;
+    return this.#turnSincePlan && agentStreamPlanDone(this.#plan.plan) ? EMPTY_PLAN : this.#plan;
   }
 
-  /** The children in pi-shared's first-heard order, under the call that started each. */
+  /** The children the `subagents` frame lists, in pi-shared's first-heard order, under the call
+   *  that started each: each that has not ended, and each whose end the session's newest turn
+   *  took (`agentStreamSubagentPinned`). */
   subagents(): AgentStreamSubagent[] {
+    const turnStartedAt = this.#turnStartedAt();
     return this.#work
       .children()
-      .map(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
-        if (child.transcript === undefined && child.path !== undefined) {
-          child.transcript = this.#host.mint(JSON.stringify(["c", id]));
-        }
-        const { transcript } = child;
-        const ended = agentStreamSubagentEnded(state);
-        const { fileCalls } = child;
-        const recentCalls =
-          fileCalls === undefined
-            ? child.recentCalls
-            : fileCalls.map((call) => cardCall(call, this.#work, ended));
-        return {
-          id: capAgentStreamLine(id),
-          state,
-          title: child.title,
-          toolCallId: capAgentStreamLine(toolCallId),
-          ...(child.agent && { agent: child.agent }),
-          ...(child.outcome && { outcome: child.outcome }),
-          ...(startedAt !== undefined && { startedAt }),
-          ...(endedAt !== undefined && { endedAt }),
-          ...(child.toolCount !== undefined && { toolCount: child.toolCount }),
-          ...(child.activity && { activity: child.activity }),
-          ...(recentCalls !== undefined && { recentCalls }),
-          ...(transcript && { transcript }),
-        };
+      .flatMap(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
+        if (!agentStreamSubagentPinned({ endedAt, state }, turnStartedAt)) return [];
+        const transcript = this.#transcriptOf(id, child);
+        return [
+          {
+            id: capAgentStreamLine(id),
+            state,
+            title: child.title,
+            toolCallId: capAgentStreamLine(toolCallId),
+            ...(child.agent && { agent: child.agent }),
+            ...(startedAt !== undefined && { startedAt }),
+            ...(endedAt !== undefined && { endedAt }),
+            ...(child.toolCount !== undefined && { toolCount: child.toolCount }),
+            ...(child.activity && { activity: child.activity }),
+            ...(transcript && { transcript }),
+          },
+        ];
       });
+  }
+
+  /** When the session's newest turn started, as the `subagents` frame reads it: a turn an
+   *  `async-result` started at the earliest end among the children it reports, so each stays
+   *  through the turn its end started; undefined before its first turn. */
+  #turnStartedAt(): number | undefined {
+    const turn = this.#turns.newest;
+    if (turn === undefined) return undefined;
+    let at = turn.at;
+    for (const id of turn.reported) {
+      const endedAt = this.#work.state(id)?.endedAt;
+      if (endedAt !== undefined && endedAt < at) at = endedAt;
+    }
+    return at;
   }
 
   /** The children `subagents` no longer lists (`setSubagents`'s `omitted`). */
@@ -595,7 +665,7 @@ export class OmpAgentStreamTools {
     const generation = this.#generation;
     const current = () => generation === this.#generation && this.#work.facts(child) === found;
     const calls = await this.#fileOf(child, found, found.path)
-      .read(undefined, current)
+      .calls(current)
       .catch(() => undefined);
     const records = calls === undefined ? undefined : await this.#childRecords(child, found);
     if (calls === undefined || records === undefined || !current()) return undefined;
@@ -606,8 +676,8 @@ export class OmpAgentStreamTools {
       undefined,
       entryOf
     );
-    found.fileCalls = calls.slice(-AGENT_STREAM_TOOL_LIMITS.recentCalls);
     this.#scope = {
+      branch,
       calls: new Map(calls.map((call) => [call.toolCallId, call])),
       child,
     };
@@ -684,23 +754,17 @@ export class OmpAgentStreamTools {
     return child.keeper;
   }
 
-  /** Keeps a card of each child the records of the file of `scope` name, its own file beside
+  /** Keeps each child the records of the file of `scope` name, its own file beside
    *  `parentFile()`: its title and agent from the first record that names it, and from each record
-   *  no older than its state its progress and its end's outcome, after which its own file is read
-   *  again (`#readCalls`). */
+   *  no older than its state its progress, after which its own file is read again
+   *  (`#readCalls`). */
   #keeper(parentFile: () => string | undefined, scope: readonly string[]): ChildKeeper<Child> {
     return {
-      heard: (id, child, { outcome, progress }) => {
+      heard: (id, child, { progress }) => {
         if (progress !== undefined) {
           if (isCount(progress.toolCount)) child.toolCount = progress.toolCount;
           child.activity = activityOf(progress) ?? child.activity;
-          if (child.fileCalls === undefined) {
-            child.recentCalls = recentCallsOf(progress.recentTools) ?? child.recentCalls;
-          }
           child.progressKey = recentKey(progress.recentTools) ?? child.progressKey;
-        }
-        if (outcome !== undefined) {
-          child.outcome = capAgentStreamText(outcome, AGENT_STREAM_TOOL_LIMITS.outcomeChars);
         }
         this.#readCalls(id, child);
       },
@@ -777,50 +841,6 @@ export class OmpAgentStreamTools {
     }
   }
 
-  #call(toolCallId: string): CallRecord {
-    let call = this.#calls.get(toolCallId);
-    if (call === undefined) {
-      call = {};
-      this.#calls.set(toolCallId, call);
-    }
-    return call;
-  }
-
-  /** A call's start from its journal entry, or its end from its result's. */
-  #noteCall(raw: unknown): void {
-    const entry = fields(raw);
-    if (entry?.type === "custom" && entry.customType === TOOL_EXECUTION_START) {
-      const data = fields(entry.data);
-      const toolCallId = text(data?.toolCallId);
-      if (data === undefined || toolCallId === undefined) return;
-      const startedAt = Date.parse(String(data.startedAt));
-      const call = this.#call(toolCallId);
-      if (Number.isFinite(startedAt)) call.startedAt ??= startedAt;
-      call.intent ??= text(data.intent);
-      return;
-    }
-    const result = entry?.type === "message" ? callResult(entry.message) : undefined;
-    if (result === undefined) return;
-    const call = this.#call(result.toolCallId);
-    if (result.at !== undefined) call.endedAt ??= result.at;
-    call.ended ??= result.isError ? "failed" : "completed";
-  }
-
-  /** A call's record, reading the older part of the branch back for a call stamped there. */
-  #callRecord(toolCallId: string, timestamp: unknown): CallRecord | undefined {
-    const known = this.#calls.get(toolCallId);
-    if (known?.startedAt !== undefined) return known;
-    const unread = this.#unread;
-    if (unread === undefined || !isTime(timestamp) || timestamp >= unread.before) return known;
-    // Newest first, so a page read back from the newest needs only the entries since the last.
-    while (unread.end > 0 && this.#calls.get(toolCallId)?.startedAt === undefined) {
-      unread.end -= 1;
-      this.#noteCall(unread.branch[unread.end]);
-    }
-    if (unread.end === 0) this.#unread = undefined;
-    return this.#calls.get(toolCallId);
-  }
-
   #describeCall(
     call: AgentStreamHostCall,
     message: unknown,
@@ -832,7 +852,7 @@ export class OmpAgentStreamTools {
         ? undefined
         : streaming
           ? this.#calls.get(call.id)
-          : this.#callRecord(call.id, fields(message)?.timestamp);
+          : this.#calls.record(call.id, fields(message)?.timestamp);
     const intent = text(fields(call.part)?.intent) ?? record?.intent;
     const status: AgentStreamToolStatus | undefined =
       record?.ended !== undefined
@@ -852,6 +872,10 @@ export class OmpAgentStreamTools {
     };
   }
 
+  /** A result's status, end, view and images: a to-do update's view says what it changed in the
+   *  list before it, read from the branch the result is on, the session's or the child's whose
+   *  page this is (`planBefore`), so a page that lacks the earlier list says it too; a `task`
+   *  call's view gives each child it started as its row shows it now (`#startedChild`). */
   #describeResult(raw: unknown, content: unknown): AgentStreamToolResultFields | undefined {
     const message = fields(raw);
     if (message === undefined) return undefined;
@@ -865,32 +889,22 @@ export class OmpAgentStreamTools {
       ...(ownEnd !== undefined && { endedAt: ownEnd }),
     };
     const { endedAt, status } = toolCallId === undefined ? own : this.#work.result(toolCallId, own);
-    const view = resultView(text(message.toolName) ?? "", message);
-    const images = this.#images(message, content);
+    const view = resultView(text(message.toolName) ?? "", message, {
+      planBefore: () => {
+        const branch = scope === undefined ? this.#host.branch() : scope.branch;
+        return toolCallId === undefined || branch === undefined
+          ? undefined
+          : planBefore(branch, toolCallId);
+      },
+      startedChild: (id) => this.#startedChild(id),
+    });
+    const images = messageImages(message, content, scope?.child ?? "");
     return {
       status,
       ...(endedAt !== undefined && { endedAt }),
       ...(view && { view }),
       ...(images && { images }),
     };
-  }
-
-  /** A message's inline images, in its order, each named by its message and place (and by the
-   *  child whose file holds it, on a child's page) for the publisher to list and answer. */
-  #images(message: Record<string, unknown>, content: unknown): AgentStreamHostImage[] | undefined {
-    const owner = imageOwner(message);
-    if (!Array.isArray(content) || owner === undefined) return undefined;
-    const images: AgentStreamHostImage[] = [];
-    for (let part = 0; part < content.length; part += 1) {
-      const image = inlineImage(content[part]);
-      if (image === undefined) continue;
-      images.push({
-        bytes: Buffer.byteLength(image.data, "base64"),
-        locator: JSON.stringify([this.#scope?.child ?? "", owner, part]),
-        mimeType: image.mimeType,
-      });
-    }
-    return images.length === 0 ? undefined : images;
   }
 
   /** The events a journal entry records (`jobRecord`, `noteWork`), a call's dated from its start
@@ -977,11 +991,8 @@ export class OmpAgentStreamTools {
       try {
         do {
           child.readAgain = false;
-          const read = await calls
-            .read(AGENT_STREAM_TOOL_LIMITS.recentCalls, current)
-            .catch(() => undefined);
-          if (read === undefined || !current()) return;
-          child.fileCalls = read;
+          const read = await calls.read(current).catch(() => false);
+          if (!read || !current()) return;
           changed = true;
         } while (child.readAgain);
       } finally {
@@ -1003,19 +1014,4 @@ export class OmpAgentStreamTools {
       }
     })();
   }
-}
-
-/** The inline image at `part` of the newest message `owner` names in `branch`. */
-function imageIn(
-  branch: readonly unknown[],
-  owner: string,
-  part: number
-): { readonly data: string; readonly mimeType: string } | undefined {
-  for (let index = branch.length - 1; index >= 0; index -= 1) {
-    const entry = fields(branch[index]);
-    const message = entry?.type === "message" ? fields(entry.message) : undefined;
-    if (message === undefined || imageOwner(message) !== owner) continue;
-    return Array.isArray(message.content) ? inlineImage(message.content[part]) : undefined;
-  }
-  return undefined;
 }

@@ -624,12 +624,16 @@ async function view(host: Host): Promise<View> {
 /** The first fresh replay of the session the host is on that `holds`. A wait that ends at the
  *  row's guard names what it waited for and what the last replay showed of each child and of
  *  each call's result, since the probe's own last reading is only that it did not hold. */
-async function viewUntil(host: Host, what: string, holds: (at: View) => boolean): Promise<View> {
+async function viewUntil(
+  host: Host,
+  what: string,
+  holds: (at: View) => boolean | Promise<boolean>
+): Promise<View> {
   let last: View | undefined;
   try {
     return await until(what, async () => {
       last = await view(host);
-      return holds(last) ? last : undefined;
+      return (await holds(last)) ? last : undefined;
     });
   } catch (error) {
     if (last === undefined) throw error;
@@ -690,9 +694,28 @@ function statusOf(at: View, toolCallId: string): string | undefined {
     .at(-1);
 }
 
-/** The statuses the card of `id` gives its last calls, oldest first. */
-function cardCalls(at: View, id: string): (string | undefined)[] | undefined {
-  return card(at, id)?.recentCalls?.map(({ status }) => status);
+/** The status `page` gives each call it holds, oldest first. */
+function callStatuses(page: View): (string | undefined)[] {
+  const calls = new Set<string>();
+  for (const frame of page.frames) {
+    if (frame.kind !== "message") continue;
+    for (const part of frame.message.parts) {
+      if (part.type === "tool-call") calls.add(part.toolCallId);
+    }
+  }
+  return [...calls].map((toolCallId) => statusOf(page, toolCallId));
+}
+
+/** The status the page of `id`'s own rows gives each of its calls, oldest first, as a viewer reads
+ *  them from `id`'s card; undefined where the card gives no page. The page reads the child's own
+ *  session as it answers. */
+async function pageCalls(
+  host: Host,
+  at: View,
+  id: string
+): Promise<(string | undefined)[] | undefined> {
+  const page = await pageOf(host, at, id);
+  return page && callStatuses(page);
 }
 
 /** The page of `id`'s own rows, as a viewer asks for it from `id`'s card. */
@@ -816,6 +839,114 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
     ]);
   });
 
+  // A subagent with an output schema that ends its turn without calling `yield` gets a reminder
+  // inside the run its call began (`task/executor.ts:2736-2790`), sent through `session.prompt`
+  // (`:2666-2697`) with no start frame and recorded as a synthetic developer message, which starts
+  // no turn (`session/agent-session.ts:12916-12923`); each reminder turn ends with an `agent_end` of
+  // its own (`:8850-8857`) before the run's one end frame.
+  test("a yield reminder inside the run a child's call began keeps that one run: running from its session's start through the reminder, and ended at the reminder's end", async () => {
+    const host = await omp("yield-reminder", "ses_lc_yield");
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"]);
+      const child = await bind(host, "C");
+      const header = child.file.createdAt;
+      await child.run("prompt");
+      await child.end();
+      seen.push(["first turn ended", stateOf(await view(host), "C")]);
+      await child.hook("before_agent_start", {
+        prompt: "Call yield with your result.",
+        reason: "prompt",
+        systemPrompt: [],
+      });
+      await child.hook("agent_start");
+      await child.message({
+        attribution: "agent",
+        content: [{ text: "Call yield with your result.", type: "text" }],
+        role: "developer",
+        synthetic: true,
+      });
+      await child.message({ content: [{ text: "Done.", type: "text" }], role: "assistant" });
+      const reminding = await view(host);
+      seen.push([
+        "reminder",
+        stateOf(reminding, "C"),
+        card(reminding, "C")?.startedAt === header,
+        statusOf(reminding, "T"),
+      ]);
+      const ending = Date.now();
+      await child.end();
+      lifecycle(host, "C", "completed", "T");
+      const ended = await view(host);
+      seen.push([
+        "ended",
+        stateOf(ended, "C"),
+        card(ended, "C")?.startedAt === header,
+        within(card(ended, "C")?.endedAt, ending),
+      ]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["first turn ended", "completed"],
+      ["reminder", "running", true, "in_progress"],
+      ["ended", "completed", true, true],
+    ]);
+  });
+
+  // The reminder turn is still the run the child's call began, which a move's cancel of the
+  // child's job aborts, and that run's end reaps every job the child owns, its own subagents'
+  // among them (`task/executor.ts:5413-5425`); only a later run's job, a wake's, is that run's
+  // alone (`:3553-3582`). The session's frame lists the child's own subagent with its own.
+  test("a move's cancel of a child's job during its yield reminder ends the subagent the reminder turn started, as it does those of the run the child's call began", async () => {
+    const session = "ses_lc_yield_cut";
+    const host = await omp("yield-reminder-cut", session);
+    const seen: unknown[] = [];
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      await spawn(host, "T", ["C"]);
+      const child = await bind(host, "C");
+      await child.run("prompt");
+      await child.end();
+      await child.hook("before_agent_start", {
+        prompt: "Call yield with your result.",
+        reason: "prompt",
+        systemPrompt: [],
+      });
+      await child.hook("agent_start");
+      await child.message({
+        attribution: "agent",
+        content: [{ text: "Call yield with your result.", type: "text" }],
+        role: "developer",
+        synthetic: true,
+      });
+      await child.delegate("n1", ["G"]);
+      lifecycleOn(child, "G", "started", "n1");
+      const reminding = await view(host);
+      seen.push([stateOf(reminding, "C"), stateOf(reminding, "G")]);
+      await host.main.hook("session_before_switch", { reason: "new" });
+      host.jobs.running.length = 0;
+      host.current = "ses_lc_yield_cut_2";
+      host.live = "ses_lc_yield_cut_2";
+      await host.main.hook("session_switch", {
+        previousSessionFile: host.fileOf(session),
+        reason: "new",
+      });
+      await settle();
+      const left = viewOf(published(session));
+      seen.push([stateOf(left, "C"), stateOf(left, "G")]);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual([
+      ["running", "running"],
+      ["incomplete", "incomplete"],
+    ]);
+  });
+
   test("after a kill, a take-up ends the work a wake turn of an ended child started, which no session_exit ended", async () => {
     const host = await omp("wake-work-taken-up", "ses_lc_wake_work");
     const seen: unknown[] = [];
@@ -908,7 +1039,7 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       seen.push(
         stateOf(taken, "C"),
         stateOf(taken, "G2"),
-        cardCalls(taken, "C"),
+        await pageCalls(host, taken, "C"),
         statusOf(taken, "T")
       );
     } finally {
@@ -944,7 +1075,7 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await viewUntil(
         host,
         "the first child's file read",
-        (at) => cardCalls(at, "C1")?.length === 1
+        async (at) => (await pageCalls(host, at, "C1"))?.length === 1
       );
     }
 
@@ -1017,14 +1148,14 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
   test("back on a session after `/resume` away past the list's retention, the work the switch cancelled has ended incomplete by what this process saw: its background job, a child's run and that child's own job, live and in a fresh replay", async () => {
     const { atSwitch, back, host, live } = await awayAndBack("away-and-back", true);
     try {
-      const shown = (at: View) => [
+      const shown = async (at: View) => [
         statusOf(at, "b1"),
         stateOf(at, "C1"),
-        cardCalls(at, "C1"),
+        await pageCalls(host, at, "C1"),
         statusOf(at, "t1"),
         bar(at),
       ];
-      expect({ atSwitch, live: shown(live), replay: shown(back) }).toEqual({
+      expect({ atSwitch, live: await shown(live), replay: await shown(back) }).toEqual({
         atSwitch: "incomplete",
         live: ["incomplete", "incomplete", ["incomplete"], "incomplete", []],
         replay: ["incomplete", "incomplete", ["incomplete"], "incomplete", []],
@@ -1164,12 +1295,19 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
         previousSessionFile: host.fileOf("ses_lc_here"),
         reason: "resume",
       });
+      // No frame or binding of this process reports C9, so only its own file's first record
+      // gives it a start.
       const there = await viewUntil(
         host,
         "the child's file read",
-        (read) => cardCalls(read, "C9")?.length === 1
+        (read) => card(read, "C9")?.startedAt !== undefined
       );
-      seen.push(statusOf(there, "b9"), stateOf(there, "C9"), cardCalls(there, "C9"), bar(there));
+      seen.push(
+        statusOf(there, "b9"),
+        stateOf(there, "C9"),
+        await pageCalls(host, there, "C9"),
+        bar(there)
+      );
     } finally {
       await stop(host);
     }
@@ -1203,15 +1341,16 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       await child.background("b1", "bg_c");
       await viewUntil(
         host,
-        "the grandchild running and both calls of the child's card read",
-        (read) => stateOf(read, "G") === "running" && cardCalls(read, "C")?.length === 2
+        "the grandchild running and both calls on the child's page",
+        async (read) =>
+          stateOf(read, "G") === "running" && (await pageCalls(host, read, "C"))?.length === 2
       );
       await child.end();
       const ended = await view(host);
       seen = [
         stateOf(ended, "C"),
         stateOf(ended, "G"),
-        cardCalls(ended, "C"),
+        await pageCalls(host, ended, "C"),
         bar(ended),
         watched.has(grandchild.file.file),
       ];
@@ -1295,7 +1434,11 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const child = await bind(host, "C");
       await child.run("prompt");
       await child.delegate("n1", ["G"]);
-      await viewUntil(host, "the child's file read", (at) => cardCalls(at, "C")?.length === 1);
+      await viewUntil(
+        host,
+        "the child's file read",
+        async (at) => (await pageCalls(host, at, "C"))?.length === 1
+      );
       const grandchild = await bind(host, "G", { parent: child });
       const header = grandchild.file.createdAt;
       // Its run starts before its own file holds a record.
@@ -1572,22 +1715,25 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       starts.set("W9", made);
       lifecycle(host, "W9", "started", "T");
       recordCall(worker, "k-W9", "bash");
-      const shape = (at: View, id: string) => [
+      const shape = async (at: View, id: string) => [
         stateOf(at, id),
         within(card(at, id)?.startedAt, starts.get(id) ?? Number.POSITIVE_INFINITY),
-        cardCalls(at, id),
+        await pageCalls(host, at, id),
       ];
-      const running = await viewUntil(host, "every child's own call read", (read) =>
-        [...ids, "W9"].every((id) => cardCalls(read, id)?.length === 1)
-      );
+      const running = await viewUntil(host, "every child's own call on its page", async (read) => {
+        for (const id of [...ids, "W9"]) {
+          if ((await pageCalls(host, read, id))?.length !== 1) return false;
+        }
+        return true;
+      });
       seen.push([
         "running W9",
-        ...shape(running, "W9"),
+        ...(await shape(running, "W9")),
         await pageStatus(host, running, "W9", "k-W9"),
       ]);
       seen.push([
         "running C1",
-        ...shape(running, "C1"),
+        ...(await shape(running, "C1")),
         await pageStatus(host, running, "C1", "k-C1"),
       ]);
 
@@ -1927,7 +2073,9 @@ describe("Oh My Pi's subagent lifecycle, recorded live", () => {
       const running = await viewUntil(
         host,
         "each level's file read",
-        (read) => cardCalls(read, "G")?.length === 1 && cardCalls(read, "H")?.length === 1
+        async (read) =>
+          (await pageCalls(host, read, "G"))?.length === 1 &&
+          (await pageCalls(host, read, "H"))?.length === 1
       );
       seen.push(["running", started(running), bar(running)]);
 
@@ -2208,15 +2356,15 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await grandchild.background("g1", "bg_g");
       const running = await viewUntil(
         host,
-        "G's own call on its card",
-        (at) => cardCalls(at, "G")?.length === 1
+        "G's own call on its page",
+        async (at) => (await pageCalls(host, at, "G"))?.length === 1
       );
-      seen.push(["running", stateOf(running, "G"), cardCalls(running, "G")]);
+      seen.push(["running", stateOf(running, "G"), await pageCalls(host, running, "G")]);
       await grandchild.end();
       lifecycleOn(child, "G", "completed", "t2");
       const ended = await view(host);
       const stored = [...storage.rows.keys()].filter((key) => key.endsWith("/G.jsonl"));
-      seen.push(["ended", stateOf(ended, "G"), cardCalls(ended, "G"), stored]);
+      seen.push(["ended", stateOf(ended, "G"), await pageCalls(host, ended, "G"), stored]);
     } finally {
       await stop(host);
     }
@@ -2262,7 +2410,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
 
       await inline.call("k2", "bash", { command: "date" });
       await settle();
-      seen.push(cardCalls(await view(host), "K"));
+      seen.push(await pageCalls(host, await view(host), "K"));
       await inline.result("k2", "bash");
       await grandchild.end();
       lifecycleOn(inline, "G", "completed", "k1");
@@ -2280,7 +2428,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         stateOf(ended, "G"),
         stateOf(ended, "K"),
         within(card(ended, "K")?.endedAt, ending, settled),
-        cardCalls(ended, "K"),
+        await pageCalls(host, ended, "K"),
       ]);
     } finally {
       await stop(host);
@@ -2292,7 +2440,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     ]);
   });
 
-  test("a subagent the release disposes after its end keeps its calls, on its card and its page, and its own child's card, read from the session's storage", async () => {
+  test("a subagent the release disposes after its end keeps its calls on its page, and its own child's card, read from the session's storage", async () => {
     const host = await omp("disposed", "ses_lc_disposed");
     const seen: unknown[] = [];
     try {
@@ -2318,14 +2466,18 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       });
       await child.end();
       lifecycle(host, "C", "completed", "T");
-      const shown = (at: View) => [stateOf(at, "C"), cardCalls(at, "C"), stateOf(at, "G")];
-      seen.push(shown(await view(host)));
+      const shown = async (at: View) => [
+        stateOf(at, "C"),
+        await pageCalls(host, at, "C"),
+        stateOf(at, "G"),
+      ];
+      seen.push(await shown(await view(host)));
       // The run's cleanup disposes each subagent's session (`task/executor.ts:3856-3871`).
       await grandchild.dispose();
       await child.dispose();
       const disposed = await view(host);
-      seen.push([...shown(disposed), await pageStatus(host, disposed, "C", "c1")]);
-      seen.push(shown(await view(host)));
+      seen.push([...(await shown(disposed)), await pageStatus(host, disposed, "C", "c1")]);
+      seen.push(await shown(await view(host)));
     } finally {
       await stop(host);
     }
@@ -2344,13 +2496,13 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await child.run("prompt");
       await child.call("c1", "bash", { command: "date" });
       await settle();
-      seen.push(cardCalls(liveView(host), "C"));
+      seen.push(await pageCalls(host, liveView(host), "C"));
       const held = await child.resultHeld("c1", "bash", "Sat Dec 19");
       // The write waits behind the session's earlier writes, each a transaction under SQL storage
       // (`session/agent-session.ts:6530-6549`, `:6680-6690`), past many turns of the event loop.
       await settle();
       const live = liveView(host);
-      seen.push(cardCalls(live, "C"), await pageStatus(host, live, "C", "c1"));
+      seen.push(await pageCalls(host, live, "C"), await pageStatus(host, live, "C", "c1"));
       held.append();
     } finally {
       await stop(host);
@@ -2375,7 +2527,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const before = liveView(host);
       const pageBefore = await pageOf(host, before, "C");
       seen.push([
-        cardCalls(before, "C"),
+        pageBefore && callStatuses(pageBefore),
         pageBefore && statusOf(pageBefore, "c1"),
         pageBefore && outputOf(pageBefore, "c1"),
       ]);
@@ -2384,7 +2536,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const after = liveView(host);
       const pageAfter = await pageOf(host, after, "C");
       seen.push([
-        cardCalls(after, "C"),
+        pageAfter && callStatuses(pageAfter),
         pageAfter && statusOf(pageAfter, "c1"),
         pageAfter && outputOf(pageAfter, "c1"),
       ]);
@@ -2717,7 +2869,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(seen).toEqual(["running", true]);
   });
 
-  test("a reload of the session, a switch to the session it serves, keeps its serving: a background child that runs through it shows its call and its end, and its own background child runs on, its start unmoved", async () => {
+  test("a reload of the session, a switch to the session it serves, keeps its serving: a background child that runs through it shows its call on its page and its end, and its own background child runs on, its start unmoved", async () => {
     const host = await omp("reload", "ses_lc_reload");
     const seen: unknown[] = [];
     try {
@@ -2764,9 +2916,9 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const ended = await viewUntil(
         host,
         "K's call read",
-        (at) => cardCalls(at, "K")?.length === 2
+        async (at) => (await pageCalls(host, at, "K"))?.length === 2
       );
-      seen.push([stateOf(ended, "K"), cardCalls(ended, "K")]);
+      seen.push([stateOf(ended, "K"), await pageCalls(host, ended, "K")]);
     } finally {
       await stop(host);
     }
@@ -2816,7 +2968,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
-  // The model's shortest sequences at 85f52678 that a reload broke, each a row here.
+  // The model's shortest sequences that a reload broke, each a row here.
   test.each([
     ["a child running through it keeps its run and ends at its own failed end", "running"],
     ["a child launched after it starts at its own session's start", "launched"],
@@ -2900,7 +3052,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   });
 
-  test("a child's first read of its own session, begun before that session was written and failed only after the child's binding attached and its run ended, reads the session again: its card lists the child's own call and starts at its session's start", async () => {
+  test("a child's first read of its own session, begun before that session was written and failed only after the child's binding attached and its run ended, reads the session again: its card starts at its session's start, and its page lists the child's own call", async () => {
     const storage = new RowSessionStorage();
     const host = await omp("read-again", "ses_lc_read_again", { storage });
     let seen: unknown;
@@ -2913,6 +3065,11 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       await spawn(host, "T", ["A"]);
       await until("the read of A's own session that finds no row", () => storage.read.has(own));
       const child = await bind(host, "A");
+      const made = child.file.createdAt ?? Number.POSITIVE_INFINITY;
+      // Its run starts in a later millisecond than its session was made, so only a read of its
+      // session gives its card the session's start, and a page, which reads the session itself,
+      // waits for none.
+      await until("a later millisecond", () => Date.now() > made);
       await child.run("prompt");
       await child.call("r1", "read", { path: "README.md" });
       await child.result("r1", "read");
@@ -2920,13 +3077,13 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       failed.resolve();
       const read = await viewUntil(
         host,
-        "A completed with its own call listed",
-        (at) => stateOf(at, "A") === "completed" && cardCalls(at, "A")?.length === 1
+        "A completed from its session's start",
+        (at) => stateOf(at, "A") === "completed" && card(at, "A")?.startedAt === made
       );
       seen = [
         stateOf(read, "A"),
-        cardCalls(read, "A"),
-        card(read, "A")?.startedAt === child.file.createdAt,
+        await pageCalls(host, read, "A"),
+        card(read, "A")?.startedAt === made,
       ];
     } finally {
       await stop(host);
@@ -3090,7 +3247,7 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         await child.end();
         lifecycle(host, "C", "completed", "T");
         const ended = await view(host);
-        seen = [stateOf(ended, "C"), cardCalls(ended, "C")];
+        seen = [stateOf(ended, "C"), await pageCalls(host, ended, "C")];
       } finally {
         await stop(host);
       }
@@ -3503,10 +3660,11 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         child.add(delivery, t0 + 40);
         await host.main.hook("session_start");
         await replay(host);
+        // An earlier process ran Q, so only its own file's first record gives it a start.
         const read = await viewUntil(
           host,
           "the child's own session read",
-          (at) => cardCalls(at, "Q")?.length === 1
+          (at) => card(at, "Q")?.startedAt !== undefined
         );
         const shown = card(read, "Q");
         seen = [stateOf(read, "Q"), state === "completed" ? shown?.endedAt : shown?.startedAt];
@@ -3584,10 +3742,11 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       grandchildJob(earlierGrandchild(host, t0), t0);
       await host.main.hook("session_start");
       await replay(host);
+      // An earlier process ran G.L, so only its own file's first record gives it a start.
       await viewUntil(
         host,
-        "the grandchild's own call read",
-        (at) => cardCalls(at, "G.L")?.length === 1
+        "the grandchild's own session read",
+        (at) => card(at, "G.L")?.startedAt !== undefined
       );
       // The new process numbers its jobs from bg_1 again (`async/job-manager.ts:1146`).
       host.jobs.running.push(bashJob("bg_3", "Main"));
@@ -3604,7 +3763,11 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         ended
       );
       const after = await view(host);
-      seen.push(statusOf(after, "b3"), endOf(after, "b3") === ended, cardCalls(after, "G.L"));
+      seen.push(
+        statusOf(after, "b3"),
+        endOf(after, "b3") === ended,
+        await pageCalls(host, after, "G.L")
+      );
     } finally {
       await stop(host);
     }
@@ -3639,12 +3802,13 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       host.jobs.running.push(bashJob("bg_3", "Main"));
       await host.main.background("b3", "bg_3");
       late.resolve();
+      // An earlier process ran G.L, so only its own file's first record gives it a start.
       const read = await viewUntil(
         host,
-        "the grandchild's own call read",
-        (at) => cardCalls(at, "G.L")?.length === 1
+        "the grandchild's own session read",
+        (at) => card(at, "G.L")?.startedAt !== undefined
       );
-      seen.push(statusOf(read, "b3"), cardCalls(read, "G.L"));
+      seen.push(statusOf(read, "b3"), await pageCalls(host, read, "G.L"));
     } finally {
       await stop(host);
     }
@@ -4022,24 +4186,24 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
         const header = child.file.createdAt;
         await child.call("c1", "bash", { command: "date" });
         await child.result("c1", "bash");
-        const live = await viewUntil(
+        await viewUntil(
           host,
           "C's own session read",
-          (read) => cardCalls(read, "C")?.length === 1
+          async (read) => (await pageCalls(host, read, "C"))?.length === 1
         );
-        seen.push(card(live, "C")?.startedAt === header);
+        seen.push(card(await view(host), "C")?.startedAt === header);
         await child.end();
         lifecycle(host, "C", "completed", "T");
         await child.dispose();
         // A move along the session's tree reads its branch again, and the child's own session
         // from the storage, its binding gone.
         await host.main.hook("session_tree");
-        const again = await viewUntil(
+        await viewUntil(
           host,
           "C's own session read again",
-          (read) => cardCalls(read, "C")?.length === 1
+          async (read) => (await pageCalls(host, read, "C"))?.length === 1
         );
-        seen.push(card(again, "C")?.startedAt === header);
+        seen.push(card(await view(host), "C")?.startedAt === header);
       } finally {
         await stop(host);
       }
@@ -5133,5 +5297,211 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     const third = await restarted("aborted-end-3", session, root, second.entries, ownRead, ends);
     const end = ["incomplete", aborted];
     expect([live, second.seen, third.seen]).toEqual([end, end, end]);
+  });
+
+  // One rule reads how a reply ended its run (`replyEnd`, `terminalYield`): a child's live
+  // `agent_end`, the child's own records after a restart, and the session's own turns. The
+  // release ends a run at a reply with no call left to run whatever its stop, at a failed or
+  // aborted one whatever calls it holds (`packages/agent/src/agent-loop.ts:2454-2500`,
+  // `:2527-2529`, `:2646-2670`), and past a terminal `yield` result
+  // (`session/agent-session.ts:6458-6464`, `:18668-18680`).
+  test("a child's run ends alike live and after a restart for each stop its last reply gives and at the reply its terminal yield answered, and a reply of the session's own that stopped at its output limit ends the session's turn", async () => {
+    const root = scratch();
+    const session = "ses_lc_reply_ends";
+    const first = await omp("reply-ends-live", session, { root });
+    const stops = { A: "aborted", E: "error", L: "length", S: "stop" } as const;
+    const ids = ["S", "L", "E", "A", "Y"] as const;
+    const ended: Record<string, number> = {};
+    const opened: Record<string, number | undefined> = {};
+    const ends = (at: View) => [
+      stateOf(at, "D"),
+      ...ids.map((id) => [id, stateOf(at, id), card(at, id)?.endedAt === ended[id]]),
+    ];
+    let entries: Entry[] = [];
+    let live: unknown;
+    try {
+      await first.main.hook("session_start");
+      await replay(first);
+      // D ends before the session's reply that ended its run, so the prompt after that reply
+      // starts a turn D's end is no part of.
+      await spawn(first, "TD", ["D"]);
+      const done = await bind(first, "D");
+      opened.D = done.file.createdAt;
+      await done.run("prompt");
+      await past(await settles(done));
+      await first.main.message({
+        content: [{ text: "Cut short.", type: "text" }],
+        role: "assistant",
+        stopReason: "length",
+      });
+      await first.main.message({ content: "Go on.", role: "user" });
+      for (const id of ids) {
+        await spawn(first, `T${id}`, [id]);
+        const child = await bind(first, id);
+        opened[id] = child.file.createdAt;
+        await child.run("prompt");
+        if (id !== "Y") {
+          ended[id] = await settles(child, stops[id]);
+          continue;
+        }
+        const completedAt = Date.now();
+        const answer = { data: { done: true } };
+        const call = { arguments: answer, id: "y1", intent: "Yielding", name: "yield" };
+        const reply = {
+          completedAt,
+          content: [{ ...call, type: "toolCall" }],
+          role: "assistant",
+          stopReason: "toolUse",
+        };
+        await child.message(reply, completedAt);
+        await child.result("y1", "yield", { ...answer, status: "success" });
+        await child.hook("agent_end", { messages: [reply] });
+        ended[id] = completedAt;
+      }
+      live = ends(await view(first));
+      entries = [...first.journalOf(session).entries];
+    } finally {
+      await stop(first);
+    }
+    // D leaves the list only once its own records gave its end, before the session's turn.
+    const ownRead = (at: View) =>
+      ids.every((id) => card(at, id)?.startedAt === opened[id]) &&
+      (stateOf(at, "D") === "absent" || card(at, "D")?.startedAt === opened.D);
+    const second = await restarted("reply-ends-2", session, root, entries, ownRead, ends);
+    const end = [
+      "absent",
+      ["S", "completed", true],
+      ["L", "completed", true],
+      ["E", "failed", true],
+      ["A", "incomplete", true],
+      ["Y", "completed", true],
+    ];
+    expect([live, second.seen]).toEqual([end, end]);
+  });
+
+  // One rule reads where a turn starts (`startsTurnMessage`): a child's later run live, as its own
+  // binding hears the message end, the child's own records after a restart (`turnInput`), and the
+  // session's own turns. A prompt, and a delivery the release records as starting a turn
+  // (`startedTurn`, `session/agent-session.ts:6531-6537`), an `async-result` or an IRC message,
+  // start one; an IRC message recorded without a turn (`session/irc-bridge.ts:346-349`) and a
+  // synthetic developer message (`session/agent-session.ts:12916-12923`) start none.
+  test("a child's later run starts alike live and after a restart at the first message of it that starts a turn, of each kind, and the session's own turns start at the same kinds of message", async () => {
+    const root = scratch();
+    const session = "ses_lc_turn_starts";
+    const first = await omp("turn-starts-live", session, { root });
+    const irc = { customType: "irc:incoming", display: true, role: "custom" };
+    const kinds: Readonly<Record<string, { readonly message: Fields; readonly starts: boolean }>> =
+      {
+        I: { message: { ...irc, content: "Count again.", startedTurn: true }, starts: true },
+        N: { message: { ...irc, content: "Noted." }, starts: false },
+        P: { message: { content: "Count again.", role: "user" }, starts: true },
+        R: {
+          message: {
+            content: "Background jobs ended.",
+            customType: "async-result",
+            display: true,
+            role: "custom",
+            startedTurn: true,
+          },
+          starts: true,
+        },
+        V: {
+          message: {
+            attribution: "agent",
+            content: [{ text: "Go on.", type: "text" }],
+            role: "developer",
+            synthetic: true,
+          },
+          starts: false,
+        },
+      };
+    const ids = ["P", "R", "I", "N", "V"] as const;
+    /** Says `message` on `binding` once the clock is past its newest record, as the release
+     *  records it: a custom message as a `custom_message` entry. When it was recorded. */
+    const say = async (binding: Binding, message: Fields): Promise<number> => {
+      const at = await past(Date.parse(String(binding.journal().entries.at(-1)?.timestamp)));
+      if (message.role !== "custom") {
+        await binding.message(message, at);
+        return Date.parse(String(binding.journal().entries.at(-1)?.timestamp));
+      }
+      const { role: _role, ...entry } = message;
+      await binding.hook("message_start", { message: { ...message, timestamp: at } });
+      binding.journal().add({ ...entry, type: "custom_message" }, at);
+      await binding.hook("message_end", { message: { ...message, timestamp: at } });
+      return at;
+    };
+    const started: Record<string, number> = {};
+    const opened: Record<string, number | undefined> = {};
+    const shown = (at: View) => [
+      ...ids.map((id) => [`D${id}`, stateOf(at, `D${id}`)]),
+      ...ids.map((id) => [id, card(at, id)?.startedAt === started[id]]),
+    ];
+    const turns: unknown[] = [];
+    const runs: unknown[] = [];
+    let entries: Entry[] = [];
+    let live: unknown;
+    try {
+      await first.main.hook("session_start");
+      await replay(first);
+      // The session's own turns: each D ends after the reply that ended the session's run and
+      // before a message of one kind, which leaves it out of the turn it starts.
+      for (const id of ids) {
+        await spawn(first, `TD${id}`, [`D${id}`]);
+        const done = await bind(first, `D${id}`);
+        opened[`D${id}`] = done.file.createdAt;
+        await done.run("prompt");
+        await settles(done);
+        await first.main.message({
+          content: [{ text: "Done.", type: "text" }],
+          role: "assistant",
+          stopReason: "stop",
+        });
+        await say(first.main, kinds[id].message);
+        turns.push([`D${id}`, stateOf(await view(first), `D${id}`)]);
+      }
+      // A child's later run, woken after its first run ended, whose first message is of one kind;
+      // one of a kind that starts no turn is followed by a prompt.
+      for (const id of ids) {
+        await spawn(first, `T${id}`, [id]);
+        const child = await bind(first, id);
+        await child.run("prompt");
+        await settles(child);
+        await child.run("wake");
+        lifecycle(first, id, "started", `T${id}`);
+        const said = await say(child, kinds[id].message);
+        started[id] = kinds[id].starts
+          ? said
+          : await say(child, { content: "Count again.", role: "user" });
+        runs.push([id, card(await view(first), id)?.startedAt === started[id]]);
+        await past(started[id]);
+        await settles(child);
+      }
+      live = shown(await view(first));
+      entries = [...first.journalOf(session).entries];
+    } finally {
+      await stop(first);
+    }
+    // A D leaves the list only once its own records gave its end, before the session's turn.
+    const read = (at: View) =>
+      ids.every((id) => stateOf(at, id) === "completed") &&
+      ids.every(
+        (id) =>
+          stateOf(at, `D${id}`) === "absent" || card(at, `D${id}`)?.startedAt === opened[`D${id}`]
+      );
+    const second = await restarted("turn-starts-2", session, root, entries, read, shown);
+    const kept = [
+      ["DP", "absent"],
+      ["DR", "absent"],
+      ["DI", "absent"],
+      ["DN", "completed"],
+      ["DV", "completed"],
+    ];
+    const begun = ids.map((id) => [id, true]);
+    expect([turns, runs, live, second.seen]).toEqual([
+      kept,
+      begun,
+      [...kept, ...begun],
+      [...kept, ...begun],
+    ]);
   });
 });

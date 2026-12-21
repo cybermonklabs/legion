@@ -146,9 +146,11 @@ bun_test(
 )
 
 # Job test-x86_64: `bun run test:lifecycle-model`, the lifecycle model's generated test: 600
-# sequences from its fixed seed, each run in a stand-in Oh My Pi process. A run took 52 s with a
-# peak resident size of 862 MiB in an issue pod, so Bazel reserves 1 GiB of the runner's memory
-# while it runs.
+# sequences from its fixed seed and its 76 fixed rows, each run in a stand-in Oh My Pi process. In
+# an issue pod (gVisor, 2.5 CPUs) the fixed seed took 75.9 s with a peak resident size of 887,384
+# kB (ru_maxrss of its processes), and 1,800 sequences from seed 20261221 took 206.7 s with a peak
+# of 954,408 kB (977 MB). resources:memory is the larger peak plus a tenth, rounded up to 100 MB;
+# the reservation schedules the target and does not cap it.
 bun_test(
     name = "bun_test_lifecycle_model",
     size = "medium",
@@ -158,7 +160,7 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:lifecycle-model",
     tags = [
-        "resources:memory:1024",
+        "resources:memory:1100",
         "x86_64",
     ],
 )

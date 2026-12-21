@@ -3,10 +3,16 @@ body: |-
   An Oh My Pi session's live view gets each tool call's kind, title, status, start and end times
   and a view of its kind (a command and its exit code, an edit's diff, a search, a question, the
   tasks a `task` call started), the session's to-do list from its `todo` tool, its subagents
-  with their state, activity and outcome, a compaction as one, and pictures. A subagent's own
+  with their state, activity, tool count and times, a compaction as one, and pictures. A subagent's own
   transcript and a picture's bytes come as pages of the history control. A session started on a
   compacted transcript restores its newest to-do list from behind the cut but reads no subagent's
-  record there, so a subagent only those records name is not listed.
+  record there, so a subagent only those records name is not listed. When the session's next turn
+  starts, a to-do list whose entries are all completed or abandoned leaves the pinned list, and so
+  does each subagent that ended in an earlier turn; a subagent whose end an `async-result` reports
+  to the idle session stays through the turn that result starts. A to-do update's result says what
+  it changed in the list before it, also on a page that does not hold that list. A `task` call's
+  result names each subagent it started with its title, kind, state and transcript, and goes out
+  again whenever one of them changes state. An `async-result` notice names the subagents it reports.
 time: 2026-12-18T10:30:19Z
 custom:
     Issue: LINUX-2501
