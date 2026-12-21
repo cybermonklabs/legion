@@ -1090,7 +1090,8 @@ the hub serves only while `bus.HubGate` passes the hub's build against `natsvers
   also ports the hooks to it (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and
   updates the fault cases' expected outcomes. Its merge-group run of `lastseqfault_test` and
   `lastseqfault_listener_test` is the regression run, and it merges before the pin moves. Where
-  that run shows harm, the release goes on the rule's refused list instead.
+  that run shows harm, the pin does not move: the release goes on the rule's refused list instead,
+  and that refused version reaches each service's release from `main` before any later pin move.
 - Any edit to the rule: its minimum, its patched builds or its refused list. A patched build leaves
   the list only by a reviewed pull request, and the list keeps it until then, so a rollback to that
   build is not refused.
