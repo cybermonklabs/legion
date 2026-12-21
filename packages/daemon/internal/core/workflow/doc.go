@@ -965,18 +965,24 @@
 //
 // # The testing decision
 //
-// A tester's report of T waits on the check states where T runs at a step of testing and waits on
-// nothing (Wait ""), and that step's row is completed, SerialKnown and with no Verdict. A decided
-// report is never decided again: a decision that moves T on or back takes T out of that step or
-// enters it anew, and one the merge's gate holds leaves T waiting for attestation.
+// A tester's report of T stands on the check states where T runs at a step of testing and does not
+// wait for its attestation, and that step's row is completed, SerialKnown and with no Verdict; it
+// waits on them where T, besides, waits on nothing (Wait ""). A decided report is never decided
+// again: a decision that moves T on or back takes T out of that step or enters it anew, and one the
+// merge's gate holds leaves T waiting for attestation.
 //
-// The decision of such a report, for a cause (report, at rule 17, or a Testing event's), reads the
-// states at head, the row's TestedHead, by the first of these clauses that answers:
+// The decision of a standing report, for a cause (report, at rule 17, or a Testing event's), reads
+// the states at head, the row's TestedHead, by the first of these clauses that answers:
 //
 //   - head is "": at the report, notice (phase-finished) tells Owner, WaitsFor tested-head, that no
 //     head holds the states and nothing moves T, and Told marks it under "testing-wait-bound" for the
 //     report (its key, below), since no bound is asked of such a wait. Nothing else is emitted, and no
 //     later cause decides the report.
+//   - T waits for its agent or its join: nothing is decided. At the report the decision emits
+//     wait_bound with the report's wait and adds it to WaitBounds, as a wait below does; at the first
+//     wait-bound of the report, notice (phase-finished) tells Owner, WaitsFor task-wait, what T waits
+//     for, in the bound's words, and Told marks it under "testing-wait-bound" for the report. No
+//     other cause tells.
 //   - Tested holds no entry of T at head, or its FenceReached is false: T waits for the fence.
 //   - SetKnown is false: T waits for the set.
 //   - The checks are judged, each of Checks in its order: a check with no state held waits; with

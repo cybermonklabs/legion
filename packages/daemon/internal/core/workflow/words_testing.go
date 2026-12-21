@@ -27,6 +27,9 @@ const (
 	// WaitsForTestedHead is a report that named no commit while the task's own pull request named
 	// no head either, so no head holds the states the move would read.
 	WaitsForTestedHead = "tested-head"
+	// WaitsForTaskWait is a report whose task waits for something of its own (its agent, its join),
+	// which no check state ends: the move decides the report once the task no longer waits.
+	WaitsForTaskWait = "task-wait"
 )
 
 // testingMove is one wait or one move back of the testing move at the tested Head: a wait names
@@ -73,6 +76,8 @@ func (m testingMove) sentence() string {
 	case WaitsForTestedHead:
 		return fmt.Sprintf("the move holds the task in testing: the tester's report on test record %s named no commit, and the task's own pull request "+
 			"named no head when it was taken, so no head holds the check states that decide the step, and nothing moves the task", m.Record)
+	case WaitsForTaskWait:
+		return fmt.Sprintf("the task waits for %s, and the check states at %s decide the tester's report once it no longer does", m.Recorded, m.Head)
 	}
 	named := make([]string, len(m.Failing))
 	for i, check := range m.Failing {
