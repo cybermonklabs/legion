@@ -133,6 +133,16 @@ unset, so no wait of the repair is shortened and its delivery reconcile runs at 
 5-minute interval. Its App key is the run's own, which the stand-in's JWT check accepts, and
 `DISPATCH_GITHUB_API_BASE` names the stand-in.
 
+Once the listener copies CI deliveries and Dispatch's intake holds its position, the run records
+the CI lane's activation (INFRA-7179 spec v26): `envoy-dispatch ci-lane activate --generation 1`,
+with `activation-evidence.json` naming the rig's one listener replica, `ci-repair-rig`, as copying.
+Until an activation is recorded the record counts no head whole, and a fact counts as made after it
+only when its GitHub time is more than 5 minutes after the activation's database time. So
+`repair.sh` writes into the start file the time 6 minutes after the command returned, and the
+traffic starts no earlier than that time: every GitHub time of the traffic is after the
+activation. The seed's rows are all from before it by their GitHub times, and recall reads none of
+them.
+
 Before the traffic the run seeds 30 days of the CI record, the askable heads and a year's
 given-up need-10 rows (`sim seed`), and times two queries over them (`sim explain`,
 `EXPLAIN (ANALYZE, BUFFERS)`): the step's own query, read from `repair.go` with `go/ast`, and the

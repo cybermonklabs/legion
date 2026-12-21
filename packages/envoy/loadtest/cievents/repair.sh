@@ -216,6 +216,22 @@ done
 [ "$ok" = 1 ] || unknown "Dispatch did not answer /healthz and create dispatch-ci; see $OUT/dispatch.log"
 mark dispatch-ready
 
+# The CI lane's activation (INFRA-7179 spec v26): from now the listener copies every CI delivery
+# onto the lane and the intake holds a stored position, and until one is recorded the record counts
+# no head whole. A fact counts as made after the activation only when its GitHub time is more than
+# 5 minutes after the activation's database time. The command returns once it has read back the
+# applied row, so the traffic starts no earlier than 6 minutes after its return (the time the start
+# file holds). The seed's 30 days of rows are all from before the activation by their GitHub times.
+jq -n --arg at "$(date -u +%FT%T.%NZ)" --arg replica ci-repair-rig \
+  '{observed_at: $at, receivers: [{name: "envoy-listener", platform: "process", endpoints: [$replica],
+    replicas: [{id: $replica, copies: true, terminating: false}]}]}' > "$OUT/activation-evidence.json"
+env -i PATH="$PATH" HOME="$DATA/home" DATABASE_URL="$DATABASE" NATS_URLS="$NATS_URLS" \
+  "$DATA/bin/dispatch" ci-lane activate --generation 1 --id "step6-$(date -u +%Y%m%dT%H%M%SZ)" \
+  --evidence "$OUT/activation-evidence.json" > "$OUT/activation.log" 2>&1 ||
+  unknown "the CI lane's activation failed; see $OUT/activation.log"
+NOT_BEFORE=$(date -u -d '+6 minutes' +%FT%T.%NZ)
+mark activated
+
 # The seed: 30 days of the CI record, the askable heads and the year's given-up rows, then the
 # view's query time over them.
 "$DATA/bin/sim" seed -database "$DATABASE" -out "$OUT/seed.json" > "$OUT/seed.log" 2>&1 ||
@@ -225,8 +241,11 @@ ASKABLE=$(jq -r '.askable_heads | "an estimate: \(.estimate) (total \(.total)), 
   -record-source "$ENVOY/internal/dispatch/cievents/record.go" -out "$OUT/explain-before.json" > "$OUT/explain-before.log" 2>&1 || unknown "the first EXPLAIN failed; see $OUT/explain-before.log"
 mark seeded
 
-# The traffic starts; the run ends when every owed object is applied or its tail passes.
-: > "$DATA/start"
+# The traffic starts, no earlier than 6 minutes after the activation; the run ends when every owed
+# object is applied or its tail passes. The time goes in by a rename, so the run never reads the
+# start file before the time is in it.
+printf '%s\n' "$NOT_BEFORE" > "$DATA/start.tmp"
+mv "$DATA/start.tmp" "$DATA/start"
 mark traffic-started
 wait "$RUNNER" || unknown "the run failed; see $OUT/sim.log"
 for i in "${!PIDS[@]}"; do [ "${PIDS[$i]}" != "$RUNNER" ] || unset 'PIDS[i]'; done
