@@ -169,8 +169,10 @@ The payload's `check_runs` names the latest run of each check that has a run ID,
 `conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`).
 The listener preserves even new values from GitHub, as the `a_conclusion_github_adds_later` case in [`listener-rules.json`](fixtures/checks-settlement/listener-rules.json) shows.
 The listener omits it when GitHub has not supplied a conclusion.
+A listener of an earlier release sends no `conclusion` for any run.
 `app_id` is the numeric ID of the GitHub App that posted the run, like the `integration_id` in a branch rule.
 The listener omits it when the record has no App ID for that run.
+A listener of an earlier release sends no `app_id` for any run.
 It is not part of the snapshot.
 
 For CI checks, show the conclusion but decide by the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped`.
