@@ -327,13 +327,18 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: mainRelatedKeywordQuery, Args: relatedKeywordArguments},
 		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments})
 	// The before side is main's scoped meaning statement at 497581c7, written out whole, which
-	// binds the acting credential at $14 (documentSearchSeen), and the after side the scoped
-	// excluding shape: relatedArguments binds the subject's project, which is what the check
-	// sends such a call (relatedMeaningStatementFor).
-	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen()))),
-			Setup: meaningSetup},
-		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
+	// binds the acting credential at $14 (documentSearchSeen), and the after sides the check's two
+	// statements for the subject's project, which is what the check sends such a call
+	// (relatedMeaningStatementFor): the scoped walks, and the excluding shape over their rows.
+	relatedMeaningPlain := slices.Concat(relatedMeaningArguments, documentSearchSeen())
+	mainMeaning := benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(searchArgumentsWithoutOrigins(relatedMeaningPlain)),
+		Setup: meaningSetup}
+	scopedWalks := relatedOverPostIndex.meaningScoped.walks
+	runner.Report(t, "relatedMeaningQuery's walks, main's whole statement at 497581c7", mainMeaning,
+		benchtime.Statement{SQL: scopedWalks.text, Args: scopedWalks.arguments(relatedMeaningPlain), Setup: meaningSetup})
+	runner.Report(t, "relatedMeaningQuery over its walks' rows, main's whole statement at 497581c7", mainMeaning,
+		benchtime.Statement{SQL: relatedMeaningExcludingQuery, Setup: meaningSetup,
+			Args: append(slices.Clone(relatedMeaningExcludingArguments), relatedWalked(t, context.Background(), runner.Conn(), scopedWalks, relatedMeaningPlain))})
 
 	runner.Pair(t, "relatedProbeSQL",
 		benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments},

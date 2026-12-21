@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +26,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The texts of relatedOverPostIndex by the names the plan, access, timing and catalog tests give
+// them: the meaning search's second statement, every scope's, and the walks of each scope.
+var (
+	relatedKeywordQuery            = relatedOverPostIndex.keyword.plain
+	relatedKeywordExcludingQuery   = relatedOverPostIndex.keyword.excluding
+	relatedMeaningQuery            = relatedOverPostIndex.meaningEvery.plain
+	relatedMeaningExcludingQuery   = relatedOverPostIndex.meaningEvery.excluding
+	relatedMeaningWalksQuery       = relatedOverPostIndex.meaningEvery.walks.text
+	relatedMeaningScopedWalksQuery = relatedOverPostIndex.meaningScoped.walks.text
+	relatedMeaningJoinedWalksQuery = relatedOverPostIndex.meaningJoined.walks.text
 )
 
 // relatedHeadStatement is one of the related-item check's statements as the head before the
@@ -34,18 +49,18 @@ type relatedHeadStatement struct {
 	meaning    bool
 	excluding  bool
 	// of is the statement of this build in a form (relatedStatements).
-	of func(relatedStatements) string
+	of func(relatedStatements) relatedStatement
 }
 
 var relatedHeadStatements = []relatedHeadStatement{
 	{"the keyword statement", "head-related-keyword-query.sql", false, false,
-		func(s relatedStatements) string { return s.keyword.plain }},
+		func(s relatedStatements) relatedStatement { return s.keyword }},
 	{"the keyword statement, excluding owners", "head-related-keyword-excluding-query.sql", false, true,
-		func(s relatedStatements) string { return s.keyword.excluding }},
+		func(s relatedStatements) relatedStatement { return s.keyword }},
 	{"the scoped meaning statement", "head-related-meaning-scoped-query.sql", true, false,
-		func(s relatedStatements) string { return s.meaningScoped.plain }},
+		func(s relatedStatements) relatedStatement { return s.meaningScoped }},
 	{"the scoped meaning statement, excluding owners", "head-related-meaning-scoped-excluding-query.sql", true, true,
-		func(s relatedStatements) string { return s.meaningScoped.excluding }},
+		func(s relatedStatements) relatedStatement { return s.meaningScoped }},
 }
 
 // text is the head's statement, read from testdata.
@@ -56,6 +71,61 @@ func (h relatedHeadStatement) text(t *testing.T) string {
 		t.Fatalf("read the head's %s: %v", h.name, err)
 	}
 	return string(text)
+}
+
+// relatedWalked is what walks answer on q over plain, the arguments of the plain shape of their
+// meaning statement: the rows that statement reads (relatedWalkedArms), every gate open.
+func relatedWalked(t *testing.T, ctx context.Context, q queryer, walks relatedWalks, plain []any) []byte {
+	t.Helper()
+	var walked []byte
+	var open bool
+	if err := q.QueryRow(ctx, walks.text, walks.arguments(plain)...).Scan(&walked, &open); err != nil {
+		t.Fatalf("run the meaning search's walks: %v", err)
+	}
+	if !open {
+		t.Fatal("a gate of the meaning search's walks was shut")
+	}
+	return walked
+}
+
+// textOf is statement's text in h's shape: the plain one, or the excluding one.
+func (h relatedHeadStatement) textOf(statement relatedStatement) string {
+	if h.excluding {
+		return statement.excluding
+	}
+	return statement.plain
+}
+
+// answer is statement's answer over r in h's shape, as the check reads it: a keyword statement
+// alone, and a meaning statement's walks and then its page over the walks' rows, in one
+// REPEATABLE READ transaction (relatedMeaningRead).
+func (h relatedHeadStatement) answer(t *testing.T, ctx context.Context, database *store.Store, statement relatedStatement, r relatedRun) statementAnswer {
+	t.Helper()
+	text := h.textOf(statement)
+	if !h.meaning {
+		return readStatementAnswer(t, ctx, database, text, r.arguments(h), nil)
+	}
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the meaning search's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	walked := relatedWalked(t, ctx, tx, statement.walks, r.arguments(relatedHeadStatement{meaning: true}))
+	answer := statementAnswer{rows: []string{}}
+	rows, err := tx.Query(ctx, text, append(r.arguments(h), walked)...)
+	if err != nil {
+		t.Fatalf("run %s over its walks' rows: %v", h.name, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := answer.read(rows); err != nil {
+			t.Fatalf("read a row of %s: %v", h.name, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s's rows: %v", h.name, err)
+	}
+	return answer
 }
 
 // relatedRun is one binding of the check's statements: the project the check is of, the caller's
@@ -293,7 +363,7 @@ func requireHeadsPages(t *testing.T, database *store.Store, runs []relatedRun, s
 				name       string
 				statements relatedStatements
 			}{{"over the post index", relatedOverPostIndex}, {"over the live tables", relatedOverLiveTables}} {
-				got := readStatementAnswer(t, ctx, database, head.of(form.statements), run.arguments(head), nil)
+				got := head.answer(t, ctx, database, head.of(form.statements), run)
 				if !slices.Equal(got.uncapped, want.uncapped) {
 					t.Errorf("%s: %s %s, %s, answered\n%s\nwant the head's\n%s", state, head.name, form.name, run.name,
 						strings.Join(got.uncapped, "\n"), strings.Join(want.uncapped, "\n"))
@@ -303,13 +373,49 @@ func requireHeadsPages(t *testing.T, database *store.Store, runs []relatedRun, s
 	}
 }
 
+// relatedMeaningWindows writes, in project RC of database, a vector near queryVector for issue
+// RC-1, and an ask on RC-2 and a message on RC-12 that hold none of relatedFixtureTerms, each with a
+// window near queryVector, and answers the three items: what the scoped meaning statement's issue,
+// ask and message arms find by meaning alone in the tie lexeme's runs.
+func relatedMeaningWindows(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	ctx := context.Background()
+	identity := (&fakeEmbedder{}).Identity()
+	tag, err := database.Pool.Exec(ctx, `update embeddings set embedding = $1::vector, model = $2, project_key = 'RC', embedded_hash = content_hash,
+		embedded_at = now() where kind = 'issue' and id = 'RC-1'`, embed.Literal(angledVector(0.9, 2)), identity)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("give RC-1 a vector: %v (%d rows)", err, tag.RowsAffected())
+	}
+	author := `{"kind":"user","id":"alice"}`
+	var ask, message string
+	if err := database.Pool.QueryRow(ctx, `insert into asks (issue_key, author, question, state) values ('RC-2', $1, 'Which pebbles came first?', 'open')
+		returning id::text`, author).Scan(&ask); err != nil {
+		t.Fatalf("seed the ask: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `insert into messages (issue_key, author, body) values ('RC-12', $1, 'The pebbles are sorted.')
+		returning id::text`, author).Scan(&message); err != nil {
+		t.Fatalf("seed the message: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, project_key, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
+		values ('ask_part', 'ask/' || $1 || '#w1', 'RC', 'A window', 'h1', 'h1', $3::vector, $5, now(), array['b1']),
+		       ('message_block', 'message/' || $2 || '#w1', 'RC', 'A window', 'h1', 'h1', $4::vector, $5, now(), array['b1'])
+		on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model, project_key = excluded.project_key`,
+		ask, message, embed.Literal(angledVector(0.85, 3)), embed.Literal(angledVector(0.8, 4)), identity); err != nil {
+		t.Fatalf("seed the ask's and the message's windows: %v", err)
+	}
+	return []string{"issue/RC-1", "ask/" + ask, "message/" + message}
+}
+
 // The check's statements, in both forms, answer the head's statement's page, row for row, on the
 // generated corpus (relatedCoordinationFixture): every row, with its score, the total and the
 // reachable. The pages hold each kind, the tie groups at the page's boundary, so the comparison
-// decides the tie step; RH's check for a viewer who does not see RH answers nothing.
+// decides the tie step; RH's check for a viewer who does not see RH answers nothing. The meaning
+// statements' pages hold an item each of the issue, ask and message arms finds by meaning alone,
+// so the comparison decides the rows the walks hand to the page too.
 func TestTheRelatedStatementsAnswerTheHeadsPages(t *testing.T) {
 	t.Parallel()
 	fixture := newRelatedCoordinationFixture(t)
+	nearest := relatedMeaningWindows(t, fixture.database)
 	runs := fixture.runs()
 	requireHeadsPages(t, fixture.database, runs, "the generated corpus")
 
@@ -323,6 +429,12 @@ func TestTheRelatedStatementsAnswerTheHeadsPages(t *testing.T) {
 	if len(kinds) != 5 {
 		t.Fatalf("the head's pages hold the kinds %v; want all five, so every arm is compared", kinds)
 	}
+	wide := runs[2]
+	meaning := relatedHeadStatements[2]
+	if items := readStatementAnswer(t, ctx, fixture.database, meaning.text(t), wide.arguments(meaning), nil).items; !slices.Equal(
+		slices.DeleteFunc(slices.Clone(nearest), func(item string) bool { return !slices.Contains(items, item) }), nearest) {
+		t.Fatalf("the head's %s, %s, answered %v; want %v among them, found by meaning alone", meaning.name, wide.name, items, nearest)
+	}
 	at := slices.IndexFunc(runs, func(run relatedRun) bool { return run.project == "RH" && run.viewer.Restricted })
 	if at < 0 {
 		t.Fatal("no run checks RH for a viewer who does not see it")
@@ -331,6 +443,192 @@ func TestTheRelatedStatementsAnswerTheHeadsPages(t *testing.T) {
 	if items := readStatementAnswer(t, ctx, fixture.database, relatedKeywordQuery, hidden.arguments(relatedHeadStatements[0]), nil).items; len(items) != 0 {
 		t.Fatalf("%s answered %v; want nothing of a project the viewer does not see", hidden.name, items)
 	}
+}
+
+// The check's meaning search walks its meaning arms in a statement of their own before the
+// statement that reads its keywords, in one REPEATABLE READ transaction. The test holds
+// document_search_chunks, which of the two only the keyword CTEs read (doc_chunk_hits), so the
+// second statement waits on it; by then the walks have read embeddings, whose lock the
+// transaction holds to its end, and a walk inside or after the keyword statement would not have.
+// While it waits, the issue only the keyword arm answers is renamed and the hold released: the page
+// answers the issue's title as it stood when the walks read, the transaction's one snapshot.
+func TestTheRelatedMeaningSearchWalksBeforeItReadsItsKeywordsInOneSnapshot(t *testing.T) {
+	t.Parallel()
+	const word = "obsidian"
+	const nearTitle, nearSpec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
+	const keywordTitle = "The " + word + " core samples"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(nearTitle, nearSpec): angledVector(0.9, 2)}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, searchItemsWorkerRuns: true})
+	srv := directServer(deps)
+	ctx := context.Background()
+	createSuggestionProject(t, handler, "RORD")
+	near := createSearchIssue(t, handler, "RORD", nearTitle, nearSpec)
+	keyword := createSearchIssue(t, handler, "RORD", keywordTitle, "")
+	processAllPending(t, database, embedder)
+	drainSearchItems(t, ctx, database)
+
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold: %v", err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	if _, err := hold.Exec(ctx, `lock table document_search_chunks in access exclusive mode`); err != nil {
+		t.Fatalf("hold document_search_chunks: %v", err)
+	}
+	type searched struct {
+		response displaymodel.SearchResponse
+		err      error
+	}
+	answered := make(chan searched, 1)
+	go func() {
+		picked := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 3}}, TSQuery: "'" + word + "'"}
+		response, err := srv.relatedMeaningSearch(ctx, "RORD", everyProjectViewer, picked, queryVector(), nil)
+		answered <- searched{response, err}
+	}()
+	awaitLockWaits(t, ctx, database, "the check's keyword statement to wait on document_search_chunks", func(waiting func(like string) int) bool {
+		return waiting("%doc_chunk_hits as materialized%") == 1
+	})
+	var walked bool
+	if err := database.Pool.QueryRow(ctx, `select exists (
+		select from pg_locks w join pg_locks e on e.pid = w.pid
+		 where w.database = (select oid from pg_database where datname = current_database()) and w.relation = 'document_search_chunks'::regclass
+		   and not w.granted and e.database = w.database and e.relation = 'embeddings'::regclass and e.granted)`).Scan(&walked); err != nil {
+		t.Fatalf("read the waiting transaction's locks: %v", err)
+	}
+	if !walked {
+		t.Fatal("the statement that reads the keywords waits in a transaction that has read no embeddings; want the walks run before it")
+	}
+	if _, err := hold.Exec(ctx, `update issues set title = 'Renamed while the check waits' where key = $1`, keyword); err != nil {
+		t.Fatalf("rename %s: %v", keyword, err)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatalf("release the hold: %v", err)
+	}
+	got := testwait.Receive(t, "the meaning search's answer", answered)
+	if got.err != nil {
+		t.Fatalf("the meaning search: %v", got.err)
+	}
+	titles := map[string]string{}
+	for _, result := range got.response.Results {
+		if result.Kind == "issue" {
+			titles[result.ID] = result.Owner.Title
+		}
+	}
+	if _, found := titles[near]; !found || titles[keyword] != keywordTitle {
+		t.Fatalf("the page's issues are %v; want %s, found by meaning, and %s titled %q, as the walks' snapshot holds it", titles, near, keyword, keywordTitle)
+	}
+}
+
+// A walk that starts past its gate (relatedMeaningWalk) makes no call of its HNSW index, and the
+// check answers by keywords alone, marked as a meaning search that did not answer. Both of the
+// test's transactions start before the issue walk's gate shuts and wait on Postgres's clock until it
+// has: the first is the test's own, which runs the walks under EXPLAIN ANALYZE with every path but
+// the index's ordered scan off and then through relatedMeaningRead; the second is the check's,
+// whose walks wait on a hold of embeddings (holdMeaningStatements), which no statement of its
+// transaction reads before them.
+func TestARelatedMeaningWalkStartedPastItsGateCallsNoIndexAndAnswersByKeywords(t *testing.T) {
+	t.Parallel()
+	const word = "obsidian"
+	const nearTitle, nearSpec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
+	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(nearTitle, nearSpec): angledVector(0.9, 2), word: queryVector()}}
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, searchItemsWorkerRuns: true})
+	srv := onHeldClock(directServer(deps))
+	ctx := context.Background()
+	createSuggestionProject(t, handler, "RGATE")
+	createSearchIssue(t, handler, "RGATE", nearTitle, nearSpec)
+	keyword := createSearchIssue(t, handler, "RGATE", "The "+word+" core samples", "")
+	processAllPending(t, database, embedder)
+	drainSearchItems(t, ctx, database)
+	shut := (relatedTransactionEnd - relatedWalkGateMargin - relatedWalkFirstCalls["meaning_issue"]).Milliseconds()
+
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the walks' transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, setting := range append(slices.Clone(searchMeaningScan), `set local enable_seqscan = off`, `set local enable_sort = off`) {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	testwait.UntilPolling(t, 10*time.Millisecond, "the issue walk's gate to shut in the test's transaction", func() (bool, bool) {
+		var past bool
+		if err := tx.QueryRow(ctx, `select clock_timestamp() >= transaction_timestamp() + $1::bigint * interval '1 millisecond'`, shut).Scan(&past); err != nil {
+			t.Fatalf("read the transaction's clock: %v", err)
+		}
+		return past, past
+	})
+	picked := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 3}}, TSQuery: "'" + word + "'"}
+	statement := relatedOverPostIndex.meaningScoped
+	meaning := []any{embed.Literal(queryVector()), searchMeaningFloor, embedder.Identity()}
+	plain, err := relatedArguments(ctx, "RGATE", everyProjectViewer, picked, nil, meaning...)
+	if err != nil {
+		t.Fatalf("the walks' arguments: %v", err)
+	}
+	var plan json.RawMessage
+	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+statement.walks.text, statement.walks.arguments(plain)...).Scan(&plan); err != nil {
+		t.Fatalf("explain the walks: %v", err)
+	}
+	scans, called := 0, 0
+	var count func(nodes []relatedIndexNode)
+	count = func(nodes []relatedIndexNode) {
+		for _, node := range nodes {
+			if node.Index == "embeddings_cosine_issue" {
+				scans++
+				if node.ActualLoops > 0 {
+					called++
+				}
+			}
+			count(node.Plans)
+		}
+	}
+	var root []struct {
+		Plan relatedIndexNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(plan, &root); err != nil || len(root) != 1 {
+		t.Fatalf("read the walks' plan: %v", err)
+	}
+	count([]relatedIndexNode{root[0].Plan})
+	if scans == 0 {
+		t.Fatalf("the walks' plan holds no scan of embeddings_cosine_issue, so the gate decides nothing:\n%s", plan)
+	}
+	if called != 0 {
+		t.Fatalf("the issue walk called embeddings_cosine_issue %d times past its gate; want none", called)
+	}
+	if _, err := relatedMeaningRead(ctx, tx, time.Now().Add(time.Minute), statement, "RGATE", everyProjectViewer, picked, nil, meaning...); !errors.Is(err, errRelatedWalkGateShut) {
+		t.Fatalf("the meaning search past the issue walk's gate answered %v; want errRelatedWalkGateShut", err)
+	}
+	// The walks keep their lock on embeddings until this transaction ends, and the hold below waits
+	// for it.
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("end the walks' transaction: %v", err)
+	}
+
+	release := holdMeaningStatements(t, database)
+	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "RGATE", text: word, viewer: fixedRelatedViewer(everyProjectViewer)})
+	testwait.UntilPolling(t, 10*time.Millisecond, "the check's walks to wait on embeddings past the issue walk's gate", func() (bool, bool) {
+		var past bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce(bool_or(clock_timestamp() >= a.xact_start + $1::bigint * interval '1 millisecond'), false)
+			  from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			 where a.datname = current_database() and l.database = (select oid from pg_database where datname = current_database())
+			   and l.relation = 'embeddings'::regclass and not l.granted and a.query like '%meaning_issue_walk_gate as materialized%'`, shut).Scan(&past); err != nil {
+			t.Fatalf("read the waiting walks' transaction start: %v", err)
+		}
+		return past, past
+	})
+	release()
+	suggestions := testwait.Receive(t, "the related check to answer", answered)
+	if suggestions.Search != relatedKeywordsOnly || suggestions.SearchNote != relatedKeywordsOnlyNote(relatedReasonMeaningTimeout, relatedMeaningAllowance) ||
+		!slices.Contains(relatedOwnerKeys(suggestions.Related), keyword) {
+		t.Fatalf("suggestions = %+v, want %s found by keywords only, marked as a meaning search that did not answer", suggestions, keyword)
+	}
+}
+
+// relatedIndexNode is what the walk gate's test reads of an EXPLAIN (ANALYZE) plan's node.
+type relatedIndexNode struct {
+	Index       string             `json:"Index Name"`
+	ActualLoops float64            `json:"Actual Loops"`
+	Plans       []relatedIndexNode `json:"Plans"`
 }
 
 // itemCoordination is the coordination sum of the item kind/id on the lexemes of run, summed in
@@ -461,7 +759,7 @@ func TestTheRelatedMeaningStatementsRankEveryTiedKeywordRowAsTheHeadDoes(t *test
 			}
 			want := readStatementAnswer(t, ctx, fixture.database, oracle, run.arguments(head), nil)
 			for _, posts := range []bool{true, false} {
-				got := readStatementAnswer(t, ctx, fixture.database, head.of(newRelatedStatements(posts, bound)), run.arguments(head), nil)
+				got := head.answer(t, ctx, fixture.database, head.of(newRelatedStatements(posts, bound)), run)
 				if !slices.Equal(got.rows, want.rows) {
 					t.Errorf("%s under a one-row tie bound (posts %t), %s, answered\n%s\nwant the head's\n%s", head.name, posts, run.name,
 						strings.Join(got.rows, "\n"), strings.Join(want.rows, "\n"))
@@ -783,7 +1081,15 @@ func TestTheRelatedStatementsReadNoVectorTableOutsideTheirTieSteps(t *testing.T)
 	run := fixture.runs()[0]
 	for _, head := range relatedHeadStatements {
 		for _, form := range []relatedStatements{relatedOverPostIndex, relatedOverLiveTables} {
-			if found := vectorReadsOutsideTheTieSteps(t, explain(head.of(form), run.arguments(head))); len(found) != 0 {
+			statement, arguments := head.of(form), run.arguments(head)
+			if head.meaning {
+				plain := run.arguments(relatedHeadStatement{meaning: true})
+				if found := vectorReadsOutsideTheTieSteps(t, explain(statement.walks.text, statement.walks.arguments(plain))); len(found) != 0 {
+					t.Errorf("%s's walks read outside its tie steps: %v", head.name, found)
+				}
+				arguments = append(arguments, relatedWalked(t, ctx, fixture.database.Pool, statement.walks, plain))
+			}
+			if found := vectorReadsOutsideTheTieSteps(t, explain(head.textOf(statement), arguments)); len(found) != 0 {
 				t.Errorf("%s reads outside its tie steps: %v", head.name, found)
 			}
 		}
