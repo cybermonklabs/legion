@@ -29,7 +29,7 @@ import {
   firstFocusableIn,
   focusLost,
   focusOwnStop,
-  landWhole,
+  movePageFocus,
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -3037,7 +3037,7 @@ function InboxBody({
       // one a decision block hosts among them, so Enter puts the caret in it.
       run: () => {
         const box = inAnswerHand("[data-ask-answer]");
-        if (box !== null && box !== undefined) landWhole(box);
+        if (box !== null && box !== undefined) movePageFocus(box);
       },
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the

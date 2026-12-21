@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 
-import { landWhole } from "../../components/focus-place";
+import { movePageFocus } from "../../components/focus-place";
 import type { MentionFieldHandle } from "./MentionField";
 
 export function useComposerFocus(
@@ -20,12 +20,12 @@ export function useComposerFocus(
     if (takeAutoFocus !== undefined && !takeAutoFocus()) return;
     autoFocused.current = true;
     const box = field.current?.textarea();
-    if (box) landWhole(box);
+    if (box) movePageFocus(box);
   }, [autoFocus, field, takeAutoFocus]);
   useEffect(() => {
     if (focusAddedOptionRef.current) {
       const label = optionLabelFields.current[optionCount - 1]?.textarea();
-      if (label) landWhole(label);
+      if (label) movePageFocus(label);
       focusAddedOptionRef.current = false;
     }
   }, [focusAddedOptionRef, optionCount, optionLabelFields]);

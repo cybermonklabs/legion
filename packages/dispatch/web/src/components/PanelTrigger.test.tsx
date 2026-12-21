@@ -5,7 +5,13 @@ import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "../__tests__/laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "../__tests__/laid-out-rows";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 import { ControlRow } from "./ControlRow";
@@ -106,13 +112,15 @@ test("the close the panel is handed shuts it and leaves the reader on the trigge
 });
 
 // The reader pressed the trigger to open the panel and can scroll it away while the panel is open:
-// the close puts them back on it through the page's own record of its scrolls (`landWhole`), which
-// brings it back into view and scrolls nothing where it stands in view.
+// in the Inbox's reading column the close puts them back on it through the page's own record of
+// its scrolls (`landWhole`), which brings it back into view and scrolls nothing where it stands in
+// view.
 test.each(COLUMN_PLACES)(
   "the close the panel is handed puts the reader back on the trigger drawn %s and leaves it in view, scrolling only where it was out of it",
   async (_place, at) => {
     const user = userEvent.setup();
     const view = render(<Host />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const trigger = screen.getByRole("button", { name: "Columns" });
@@ -134,6 +142,37 @@ test.each(COLUMN_PLACES)(
     }
   }
 );
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so the close
+// puts the reader back on the trigger by the engine's own focus: asked with no options, and with no
+// scroll the page writes. happy-dom's focus scrolls nothing, so the trigger stays below the view.
+test("outside the reading column the close the panel is handed puts the reader back on the trigger by the engine's own focus, writing no scroll", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host />);
+  const moves = watchMoves();
+  try {
+    const trigger = screen.getByRole("button", { name: "Columns" });
+    await user.click(trigger);
+    const column = layOutColumn(view.container, BELOW_VIEW_AT);
+    try {
+      const from = moves.focused.length;
+      await user.click(screen.getByRole("button", { name: "Done" }));
+      expect(trigger).toHaveFocus();
+      expect(
+        moves.focused
+          .slice(from)
+          .filter(({ target }) => target === trigger)
+          .map(({ options }) => options)
+      ).toEqual([undefined]);
+      expect(column.landing(trigger).scrolled).toBe(false);
+    } finally {
+      column.restore();
+    }
+  } finally {
+    moves.restore();
+    view.unmount();
+  }
+});
 
 // A held trigger (`ariaDisabled`, a write it leads to out) refuses only an open: a press on it
 // still closes the panel it has open, so a hold that comes while the panel is open never leaves the

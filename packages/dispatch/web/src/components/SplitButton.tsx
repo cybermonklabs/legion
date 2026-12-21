@@ -29,7 +29,7 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { landWhole } from "./focus-place";
+import { movePageFocus } from "./focus-place";
 import { useTooltips } from "./tooltips";
 
 /**
@@ -143,7 +143,7 @@ export function SplitButton({
   const close = () => onMenuOpenChange(false);
   const run = (item: SplitButtonItem) => {
     if (item.refused !== undefined) return;
-    if (chevronRef.current !== null) landWhole(chevronRef.current);
+    if (chevronRef.current !== null) movePageFocus(chevronRef.current);
     close();
     item.run();
   };
@@ -276,7 +276,7 @@ export function SplitButton({
               }
               if (event.key === "Tab") {
                 event.preventDefault();
-                if (chevronRef.current !== null) landWhole(chevronRef.current);
+                if (chevronRef.current !== null) movePageFocus(chevronRef.current);
                 close();
                 return;
               }

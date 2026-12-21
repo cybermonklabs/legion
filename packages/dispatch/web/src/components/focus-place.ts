@@ -630,6 +630,22 @@ export function landWhole(element: HTMLElement): boolean {
   return land(element, () => showWhole(element, clips, false));
 }
 
+/** The Inbox's reading column (`PaneFrame`), whose every scroll an Inbox open's timing reads
+ *  against the page's record of its own scrolls (`lib/readers-offset.ts`). */
+const READING_COLUMN = "[data-inbox-pane-scroller]";
+
+/** Moves the focus to `element` as one of the page's own moves. Inside the Inbox's reading column
+ *  it lands through `landWhole`, which writes the column's scroll through the column's record, so
+ *  the open's timing never reads that scroll as the reader's; a control the reader's own press
+ *  found (`pressed`) stands in view already, and takes the focus there with no scroll at all
+ *  (`focusNoScroll`). Elsewhere nothing reads that record, so the page moves the focus by the
+ *  engine's own focus, its scroll included. */
+export function movePageFocus(element: HTMLElement, { pressed = false } = {}): void {
+  if (element.closest(READING_COLUMN) === null) element.focus();
+  else if (pressed) focusNoScroll(element);
+  else landWhole(element);
+}
+
 /** Scrolls every clipping box around `element` and the window the least distance that shows
  *  `element` whole, below `head` if given. A box that must scroll brings `element` into its room
  *  (`roomIn`), clear of the box's own scroll padding as well as of the head; a control that
@@ -1945,8 +1961,8 @@ export function controlsLikeRow(row: Element, control: Element, from: Element): 
 
 /** Focuses `target` without a scroll: a hand-off's landing (`land`), a region's own stop
  *  (`focusOwnStop`), the mark the selection bar's hand-off parks the focus on while its row is
- *  leaving (`SelectionBar`'s `park`), and
- *  the control the Agents page hands a pin's moved focus to (`controlsLikeRow`).
+ *  leaving (`SelectionBar`'s `park`), the control the Agents page hands a pin's moved focus to
+ *  (`controlsLikeRow`), and a control pressed in the Inbox's reading column (`movePageFocus`).
  *  Answers whether it took the focus. */
 export function focusNoScroll(target: HTMLElement): boolean {
   target.focus({ preventScroll: true });

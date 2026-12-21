@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import {
+  BELOW_VIEW_AT,
   COLUMN_PLACES,
   landingFrom,
   layOutColumn,
@@ -327,15 +328,16 @@ test("a key typed straight after a pick in the middle of a draft lands right aft
   }
 });
 
-// The caret a pick owes the box takes the focus through the page's own record of its scrolls
-// (`landWhole`): it brings the box into view where the reader scrolled it away and scrolls nothing
-// where it stands in view, so a composer in the Inbox's reading column moves the column by no
-// scroll of the engine's own.
+// In the Inbox's reading column the caret a pick owes the box takes the focus through the page's
+// own record of its scrolls (`landWhole`): it brings the box into view where the reader scrolled it
+// away and scrolls nothing where it stands in view, so the composer moves the column by no scroll
+// of the engine's own.
 test.each(COLUMN_PLACES)(
   "the caret a pick owes the box drawn %s takes the focus and stands in view, scrolling only where it was out of it",
   async (_place, at) => {
     const user = userEvent.setup({ delay: null });
     const { container, restore } = renderField();
+    container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
@@ -360,6 +362,43 @@ test.each(COLUMN_PLACES)(
     }
   }
 );
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so the caret a
+// pick owes the box takes the focus by the engine's own focus, asked with no options and with no
+// scroll the page writes, and then stands right after the mention. happy-dom's focus scrolls
+// nothing, so the box stays below the view.
+test("outside the reading column the caret a pick owes the box takes the focus by the engine's own focus, writing no scroll", async () => {
+  const user = userEvent.setup({ delay: null });
+  const { container, restore } = renderField();
+  const moves = watchMoves();
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("Hello @");
+    await screen.findByRole("option", PLANNER_ROW);
+    const column = layOutColumn(container, BELOW_VIEW_AT);
+    try {
+      const from = moves.focused.length;
+      await user.keyboard("{Enter}");
+      const drawn = "Hello [@Planner](dispatch://agent/planner-session)";
+      expect(field.value).toBe(drawn);
+      expect(field).toHaveFocus();
+      expect([field.selectionStart, field.selectionEnd]).toEqual([drawn.length, drawn.length]);
+      expect(
+        moves.focused
+          .slice(from)
+          .filter(({ target }) => target === field)
+          .map(({ options }) => options)
+      ).toEqual([undefined]);
+      expect(column.landing(field).scrolled).toBe(false);
+    } finally {
+      column.restore();
+    }
+  } finally {
+    moves.restore();
+    restore();
+  }
+});
 
 // A reader who presses elsewhere before a host draws the pick's text in a later commit keeps the
 // focus and the caret where the press put them once the host draws it.

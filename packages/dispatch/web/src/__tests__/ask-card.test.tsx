@@ -29,13 +29,18 @@ import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { InboxOpenPaintScope } from "../lib/inbox-open-paint";
 import { commentDeliveryFields } from "./comment-fixture";
 import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
-import { COLUMN_PLACES, landingFrom, layOutColumn, watchMoves } from "./laid-out-rows";
+import {
+  BELOW_VIEW_AT,
+  COLUMN_PLACES,
+  landingFrom,
+  layOutColumn,
+  watchMoves,
+} from "./laid-out-rows";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import {
   answerArtifactComments,
@@ -923,10 +928,10 @@ test("AskCard submits on Ctrl+Enter but not on plain Enter", async () => {
   }
 });
 
-// The card's own Enter lands the caret in its answer box through the page's own record of its
-// scrolls (`landWhole`): it brings the box into view where it stands out of it and scrolls nothing
-// where it stands in view, so a card in the Inbox's reading column moves the column by no scroll
-// of the engine's own.
+// In the Inbox's reading column the card's own Enter lands the caret in its answer box through the
+// page's own record of its scrolls (`landWhole`): it brings the box into view where it stands out
+// of it and scrolls nothing where it stands in view, so the card moves the column by no scroll of
+// the engine's own.
 test.each(COLUMN_PLACES)(
   "the card's own Enter puts the caret in its answer box drawn %s and leaves it in view, scrolling only where it was out of it",
   async (_place, at) => {
@@ -937,6 +942,7 @@ test.each(COLUMN_PLACES)(
         <AskCard ask={input} getAskThread={emptyThread(input)} />
       </KeymapProvider>
     );
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const card = view.container.querySelector<HTMLElement>("article");
@@ -960,6 +966,45 @@ test.each(COLUMN_PLACES)(
     }
   }
 );
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so the card's
+// own Enter puts the caret in its answer box by the engine's own focus: asked with no options, and
+// with no scroll the page writes. happy-dom's focus scrolls nothing, so the box stays below the
+// view.
+test("outside the reading column the card's own Enter puts the caret in its answer box by the engine's own focus, writing no scroll", async () => {
+  const user = userEvent.setup();
+  const input = ask();
+  const { view } = renderCard(
+    <KeymapProvider>
+      <AskCard ask={input} getAskThread={emptyThread(input)} />
+    </KeymapProvider>
+  );
+  const moves = watchMoves();
+  try {
+    const card = view.container.querySelector<HTMLElement>("article");
+    if (card === null) throw new Error("The card drew no article.");
+    act(() => card.focus({ preventScroll: true }));
+    const column = layOutColumn(view.container, BELOW_VIEW_AT);
+    try {
+      const from = moves.focused.length;
+      await user.keyboard("{Enter}");
+      const field = view.getByLabelText("Your answer");
+      expect(field).toHaveFocus();
+      expect(
+        moves.focused
+          .slice(from)
+          .filter(({ target }) => target === field)
+          .map(({ options }) => options)
+      ).toEqual([undefined]);
+      expect(column.landing(field).scrolled).toBe(false);
+    } finally {
+      column.restore();
+    }
+  } finally {
+    moves.restore();
+    view.unmount();
+  }
+});
 
 test("AskCard submits a selected Other option with free text", async () => {
   const user = userEvent.setup();
@@ -1463,10 +1508,10 @@ test("an approval-kind ask names the reason Request changes needs, focuses its f
   }
 });
 
-// The reason field Request changes asks for takes the focus through the page's own record of its
-// scrolls (`landWhole`): it brings the field into view where it opens out of it and scrolls nothing
-// where it opens in view, and the engine's own focus scroll would move a reading column nobody
-// wrote.
+// In the Inbox's reading column the reason field Request changes asks for takes the focus through
+// the page's own record of its scrolls (`landWhole`): it brings the field into view where it opens
+// out of it and scrolls nothing where it opens in view, and the engine's own focus scroll would
+// move a reading column nobody wrote.
 test.each(COLUMN_PLACES)(
   "an approval-kind ask's reason field drawn %s takes the focus Request changes gives it and stands in view, scrolling only where it was out of it",
   async (_place, at) => {
@@ -1475,11 +1520,8 @@ test.each(COLUMN_PLACES)(
       kind: "approval",
       options: [{ label: "Approve" }, { label: "Request changes" }],
     });
-    const { view } = renderCard(
-      <InboxOpenPaintScope threadId={input.id}>
-        <AskCard ask={input} getAskThread={emptyThread(input)} />
-      </InboxOpenPaintScope>
-    );
+    const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const requestChanges = await view.findByRole("radio", { name: "Request changes" });
@@ -1632,10 +1674,10 @@ for (const variant of ["full", "compact"] as const) {
   });
 }
 
-// A card drawn again for the ask while its answer is out holds no pressed control: Dispatch's
-// refusal of the form lands the focus the press owes on its Answer, through the page's own record
-// of its scrolls (`landWhole`), which brings it into view where the reader scrolled it away and
-// scrolls nothing where it stands in view.
+// A card drawn again for the ask while its answer is out holds no pressed control: in the Inbox's
+// reading column Dispatch's refusal of the form lands the focus the press owes on its Answer,
+// through the page's own record of its scrolls (`landWhole`), which brings it into view where the
+// reader scrolled it away and scrolls nothing where it stands in view.
 test.each(COLUMN_PLACES)(
   "a form refusal for a card drawn again after the press lands the focus on its Answer drawn %s and leaves it in view, scrolling only where it was out of it",
   async (_place, at) => {
@@ -1655,6 +1697,7 @@ test.each(COLUMN_PLACES)(
       );
     }
     const { view } = renderCard(<Redrawn />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const card = () => within(view.getByTestId("ask-ask-1"));
@@ -1680,6 +1723,53 @@ test.each(COLUMN_PLACES)(
     }
   }
 );
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so that
+// refusal lands the focus on Answer by the engine's own focus: asked with no options, and with no
+// scroll the page writes. happy-dom's focus scrolls nothing, so Answer stays below the view.
+test("outside the reading column a form refusal for a card drawn again after the press lands the focus on its Answer by the engine's own focus, writing no scroll", async () => {
+  const user = userEvent.setup();
+  const input = ask({
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+  });
+  const refusal = Promise.withResolvers<never>();
+  answerAskAnswers().mockImplementation(() => refusal.promise);
+  const held: { redraw?: () => void } = {};
+  function Redrawn(): ReactNode {
+    const [drawn, setDrawn] = useState(0);
+    held.redraw = () => setDrawn((times) => times + 1);
+    return <AskCard ask={input} getAskThread={emptyThread(input)} key={drawn} variant="compact" />;
+  }
+  const { view } = renderCard(<Redrawn />);
+  const moves = watchMoves();
+  try {
+    const card = () => within(view.getByTestId("ask-ask-1"));
+    await user.click(await card().findByRole("radio", { name: "Approve" }));
+    await user.click(card().getByRole("button", { name: "Answer" }));
+    const column = layOutColumn(view.container, BELOW_VIEW_AT);
+    try {
+      const from = moves.focused.length;
+      act(() => held.redraw?.());
+      await act(async () => refusal.reject(specFormRefusal()));
+      await card().findByRole("alert");
+      await waitFor(() => expect(card().getByRole("button", { name: "Answer" })).toHaveFocus());
+      const answer = card().getByRole("button", { name: "Answer" });
+      expect(
+        moves.focused
+          .slice(from)
+          .filter(({ target }) => target === answer)
+          .map(({ options }) => options)
+      ).toEqual([undefined]);
+      expect(column.landing(answer).scrolled).toBe(false);
+    } finally {
+      column.restore();
+    }
+  } finally {
+    moves.restore();
+    view.unmount();
+  }
+});
 
 // A press whose refusal comes after the reader moved the focus out of the card, to a control a
 // live update then takes away: the focus fell to the body for no act of the press's, and the

@@ -13,6 +13,7 @@ import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
+  BELOW_VIEW_AT,
   COLUMN_PLACES,
   landingFrom,
   layOutColumn,
@@ -39,7 +40,6 @@ import type {
   Comment,
   CreateCommentInput,
 } from "../../api/types";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -513,20 +513,17 @@ test("a stale change says the answer changed", async () => {
   }
 });
 
-// The change form takes the press's focus on its first control through the page's own record of
-// its scrolls (`landWhole`): it brings the control into view where the form opens out of it and
-// scrolls nothing where it opens in view, and the engine's own focus scroll would move a reading
-// column nobody wrote.
+// In the Inbox's reading column the change form takes the press's focus on its first control
+// through the page's own record of its scrolls (`landWhole`): it brings the control into view where
+// the form opens out of it and scrolls nothing where it opens in view, and the engine's own focus
+// scroll would move a reading column nobody wrote.
 test.each(COLUMN_PLACES)(
   "Change answer lands the focus on the form's first control drawn %s and leaves it in view, scrolling only where it was out of it",
   async (_place, at) => {
     const user = userEvent.setup();
     const before = answeredAsk();
-    const { view } = renderCard(
-      <InboxOpenPaintScope threadId={before.id}>
-        <AskCard ask={before} initialThread={thread(before)} />
-      </InboxOpenPaintScope>
-    );
+    const { view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const moves = watchMoves();
     try {
       const change = await view.findByRole("button", { name: "Change answer" });
@@ -1579,8 +1576,9 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
 });
 
 // The reader pressed More actions to reach the hand-on list and can scroll it away while the list
-// is open: a pick puts them back on it through the page's own record of its scrolls (`landWhole`),
-// which brings it back into view and scrolls nothing where it stands in view.
+// is open: in the Inbox's reading column a pick puts them back on it through the page's own record
+// of its scrolls (`landWhole`), which brings it back into view and scrolls nothing where it stands
+// in view.
 test.each(COLUMN_PLACES)(
   "a hand-on pick puts the reader back on More actions drawn %s and leaves it in view, scrolling only where it was out of it",
   async (_place, at) => {
@@ -1602,6 +1600,7 @@ test.each(COLUMN_PLACES)(
     });
     const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
     const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+    view.container.setAttribute("data-inbox-pane-scroller", "");
     const page = within(document.body);
     const moves = watchMoves();
     try {
@@ -1633,6 +1632,64 @@ test.each(COLUMN_PLACES)(
     }
   }
 );
+
+// Outside the Inbox's reading column nothing reads the page's record of its scrolls, so a hand-on
+// pick puts the reader back on More actions by the engine's own focus: asked with no options, and
+// with no scroll the page writes. happy-dom's focus scrolls nothing, so More actions stays below
+// the view.
+test("outside the reading column a hand-on pick puts the reader back on More actions by the engine's own focus, writing no scroll", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({
+    answer: null,
+    asked_of: "alice",
+    state: "open",
+    waiting_on_person: "alice",
+  });
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "alice" },
+    { login: "carol" },
+  ]);
+  const handAskTo = answerAskHandOns().mockResolvedValue({
+    ...open,
+    asked_of: "carol",
+    waiting_on_person: "carol",
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(open, []));
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  const page = within(document.body);
+  const moves = watchMoves();
+  try {
+    const more = await within(view.container).findByRole("button", { name: "More actions" });
+    await user.click(more);
+    await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
+    const picker = await page.findByRole("dialog", { name: "Hand this question to" });
+    const carol = await within(picker).findByRole("button", { name: /^carol/ });
+    const column = layOutColumn(view.container, BELOW_VIEW_AT);
+    try {
+      const from = moves.focused.length;
+      await user.click(carol);
+      await waitFor(() =>
+        expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
+      );
+      expect(more).toHaveFocus();
+      expect(
+        moves.focused
+          .slice(from)
+          .filter(({ target }) => target === more)
+          .map(({ options }) => options)
+      ).toEqual([undefined]);
+      expect(column.landing(more).scrolled).toBe(false);
+    } finally {
+      column.restore();
+    }
+  } finally {
+    moves.restore();
+    view.unmount();
+    getAsk.mockRestore();
+    handAskTo.mockRestore();
+    listUsers.mockRestore();
+  }
+});
 
 // INFRA-3135, round 12: the hand-on list passed no failure, so after a failed read of the people
 // it offered what it held as if that were everyone, with nothing to say the people never came. It

@@ -5,7 +5,7 @@ import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../t
 import { AnchoredPanel } from "./AnchoredPanel";
 import { type BarLook, type BarTone, badged, barButton } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
-import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, movePageFocus, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 
 /** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
@@ -158,7 +158,7 @@ export function PanelTrigger({
   );
   const close = () => {
     onOpenChange(false);
-    if (trigger.current !== null) landWhole(trigger.current);
+    if (trigger.current !== null) movePageFocus(trigger.current);
   };
   // Held, the trigger refuses only an open: a press on it while its panel is open closes it, and
   // puts the focus back on it where the host asks it to (`pressClosesToTrigger`).

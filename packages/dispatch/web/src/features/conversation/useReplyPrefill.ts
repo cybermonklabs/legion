@@ -1,6 +1,6 @@
 import { type RefObject, useEffect } from "react";
 
-import { landWhole } from "../../components/focus-place";
+import { movePageFocus } from "../../components/focus-place";
 import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";
@@ -59,7 +59,7 @@ export function useReplyPrefill({
     // module doc of `components/focus-place.ts` states the rule.
     const takeFocus = () => {
       const box = field.current?.textarea();
-      if (!standing && !replyKept && box) landWhole(box);
+      if (!standing && !replyKept && box) movePageFocus(box);
     };
     // A Quote reply that names this reply over what the reader has written keeps that too: its
     // quote goes at the end of it (`useQuoteIntake`, after this hook).

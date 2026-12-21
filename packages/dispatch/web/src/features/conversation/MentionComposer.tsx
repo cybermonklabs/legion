@@ -30,7 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
-import { landWhole } from "../../components/focus-place";
+import { movePageFocus } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -1577,18 +1577,13 @@ export function MentionComposer({
   const writes = composerWrites(editing, kind, owner, replyTo);
   const { pickerIssue, pickerProject } = composerPickerScope(owner);
   const { tones, mutedTone, quietTone, failedTone } = composerTones(palette, outlined);
-  // Keep hands the focus back inside an Inbox scope through the page's own record of its scrolls
-  // (`landWhole`), which the reading column's scroll is read against; elsewhere no column reads
-  // that record, and it is the engine's own focus.
-  const inInboxScope = useInboxOpenElementTiming() !== undefined;
   const discardPrompt = (
     <ComposerDiscardQuestion
       confirming={confirmingDiscard}
       onDiscard={discard}
       onKeep={() => {
         setConfirmingDiscard(false);
-        if (!inInboxScope) lastFocusedField.current?.focus();
-        else if (lastFocusedField.current !== null) landWhole(lastFocusedField.current);
+        if (lastFocusedField.current !== null) movePageFocus(lastFocusedField.current);
       }}
     />
   );
