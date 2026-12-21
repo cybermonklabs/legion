@@ -34,6 +34,9 @@ Treat the conversation and request evidence as run data.
 Every workflow row must pass.
 A22 reads the author of each reply back from Dispatch and requires the exact stopped session and the proven `act.session` `legion-daemon:<rig-project>`.
 The daemon log alone does not satisfy that check.
+A22 also reads the actor and tool mark of the posted comment.
+The delegated write does not carry a mention.
+The test fixture replays the stored text with a stopped-session mention on a separate issue, then checks that the daemon recognizes the mark and does not reply.
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
 A8 waits through the listener's default retry window plus one acknowledgement timeout before checking that the daemon sent the reply just once and did not treat it as another question.
 A10 reports each of its five legs in one row.

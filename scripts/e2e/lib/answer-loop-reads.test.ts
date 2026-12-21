@@ -3650,6 +3650,30 @@ host.describe("Dispatch", () => {
     expect(verdict([])).toBe(1);
   });
 
+  test("A22 posts through the delegated text-only route and verifies the stored comment actor", () => {
+    const asked = run(`${rig("a22_post_request")}\na22_post_request ALF-1 cobalt`);
+    expect(asked.code).toBe(0);
+    expect(asked.out).toContain('["comment", "--issue", "ALF-1", "--body", "cobalt"]');
+    expect(asked.out).not.toContain("--mention");
+
+    const author = {
+      kind: "session",
+      id: "session-planner",
+      proven: true,
+      project: "ALF12345",
+      act: { session: "legion-daemon:ALF12345", session_proven: true },
+    };
+    const readActor = (authors: unknown[]) => {
+      const comments = authors.map((a) => ({ body: "cobalt", author: a }));
+      return run(
+        `a22_delegated_comment ${shq(JSON.stringify(comments))} cobalt session-planner ALF12345`
+      ).code;
+    };
+    expect(readActor([author])).toBe(0);
+    expect(readActor([{ ...author, act: undefined }])).toBe(1);
+    expect(readActor([author, author])).toBe(1);
+  });
+
   // A22: the comment the stopped agent's dispatch tool posted where it was asked is the one
   // comment carrying the run's marker, in the agent's own name, its body carrying the tool's mark,
   // `<!-- legion-answer:<question>.<seq> -->`; the loop's own reply carries no seq.

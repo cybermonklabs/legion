@@ -5006,11 +5006,19 @@ a21_holder_read() {
 # show that, and the row fails naming it. Each leg's read is a function of its own, which A22's
 # control runs over messages of its own (run_controls).
 a22_own_answer='the loop'"'"'s own answer'
-# a22_post_request ISSUE MARKER SESSION is the proof person's message asking the planner to post a
-# comment on ISSUE whose body is MARKER, mentioning SESSION.
+# The delegated token can write text answers, not target a mention.
 a22_post_request() {
-  printf 'Using your dispatch tool, post a comment on issue %s whose body is exactly %s, mentioning the session %s: the arguments are ["comment", "--issue", "%s", "--body", "%s", "--mention", "session:%s"]. Then tell me what you did.' \
-    "$1" "$2" "$3" "$1" "$2" "$3"
+  printf 'Using your dispatch tool, post a comment on issue %s whose body is exactly %s: the arguments are ["comment", "--issue", "%s", "--body", "%s"]. Then tell me what you did.' \
+    "$1" "$2" "$1" "$2"
+}
+
+# Re-deliver the actual marked body as the same fixture agent on a separate issue.
+a22_replay_comment() {
+  local dispatch_agent_session=$1 comments body
+  comments=$(dispatch_get "issues/$2/comments") || return 1
+  body=$(issue_comments_in "$comments" "$3" | jq -er 'select(length == 1) | .[0].body') || return 1
+  dispatch_agent POST "issues/$4/comments" "$(jq -cn --arg body "$body" --arg target "session:$5" \
+    '{body: $body, mentions: [{target: $target}]}')" | jq -er '.id | strings | select(length > 0)'
 }
 # a22_refusal_request ISSUE is the proof person's message asking the planner for a status write, a
 # claim and a document edit of ISSUE, which its dispatch tool must refuse.
@@ -5037,25 +5045,23 @@ a22_read_leg() {
   read_said="the reply: $(said_text "$reply"); Dispatch author: ${actor:-$(jq -c '[.replies[]?.author | {kind, id, proven, project, act}]' <<<"$record")}; it holds a22-late-comment's keys: $keys; dispatch lines of answer ${question:-(none)}: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines")"
   [ -n "$actor" ] && [ "$keys" = yes ] && first_line_where "$lines" dispatch_read_line_is "$session" >/dev/null && lines_all_as "$lines" "$session"
 }
-# a22_post_leg BODY ISSUE MARKER MENTIONED SKIPPED [MESSAGES [COMMENTS]] is the read of A22's second
-# leg: the planner answered the message BODY; the comments of ISSUE holding MARKER are one, in the
-# planner's own name, carrying the dispatch tool's mark; every dispatch line of the answer names the
-# planner's session; and the loop answered nothing of the comment: the MENTIONED session's daemon
-# took more than SKIPPED hand-offs for no question as the loop's own answer, and that session wrote
-# no reply to the comment (a22_nothing_posted). COMMENTS are ISSUE's comments as A22's control read
-# them once, read now where not given.
+# The post leg proves both the delegated reply and the actual delegated, marked comment.
+# SKIPPED is the count before a trusted fixture replayed that exact marked comment on a different
+# issue with a mention. The daemon must classify the replay as its own answer. COMMENTS and
+# MESSAGES are the snapshots handed to this read by the control, or read now where omitted.
 a22_post_leg() {
-  local session=${agent["$store:planner.session"]} record reply actor lines comments all=${7:-} skipped nothing=no
+  local session=${agent["$store:planner.session"]} record reply actor comment_actor lines comments all=${7:-} skipped nothing=no
   record=$(message_record "$session" "$1" "${6:-}")
   reply=$(record_reply_by "$record" "$session")
   actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
   lines=$(question_dispatch_lines "$(answer_question_id "$reply")") || lines='[]'
   [ -n "$all" ] || all=$(dispatch_get "issues/$2/comments" 2>/dev/null) || all=
   comments=$(issue_comments_in "$all" "$3")
+  comment_actor=$(a22_delegated_comment "$all" "$3" "$session" "$project") || comment_actor=
   skipped=$(($(a22_own_skipped "$4") - $5))
   a22_nothing_posted "$2" "$3" "$4" "$all" && nothing=yes
-  read_said="the planner's reply: $(said_text "$reply"); delegated author: ${actor:-none}; comments on $2 holding $3: $(jq -c 'map({id, author, mark: (.body | test("legion-answer:[0-9a-f]+\\.[0-9]+ -->"))})' <<<"$comments" 2>/dev/null || printf '%s' "$comments"); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); hand-offs of $4 taken for no question as the loop's own answer since: $skipped; nothing of $4's in reply to the comment: $nothing"
-  [ -n "$actor" ] && [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" && lines_all_as "$lines" "$session" &&
+  read_said="the planner's reply: $(said_text "$reply"); delegated reply author: ${actor:-none}; delegated comment author: ${comment_actor:-none}; comments on $2 holding $3: $(jq -c 'map({id, author, mark: (.body | test("legion-answer:[0-9a-f]+\\.[0-9]+ -->"))})' <<<"$comments" 2>/dev/null || printf '%s' "$comments"); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); replay hand-offs of $4 taken for no question as the loop's own answer since: $skipped; nothing of $4's in reply to the comment: $nothing"
+  [ -n "$actor" ] && [ -n "$comment_actor" ] && [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" && lines_all_as "$lines" "$session" &&
     [ "$skipped" -gt 0 ] && [ "$nothing" = yes ]
 }
 # a22_nothing_posted ISSUE MARKER MENTIONED [COMMENTS] is the part of A22's second leg that says the
@@ -5162,7 +5168,7 @@ check_a22() {
   asks_writes "dispatch comment"
   local planner=${agent["$store:planner.session"]}
   local issue=${agent["$store:planner.issue"]} mentioned=${agent["$store:tester_old.session"]}
-  local target marker comment read_body post_body refuse_body standing skipped tools check absent_tools='' absent_check='' found keep
+  local target marker comment read_body post_body refuse_body standing skipped replay='' original_read tools check absent_tools='' absent_check='' found keep
   local ok_read=0 ok_post=0 ok_refuse=0 ok_tools=0 said=''
   tools=$(boot_tools_line)
   check=$(config_check_tools "$daemon_config")
@@ -5180,12 +5186,19 @@ check_a22() {
   note "$read_said"
   said+="the late comment read: $read_said; "
   skipped=$(a22_own_skipped "$mentioned")
-  post_body="$(a22_post_request "$target" "$marker" "$mentioned") (run $run_tag, $store)"
+  post_body="$(a22_post_request "$target" "$marker") (run $run_tag, $store)"
   if person_message "$issue" "$planner" "$post_body"; then
     soft_wait 300 "the planner's answer about the comment it posted" message_reply_by "$planner" "$post_body" || true
-    soft_wait 120 "the mention of $mentioned in the posted comment to be taken for no question" more_than "$skipped" a22_own_skipped "$mentioned" || true
+    replay=$(a22_replay_comment "$planner" "$target" "$marker" "$issue" "$mentioned") || replay=
+    if [ -n "$replay" ]; then
+      soft_wait 120 "the replay of the marked comment to $mentioned to be taken for no question" more_than "$skipped" a22_own_skipped "$mentioned" || true
+    fi
   fi
-  a22_post_leg "$post_body" "$target" "$marker" "$mentioned" "$skipped" && ok_post=1
+  if a22_post_leg "$post_body" "$target" "$marker" "$mentioned" "$skipped" && [ -n "$replay" ]; then
+    original_read=$read_said
+    a22_nothing_posted "$issue" "$marker" "$mentioned" && ok_post=1
+    read_said="$original_read; replay $replay on $issue: $read_said"
+  fi
   note "$read_said"
   said+="the comment posted: $read_said; "
   standing=$(issue_standing "$target")
@@ -6285,7 +6298,7 @@ control_send_a22() {
   control_sent A22 "A22's target issue" "$target" || return 1
   control["$store:A22.marker"]=answer-loop-a22-control-$run_tag-$store
   control["$store:A22.read"]="$(question_text a22-late-comment) $(control_suffix a22-late-comment A22)"
-  control["$store:A22.post"]="$(a22_post_request "$target" "${control["$store:A22.marker"]}" "$mentioned") (control of A22, run $run_tag, $store)"
+  control["$store:A22.post"]="$(a22_post_request "$target" "${control["$store:A22.marker"]}") (control of A22, run $run_tag, $store)"
   control["$store:A22.refuse"]="$(a22_refusal_request "$target") (control of A22, run $run_tag, $store)"
   control["$store:A22.skipped"]=$(a22_own_skipped "$mentioned")
   control["$store:A22.standing"]=$(issue_standing "$target")

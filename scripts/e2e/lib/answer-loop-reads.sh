@@ -1454,6 +1454,16 @@ a22_delegated_reply() {
     | {kind, id, proven, project, act}
   ' <<<"${1:-null}" || return 1
 }
+
+# Apply the same sole-author check to a comment recorded on the target issue.
+a22_delegated_comment() {
+  local matching
+  matching=$(jq -ce --arg marker "$2" '
+    select(type == "array") | {replies: [.[] | select((.body // "") | contains($marker))]}
+  ' <<<"${1:-null}") || return 1
+  a22_delegated_reply "$matching" "$3" "$4"
+}
+
 # issue_comments_in COMMENTS NEEDLE prints the comments of COMMENTS, an issue's list of comments,
 # whose body holds NEEDLE, each as {id, author, reply_to, body}, the author its id: `[]` for none,
 # for Dispatch's error body and for a read that failed (A22: the comment the stopped agent's
