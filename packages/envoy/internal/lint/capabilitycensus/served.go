@@ -1,6 +1,13 @@
 package capabilitycensus
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"go/ast"
+	"go/printer"
+	"go/token"
+	"go/types"
 	"maps"
 	"slices"
 	"strings"
@@ -27,8 +34,10 @@ const serverPath = report.ModulePath + "/cmd/dispatch"
 // interface that pass follows, writes a variable or a field it follows, or calls a function whose
 // parameter is written there or that declares a literal written there (servedFollows). Each
 // package the server links, followed through the imports of the summaries, must load (a summary of
-// it in the program).
-func servedPass(pass *analysis.Pass) error {
+// it in the program). Each entry of Census.DepsFields pins the functions of main that store its
+// field (mainStores), and each entry of Census.Implementers lists the types of the server's whole
+// program that implement its interface with a method that runs something (servedImplementers).
+func servedPass(pass *analysis.Pass, table Census) error {
 	prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
 	byPath := map[string]*program.Package{}
 	sentinels := map[string]bool{}
@@ -87,6 +96,8 @@ func servedPass(pass *analysis.Pass) error {
 		}
 	}
 	servedFollows(pass, prog, served, api)
+	mainStores(pass, table)
+	servedImplementers(pass, prog, table)
 	if apiContext {
 		return nil
 	}
@@ -102,6 +113,172 @@ func servedPass(pass *analysis.Pass) error {
 		}
 	}
 	return nil
+}
+
+// servedImplementers reports, in the pass of the server's main package, each entry of
+// Census.Implementers whose list is not every type of the server's program that implements the
+// entry's interface with a method that runs something a rule reads (a method of program.Package's
+// Types the summary keeps): a type the list misses, a type it names that is no such type, and an
+// entry that names no interface the program holds.
+func servedImplementers(pass *analysis.Pass, prog *program.Program, table Census) {
+	for _, name := range slices.Sorted(maps.Keys(table.Implementers)) {
+		methods := interfaceMethods(prog, name)
+		if methods == nil {
+			report.Absence(pass, 0, "%s: %s: Census.Implementers names it, and the server's program holds no interface of that name: take the entry off, or "+
+				"point it at the interface", checkUnread, name)
+			continue
+		}
+		var got []string
+		for _, pkg := range prog.Packages {
+			for _, each := range pkg.Types {
+				if runsMethodOf(pkg, each, methods) {
+					got = append(got, pkg.Name+"."+each.Name)
+				}
+			}
+		}
+		listed := table.Implementers[name]
+		for _, missing := range got {
+			if !slices.Contains(listed, missing) {
+				report.Absence(pass, 0, "%s: %s: %s implements it with a method that runs something a rule reads, and Census.Implementers does not list it: "+
+					"list it, and make package api's program hold it", checkUnread, name, missing)
+			}
+		}
+		for _, extra := range listed {
+			if !slices.Contains(got, extra) {
+				report.Absence(pass, 0, "%s: %s: Census.Implementers lists %s, which is no type of the server's program whose method of it runs something "+
+					"a rule reads: take it off the list", checkUnread, name, extra)
+			}
+		}
+	}
+}
+
+// interfaceMethods is the method set of the interface the program holds by name ("<package
+// name>.<type>"), each method's Id to its signature; nil where it holds none.
+func interfaceMethods(prog *program.Program, name string) map[string]string {
+	for _, pkg := range prog.Packages {
+		for _, each := range pkg.Interfaces {
+			if each.Name != name {
+				continue
+			}
+			methods := map[string]string{}
+			for _, method := range each.Methods {
+				methods[method.ID] = pkg.Strings[method.Sig]
+			}
+			return methods
+		}
+	}
+	return nil
+}
+
+// runsMethodOf reports whether t, a type of pkg, has every method of methods (interfaceMethods),
+// and the summary keeps one of them as running something a rule reads (Method's Func).
+func runsMethodOf(pkg *program.Package, t program.Type, methods map[string]string) bool {
+	matched, runs := 0, false
+	for _, method := range t.Methods {
+		if sig, ok := methods[method.ID]; ok && sig == pkg.Strings[method.Sig] {
+			matched++
+			runs = runs || method.Func != 0
+		}
+	}
+	return matched == len(methods) && runs
+}
+
+// mainStores reports, in the pass of the server's main package, each entry of Census.DepsFields
+// whose field main's functions store otherwise than Census.MainHashes pins: the functions of main
+// whose bodies store the field, in an assignment or a keyed literal (for a field of package api's
+// Deps, DepsInput's field of its name, which main fills), hashed together (mainStoresHash).
+func mainStores(pass *analysis.Pass, table Census) {
+	keyer := program.NewKeyer()
+	stores := map[string]map[*ast.FuncDecl]bool{}
+	store := func(field types.Object, decl *ast.FuncDecl) {
+		variable, ok := field.(*types.Var)
+		if !ok || !variable.IsField() || variable.Pkg() == nil {
+			return
+		}
+		key := keyer.Key(variable.Origin())
+		name := variable.Pkg().Name() + "." + strings.TrimPrefix(key, variable.Pkg().Path()+".")
+		if rest, ok := strings.CutPrefix(name, "api.DepsInput."); ok && variable.Pkg().Path() == apiPath {
+			name = "api." + depsType + "." + rest
+		}
+		if _, named := table.DepsFields[name]; !named {
+			return
+		}
+		if stores[name] == nil {
+			stores[name] = map[*ast.FuncDecl]bool{}
+		}
+		stores[name][decl] = true
+	}
+	for _, file := range pass.Files {
+		for _, each := range file.Decls {
+			decl, ok := each.(*ast.FuncDecl)
+			if !ok || decl.Body == nil {
+				continue
+			}
+			ast.Inspect(decl.Body, func(visited ast.Node) bool {
+				switch x := visited.(type) {
+				case *ast.AssignStmt:
+					for _, target := range x.Lhs {
+						if selector, ok := ast.Unparen(target).(*ast.SelectorExpr); ok {
+							if selection, ok := pass.TypesInfo.Selections[selector]; ok && selection.Kind() == types.FieldVal {
+								store(selection.Obj(), decl)
+							}
+						}
+					}
+				case *ast.KeyValueExpr:
+					if key, ok := x.Key.(*ast.Ident); ok {
+						store(pass.TypesInfo.Uses[key], decl)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(table.DepsFields)) {
+		got := mainStoresHash(pass.Fset, slices.Collect(maps.Keys(stores[name])))
+		if pinned, ok := table.MainHashes[name]; ok && pinned == got {
+			continue
+		}
+		report.Absence(pass, 0, "%s: %s: Census.MainHashes pins main's functions that store it at %q, and they hash to %q (%s): read them again against "+
+			"the entry's reason in Census.DepsFields, then pin %q", checkUnread, name, table.MainHashes[name], got, mainStoresNames(stores[name]), got)
+	}
+}
+
+// mainStoresHash is the hash of decls, functions of main, by their names and their text in sorted
+// order: its first 16 hex digits of SHA-256, "" for none.
+func mainStoresHash(fset *token.FileSet, decls []*ast.FuncDecl) string {
+	if len(decls) == 0 {
+		return ""
+	}
+	slices.SortFunc(decls, func(x, y *ast.FuncDecl) int { return strings.Compare(funcDeclName(x), funcDeclName(y)) })
+	var text bytes.Buffer
+	for _, decl := range decls {
+		text.WriteString(funcDeclName(decl) + "\n")
+		_ = printer.Fprint(&text, fset, decl)
+		text.WriteString("\n")
+	}
+	sum := sha256.Sum256(text.Bytes())
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// mainStoresNames names the functions of decls, sorted, "none" for none.
+func mainStoresNames(decls map[*ast.FuncDecl]bool) string {
+	var names []string
+	for decl := range decls {
+		names = append(names, funcDeclName(decl))
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
+// funcDeclName is decl's name, "Recv.Name" for a method.
+func funcDeclName(decl *ast.FuncDecl) string {
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return decl.Name.Name
+	}
+	return types.ExprString(decl.Recv.List[0].Type) + "." + decl.Name.Name
 }
 
 // servedFollows reports, in the pass of the server's main package, each package the server links

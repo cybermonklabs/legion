@@ -344,12 +344,20 @@ type reader struct {
 	// seams is Census.Seams; seamsMet each seam a walk read a stored value of (storedFuncs),
 	// seamStored each one a non-test file writes anything but a setter's parameter in, and
 	// seamSetters, by seam, each function that sets it and that a function of the program calls;
+	// mainWired is Census.DepsFields, mainMet each entry beyond package api's Deps a walk read a
+	// stored value of, and mainStored each such entry a non-test file of the closure writes;
+	// implementers is Census.Implementers, and implementersMet each entry a call a walk met names;
 	// storedNames each variable's or field's key as the census names it (storedName).
-	seams       map[string]string
-	seamsMet    map[string]bool
-	seamStored  map[string]bool
-	seamSetters map[string]map[*node]bool
-	storedNames map[string]string
+	seams           map[string]string
+	seamsMet        map[string]bool
+	seamStored      map[string]bool
+	seamSetters     map[string]map[*node]bool
+	mainWired       map[string]string
+	mainMet         map[string]bool
+	mainStored      map[string]bool
+	implementers    map[string][]string
+	implementersMet map[string]bool
+	storedNames     map[string]string
 }
 
 func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, table Census) *reader {
@@ -367,7 +375,8 @@ func newReader(pass *analysis.Pass, prog *program.Program, files []*ast.File, ta
 		returnsReading: map[followKey]int{}, returnsGuess: map[followKey][]value{}, matches: map[*types.Named]bool{},
 		attributed: map[paramKey]bool{}, converted: map[*program.Func][]string{}, declared: map[string][]string{},
 		seams: table.Seams, seamsMet: map[string]bool{}, seamStored: map[string]bool{}, seamSetters: map[string]map[*node]bool{},
-		storedNames: map[string]string{},
+		mainWired: table.DepsFields, mainMet: map[string]bool{}, mainStored: map[string]bool{}, storedNames: map[string]string{},
+		implementers: table.Implementers, implementersMet: map[string]bool{},
 	}
 	for _, pkg := range prog.Packages {
 		for _, each := range pkg.Converted {
@@ -570,11 +579,19 @@ func packageLevel(variable *types.Var) bool {
 	return variable != nil && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
 }
 
-// calledFunc is the function or method call names, nil for a call through a value or a conversion.
+// calledFunc is the function or method call names, instantiated or not, nil for a call through a
+// value or a conversion.
 func (r *reader) calledFunc(c *ast.CallExpr) *types.Func {
 	info := r.pass.TypesInfo
+	fun := ast.Unparen(c.Fun)
+	switch generic := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(generic.X)
+	}
 	var object types.Object
-	switch fun := ast.Unparen(c.Fun).(type) {
+	switch fun := fun.(type) {
 	case *ast.Ident:
 		object = info.Uses[fun]
 	case *ast.SelectorExpr:
@@ -582,14 +599,6 @@ func (r *reader) calledFunc(c *ast.CallExpr) *types.Func {
 			object = selection.Obj()
 		} else {
 			object = info.Uses[fun.Sel]
-		}
-	case *ast.IndexExpr:
-		if ident, ok := ast.Unparen(fun.X).(*ast.Ident); ok {
-			object = info.Uses[ident]
-		}
-	case *ast.IndexListExpr:
-		if ident, ok := ast.Unparen(fun.X).(*ast.Ident); ok {
-			object = info.Uses[ident]
 		}
 	}
 	fn, _ := object.(*types.Func)

@@ -36,3 +36,14 @@ func HandedTitle(ctx context.Context, pool *pgxpool.Pool, key string) error {
 	_, err := scanTitle(pool.QueryRow(ctx, "select title from rows where key = $1", key))
 	return err
 }
+
+// Pinger is a value that answers a ping, which Ping asserts from any: package api's pass cannot
+// list its types.
+type Pinger interface{ Ping() error }
+
+func Ping(value any) error {
+	if p, ok := value.(Pinger); ok {
+		return p.Ping()
+	}
+	return nil
+}

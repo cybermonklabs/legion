@@ -1607,13 +1607,14 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			return artifactText{}, err
 		}
 	} else {
-		read := s.deps.Docs.TextWithAsks
+		var err error
 		// kept for one release: stored-ask-state
 		if kept {
-			read = s.deps.Docs.KeptText
+			text, err = s.deps.Docs.KeptText(ctx, artifactID, withBlocks)
+		} else {
+			text, err = s.deps.Docs.TextWithAsks(ctx, artifactID, withBlocks)
 		}
-		var err error
-		if text, err = read(ctx, artifactID, withBlocks); err != nil {
+		if err != nil {
 			return artifactText{}, err
 		}
 		if withBlocks {
@@ -1686,15 +1687,17 @@ func (s *server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 		}
 		return texts, nil
 	}
-	read := s.deps.Docs.TextsWithAsks
-	// kept for one release: stored-ask-state
-	if kept {
-		read = s.deps.Docs.KeptTexts
-	}
 	// asked holds the texts of the documents before the first whose text failed, if one did:
 	// documentText reads their blocks and versions before it reads that text, so a failure of
 	// theirs is the error it meets first.
-	asked, askErr := read(ctx, artifactIDs, withBlocks)
+	var asked []docs.AskedText
+	var askErr error
+	// kept for one release: stored-ask-state
+	if kept {
+		asked, askErr = s.deps.Docs.KeptTexts(ctx, artifactIDs, withBlocks)
+	} else {
+		asked, askErr = s.deps.Docs.TextsWithAsks(ctx, artifactIDs, withBlocks)
+	}
 	texts, err := s.describedTexts(ctx, artifactIDs[:len(asked)], asked, withBlocks)
 	if err != nil {
 		return nil, err

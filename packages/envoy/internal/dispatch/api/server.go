@@ -2898,7 +2898,7 @@ func decodeJSONValue(body io.Reader, value any, tooLarge *apiError) ([]byte, err
 		}
 		return nil, invalidJSONBody(err)
 	}
-	if checked, ok := value.(interface{ validateJSONBody([]byte) error }); ok {
+	if checked, ok := value.(memberCheckedBody); ok {
 		if err := checked.validateJSONBody(read.Bytes()); err != nil {
 			return nil, err
 		}
@@ -2909,13 +2909,22 @@ func decodeJSONValue(body io.Reader, value any, tooLarge *apiError) ([]byte, err
 	return read.Bytes(), nil
 }
 
+// memberCheckedBody is a body that checks its own members once it decodes (an issue write's
+// dependency list). It is named, rather than asserted as an interface literal, so the capability
+// census lists the bodies whose checks the decode runs.
+type memberCheckedBody interface{ validateJSONBody([]byte) error }
+
 func invalidJSONBody(err error) error {
 	return errorf(apicode.InvalidJSON, "invalid JSON body: %v", err)
 }
 
+// jsonAnswerWriter is a writer that writes a JSON answer its own way (writeRecipientWriter), named
+// for the census as memberCheckedBody is.
+type jsonAnswerWriter interface{ writeJSON(int, any) }
+
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
-	if writer, ok := w.(interface{ writeJSON(int, any) }); ok {
+	if writer, ok := w.(jsonAnswerWriter); ok {
 		writer.writeJSON(status, body)
 		return
 	}

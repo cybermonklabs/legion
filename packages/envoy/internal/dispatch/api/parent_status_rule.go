@@ -175,11 +175,13 @@ type plannedWrite interface{ issueWrite() issueWriteStep }
 func (step issueWriteStep) issueWrite() issueWriteStep { return step }
 
 // issueWriteLocks is the owner locks that the steps of a plan need, in key order: each step's
-// issue, and its current and new parent.
+// issue, and its current and new parent. Each step's issueWrite is called through plannedWrite,
+// whose method only this package's types implement, rather than through the type parameter, whose
+// instantiations the capability census cannot list.
 func issueWriteLocks[Step plannedWrite](steps []Step) []string {
 	var keys []string
 	for _, planned := range steps {
-		step := planned.issueWrite()
+		step := plannedWrite(planned).issueWrite()
 		keys = append(keys, step.key)
 		if step.parentBefore != nil {
 			keys = append(keys, *step.parentBefore)

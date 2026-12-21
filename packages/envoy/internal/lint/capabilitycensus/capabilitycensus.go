@@ -129,7 +129,7 @@ func judgePass(pass *analysis.Pass, table Census) error {
 		if slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") }) {
 			return nil
 		}
-		return servedPass(pass)
+		return servedPass(pass, table)
 	case apiPath:
 	default:
 		return nil

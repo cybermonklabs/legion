@@ -1880,8 +1880,9 @@ func (s *Sink) funcValues(expression ast.Expr, seen map[*types.Var]bool) []Origi
 
 // elements is where each element of expression, a slice, an array or a map of func values of the
 // body, comes from: each element of a literal, an append or a slicing; through a local the body
-// gives such values alone; and a package-level variable or a field (ReadStored). Any other is
-// unread.
+// gives such values alone; a package-level variable or a field (ReadStored); the function's own
+// variadic parameter, which the body never assigns (ReadVariadic); and what slices.Clone or
+// slices.Clip copies (copiedSlice). Any other is unread.
 func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin {
 	unread := []Origin{s.unreadOf(expression)}
 	switch x := ast.Unparen(expression).(type) {
@@ -1904,6 +1905,8 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 			return unread
 		case packageLevel(variable):
 			return []Origin{{Kind: ReadStored, Var: variable}}
+		case s.VariadicParam(x) >= 0:
+			return []Origin{{Kind: ReadVariadic, Value: s.VariadicParam(x)}}
 		case s.localOf(x) == nil:
 			return unread
 		case seen[variable]:
@@ -1935,6 +1938,9 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 	case *ast.SliceExpr:
 		return s.elements(x.X, seen)
 	case *ast.CallExpr:
+		if copied := copiedSlice(s.info, x); copied != nil {
+			return s.elements(copied, seen)
+		}
 		if s.builtin(x) != "append" || len(x.Args) == 0 {
 			return unread
 		}
@@ -1951,6 +1957,30 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 		return origins
 	}
 	return unread
+}
+
+// SpreadFuncs is where each element of expression, a slice of func values spread into a variadic
+// call, comes from (elements).
+func (s *Sink) SpreadFuncs(expression ast.Expr) []Origin {
+	return s.elements(expression, map[*types.Var]bool{})
+}
+
+// copiedSlice is the slice c copies, a call of slices.Clone or slices.Clip, which holds the
+// elements its argument does; nil for any other call.
+func copiedSlice(info *types.Info, c *ast.CallExpr) ast.Expr {
+	fun := ast.Unparen(c.Fun)
+	if instance, ok := fun.(*ast.IndexExpr); ok {
+		fun = ast.Unparen(instance.X)
+	}
+	selector, ok := fun.(*ast.SelectorExpr)
+	if !ok || len(c.Args) != 1 {
+		return nil
+	}
+	fn, ok := info.Uses[selector.Sel].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "slices" || fn.Name() != "Clone" && fn.Name() != "Clip" {
+		return nil
+	}
+	return c.Args[0]
 }
 
 // Captured is where variable, a parameter, the receiver or a local of the body that a function

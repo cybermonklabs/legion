@@ -5,6 +5,8 @@ package plantinert
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -207,4 +209,126 @@ func TimedFrom(ctx context.Context) error {
 		return Timed(ctx, held.timeouts)
 	}
 	return nil
+}
+
+// Hook runs the check its constructor's parameter stored; every call of NewHook passes a named
+// function, directly or through HookOf's parameter, so each walk follows the field to them.
+type Hook struct{ check func(string) error }
+
+func NewHook(check func(string) error) *Hook { return &Hook{check: check} }
+
+func HookOf(check func(string) error) *Hook { return NewHook(check) }
+
+func (h *Hook) Run(state string) error { return h.check(state) }
+
+// Probe runs the check its constructor's parameter stored; a call of NewProbe passes a map's
+// element, which no walk can read, so the call through the field reports.
+type Probe struct{ check func(string) error }
+
+func NewProbe(check func(string) error) *Probe { return &Probe{check: check} }
+
+func (p *Probe) Run(state string) error { return p.check(state) }
+
+// source replays what it holds through each.
+type source func(each func(string) error) error
+
+// loadWith runs use with a source of its own, and Loaded's literal passes that source on to
+// through, which calls it: a call through a parameter runs what the call the walk came through
+// passes there.
+func loadWith(use func(head int, updates source) error) error {
+	return use(1, func(each func(string) error) error { return each("x") })
+}
+
+func Loaded() error {
+	return loadWith(func(head int, updates source) error {
+		return through(head, updates)
+	})
+}
+
+func through(head int, updates source) error {
+	return updates(func(string) error { return nil })
+}
+
+// RunAll runs each check its variadic parameter is given; RunSpread spreads a local slice of
+// literals into it, and RunPassed spreads its own variadic parameter.
+func RunAll(state string, checks ...func(string) error) error {
+	for _, check := range checks {
+		if err := check(state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func RunSpread(state string) error {
+	checks := []func(string) error{func(string) error { return nil }}
+	checks = append(checks, func(string) error { return nil })
+	return RunAll(state, checks...)
+}
+
+func RunPassed(state string, checks ...func(string) error) error {
+	return RunAll(state, checks...)
+}
+
+// Bells keeps the hooks Add appends, and Ring runs a copy of them.
+type Bells struct{ hooks []func() }
+
+func (b *Bells) Add(hook func()) { b.hooks = append(b.hooks, hook) }
+
+func (b *Bells) Ring() {
+	for _, hook := range slices.Clone(b.hooks) {
+		hook()
+	}
+}
+
+// CheckEach runs each check its variadic parameter is given; a call passes it a type assertion's
+// value after a named function, so the call through check reports.
+func CheckEach(state string, checks ...func(string) error) error {
+	for _, check := range checks {
+		if err := check(state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Ticker's Tick is a field only main stores, which the census's table names.
+type Ticker struct{ Tick func() string }
+
+func (t Ticker) Ticked() string { return t.Tick() }
+
+// onceBounded holds what sync.OnceValue makes of a literal, which a call of it runs.
+var onceBounded = sync.OnceValue(func() error { return Bounded(context.Background()) })
+
+func OnceBounded() error { return onceBounded() }
+
+// shaper's method has an unexported name, which only plantinert's own types implement, though
+// Shaped's assertion takes its value from any; square's runs nothing a rule reads.
+type shaper interface {
+	shape() bool
+}
+
+type square struct{}
+
+func (square) shape() bool { return true }
+
+func Shaped(ctx context.Context, value any) error {
+	if s, ok := value.(shaper); ok && s.shape() {
+		return nil
+	}
+	return Bounded(ctx)
+}
+
+// Pinger's method has an exported name, so a type package api's program does not hold could
+// implement it, and Pinged's assertion takes its value from any: Census.Implementers lists its
+// types.
+type Pinger interface {
+	Ping() error
+}
+
+func Pinged(ctx context.Context, value any) error {
+	if p, ok := value.(Pinger); ok && p.Ping() == nil {
+		return nil
+	}
+	return Bounded(ctx)
 }

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -27,7 +28,8 @@ func (s *server) judgeInertForms(input string) (*ruleAtCall, error) {
 
 // checkInertForms runs, before the one rule the route decides, each call through a func value or
 // an interface that runs nothing a rule reads: plantinert's forms, read from its summary, and the
-// two of package api below (pathValues and stampedOnce).
+// two of package api below (pathValues and stampedOnce). Its rule's argument comes from a generic
+// function of another package instantiated in place (cmp.Or[string]), a static call.
 func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	if err := plantinert.Bounded(ctx); err != nil {
 		return err
@@ -63,7 +65,41 @@ func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	if err := new(plantinert.Gate).Pass(); err != nil {
 		return err
 	}
-	return refuseClosedForm(path.PathValue("state"))
+	if err := plantinert.NewHook(allowState).Run(state); err != nil {
+		return err
+	}
+	if err := plantinert.HookOf(allowStateToo).Run(state); err != nil {
+		return err
+	}
+	if plantinert.NewProbe(anyProbe.(func(string) error)).Run(state) != nil {
+		return nil
+	}
+	if err := plantinert.Loaded(); err != nil {
+		return err
+	}
+	if err := plantinert.RunAll(state, allowState, func(string) error { return nil }); err != nil {
+		return err
+	}
+	if err := plantinert.RunSpread(state); err != nil {
+		return err
+	}
+	if err := plantinert.RunPassed(state, allowStateToo); err != nil {
+		return err
+	}
+	bells := new(plantinert.Bells)
+	bells.Add(func() {})
+	bells.Ring()
+	if plantinert.CheckEach(state, allowState, anyProbe.(func(string) error)) != nil {
+		return nil
+	}
+	if (plantinert.Ticker{}).Ticked() == "" {
+		return nil
+	}
+	relayHooks{}.read()
+	if plantinert.OnceBounded() != nil || plantinert.Shaped(ctx, state) != nil || plantinert.Pinged(ctx, state) != nil {
+		return nil
+	}
+	return refuseClosedForm(cmp.Or[string](path.PathValue("state"), state))
 }
 
 func refuseClosedForm(state string) error {
@@ -96,4 +132,25 @@ func stampedOnce(state string) error {
 		return errUnstamped
 	}
 	return nil
+}
+
+func allowState(state string) error { return nil }
+
+func allowStateToo(state string) error { return nil }
+
+// anyProbe holds what NewProbe is passed, read back by a type assertion, which no walk can read.
+var anyProbe any = allowState
+
+// relayHooks' around is a test seam that answers what to run once a read ends, and read runs what
+// it answers: the result of a call through a seam calls nothing either.
+type relayHooks struct{ around func() func() }
+
+func (h relayHooks) read() {
+	var ended func()
+	if h.around != nil {
+		ended = h.around()
+	}
+	if ended != nil {
+		ended()
+	}
 }

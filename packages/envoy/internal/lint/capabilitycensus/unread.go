@@ -32,8 +32,12 @@ import (
 //     literal they can name there, and report every other. A call through the enclosing function's
 //     own func parameter, or one a literal captures, is an edge to the functions the argument at
 //     that index passes at each call the current walk came through, never at another walk's, and
-//     reports where that argument names no function, a local variable among them. A judge's walk
-//     reaches nothing through a function a call is passed alone (no argument edge), and through an
+//     reports where that argument names no function, a local variable among them. A variable or
+//     a field, or an element of one, that a parameter of another function stored is followed, on
+//     every walk, to what each call of that function passes there (a parameter passed on followed
+//     the same way) and to each function another store of it names, by name, and reports where
+//     one such argument is a value the census cannot follow. A judge's walk reaches nothing
+//     through a function a call is passed alone (no argument edge), and through an
 //     errgroup.Group's Go only where the group's Wait result is carried.
 //
 // A func value that names a function the census holds none of (program.ReadInert), or that a call
@@ -57,11 +61,12 @@ const (
 type shape struct {
 	// through marks a call through a func value: fns are the functions it names, params the
 	// parameters it is, of the enclosing function or of the function that declares a capture, and
-	// held the parameters written into a variable or a field it reads.
+	// stored what each call of a function passes the parameter that function wrote into a variable
+	// or a field the value reads.
 	through bool
 	fns     []*node
 	params  []paramKey
-	held    []paramKey
+	stored  []*node
 	// settled marks a call routeLayerTable or a next-layer parameter settles (readLayers), an
 	// at-call, and judgeStep's call of its judge parameter; bodyReads a call through a value of
 	// the declared body reads' type; quiet a call of a test seam or a Deps field, which calls
@@ -77,13 +82,15 @@ type shape struct {
 }
 
 // unreading is the run's reading of the calls a walk cannot follow: the table's Deps fields, each
-// call's shape, read once, the findings the walks made, the Deps fields a call met, and the
-// declared body reads with the types of the declared judges and body reads. The test seams are the
-// reader's (reader.seams), since a stored value that copies one is read there (storedFuncs).
+// call's shape, read once, the findings the walks made, the calls through a parameter whose
+// report waits for the run's end (unresolved), the Deps fields a call met, and the declared body
+// reads with the types of the declared judges and body reads. The test seams are the reader's
+// (reader.seams), since a stored value that copies one is read there (storedFuncs).
 type unreading struct {
 	depsFields map[string]string
 	shapes     map[*call]*shape
 	findings   map[finding]bool
+	unresolved []unresolved
 	met        map[string]bool
 	bodyReads  []*node
 	judgeType  types.Type
@@ -100,17 +107,19 @@ func (r *run) readUnread(table Census) {
 
 // walkArgs is what a walk keeps to follow func parameters at the calls it came through: the edges
 // into each function whose call runs it itself, the calls through each function's parameters it
-// met, and each function it reached through a value, an interface or an argument rather than by its
-// name.
+// met, each function it reached through a value, an interface or an argument rather than by its
+// name, and each edge a call took through a parameter of its function to what the call the walk
+// came through passes there, which runs its callee as a call naming it does.
 type walkArgs struct {
 	incoming   map[*node][]edge
 	uses       map[*node][]paramUse
 	dispatched map[*node]bool
+	through    map[edge]bool
 }
 
 func (w *walk) arguments() *walkArgs {
 	if w.args == nil {
-		w.args = &walkArgs{incoming: map[*node][]edge{}, uses: map[*node][]paramUse{}, dispatched: map[*node]bool{}}
+		w.args = &walkArgs{incoming: map[*node][]edge{}, uses: map[*node][]paramUse{}, dispatched: map[*node]bool{}, through: map[edge]bool{}}
 	}
 	return w.args
 }
@@ -141,7 +150,8 @@ func (w *walk) dispatchedTo(n *node) bool {
 // walk what the call runs itself, the function literals its value names, and what each parameter
 // it runs through is passed at the calls w came through, but nothing for a go statement's call,
 // whose result reaches no caller; on any other walk what run.callees enters, and those
-// parameters' functions besides.
+// parameters' functions besides. A judge's walk and a pin walk enter as well what a variable or a
+// field that a parameter stored can hold (shape.stored).
 func (w *walk) callees(n *node, c *call) []*node {
 	r := w.run
 	s := r.shapeOf(n, c)
@@ -177,6 +187,13 @@ func (w *walk) callees(n *node, c *call) []*node {
 			}
 		}
 	}
+	if w.judging || w.pinning {
+		for _, fn := range s.stored {
+			if !slices.Contains(callees, fn) {
+				callees = append(callees, fn)
+			}
+		}
+	}
 	if s.settled {
 		return callees
 	}
@@ -184,6 +201,7 @@ func (w *walk) callees(n *node, c *call) []*node {
 		args := w.arguments()
 		args.uses[key.fn] = append(args.uses[key.fn], paramUse{index: key.param, in: n, call: c})
 		for _, fn := range w.paramCallees(n, c, key) {
+			args.through[edge{caller: n, call: c, callee: fn}] = true
 			if !slices.Contains(callees, fn) {
 				callees = append(callees, fn)
 			}
@@ -200,14 +218,15 @@ type paramUse struct {
 	call  *call
 }
 
-// argue keeps e, an edge w took, and, where its call runs its callee itself, follows each call w
-// met through a parameter of the callee to what e's call passes there.
+// argue keeps e, an edge w took, and, where its call runs its callee itself (by its name or
+// through a parameter, walkArgs.through), follows each call w met through a parameter of the
+// callee to what e's call passes there.
 func (w *walk) argue(e edge) {
 	args := w.arguments()
 	if e.call.called == nil || w.run.c.byObject[e.call.called.Origin()] != e.callee {
 		args.dispatched[e.callee] = true
 	}
-	if !w.run.runs(e.caller, e.call, e.callee) {
+	if !w.run.runs(e.caller, e.call, e.callee) && !args.through[e] {
 		return
 	}
 	args.incoming[e.callee] = append(args.incoming[e.callee], e)
@@ -216,6 +235,7 @@ func (w *walk) argue(e edge) {
 			held := edge{caller: use.in, call: use.call, callee: fn}
 			if !slices.Contains(w.edges, held) {
 				w.edges = append(w.edges, held)
+				args.through[held] = true
 				w.argue(held)
 				w.walk(fn)
 			}
@@ -223,15 +243,26 @@ func (w *walk) argue(e edge) {
 	}
 }
 
+// unresolved is a call through a parameter whose function a walk had entered through no call that
+// runs it, where the program's calls of the function pass a value the census cannot follow.
+type unresolved struct {
+	w   *walk
+	n   *node
+	c   *call
+	key paramKey
+}
+
 // paramCallees is what key, a parameter c (a call of n's) runs through, is passed at each call w
-// came through into key's function, or, where w came through none (a walk's origin, a literal
-// only declared), at every call of it the program holds (reader.paramFuncs).
+// came through into key's function, or, where w came through none yet (a walk's origin, a literal
+// only passed so far), at every call of it the program holds (reader.paramFuncs). That reading's
+// report waits for the run's end (unresolved): a call the walk takes later can still run key's
+// function, and argue then reads the parameter at that call.
 func (w *walk) paramCallees(n *node, c *call, key paramKey) []*node {
 	incoming := w.arguments().incoming[key.fn]
 	if len(incoming) == 0 {
 		got := w.run.c.paramFuncs(key.fn, key.param, map[any]bool{})
 		if got.unread {
-			w.run.unreadAt(n, c, "it calls its parameter "+paramName(key)+", which a call of "+key.fn.function()+" passes a value the census cannot follow: "+paramAdvice)
+			w.run.unread.unresolved = append(w.run.unread.unresolved, unresolved{w: w, n: n, c: c, key: key})
 		}
 		return got.fns
 	}
@@ -257,12 +288,18 @@ func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]b
 	if e.caller.name == routeLayersName && key.param >= 0 && key.param < len(key.fn.params) && handlerFunc(key.fn.params[key.param].Type()) {
 		return nil
 	}
-	if local := r.c.localArgument(e.caller, e.call, at); local != "" {
-		r.unreadAt(n, c, "it calls its parameter "+paramName(key)+", which "+e.caller.function()+" passes the local variable "+local+
-			", which names no function the walk follows there: "+paramAdvice)
-		return nil
+	last := at
+	if index >= 0 && index == r.c.variadic(e.callee) {
+		last = r.c.callArity(e.caller, e.call) - 1
 	}
-	argument := r.c.funcArgument(e.caller, e.call, at)
+	for position := at; position <= last; position++ {
+		if local := r.c.localArgument(e.caller, e.call, position); local != "" {
+			r.unreadAt(n, c, "it calls its parameter "+paramName(key)+", which "+e.caller.function()+" passes the local variable "+local+
+				", which names no function the walk follows there: "+paramAdvice)
+			return nil
+		}
+	}
+	argument := r.c.paramArgument(e.caller, e.call, e.callee, index, at)
 	got := r.c.funcsOf(e.caller, argument, false, false, map[any]bool{})
 	fns := slices.Clone(got.fns)
 	unread, inert := got.unread || len(got.seams) > 0, got.inert
@@ -418,21 +455,36 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 			s.params = append(s.params, key)
 		}
 	}
-	s.held = got.held
+	inert := got.inert
+	s.stored = slices.Clone(got.free)
+	for _, key := range got.held {
+		wide := r.c.paramFuncs(key.fn, key.param, map[any]bool{})
+		for _, fn := range wide.fns {
+			if !slices.Contains(s.stored, fn) {
+				s.stored = append(s.stored, fn)
+			}
+		}
+		inert = inert || wide.inert
+		if wide.unread || len(wide.seams) > 0 {
+			s.faults = append(s.faults, "it calls "+expression+", which "+key.fn.function()+" stores from its parameter "+paramName(key)+", and a call of "+
+				key.fn.function()+" passes there a value the census cannot follow: "+paramAdvice)
+		}
+	}
 	for _, name := range got.seams {
 		s.faults = append(s.faults, "it calls "+expression+", "+name+", a func-typed variable or field that no non-test file of its package stores, which "+
-			"Census.Seams does not name a test seam: name it there with its reason, or store the functions it calls")
+			"Census.Seams does not name a test seam, nor Census.DepsFields a field main wires in: name it in one with its reason, or store the "+
+			"functions it calls")
 	}
-	if len(got.params)+len(got.captured) > 0 && len(s.params) == 0 && len(got.fns) == 0 && !got.unread {
+	if len(got.params)+len(got.captured) > 0 && len(s.params) == 0 && len(got.fns) == 0 && len(got.held) == 0 && !got.unread {
 		s.settled = true
 		return s
 	}
 	switch {
 	case got.unread:
 		s.faults = append(s.faults, "it calls "+expression+", a func value the census cannot follow, so a rule or a write beneath it is unread: "+unreadAdvice)
-	case len(got.fns) == 0 && len(s.params) == 0 && len(s.held) == 0 && !got.inert && len(got.seams) == 0:
+	case len(got.fns) == 0 && len(s.params) == 0 && len(got.held) == 0 && !inert && len(got.seams) == 0:
 		s.faults = append(s.faults, "it calls "+expression+", a func value that names no function, so a rule or a write beneath it is unread: "+unreadAdvice)
-	case len(s.held) > 0 || slices.ContainsFunc(got.fns, func(fn *node) bool { return !fn.literal() }):
+	case slices.ContainsFunc(got.fns, func(fn *node) bool { return !fn.literal() && !slices.Contains(got.free, fn) }):
 		s.strict = "it calls " + expression + ", a func value that is no function literal, which a judge's walk and a stop's pin walk follow only where " +
 			"they can name the literal it runs: call the function by its name"
 	}
@@ -552,13 +604,17 @@ func (r *reader) typeParamCall(n *node, c *call) string {
 // other call. The summary keeps the method of each named type of the module that can run
 // something a rule reads (CallSite.Named), so where it keeps none, theirs run nothing the census
 // reads. An interface only main wires in has no conversion in the program, and one whose values
-// are all outside types (a pgx.Tx as a queryer) runs code outside the module.
+// are all outside types (a pgx.Tx as a queryer) runs code outside the module. A method of an
+// unexported name (its Id qualified by its package) only types of the interface's own package
+// implement, which are named types of the module. An interface Census.Implementers names runs the
+// types it lists, which the summary keeps as it keeps any other, so it is read where the program
+// holds each of them; the pass of cmd/dispatch checks the list (servedImplementers).
 func (r *reader) unlisted(c *call) string {
 	if c.site == nil || c.site.Call.Names.Interface == 0 || len(c.site.Named) > 0 {
 		return ""
 	}
 	held := c.site.Func.Package.Interfaces[c.site.Call.Names.Interface-1]
-	if held.Name == "" || !report.InModule(c.site.Callee.Path) {
+	if held.Name == "" || !report.InModule(c.site.Callee.Path) || strings.Contains(held.Methods[c.site.Call.Names.Method].ID, ".") {
 		return ""
 	}
 	if r.interfaces == nil {
@@ -582,8 +638,31 @@ func (r *reader) unlisted(c *call) string {
 	if !unknown(held.Key) {
 		return ""
 	}
+	if listed, named := r.implementers[held.Name]; named {
+		r.implementersMet[held.Name] = true
+		missing := slices.DeleteFunc(slices.Clone(listed), r.holdsType)
+		if len(missing) == 0 {
+			return ""
+		}
+		return "it calls " + c.site.Name + ", whose implementers in Census.Implementers include " + strings.Join(missing, ", ") + ", which package api's " +
+			"program does not hold, so the walk cannot follow them: call a function the program holds, or make package api's program hold the type"
+	}
 	return "it calls " + c.site.Name + ", a method of an interface of the module whose implementations the program cannot list, so the walk cannot tell what " +
-		"it runs: call a function the program holds, or make the value a type of the module that implements it"
+		"it runs: call a function the program holds, make the value a type of the module that implements it, or name the interface in " +
+		"Census.Implementers with the types whose method runs something a rule reads"
+}
+
+// holdsType reports whether the program holds name, "<package name>.<type>", among the types the
+// summary keeps a method of (program.Package's Types).
+func (r *reader) holdsType(name string) bool {
+	for _, pkg := range r.prog.Packages {
+		for _, each := range pkg.Types {
+			if pkg.Name+"."+each.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // receiverShift is 1 where e's call runs its callee, a method, through a value that takes the
@@ -607,9 +686,9 @@ func (r *reader) receiverShift(e edge) int {
 
 // localArgument is the name of the local variable the argument at index of c, a call of caller's
 // syntax, is: a variable caller's own body declares, which is none of its parameters; "" for any
-// other argument.
+// other argument, a spread slice among them, whose elements are read (funcArgument).
 func (r *reader) localArgument(caller *node, c *call, index int) string {
-	if !caller.api || c.expr == nil || index < 0 || index >= len(c.expr.Args) {
+	if !caller.api || c.expr == nil || index < 0 || index >= len(c.expr.Args) || c.expr.Ellipsis.IsValid() && index == len(c.expr.Args)-1 {
 		return ""
 	}
 	ident, ok := ast.Unparen(c.expr.Args[index]).(*ast.Ident)
@@ -772,12 +851,20 @@ func (r *reader) mapMatches() bool {
 	return changed
 }
 
-// unreadFaults is each report the walks made of a call they cannot follow, each Is or As method of
-// the production closure whose form the census cannot read, each entry of Census.Seams no call met,
+// unreadFaults is each report the walks made of a call they cannot follow, a call through a
+// parameter whose function its walk never ran (unresolved) among them, each Is or As method of the
+// production closure whose form the census cannot read, each entry of Census.Seams no call met,
 // that a non-test file stores, or that a function the program calls sets (a setter a non-test
-// caller runs), each entry of Census.DepsFields no call met, and each Deps field the table names
-// that a file of package api stores but as the copy from DepsInput.
+// caller runs), each entry of Census.DepsFields no call met, each Deps field the table names
+// that a file of package api stores but as the copy from DepsInput, and each entry of
+// Census.Implementers that names no interface a call the walks met cannot list.
 func (r *run) unreadFaults() []finding {
+	for _, each := range r.unread.unresolved {
+		if len(each.w.arguments().incoming[each.key.fn]) == 0 {
+			r.unreadAt(each.n, each.c, "it calls its parameter "+paramName(each.key)+", which a call of "+each.key.fn.function()+
+				" passes a value the census cannot follow: "+paramAdvice)
+		}
+	}
 	faults := slices.SortedFunc(maps.Keys(r.unread.findings), func(x, y finding) int {
 		return cmp.Or(cmp.Compare(x.at, y.at), strings.Compare(x.site.Path, y.site.Path), cmp.Compare(x.site.Line, y.site.Line),
 			cmp.Compare(x.site.Column, y.site.Column), strings.Compare(x.message, y.message))
@@ -803,14 +890,27 @@ func (r *run) unreadFaults() []finding {
 				"field that only test code sets: take the entry off, or point it at the seam"))
 		}
 	}
+	depsPrefix := r.c.pass.Pkg.Name() + "." + depsType + "."
 	for _, name := range slices.Sorted(maps.Keys(r.unread.depsFields)) {
-		switch at := r.c.depsStore(strings.TrimPrefix(name, r.c.pass.Pkg.Name()+"."+depsType+".")); {
-		case !r.unread.met[name]:
+		field, deps := strings.CutPrefix(name, depsPrefix)
+		switch {
+		case !r.unread.met[name] && !r.c.mainMet[name]:
 			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.DepsFields names it, and no call a walk enters runs through it as a func-typed field "+
-				"of Deps: take the entry off, or point it at the field"))
-		case at.IsValid():
-			faults = append(faults, finding{at: at, check: checkUnread, subject: name, message: "Census.DepsFields names it a field only the copy from DepsInput " +
-				"stores, and this stores it otherwise: copy it from DepsInput alone, or follow what is stored here"})
+				"main wires in: take the entry off, or point it at the field"))
+		case r.c.mainStored[name]:
+			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.DepsFields names it a field only main stores, and a non-test file of package "+
+				"api's closure stores it: take the entry off and follow what is stored"))
+		case deps:
+			if at := r.c.depsStore(field); at.IsValid() {
+				faults = append(faults, finding{at: at, check: checkUnread, subject: name, message: "Census.DepsFields names it a field only the copy from DepsInput " +
+					"stores, and this stores it otherwise: copy it from DepsInput alone, or follow what is stored here"})
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.c.implementers)) {
+		if !r.c.implementersMet[name] {
+			faults = append(faults, r.c.staleAt(name, checkUnread, "Census.Implementers names it, and no call a walk enters runs a method of it whose "+
+				"implementations the program cannot list: take the entry off, or point it at the interface"))
 		}
 	}
 	return faults
