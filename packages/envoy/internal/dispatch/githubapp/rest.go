@@ -440,7 +440,7 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
 	var refused *restPermitRefusal
 	if errors.As(err, &refused) {
-		return nil, 0, nil, refused.error
+		return nil, 0, nil, refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && !call.raw {

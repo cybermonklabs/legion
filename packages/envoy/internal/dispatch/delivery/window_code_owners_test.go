@@ -716,6 +716,8 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 		{"forced base", "refs/heads/" + base, "a", "b", true, 2},
 		{"base deletion", "refs/heads/" + base, "a", "0", false, 2},
 		{"base creation", "refs/heads/" + base, "0", "b", false, 2},
+		{"SHA-256 base deletion", "refs/heads/" + base, strings.Repeat("a", 64), strings.Repeat("0", 64), false, 2},
+		{"SHA-256 base creation", "refs/heads/" + base, strings.Repeat("0", 64), strings.Repeat("b", 64), false, 2},
 		{"ordinary base", "refs/heads/" + base, "a", "b", false, 1},
 		{"late legacy base push", "refs/heads/" + base, "a", "b", nil, 2},
 		{"legacy nonmoving notification", "refs/heads/" + base, "a", "a", nil, 1},
@@ -743,8 +745,14 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 			}
 			applyPush := func(delivery, before, after string, at time.Time) bool {
 				t.Helper()
+				if len(before) == 1 {
+					before = strings.Repeat(before, 40)
+				}
+				if len(after) == 1 {
+					after = strings.Repeat(after, 40)
+				}
 				push := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: map[string]any{
-					"ref": tc.ref, "before": strings.Repeat(before, 40), "after": strings.Repeat(after, 40), "forced": tc.forced,
+					"ref": tc.ref, "before": before, "after": after, "forced": tc.forced,
 					"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": at.Format(time.RFC3339Nano)},
 				}})
 				wrote, err := RecordWindowEnvelope(withDeliveryID(t.Context(), delivery), r.pool, []string{repo, sibling}, push.Payload)

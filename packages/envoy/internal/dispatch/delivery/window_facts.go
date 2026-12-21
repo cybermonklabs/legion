@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -666,7 +667,7 @@ func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (
 	var invalidationErr error
 	forced := e.p[contracts.GithubPushForcedField]
 	// A queued push from an older listener can't distinguish an update from a rewrite.
-	moved := forced == "true" || before == deletedRef || after == deletedRef ||
+	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
 		(forced == "" && before != "" && after != "" && before != after)
 	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && moved {
 		invalidated, invalidationErr = markWindowBaseForcePush(ctx, pool, e, branch)

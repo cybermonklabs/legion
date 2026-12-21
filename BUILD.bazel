@@ -295,6 +295,12 @@ exports_files(
     ],
 )
 
+# keep
+exports_files(
+    [".github/workflows/e2e.yaml"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The configuration //packages/envoy:squawk_migrations reads.
 # keep
 exports_files(
@@ -396,7 +402,10 @@ exports_files(
     [
         ".gitattributes",
     ],
-    visibility = ["//tools/quality/internal/census:__pkg__"],
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//tools/quality/internal/census:__pkg__",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -422,6 +431,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci-tools/ci-tools.Dockerfile",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
         ".github/private-names.toml",
@@ -843,6 +853,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/commitid:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
