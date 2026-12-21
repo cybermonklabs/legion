@@ -271,7 +271,7 @@ func TestAnUnrecordedChildHoldsAParentBeforeItsRetro(t *testing.T) {
 		"while these Dispatch children of it are open: LEGION-211 (backlog). " +
 		"A parent is accepted after its children, including those that run in another tree. " +
 		"A child of another project runs in that project. Ask its own architect, controller or a person to act on it. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}}
+		record.StatusNotTakenYet + " " + record.ChildStatusRule}}
 	if got := noticesOf(t, pool, "LEGION-208", "retro-held"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the retro-held notices = %+v, want %+v", got, want)
 	}

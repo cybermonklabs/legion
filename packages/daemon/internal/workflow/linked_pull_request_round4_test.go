@@ -63,7 +63,7 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s, want merging at retro: a stacked merge closes nothing", child, base, got.Phase, got.Status)
 	}
 	notice := assertStackedMergeNotice(t, pool, issue)
-	for _, want := range []string{"#43", base, endChildWords} {
+	for _, want := range []string{"#43", base, childStatusWords} {
 		if !strings.Contains(notice.Reason, want) {
 			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link: nothing else ends the child",
 				child, base, notice.Reason, want)

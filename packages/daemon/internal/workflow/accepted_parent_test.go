@@ -488,7 +488,7 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 	}
 }
 
-// Notices and refusals over children include the rule for ending a child (record.EndChildRule);
+// Notices and refusals over children include the child status rules (record.ChildStatusRule);
 // all but the children-first notice also include record.StatusNotTakenYet.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
@@ -535,7 +535,7 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, record.EndChildRule) {
+			if !strings.Contains(text, record.ChildStatusRule) {
 				t.Errorf("the %s text does not include the child ending clause: %q", tc.name, text)
 			}
 			if got := strings.Contains(text, record.StatusNotTakenYet); got != tc.lag {

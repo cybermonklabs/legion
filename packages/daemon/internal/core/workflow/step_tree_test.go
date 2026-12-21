@@ -45,7 +45,7 @@ func TestTheTreeWordsAreTheDaemons(t *testing.T) {
 		name, got, want string
 	}{
 		{"the sentence on a status not taken yet", statusNotTakenYet, record.StatusNotTakenYet},
-		{"the rules for ending a child", endChildRule, record.EndChildRule},
+		{"the rules for ending a child", childStatusRule, record.ChildStatusRule},
 		{"what starts a held parent's retro", heldParentRetroStarts, intake.HeldParentRetroStarts},
 		{"what a parent held for its children waits before", heldBeforeRetro, intake.HeldParentWaitsBefore(phase.Retro)},
 		{"the phase of a parent's wait on its children", string(AwaitingChildren), string(phase.AwaitingChildren)},
@@ -71,7 +71,7 @@ func sameTreeEffects(got, want []Effect) bool {
 					return false
 				}
 			}
-			if strings.Contains(actual.Notice.Why, endChildRule) != strings.Contains(expected.Notice.Why, endChildRule) {
+			if strings.Contains(actual.Notice.Why, childStatusRule) != strings.Contains(expected.Notice.Why, childStatusRule) {
 				return false
 			}
 			actual.Notice.Why = expected.Notice.Why
@@ -90,7 +90,7 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 // hold it and, where childRules, the instructions for a child.
 func heldNoticeWords(before, holding string, childRules bool) string {
 	if childRules {
-		return factLines("LEG-7", before, holding, endChildWords)
+		return factLines("LEG-7", before, holding, childStatusWords)
 	}
 	return factLines("LEG-7", before, holding)
 }

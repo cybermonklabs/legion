@@ -63,7 +63,7 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 	reason := fmt.Sprintf(entered+", and Legion holds it before %[4]s while %[2]s. "+texts.retro+" %[3]s", parent, held.holding(), intake.HeldParentRetroStarts,
 		intake.HeldParentWaitsBefore(from))
 	if texts.childRules {
-		reason += " " + endChildWords
+		reason += " " + childStatusWords
 	}
 	return record.Notice{Kind: "retro-held", Role: record.PlaceRole(record.PlaceRetro, record.PlanStep{}), Phase: phase.Retro, Reason: reason}
 }

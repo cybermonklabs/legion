@@ -259,14 +259,14 @@ const toolFor = (active: LegionToolSession) =>
     session: () => active,
   });
 
-// The daemon's refusals and notices over children carry its rules for ending a child
-// (record.EndChildRule) and its sentence on a status it has not taken yet
+// The daemon's refusals and notices over children carry its child status rules
+// (record.ChildStatusRule) and its sentence on a status it has not taken yet
 // (record.StatusNotTakenYet), and the description gives an architect the same text. The daemon's
-// golden test (`packages/daemon/internal/api`, TestTheEndChildRuleGolden) writes both texts to
-// `end-child-rule.json`. This case holds the description to the file, so a change on either side
+// golden test (`packages/daemon/internal/api`, TestTheChildStatusRuleGolden) writes both texts to
+// `child-status-rule.json`. This case holds the description to the file, so a change on either side
 // alone fails one test or the other. It holds no word of either text.
-test("the legion tool's description carries the daemon's rules for ending a child and its not-taken-yet sentence, as the daemon writes them", () => {
-  const { rule, notTakenYet } = daemonFixture("end-child-rule.json") as {
+test("the legion tool's description carries the daemon's child status rules and its not-taken-yet sentence, as the daemon writes them", () => {
+  const { rule, notTakenYet } = daemonFixture("child-status-rule.json") as {
     readonly rule: string;
     readonly notTakenYet: string;
   };

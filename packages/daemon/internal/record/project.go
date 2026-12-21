@@ -66,10 +66,10 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-const EndChildRule = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
-	"Only a person or the project's controller can park, resume a paused child, or close it by hand."
+const ChildStatusRule = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
+	"Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
 
-const StatusNotTakenYet = "Read the child in Dispatch for its status and any start wait."
+const StatusNotTakenYet = "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
 // runs in (OutOfWorkflow) and its phase is short of done. One still admitted counts, since it

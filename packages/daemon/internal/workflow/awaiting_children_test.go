@@ -290,7 +290,7 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				"The wait ends when no child under " + cwParent + " is open",
 				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
-				record.EndChildRule,
+				record.ChildStatusRule,
 			}, tc.carries...) {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
@@ -710,8 +710,8 @@ const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start 
 // parent holds, and change nothing. A parent whose last open child has gone since the last pass is
 // told that the next pass brings it back. The parent holds a start of reviewing, which comes back as
 // testing, and both refusals say so. The architect's refusals end with its levers, the children:
-// how to act on them, the sentence on a status not taken yet and the rules for ending a child
-// (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
+// how to act on them, the sentence on a status not taken yet and the child status rules
+// (record.StatusNotTakenYet, record.ChildStatusRule), as every refusal over children still in the
 // workflow does. A worker acts on no child, so its refusal ends by naming the architect that does
 // and gives none of the architect's rules.
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
@@ -722,7 +722,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
 	architects := "A child of another project runs in that project. Ask its own architect, controller or a person to act on it. " +
-		record.StatusNotTakenYet + " " + record.EndChildRule
+		record.StatusNotTakenYet + " " + record.ChildStatusRule
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {

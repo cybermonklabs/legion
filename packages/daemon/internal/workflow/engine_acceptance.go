@@ -13,17 +13,17 @@ import (
 )
 
 func endChildrenFirst(hold string) string {
-	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
+	return childStatusWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
 
-const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
+const childStatusWords = record.StatusNotTakenYet + " " + record.ChildStatusRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
 // (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
-const childrenLeave = otherProjectChild + " " + record.EndChildRule
+const childrenLeave = otherProjectChild + " " + record.ChildStatusRule
 
 const otherProjectChild = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
 

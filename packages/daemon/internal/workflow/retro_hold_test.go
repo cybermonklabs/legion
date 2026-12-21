@@ -26,7 +26,7 @@ const heldParentChild = "LEGION-209"
 // retro-held notice ends its own words with.
 const heldParentReason = "LEGION-208 passed its last step, and Legion holds it before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
 	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each child to completion. " + retroHeldStarts + " " +
-	record.StatusNotTakenYet + " " + record.EndChildRule
+	record.StatusNotTakenYet + " " + record.ChildStatusRule
 
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
@@ -348,7 +348,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	beneath := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these issues beneath it are still in the workflow: LEGION-209. " +
 		"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each child to completion. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}
+		record.StatusNotTakenYet + " " + record.ChildStatusRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath}) {
 		t.Fatalf("the retro-held notices after the move back = %+v, want %+v", got, []record.Notice{beneath})
 	}
@@ -363,7 +363,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 		"these Dispatch children of it are open: LEGION-211 (backlog). " +
 		"A parent is accepted after its children, including those that run in another tree. " +
 		"A child of another project runs in that project. Ask its own architect, controller or a person to act on it. " + retroHeldStarts + " " +
-		record.StatusNotTakenYet + " " + record.EndChildRule}
+		record.StatusNotTakenYet + " " + record.ChildStatusRule}
 	if got := noticesOf(t, pool, root.Key, "retro-held"); !reflect.DeepEqual(got, []record.Notice{beneath, open}) {
 		t.Fatalf("the retro-held notices after the child's leave = %+v, want %+v", got, []record.Notice{beneath, open})
 	}

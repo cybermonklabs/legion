@@ -130,8 +130,8 @@ func applyStatusMove(t *testing.T, h *harness, handlers []intake.Handler, id str
 }
 
 // The daemon's guidance and the Legion tool's guidance describe the same Dispatch operation.
-func TestTheEndChildRuleGolden(t *testing.T) {
-	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
+func TestTheChildStatusRuleGolden(t *testing.T) {
+	golden(t, "child-status-rule.json", map[string]string{"rule": record.ChildStatusRule, "notTakenYet": record.StatusNotTakenYet})
 }
 
 // Both the route and the workflow refuse to close a child as a root.
@@ -157,7 +157,7 @@ func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, record.EndChildRule) {
+			if !strings.Contains(text, record.ChildStatusRule) {
 				t.Errorf("ROOT_REQUIRED from %s says %q, want the Dispatch status guidance", tc.name, text)
 			}
 		})

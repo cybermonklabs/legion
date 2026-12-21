@@ -31,7 +31,7 @@ func TestTheRoutesThatWroteAStatusRefuseWithTheDispatchWrite(t *testing.T) {
 		"/legion/v1/children/park":  `{"grantId":"g","issue":"LEGION-209"}`,
 	} {
 		t.Run(path, func(t *testing.T) {
-			if reason := refused(t, post(path, body), http.StatusGone, "ROUTE_REMOVED"); !strings.Contains(reason, record.EndChildRule) {
+			if reason := refused(t, post(path, body), http.StatusGone, "ROUTE_REMOVED"); !strings.Contains(reason, record.ChildStatusRule) {
 				t.Fatalf("POST %s refused with %q, which does not say how to write the status in Dispatch", path, reason)
 			}
 		})

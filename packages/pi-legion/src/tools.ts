@@ -1000,11 +1000,11 @@ export function createLegionTool(deps: {
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
     // controller's operations. tools.test.ts holds two things of this text and no other word of
     // it: every phase worker is given this one description, which names the `verdict` field and
-    // pass|fail, and the description carries the rules for ending a child and the sentence after
-    // them. Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
+    // pass|fail, and the description carries the child status rules and the sentence after
+    // them. Those rules are the words of the daemon's record.ChildStatusRule, and that sentence is the
     // daemon's record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The
-    // daemon's TestTheEndChildRuleGolden writes both texts to
-    // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this
+    // daemon's TestTheChildStatusRuleGolden writes both texts to
+    // packages/contracts/fixtures/daemon-api/child-status-rule.json, and tools.test.ts holds this
     // description to that file, so the copies change together.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
@@ -1118,8 +1118,8 @@ export function createLegionTool(deps: {
         "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
         "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
         "Let those children finish, or ask a person or the project's controller to move them out of the workflow. " +
-        "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. Only a person or the project's controller can park, resume a paused child, or close it by hand. " +
-        "Read the child in Dispatch for its status and any start wait. " +
+        "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate. " +
+        "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started. " +
         "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
         "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +
         "moves it, and you sign off again once each one is done or out of the workflow. " +

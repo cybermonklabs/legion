@@ -157,7 +157,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				if strings.HasPrefix(post, heldSentence) {
 					told++
 				}
-				if strings.Contains(post, record.EndChildRule) || strings.Contains(post, record.StatusNotTakenYet) {
+				if strings.Contains(post, record.ChildStatusRule) || strings.Contains(post, record.StatusNotTakenYet) {
 					t.Errorf("Dispatch was posted %q, which carries the architect's rules for ending a child: a person reads it", post)
 				}
 			}

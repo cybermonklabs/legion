@@ -1,4 +1,0 @@
-{
-  "notTakenYet": "Read the child in Dispatch for its status and any start wait.",
-  "rule": "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue \u003cKEY\u003e --status todo. Only a person or the project's controller can park, resume a paused child, or close it by hand."
-}

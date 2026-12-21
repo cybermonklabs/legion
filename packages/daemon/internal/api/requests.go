@@ -86,7 +86,7 @@ var frozenRemovedRoutes = map[string]int{
 // STALE_PLUGIN_CONTRACT would end the plugin.
 func (s *server) removedRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write the status in Dispatch with your own session; "+
-		"Dispatch decides whether you may, and the daemon takes the write from its event. "+record.EndChildRule)
+		"Dispatch decides whether you may, and the daemon takes the write from its event. "+record.ChildStatusRule)
 }
 
 // requestDecoded is told the pattern of the route and the Go type of every body decodeJSON

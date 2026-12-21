@@ -419,7 +419,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			}
 			notice := assertStackedMergeNotice(t, pool, issue)
-			for _, want := range []string{fmt.Sprintf("#%d", merge.Number), merge.Base, endChildWords} {
+			for _, want := range []string{fmt.Sprintf("#%d", merge.Number), merge.Base, childStatusWords} {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
 				}
@@ -541,7 +541,7 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 					}
 					// No other sentence belongs between the merge announcement and the child instruction.
 					_, body, _ := strings.Cut(notice, ".")
-					if want := noMove + base + fact + check + " " + endChildWords; body != want {
+					if want := noMove + base + fact + check + " " + childStatusWords; body != want {
 						t.Errorf("notice clauses = %q, want %q", body, want)
 					}
 				})
@@ -733,8 +733,8 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				apply("child-merged", childMerge)
 				notice := assertStackedMergeNotice(t, pool, issue)
 				assertStackedNoticeNames(t, notice, childMerge)
-				if name != "done_before_child_merge" && !strings.Contains(notice.Reason, endChildWords) {
-					t.Fatalf("merge notice = %q, want the child ending clause %q", notice.Reason, endChildWords)
+				if name != "done_before_child_merge" && !strings.Contains(notice.Reason, childStatusWords) {
+					t.Fatalf("merge notice = %q, want the child ending clause %q", notice.Reason, childStatusWords)
 				}
 				return notice
 			}
@@ -795,7 +795,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			case "kept_base_merged_too_early":
 				got := mergeChild().Reason
 				for _, want := range []string{"will not reach the default branch `main` through the recorded merge of `" + base + "`",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
+					"production check waits for a later merge of `" + base + "`", childStatusWords} {
 					if !strings.Contains(got, want) {
 						t.Fatalf("merge notice = %q, want it to contain %q", got, want)
 					}
@@ -803,7 +803,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			case "base_merged_in_the_same_second", "base_merge_with_no_time":
 				got := mergeChild().Reason
 				for _, want := range []string{"Legion cannot tell whether its recorded merge came before or after this merge",
-					"production check waits for a later merge of `" + base + "`", endChildWords} {
+					"production check waits for a later merge of `" + base + "`", childStatusWords} {
 					if !strings.Contains(got, want) {
 						t.Errorf("merge notice = %q, want it to contain %q", got, want)
 					}

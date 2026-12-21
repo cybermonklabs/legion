@@ -6,24 +6,24 @@ import (
 )
 
 // The words the architect's texts over children carry, which record.StatusNotTakenYet,
-// record.EndChildRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
+// record.ChildStatusRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
 const (
-	statusNotTakenYet = "Read the child in Dispatch for its status and any start wait."
-	endChildRule      = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
-		"Only a person or the project's controller can park, resume a paused child, or close it by hand."
-	endChildWords         = statusNotTakenYet + " " + endChildRule
+	statusNotTakenYet = "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started."
+	childStatusRule   = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
+		"Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
+	childStatusWords      = statusNotTakenYet + " " + childStatusRule
 	heldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
 		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	heldBeforeRetro   = "its retro"
 	heldBeforeMerge   = "its merge and its retro"
 	otherProjectChild = "A child of another project runs in that project. Ask its own architect, controller or a person to act on it."
-	childrenLeave     = otherProjectChild + " " + endChildRule
+	childrenLeave     = otherProjectChild + " " + childStatusRule
 	waitingOnChildren = "WAITING_ON_CHILDREN"
 )
 
 // retroHoldTexts is what a hold's words say: the clause before the issues it names, what the owner
-// does about them (a format of the parent's key), and whether the rules for ending a child follow,
+// does about them (a format of the parent's key), and whether the child status words follow,
 // which a resting root, a tree of its own, needs none of.
 func retroHoldTexts(code string) (holding, retro string, childRules bool) {
 	switch code {
@@ -43,7 +43,7 @@ func retroHeldWords(parent string, hold retroHold) string {
 	words := fmt.Sprintf("%[1]s passed its last step, and Legion holds it before %[4]s while %[2]s. "+retro+" %[3]s",
 		parent, holding+": "+hold.names, heldParentRetroStarts, hold.before)
 	if childRules {
-		words += " " + endChildWords
+		words += " " + childStatusWords
 	}
 	return words
 }

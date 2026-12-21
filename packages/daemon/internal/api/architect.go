@@ -1652,7 +1652,7 @@ var (
 		forChild: "the design gate belongs to the tree root %s; register it there",
 		notOwner: "the design gate belongs to the tree root %s; its root architect registers it"}
 	closeRootRoute = rootRoute{code: "ROOT_REQUIRED",
-		forChild: "close_root ends the tree root %s. ", rule: record.EndChildRule,
+		forChild: "close_root ends the tree root %s. ", rule: record.ChildStatusRule,
 		notOwner: "close_root ends the tree root %s; its root architect closes it"}
 )
 
