@@ -1152,9 +1152,7 @@ MODULES = {
     ],
     "Cores.Workflow.HeldCompletion": [
         "Cores.Workflow.Fact",
-        "Cores.Workflow.Proofs",
-        "Cores.Workflow.PullRequestRules",
-        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.HeldRelease": [
         "Cores.Workflow.LegacyWaits",
