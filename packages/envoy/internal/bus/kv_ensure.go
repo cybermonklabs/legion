@@ -564,6 +564,23 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if maxAge <= 0 {
 		return 0, nil
 	}
+	return setKeyValueMaxAge(ctx, conn, js, bucket, maxAge)
+}
+
+// ClearKeyValueMaxAge sets the existing bucket's stream to no maximum age when it carries one, on
+// SetKeyValueMaxAge's path: the update writes back the stream's deployed configuration with only
+// its MaxAge changed, its read and its update wait and end as SetKeyValueMaxAge's do, and its error
+// names the bucket's stream the same way, `set KV_envoy_merge_state max age: ...`. On the
+// connection of a client with StreamsOperatorMadeEnvVar set it writes nothing, and the bucket keeps
+// the age its maker gave it.
+func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string) error {
+	_, err := setKeyValueMaxAge(ctx, conn, js, bucket, 0)
+	return err
+}
+
+// setKeyValueMaxAge is SetKeyValueMaxAge for any maxAge, 0 being no age: the read, the gate of
+// StreamsOperatorMadeEnvVar and the update that SetKeyValueMaxAge and ClearKeyValueMaxAge share.
+func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	owner := clientOwning(conn)
 	operatorMade := owner != nil && owner.operatorMade
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())

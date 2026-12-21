@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the seven items an initial fixed-mode apply must report, in table order.
+// madeLines are the ten items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
@@ -26,6 +26,9 @@ var madeLines = []string{
 	"made stream KV_legion_tasks",
 	"made stream ENVOY_CI_EVENTS",
 	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+	"made stream KV_envoy_merge_state",
+	"made stream KV_envoy_webhook_redelivery",
+	"made stream KV_envoy_presence",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -93,7 +96,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5], madeLines[6], madeLines[7], madeLines[8], madeLines[9])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -176,12 +179,12 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the five streams and the one durable by their
-// names, and requires their settings. Those settings are literals here, not values read from
+// stepDeclaredSettings reads, as the jsread service, the eight stores and the revisions durable by
+// their names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
 // and CI events streams' byte limits are the declared values, since each is sized from the
-// readings in topology/testdata. topology.Declared() must name exactly these five streams and this
-// one durable, so a table that grows or shrinks fails here too.
+// readings in topology/testdata. topology.Declared() must name exactly these eight stores and their
+// two durables, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
@@ -236,6 +239,26 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
 			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
+		}},
+		{"KV_envoy_merge_state", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_merge_state.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age limit")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_webhook_redelivery", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_webhook_redelivery.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_presence", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_presence.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, time.Hour, got.MaxAge, "age")
+			require.False(t, got.AllowRollup, "rollup headers")
+			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
+			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
 	}
 	var names []string

@@ -45,8 +45,9 @@ func requireNotMade(t *testing.T, err error, stream string, repair bus.Repair) *
 }
 
 // Each missing store's error names its maker's repair (bus.MissingStoreRepair): the topology Job
-// for a store of its table, ENVOY_CI_EVENTS among them, a restart of the hub's session listener for
-// every other store, and ErrBucketMissing, with no *bus.StoreNotMadeError, for a copied bucket.
+// for a store of its table, ENVOY_CI_EVENTS and the merge-state, webhook redelivery and presence
+// buckets among them, a restart of the hub's session listener for every other store, and
+// ErrBucketMissing, with no *bus.StoreNotMadeError, for a copied bucket.
 // Where the process makes the store with the variable unset, as an owning start makes the stream
 // and an open-or-create bucket open its bucket, the session listener's repair also names the
 // variable's removal; an open that does not make the store, and a store with a row, never do. Each
@@ -55,11 +56,14 @@ func TestEachMissingStoreNamesItsMakersRepair(t *testing.T) {
 	t.Parallel()
 	removal := "remove " + bus.StreamsOperatorMadeEnvVar + " from this process"
 	for stream, want := range map[string]bus.Repair{
-		topology.CIEventsStream:        bus.RepairTopologyJob,
-		bus.Stream:                     bus.RepairSessionListener,
-		"KV_" + bus.LegionAgentBucket:  bus.RepairSessionListener,
-		"KV_" + bus.RoleClaimBucket:    bus.RepairBucketsCreate,
-		"KV_" + bus.KnownSessionBucket: bus.RepairBucketsCreate,
+		topology.CIEventsStream:             bus.RepairTopologyJob,
+		"KV_" + bus.MergeStateBucket:        bus.RepairTopologyJob,
+		"KV_" + bus.WebhookRedeliveryBucket: bus.RepairTopologyJob,
+		"KV_envoy_presence":                 bus.RepairTopologyJob,
+		bus.Stream:                          bus.RepairSessionListener,
+		"KV_" + bus.LegionAgentBucket:       bus.RepairSessionListener,
+		"KV_" + bus.RoleClaimBucket:         bus.RepairBucketsCreate,
+		"KV_" + bus.KnownSessionBucket:      bus.RepairBucketsCreate,
 	} {
 		require.Equal(t, want, bus.MissingStoreRepair(stream), "the repair of %s", stream)
 	}
@@ -67,6 +71,9 @@ func TestEachMissingStoreNamesItsMakersRepair(t *testing.T) {
 	requireNotMade(t, ciEvents, topology.CIEventsStream, bus.RepairTopologyJob)
 	require.ErrorContains(t, ciEvents, bus.RepairTopologyJob.String())
 	require.NotContains(t, ciEvents.Error(), removal, "a store with a row named the variable's removal")
+	mergeState := bus.StoreNotMade("KV_"+bus.MergeStateBucket, true, nil)
+	require.ErrorContains(t, mergeState, bus.RepairTopologyJob.String())
+	require.NotContains(t, mergeState.Error(), removal, "a bucket with a row named the variable's removal")
 	notMaking := bus.StoreNotMade(bus.Stream, false, nil)
 	require.ErrorContains(t, notMaking, bus.RepairSessionListener.String())
 	require.NotContains(t, notMaking.Error(), removal, "a process that never makes the store named the variable's removal")
