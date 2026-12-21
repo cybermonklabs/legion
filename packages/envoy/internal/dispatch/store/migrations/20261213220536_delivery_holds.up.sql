@@ -9,6 +9,8 @@ alter table message_deliveries add constraint message_delivery_held_reason_valid
 
 create table session_holds (
   session_id text primary key,
+  -- api.recordSessionHeld refuses a count past the integer range (fitsIntegerColumn).
+  -- squawk-ignore prefer-bigint-over-int
   held_count integer not null check (held_count > 0),
   held_reason text not null check (held_reason in ('record_unsaved', 'behind_undecided'))
 );

@@ -11,6 +11,8 @@ alter table message_deliveries
     check ((handoff is not distinct from 'recorded') = (handed_over_at is not null)) not valid,
   add constraint message_delivery_taken_valid
     check (taken is null or (write_receipt = 'taken' and taken->>'reason' in ('row_unsaved', 'turn_incomplete'))) not valid,
+  -- The same ALTER TABLE re-adds the widened check, which still admits every earlier value.
+  -- squawk-ignore ban-drop-constraint
   drop constraint message_write_receipt_valid,
   add constraint message_write_receipt_valid
     check (write_receipt in ('pending', 'written', 'unconfirmed', 'taken')) not valid;
