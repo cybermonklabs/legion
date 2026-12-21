@@ -401,6 +401,12 @@ func abCases() []abCase {
 	pushed, back := abGitHub("h3"), abGitHub("h2")
 	appAtRerun := abAppApproves(22, "h2", 2)
 	appAtRerun.Submitted = 400
+	// The same App review as appAtRerun naming no entry, as a claim that served no task of the rerun
+	// submits it or a replay of such a submission carries it, and naming entry 1, the run before the
+	// rerun's.
+	appNoEntry, appEarlier := appAtRerun, appAtRerun
+	appNoEntry.Entry, appEarlier.Entry = 0, 1
+	rerunHeld := abView{Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2", Reruns: []int64{4}}
 	yes := Approval{Yes: true, Head: "h2"}
 	return []abCase{{
 		name:    "a_an_approving_review_of_the_head_sets_yes",
@@ -472,5 +478,17 @@ func abCases() []abCase {
 		want: abView{Approval: yes, Head: "h2", Base: abBase, ResetWhy: abWhyNewWork, MergerTold: "hold@h2",
 			Reruns: []int64{4}},
 		control: "a person's approval during the reviewer's rerun sets yes, but no merge is told while that rerun is owed (tellMerger)",
+	}, {
+		name:    "i3_an_app_review_of_no_entry_decides_no_rerun",
+		start:   rerun,
+		event:   abReview(rerun, appNoEntry),
+		want:    rerunHeld,
+		control: "an App review of the reviewer's rerun that names no entry decides nothing: it must name the rerun's own entry (reviewOn); i1 is the same review naming it",
+	}, {
+		name:    "i4_an_app_review_of_an_earlier_entry_decides_no_rerun",
+		start:   rerun,
+		event:   abReview(rerun, appEarlier),
+		want:    rerunHeld,
+		control: "an App review of the reviewer's rerun that names the entry of the run before it decides nothing (reviewOn's entry fence)",
 	}}
 }
