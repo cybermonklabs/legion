@@ -207,7 +207,6 @@ const (
 	// starts a turn or a process again, the pod is replaced, or a person confirms that its
 	// workspace may go (pods.IdleDecline.Confirmed).
 	IdleHoldWorkspaceNoReader
-	// IdleHoldVerifying keeps a merged issue's pod until its close, even with no live claim.
 	IdleHoldVerifying
 	// IdleHoldUnownedWorkspaceNoReader: IdleHoldWorkspaceNoReader for a pod with no live claim
 	// (NoRoleDiskHold), where the act deletes the disk.
@@ -433,27 +432,17 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 		view.CheckLookOpen && !pods.InWorkflowNotLingering(ordinary, root, record.OutOfWorkflow) {
 		return LeftPodClose(view, now, idle)
 	}
-	// Where neither the issue's own standing nor a retro after its close keeps the pod live, the
-	// open check alone makes it the release's. Without the check LeftPodClose would decide such a
-	// pod, and the hold that rule keeps for a suspension that holds stays here (below).
-	withoutCheck := issue
-	withoutCheck.CheckOpen = false
-	checkOnly := !pods.InWorkflowNotLingering(withoutCheck, root, record.OutOfWorkflow)
 	if view.Paused {
 		return IdleDecision{Hold: IdleHoldPaused}
 	}
 	if view.PauseHeld {
 		return IdleDecision{Hold: IdleHoldPauseHeld}
 	}
-	// A look open here is on a live issue. In verifying it is the look of the change the issue
-	// verifies, and it holds the pod until its report or its bound, whether or not a turn of it
-	// runs. Outside verifying it is not the look of the change the issue works now, whether a new
-	// run (record.RunsAgain) or the next change while the check stays open, and it holds nothing
-	// of that change's pod, which the rules below decide.
-	if view.CheckOpen && view.CheckLookOpen && issue.Phase == phase.Verifying {
-		return IdleDecision{Hold: IdleHoldCheckLookOpen}
-	}
+	// An open look keeps the more specific hold while the issue is verifying.
 	if issue.Phase == phase.Verifying {
+		if view.CheckOpen && view.CheckLookOpen {
+			return IdleDecision{Hold: IdleHoldCheckLookOpen}
+		}
 		return IdleDecision{Hold: IdleHoldVerifying}
 	}
 	if view.IsRoot() && view.Root.AwaitingPerson && !view.Root.Answered {
@@ -479,6 +468,11 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 			return IdleDecision{Hold: IdleHoldInTurn}
 		}
 	}
+	// Only an open check makes some closed pods eligible for release. Keep the suspension
+	// protection that the ordinary close would have applied to those pods.
+	withoutCheck := issue
+	withoutCheck.CheckOpen = false
+	checkOnly := !pods.InWorkflowNotLingering(withoutCheck, root, record.OutOfWorkflow)
 	if checkOnly {
 		for _, c := range view.Claims {
 			if c.SuspensionHolds() {

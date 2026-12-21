@@ -512,9 +512,7 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // itself (arrive, which writes the status testing and no message, the task done at its merge and
 // the issue in verifying over it), the stored wait with the moment of the entry, since when the
 // issue waits (GitHub's merged_at of the merge), read on the issue as the move wrote it
-// (storeEnteredWait), publication of close-wait.md and the first read of the checks. The
-// controller reads that evidence rather than waking the architect just because the issue waits.
-// The move starts nobody and suspends nothing.
+// (storeEnteredWait), publication of close-wait.md and the first read of the checks.
 //
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
 // whether the merger's completion of the generation that merged is still owed
@@ -597,8 +595,6 @@ func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.Wa
 	return nil
 }
 
-// waitEntered publishes the wait and queues its first read. The log names both merges when a
-// different pull request triggered the entry from the one whose checks decide the close.
 func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, pr *record.PullRequest) error {
 	if err := e.publishWait(ctx, tx, issue); err != nil {
 		return err
@@ -606,12 +602,12 @@ func (e *Engine) waitEntered(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err := e.askCloseRead(ctx, tx, issue); err != nil {
 		return err
 	}
-	applied := ""
+	triggeringMerge := ""
 	if pr != nil && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
-		applied = prName(pr.Repo, pr.Number)
+		triggeringMerge = prName(pr.Repo, pr.Number)
 	}
 	e.logOnCommit(ctx, "workflow: a merged issue waits in verifying for the checks of its goal", "issue", issue.Key, "tree", issue.Tree,
-		"pullRequest", prName(issue.Merge.Repo, issue.Merge.Number), "applied", applied, "beneath", view.wait.Beneath)
+		"pullRequest", prName(issue.Merge.Repo, issue.Merge.Number), "applied", triggeringMerge, "beneath", view.wait.Beneath)
 	return nil
 }
 
@@ -1372,8 +1368,6 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 	return since, found
 }
 
-// tellAtOnce reports a changed check that needs action: a failure, a pass and fail at one
-// commit, a check that Dispatch omitted, or a change to what a person approved.
 func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait, wait record.CloseWait) error {
 	stood := func(check record.WaitCheck) bool {
 		for _, was := range old.Checks {
@@ -1384,16 +1378,13 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return false
 	}
 	for _, check := range stored.Checks {
-		if stood(check) {
-			continue
-		}
 		switch {
-		case check.Answer == dispatch.PassStandsNo && check.Reason == dispatch.PassStandsReasonFail:
+		case check.Answer == dispatch.PassStandsNo && check.Reason == dispatch.PassStandsReasonFail && !stood(check):
 			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "check-failed", Role: claim.RoleArchitect,
 				Reason: checkFailedReason(issue, check.ID, wait)}); err != nil {
 				return err
 			}
-		case check.Answer == dispatch.PassStandsUnknown && check.Reason == dispatch.PassStandsReasonPassAndFail:
+		case check.Answer == dispatch.PassStandsUnknown && check.Reason == dispatch.PassStandsReasonPassAndFail && !stood(check):
 			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "check-unknown", Role: claim.RoleArchitect,
 				Reason: fmt.Sprintf("Check %s of %s has a pass and a fail at one commit. Dispatch counts no pass of it, and no later pass at that commit ends it.", check.ID, issue.Key)}); err != nil {
 				return err
@@ -1555,8 +1546,6 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 	return nil
 }
 
-// tellEachStanding reports the other holds at the first controller tick of the UTC day. A
-// listed check with no pass is for the controller to see on its own tick.
 func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	now := e.now()
 	for _, live := range issues {
@@ -1573,22 +1562,22 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 		if told := issue.StandingToldAt; told != nil && told.UTC().Format(time.DateOnly) == now.UTC().Format(time.DateOnly) {
 			continue
 		}
-		view, err := e.closeWait(ctx, tx, *issue)
+		stored, err := storedWaitOf(*issue)
+		if err != nil {
+			return err
+		}
+		view, err := e.closeWaitFrom(ctx, tx, *issue, stored)
 		if err != nil {
 			return err
 		}
 		if view.wait.Done() {
 			continue
 		}
-		stored, err := storedWaitOf(*issue)
-		if err != nil {
-			return err
-		}
 		lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
 		if err != nil {
 			return err
 		}
-		terms := standingTerms(*issue, stored, lingers)
+		terms := architectStandingTerms(*issue, stored, lingers)
 		if len(terms) == 0 {
 			continue
 		}
@@ -1605,9 +1594,7 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 	return nil
 }
 
-// standingTerms leaves listed checks without a pass to the controller. The other terms can
-// identify distinct issues, defects, or unread or changed documents an architect can act on.
-func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) []string {
+func architectStandingTerms(issue record.Issue, stored record.StoredWait, lingers bool) []string {
 	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var terms []string
 	if unread := stored.Unread; unread != nil {
