@@ -1928,15 +1928,21 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 		return false, err
 	}
 	step := joinedStep{place: reviewPosition(s), row: row, run: run, byReport: true}
+	if step.named, err = e.reportNamed(ctx, tx, s, task, step.place, run); err != nil {
+		return false, err
+	}
+	var fails []joinedFailure
+	goesOn := false
+	if !step.passed() {
+		if fails, goesOn, err = e.joinedFailures(ctx, tx, s, task, []joinedStep{step}); err != nil || len(fails) == 0 || len(fails[0].named) == 0 {
+			return false, err
+		}
+	}
 	if step.passed() {
 		if err := e.passAttestedByReport(ctx, tx, s, task, step); err != nil {
 			return false, err
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
-	}
-	fails, goesOn, err := e.joinedFailures(ctx, tx, s, task, []joinedStep{step})
-	if err != nil || len(fails) == 0 || len(fails[0].named) == 0 {
-		return false, err
 	}
 	if err := e.recordJoinedFailures(ctx, tx, s, task, fails); err != nil {
 		return false, err
