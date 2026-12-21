@@ -1815,7 +1815,9 @@ step_test(
 # Job test-x86_64: the check that no migration a database may have run is edited without its
 # replaces line, run from the root: the edited-migrations command with `--base`, the commit
 # the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# through git. `env` runs the command by its runfiles path, which checkout.sh expands. Its data are
+# the three directories it compares (the stores of its main.go): Dispatch's and the broker's
+# migrations and the event store's schema.
 # keep
 step_test(
     name = "edited_migrations",
@@ -1826,7 +1828,9 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        ":tree",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/telemetry:files_schema_any",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
     env_inherit = ["LEGION_BASE_SHA"],
