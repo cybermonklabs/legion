@@ -66,8 +66,6 @@
  * and of `dispatch-api-constants.ts`.
  */
 export type * from "./dispatch-api.generated";
-// Answer requests are v2-only; use their generated types at the package entry too.
-export type { CreateGoingRequestInput, GoingRequest } from "./dispatch-api-v2";
 export * from "./dispatch-api-asks";
 export * from "./dispatch-api-comments";
 export * from "./dispatch-api-constants";
@@ -89,3 +87,5 @@ export * from "./dispatch-api-search";
 export * from "./dispatch-api-sessions";
 export * from "./dispatch-api-targeted";
 export * from "./dispatch-api-user";
+// Answer requests are v2-only; use their generated types at the package entry too.
+export type { CreateGoingRequestInput, GoingRequest } from "./dispatch-api-v2";
