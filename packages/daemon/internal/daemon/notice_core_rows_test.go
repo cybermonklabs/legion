@@ -365,9 +365,16 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		for _, p := range r.listener.to(topic) {
 			keys = append(keys, p.key)
 		}
-		if !slices.Contains(keys, record.OutboxKey(first)) || !slices.Contains(keys, record.OutboxKey(second)) {
-			t.Fatalf("published to the architect under %v, want both notices' keys, %s and %s\nlog:\n%s", keys,
-				record.OutboxKey(first), record.OutboxKey(second), r.logged.String())
+		// #10823 adds the row's stored timestamp to the key. This case measures which
+		// rows the runner published, independently of the chosen wire key version.
+		hasRow := func(id int64) bool {
+			want := record.OutboxKey(id)
+			return slices.ContainsFunc(keys, func(key string) bool {
+				return key == want || strings.HasPrefix(key, want+":")
+			})
+		}
+		if !hasRow(first) || !hasRow(second) {
+			t.Fatalf("published to the architect under %v, want both rows %d and %d\nlog:\n%s", keys, first, second, r.logged.String())
 		}
 	})
 	t.Run("F3 a notice to a failed architect whose start is queued is written on its issue at Envoy's dead letter", func(t *testing.T) {
@@ -439,9 +446,18 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		end := r.clock.Add(noticeBound + fault.BackoffMost + time.Minute)
 		r.run()
 		for r.clock.Before(end) {
-			next, ok := r.nextAt(id)
-			if !ok {
+			// Follow the issue's carrier, including any copy put into the outbox in
+			// place of the first row by the old runner, to exercise the copy limit.
+			var due *time.Time
+			if err := r.pool.QueryRow(t.Context(), `select min(next_at) from outbox where issue = $1 and kind = 'notice'`, "LEGION-1").Scan(&due); err != nil {
+				t.Fatal(err)
+			}
+			if due == nil {
 				break
+			}
+			next := due.UTC()
+			if !next.After(r.clock) {
+				next = r.clock.Add(time.Second)
 			}
 			if next.After(end) {
 				next = end
@@ -454,26 +470,33 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		}
 		r.onItsIssue("LEGION-1", "phase-finished", id)
 	})
-	t.Run("F11 a notice the listener keeps waits for Envoy's dead letter, then is written on its issue", func(t *testing.T) {
+	t.Run("F11 a notice stored for a live holder waits for Envoy's dead letter, then is written on its issue", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 		topic := architectTopic(t, "LEGION-1")
-		r.listener.unhold(topic)
 		id := r.queue("LEGION-1", phaseFinished)
 		r.run()
+		r.toldOnce(topic, "phase-finished")
+		if _, held := r.nextAt(id); !held {
+			t.Fatalf("row %d finished when Envoy stored it; want it held for a take, dead letter, or bound", id)
+		}
 		r.after(noticeKeep + time.Minute)
 		r.notOnItsIssue("LEGION-1")
 		r.report(intake.NoticeReportExpired, topic, id)
 		r.onItsIssue("LEGION-1", "phase-finished", id)
 	})
-	t.Run("F11 with no dead letter, a notice the listener keeps is written on its issue at the core's bound", func(t *testing.T) {
+	t.Run("F11 without a report, a notice stored for a live holder is written on its issue at the core's bound", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateWorking, "ses_arch")
-		r.listener.unhold(architectTopic(t, "LEGION-1"))
+		topic := architectTopic(t, "LEGION-1")
 		id := r.queue("LEGION-1", phaseFinished)
 		r.run()
+		r.toldOnce(topic, "phase-finished")
+		if _, held := r.nextAt(id); !held {
+			t.Fatalf("row %d finished when Envoy stored it; want it held for a take, dead letter, or bound", id)
+		}
 		r.after(noticeKeep + time.Minute)
 		r.notOnItsIssue("LEGION-1")
 		r.after(noticeLag)
@@ -483,6 +506,7 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		owner := suspendedArchitect(t, r.sup, "LEGION-2", supervise.SuspendedByOperator)
+		r.listener.unhold(architectTopic(t, "LEGION-2"))
 		id := r.queue("LEGION-2", record.Notice{Kind: record.CoreObligationOwnerNotice, Role: claim.RoleArchitect, Claim: owner,
 			Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-2/a", Episode: 7}, Reason: "the step's work point came"})
 		r.run()
@@ -519,6 +543,7 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
 		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateRetired, "ses_arch")
+		r.listener.unhold(architectTopic(t, "LEGION-1"))
 		id := r.queue("LEGION-1", record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: "the pod holds unpushed work"})
 		r.run()
 		r.run()
