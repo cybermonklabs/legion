@@ -19,13 +19,17 @@
 // 700 to 4,500 deliveries a minute nearly every attempt is OK, and a listing of every status read
 // all of them to find 0 or 1 failure. GitHub judges a GUID with an OK attempt delivered, whatever
 // its failures, and the OK attempt a GUID with a failure can have is a redelivery's answer. So each
-// request marks its record awaiting that answer (record.Awaiting), the record is due at once, and
-// the next sweep reads GitHub's OK attempts (status=success) back to the oldest request awaiting
-// its answer, less listingLookback, and closes the record on its OK answer; a failed answer is in
-// the listing of failed attempts. A record is not asked for again while its answer is unread,
-// however long ago its request was: a listing of OK attempts a cap or a limit cuts short keeps its
-// progress (answersProgress), and the next sweep reads the rest. With no request awaiting, a sweep
-// reads no OK attempt (answerWindow).
+// request GitHub accepted, or whose answer was lost, marks its record awaiting that answer
+// (record.Awaiting; a request GitHub refused with a status sent nothing), the record is due at
+// once, and the next sweep reads GitHub's OK attempts (status=success) back to the oldest request
+// awaiting its answer, less listingLookback, and closes the record on its OK answer; a failed
+// answer is in the listing of failed attempts. A read that finds no answer while the next request
+// is not due moves awaiting to that sweep's start, and a new request needs that sweep's read, so an
+// answer GitHub logs late is read before the delivery is asked for again. A record is not asked
+// for again while its answer is unread, however long ago its request was: what a cap or a limit
+// leaves of the OK attempts is kept (answersProgress), and each sweep reads its newest OK attempts
+// down to the last read's start less listingLookback, then every stretch still owed. With no
+// request awaiting, a sweep reads no OK attempt (answerWindow).
 // GitHub documents no status code for an attempt that got no HTTP answer (a timeout, a refused or
 // reset connection), which neither listing returns, so the sweep never redelivers one: in the
 // seven days before 2026-12-21T03:33Z, Dispatch's sweep, listing every status, redelivered 4,619
@@ -60,8 +64,9 @@
 // into the sweep, and so does an OK redelivery of a delivery whose record is still open, which
 // closes that record (openRedelivered). A listing a failure, a rate limit or a cap cuts short leaves
 // its progress, and the next sweep takes it up at the first page this one did not finish; the OK
-// attempts read for answers keep no progress. One sweep reads at most defaultListingPages pages,
-// which bounds the first listing after a gap in which every delivery failed, the listener down.
+// attempts read for answers keep theirs apart (answersProgress). One sweep reads at most
+// defaultListingPages pages, paced Sweeper.ListingPace apart, which bounds the first listing after
+// a gap in which every delivery failed, the listener down.
 //
 // A sweep whose cursor names a judged attempt measures how late GitHub logs failed attempts
 // (lateness.go), with no request more than it sends anyway: every attempt down to the end of its
@@ -189,10 +194,11 @@
 //   - hold (holdKey): the sweep's rate-limit hold (hold): until, the time before which no sweep
 //     sends GitHub a request; strikes, the limits met in the current run of them; and struck_at,
 //     the last of those. A sweep that finishes clear of it deletes it.
-//   - answers (answersKey): a listing of OK attempts read for answers that a cap, a rate limit or
-//     a failure cut short (answersProgress): top, the start of the sweep that began it; next, the
-//     link of the first page it did not read; and bound, the time it ends at. A sweep that reads
-//     the rest, or that no request still needs it for, deletes it.
+//   - answers (answersKey): what a cap, a rate limit or a failure left unread of the OK attempts
+//     read for answers (answersProgress): top, the start of the last sweep that read them; and
+//     owed, newest first, each unread stretch's next (the link of its first unread page), upper
+//     (the delivered_at of the oldest attempt read above it) and bound (the time it ends at). A
+//     sweep that reads every stretch, or that no request still needs it for, deletes it.
 //   - since: the progress older builds kept for the operator's sweeps given a window of their own,
 //     which a bucket may still hold until its TTL; no sweep reads or writes it.
 //
@@ -232,8 +238,8 @@
 //     compare-and-set over the revision the sweeper read (writeState): it creates the key when that
 //     revision is zero and otherwise updates the key only at that revision. A record write that
 //     loses the race is written false with no error, since another sweeper decided the delivery
-//     first (putRecord); a cursor write or a strike that loses it is dropped (writeCursor,
-//     rateLimited). The index entries, the marker, the listing progress and the answers progress
+//     first (putRecord); a cursor write that loses it is dropped (writeCursor), and a hold write
+//     that loses it reads the hold again and keeps the later until (updateHold). The index entries, the marker, the listing progress and the answers progress
 //     are not compare-and-set writes: entries are written with Put (putPending) and deleted with
 //     Delete (dropPending), the marker is written with Put (backfillIndex), and the progress with
 //     Put and Delete (saveProgress, saveAnswers), so two sweepers writing one key have nothing to
@@ -257,11 +263,13 @@
 //     or the oldest listed, firstDeliveredAt) is 72 hours (retention) old or older is written
 //     expired (expire); a record awaiting an answer (awaitingSince) stops awaiting when the newest
 //     failed attempt is newer than the attempt its last request named, or when the sweep has read
-//     every OK attempt since that request (answerWindow.covers), and is otherwise held, deciding
-//     nothing; a record that names no entry is written again so that it has one; a record whose
+//     every OK attempt since that request (answerWindow.covers) and its next request is due, awaits
+//     from this sweep's start when that read found none and the next request is not due, and is
+//     otherwise held, deciding nothing; a record that names no entry is written again so that it has one; a record whose
 //     next_attempt_at is still ahead is waiting, and written again only when its seen or awaiting
 //     moved; otherwise the claim is written, the request made, and GitHub's answer written over
-//     the claim (recordOutcome): attempts or refusals counted, last_attempt_at and awaiting set,
+//     the claim (recordOutcome): attempts or refusals counted, last_attempt_at set, awaiting set
+//     unless GitHub refused the request with a status,
 //     next_attempt_at nine tenths of the backoff after the claim, and expired at a 404 (expire);
 //     at a rate limit the claim is undone (undoClaim).
 package redeliver

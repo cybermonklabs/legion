@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -589,6 +590,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		// delivery is decided, and asked for, again, once the sweep has read for the answer to the
 		// request the claimant may have sent (awaitingSince).
 		current.Awaiting = later(current.Awaiting, current.ClaimedAt)
+		current.LastAttemptAt = later(current.LastAttemptAt, current.ClaimedAt)
 		current.InFlight, current.ClaimedAt = false, time.Time{}
 	}
 	since := current.awaitingSince(now)
@@ -636,7 +638,7 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		case decision.unseen && newest.ID > current.Delivery.ID:
 			// GitHub logged a failed attempt after the one the last request named: the answer.
 			current.Awaiting = time.Time{}
-		case !answers.covers(since, now):
+		case !answers.covers(since, current.LastAttemptAt, now):
 			decision.held = true
 			return decision, false, nil
 		case now.Before(current.NextAttemptAt):
@@ -705,12 +707,12 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 	}
 	answered := current
 	answered.LastAttemptAt = claim.ClaimedAt
-	// A request GitHub accepted, or one whose answer was lost, awaits its answer: GitHub may have
-	// redelivered under it, and an OK answer is only in GitHub's listing of OK attempts. The record
-	// is due at once (attention), so the next sweep reads for that answer. A request GitHub
-	// refused with a status sent nothing, and awaits nothing.
+	// A request GitHub accepted, or one whose answer was lost or was a server error, awaits its
+	// answer: GitHub may have redelivered under it, and an OK answer is only in GitHub's listing of
+	// OK attempts. The record is due at once (attention), so the next sweep reads for that answer. A
+	// request GitHub refused with a client error (4xx) sent nothing, and awaits nothing.
 	var refused *githubapp.StatusError
-	if err == nil || !errors.As(err, &refused) {
+	if err == nil || !errors.As(err, &refused) || refused.Status >= http.StatusInternalServerError {
 		answered.Awaiting = claim.ClaimedAt
 	}
 	// The next request is due nine tenths of the backoff after this request, not the whole of it,

@@ -21,18 +21,25 @@ body: |-
   stretch the judged id of the listing it is the rest of. A cursor without `judged` lists back to
   that sweep's start less two minutes by time alone.
 
-  A redelivery's OK answer is not in that listing, so each request marks its record `awaiting`
-  (the request's time) and the next sweep reads the OK attempts (`status=success`) back to the
-  oldest request awaiting its answer, less 30 seconds, and closes the record on its OK answer; a
-  failed answer is in the listing of failed attempts. A record is not asked for again while its
-  answer is unread, however long ago its request was: a listing of OK attempts the 600-page cap
-  cuts short keeps its progress under the bucket key `answers`, and the next sweep reads the rest.
-  A sweep with no request awaiting its answer reads no OK attempt, so it nearly always sends one
-  listing request.
-  The summary line counts the pages of OK attempts in `answer_requests=`. An attempt that got no
-  HTTP answer, for which GitHub documents no status code, is in neither listing and is not
-  redelivered; every failed attempt Dispatch's sweep redelivered in the seven days before
-  2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.
+  A redelivery's OK answer is not in that listing, so each request GitHub accepted, or whose
+  answer was lost or was a server error, marks its record `awaiting` (the request's time); a
+  request GitHub refused with a client error (4xx) sent nothing and awaits nothing. The next sweep
+  reads the OK attempts (`status=success`) back to the oldest request awaiting its answer, less 30
+  seconds, and closes the record on its OK answer; a failed answer is in the listing of failed
+  attempts. A read that finds no answer before the next request is due moves `awaiting` to that
+  sweep's start, and a new request needs that sweep's read, so an answer GitHub logs late is read
+  first. A record is not asked for again while its answer is unread, however long ago its request
+  was: what the 600-page cap leaves unread is kept under the bucket key `answers` (`top`, `owed`),
+  and each sweep reads its newest OK attempts down to the last read's start less 30 seconds, then
+  every owed stretch. A sweep with no request awaiting its answer reads no OK attempt, so it nearly
+  always sends one listing request. The summary line counts the pages of OK attempts in
+  `answer_requests=`. An attempt that got no HTTP answer, for which GitHub documents no status
+  code, is in neither listing and is not redelivered; every failed attempt Dispatch's sweep
+  redelivered in the seven days before 2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.
+
+  Listing requests are paced 200 ms apart, at most 300 a minute. A hold write that meets another
+  sweep's reads the hold again and keeps the later `until`, and a sweep that stops short keeps the
+  widening it measured.
 
   The sweep measures how late GitHub logs failed attempts below the judged attempt, from what it
   reads anyway: each record keeps `seen`, the newest failed attempt a sweep decided the delivery

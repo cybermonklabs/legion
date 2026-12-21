@@ -58,12 +58,13 @@ type answerWindow struct {
 	unread []time.Time
 }
 
-// covers reports whether the sweep read every OK attempt that could answer a request made at
-// since: the request is listingLookback or more before now, the sweep's start, by when GitHub has
-// logged its attempt; the sweep read its newest OK attempts to their end; and no stretch still
-// owed reaches above since less listingLookback.
-func (w answerWindow) covers(since, now time.Time) bool {
-	if !w.newest || since.After(now.Add(-listingLookback)) {
+// covers reports whether the sweep read every OK attempt that could answer a request awaited since
+// since, the request itself made at requested: the request is listingLookback or more before now,
+// the sweep's start, by when GitHub has logged its attempt; the sweep read its newest OK attempts to
+// their end; and no stretch still owed reaches above since less listingLookback. since is later
+// than requested once a read found no answer (decide), and a read seconds after that one counts.
+func (w answerWindow) covers(since, requested, now time.Time) bool {
+	if !w.newest || requested.After(now.Add(-listingLookback)) {
 		return false
 	}
 	from := since.Add(-listingLookback)

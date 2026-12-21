@@ -432,12 +432,13 @@ func TestEveryOtherSweepLineNamingADeliveryShowsItToABound(t *testing.T) {
 		run func(t *testing.T, h *harness, texts gitHubTexts) []sighting
 	}{
 		{"a refused request, then the delivery's recovery", func(t *testing.T, h *harness, texts gitHubTexts) []sighting {
+			// GitHub carries the request out and answers it 500, so the sweep records a refusal
+			// and reads GitHub's OK attempts for the answer the next sweep.
 			failed := h.failText(texts, http.StatusServiceUnavailable, time.Minute)
-			h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
+			h.webhook.AnswerAfterRedelivering(failed.ID, http.StatusInternalServerError)
 			if got := outcome(h.sweep(), texts.guid); got != redeliver.RequestRefused {
 				t.Fatalf("the first sweep's outcome %q, want %q", got, redeliver.RequestRefused)
 			}
-			h.webhook.Record(githubtest.Attempt{GUID: texts.guid, Event: texts.event, Payload: []byte(`{}`)}, texts.action, 7, http.StatusOK, h.clock.Now())
 			h.clock.Advance(redeliver.Interval)
 			if got := outcome(h.sweep(), texts.guid); got != redeliver.Delivered {
 				t.Fatalf("the second sweep's outcome %q, want %q", got, redeliver.Delivered)
