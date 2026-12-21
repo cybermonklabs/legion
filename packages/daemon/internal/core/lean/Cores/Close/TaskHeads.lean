@@ -78,8 +78,8 @@ theorem no_close_over_unproved : NoCloseOverUnproved closeOnChecks := by
 -- Lean's test allows the standard axioms. This proof additionally excludes classical choice.
 open Lean in
 run_cmd do
-  for axiom in ← collectAxioms ``no_close_over_unproved do
-    unless axiom == ``propext || axiom == ``Quot.sound do
-      throwError "the close guard uses an unexpected axiom: {axiom}"
+  for used in ← collectAxioms ``no_close_over_unproved do
+    unless used == ``propext || used == ``Quot.sound do
+      throwError "the close guard uses an unexpected axiom: {used}"
 
 end Close.TaskHeads
