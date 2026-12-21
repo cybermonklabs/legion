@@ -341,7 +341,7 @@ func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 // (pmdoc.TypedBlockIDAttribute), an id written `id="…"` included: a document of the same owner
 // whose latest version holds the block is a copy, and one holding another block is not. Nor is one
 // holding a plan task under the ask's block id, whose opener, `:::plan_task{…}`, holds `ask{` and
-// the id but not askOpenerMark.
+// the id but not pmdoc.WaitingOpenerMark.
 func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

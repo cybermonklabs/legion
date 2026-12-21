@@ -757,8 +757,8 @@ theorem closeProgress_step : CloseProgressKept step := by
     sorry
   by_cases h9 : WorkNotStanding (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1).
-    -- After-cutover PR: the review handler as an engine write (`infra-6532/review-handler`). Reached by:
-    -- `Workflow.Progress.Stalls.workNotStanding_stalls`
+    -- After-cutover PR: the unstood rejoin (INFRA-6532 plan task t-g1-rhb). Reached by:
+    -- `Workflow.Progress.Stalls.workNotStanding_stalls`, `Workflow.Progress.Stalls.reviewHandler_stalls`
     sorry
   by_cases h10 : ¬ HeadsRecorded (closeFact step s «at» mid post)
   · -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED (a pass at no head). After-cutover PR: the review handler as
