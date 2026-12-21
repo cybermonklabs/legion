@@ -1400,6 +1400,45 @@ func TestACancelStopsTheModelCall(t *testing.T) {
 	}
 }
 
+func TestReplyFreeTurnHasNoModel(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1")
+	started := make(chan struct{})
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "hold the reply" {
+			close(started)
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		}
+		return say("first reply"), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "first", "answer first")
+	first := decode[event.TurnEnded](t, r.await(sid, "the first turn to end", turnEnded(1)))
+	if first.Code != event.CodeDone || first.Model != "m1" {
+		t.Fatalf("the first turn ended %+v, want done with m1", first)
+	}
+	r.send(sid, "second", "hold the reply")
+	testwait.Receive(t, "the second model call to start", started)
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-second"}), sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	second := decode[event.TurnEnded](t, r.await(sid, "the second turn to end", turnEnded(2)))
+	if second.Code != event.CodeCancelled {
+		t.Fatalf("the second turn ended %+v, want cancelled", second)
+	}
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Turn == 2 {
+			t.Fatalf("the second turn committed a reply at %d", ev.Seq)
+		}
+	}
+	if second.Model != "" {
+		t.Fatalf("a reply-free turn named a model: %q", second.Model)
+	}
+}
+
 // A cancel read in the same catch-up as the tool result that asks for the next model call stops
 // the turn with no further model call: the queued CallModel is withdrawn by the cancel fed after
 // it. Control: a driver that runs every queued effect calls the model a second time, and its reply

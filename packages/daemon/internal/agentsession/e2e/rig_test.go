@@ -145,6 +145,7 @@ type rig struct {
 	executorAddr      string
 	executorTokenFile string
 	gatewayArgs       []string
+	driverArgs        []string
 	callerTokens      map[string]string
 
 	mu       sync.Mutex
@@ -279,6 +280,7 @@ func (r *rig) startAll() {
 func (r *rig) args(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
 	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
+	model = append(model, r.driverArgs...)
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}

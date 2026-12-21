@@ -111,6 +111,62 @@ rules:
             input: {command: "echo child-ran > e2e-child.txt && echo child-ran"}
       - text: "e2e-child-end: the child wrote its file."
 
+  - name: notes-child-end
+    match: e2e-notes-child-end
+    steps:
+      - text: The parent read the child's end.
+  - name: notes-parent
+    match: e2e-notes-parent
+    steps:
+      - calls:
+          - name: notes
+            input: {text: N-P}
+      - calls:
+          - name: task
+            input: {agent: worker, task: "e2e-notes-child: write the child's notes."}
+      - text: The parent wrote its notes and started the child.
+  - name: notes-child
+    match: "e2e-notes-child:"
+    steps:
+      - calls:
+          - name: notes
+            input: {text: N-C}
+      - text: "e2e-notes-child-end: the child wrote its notes."
+
+  - name: turn-refusal
+    match: e2e-turn-refusal
+    steps:
+      - text: I refuse this request.
+        stop: refusal
+  - name: turn-provider-error
+    match: e2e-turn-provider-error
+    steps:
+      - fail: server
+  - name: turn-refused-loop
+    match: e2e-turn-refused-loop
+    steps:
+      - calls:
+          - name: unavailable
+            input: {value: first}
+        repeat: 2
+      - calls:
+          - name: unavailable
+            input: {value: first}
+          - name: notes
+            input: {text: must-not-run}
+      - text: The turn should already have stopped.
+  - name: turn-changed-arguments
+    match: e2e-turn-changed-arguments
+    steps:
+      - calls:
+          - name: unavailable
+            input: {value: first}
+        repeat: 2
+      - calls:
+          - name: unavailable
+            input: {value: second}
+      - text: The changed request broke the streak.
+
   # A duplicate delivery while its turn runs.
   - name: dup
     match: e2e-dup
@@ -193,3 +249,19 @@ rules:
             input: {command: "true step {{step}}"}
         repeat: 49
       - text: e2e-short-steps done
+
+  - name: clock-baseline
+    match: e2e-clock-baseline
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "sleep 0"}
+      - text: clock baseline done
+  - name: clock-delayed
+    match: e2e-clock-delayed
+    steps:
+      - delay_ms: 50
+        calls:
+          - name: bash
+            input: {command: "sleep 0.08"}
+      - text: clock delayed done

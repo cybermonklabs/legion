@@ -11,6 +11,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -101,6 +102,153 @@ func TestATurnWithBashReadEditAndASubagent(t *testing.T) {
 		})
 		if got := r.model.forRule(t, "child-end"); len(got) != 1 {
 			t.Errorf("the model answered the child's end %d times, want once", len(got))
+		}
+	})
+}
+
+func TestNotesBelongToTheirSession(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.startAll()
+		c := r.dial()
+		parent := r.session(c)
+		if end := c.prompt(parent, "e2e-notes-parent", "").wait(t, time.Minute); end.Code != string(event.CodeDone) {
+			t.Fatalf("parent turn ended %+v", end)
+		}
+		child := r.child(parent)
+		r.waitEvent(child, "the child to finish", event.KindSessionEnded, nil)
+		r.waitTurnEnd(parent, 2)
+		for _, tc := range []struct {
+			sid        uuid.UUID
+			rule       string
+			own, other string
+		}{
+			{parent, "notes-parent", "N-P", "N-C"},
+			{child, "notes-child", "N-C", "N-P"},
+		} {
+			revisions := ofKind(r.events(tc.sid), event.KindDocRevision)
+			if len(revisions) != 1 {
+				t.Fatalf("%s has %d document revisions, want one", tc.rule, len(revisions))
+			}
+			if doc := decode[event.DocRevision](t, revisions[0]); doc.Doc != event.DocNotes || doc.Text != tc.own {
+				t.Fatalf("%s has notes %+v, want %q", tc.rule, doc, tc.own)
+			}
+			reqs := r.model.forRule(t, tc.rule)
+			if len(reqs) < 2 || reqs[0].Step != 0 || reqs[1].Step != 1 {
+				t.Fatalf("%s did not make a request after writing its notes", tc.rule)
+			}
+			for _, req := range reqs {
+				if strings.Contains(string(req.Request), tc.other) {
+					t.Errorf("a session read another session's notes: %s step %d contains %q", tc.rule, req.Step, tc.other)
+				}
+			}
+			if !strings.Contains(string(reqs[1].Request), tc.own) {
+				t.Errorf("%s's next request did not carry its notes %q", tc.rule, tc.own)
+			}
+		}
+		reqs := r.model.forRule(t, "notes-child-end")
+		if len(reqs) != 1 || !strings.Contains(string(reqs[0].Request), "N-P") || strings.Contains(string(reqs[0].Request), "N-C") {
+			t.Error("the parent's request after the child ended did not carry only the parent's notes")
+		}
+	})
+}
+
+func TestEveryTurnEndCode(t *testing.T) {
+	r := newRig(t, together)
+	r.driverArgs = []string{"--cost-limit", "0.01"}
+	r.file("models.yaml", fmt.Sprintf(`providers:
+  mock:
+    api: anthropic-messages
+    base_url: %s
+    token_file: %s
+    account: e2e
+    api_version: "2023-06-01"
+    models:
+      costly:
+        price: {input: 1000000}
+      tiny:
+        context_window: 64
+`, r.model.url, filepath.Join(r.dir, "model-token")))
+	for _, name := range []string{"costly", "tiny"} {
+		r.file("agents/"+name+".md", fmt.Sprintf("---\nname: %s\nmodel: mock/%s\ncompaction: []\n---\nTest turn outcomes.\n", name, name))
+	}
+	r.startAll()
+	c := r.dial()
+	do := func(t *testing.T, agent, prompt string, want event.TurnCode) uuid.UUID {
+		t.Helper()
+		req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+		if err := req.Meta.Set(legionacp.KeyAgent, agent); err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.conn.NewSession(c.ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid, err := uuid.Parse(string(res.SessionId))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.sessions = append(r.sessions, sid)
+		pending := c.prompt(sid, prompt, "")
+		if want == "cancelled" {
+			r.waitEvent(sid, "the held tool to start", event.KindToolStarted, nil)
+			if err := c.conn.Cancel(c.ctx, acp.CancelNotification{SessionId: res.SessionId}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		clientEnd := pending.wait(t, time.Minute)
+		committed := ofKind(r.events(sid), event.KindTurnEnded)
+		if len(committed) != 1 {
+			t.Fatalf("the %s case committed %d turn ends, want one", want, len(committed))
+		}
+		end := decode[event.TurnEnded](t, committed[0])
+		if end.Code != want || clientEnd.Code != string(want) || end.Turn != 1 {
+			t.Fatalf("turn code mismatch for %s: committed %+v, client code %s", want, end, clientEnd.Code)
+		}
+		return sid
+	}
+
+	cases := map[event.TurnCode]struct{ agent, prompt string }{
+		"done":             {"worker", "e2e-resume"},
+		"cancelled":        {"worker", "e2e-actors"},
+		"cost_limit":       {"costly", "e2e-idle"},
+		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512)},
+		"model_refused":    {"worker", "e2e-turn-refusal"},
+		"provider_error":   {"worker", "e2e-turn-provider-error"},
+		"refused_loop":     {"worker", "e2e-turn-refused-loop"},
+	}
+	if len(cases) != len(event.TurnCodes()) {
+		t.Errorf("the exercised codes %v and event.TurnCodes() %v differ in count", keys(cases), event.TurnCodes())
+	}
+	for _, code := range event.TurnCodes() {
+		t.Run(string(code), func(t *testing.T) {
+			tc, ok := cases[code]
+			if !ok {
+				t.Fatalf("no fault drives committed turn code %s", code)
+			}
+			sid := do(t, tc.agent, tc.prompt, code)
+			if code == "refused_loop" {
+				evs := r.events(sid)
+				if results := ofKind(evs, event.KindToolResult); len(results) != 3 {
+					t.Fatalf("the turn did not stop at the third refusal: %d results", len(results))
+				}
+				if starts := ofKind(evs, event.KindToolStarted); len(starts) != 0 {
+					t.Fatalf("a call started after three consecutive refusals: %+v", starts)
+				}
+				snapshot, err := r.log.Load(r.ctx, sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if calls := snapshot.Head.OpenCalls; len(calls) != 0 {
+					t.Fatalf("the stopped turn left pending calls: %v", calls)
+				}
+			}
+		})
+	}
+	t.Run("changed_arguments", func(t *testing.T) {
+		sid := do(t, "worker", "e2e-turn-changed-arguments", "done")
+		if n := len(ofKind(r.events(sid), event.KindToolResult)); n != 3 {
+			t.Fatalf("the changed call did not run through the model: %d results, want 3", n)
 		}
 	})
 }

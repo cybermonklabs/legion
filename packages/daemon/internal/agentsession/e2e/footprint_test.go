@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/e2e/internal/stepreport"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -50,33 +51,9 @@ func TestDriverMemory(t *testing.T) {
 		r.startAll()
 		driver := r.proc(r.driverRole())
 
-		r.idleSessions(50)
-		at50 := r.idleMemory(driver, settleWindow)
-		r.idleSessions(950)
-		at1000 := r.idleMemory(driver, settleWindow)
-		t.Logf("%s: the idle driver holds %s anonymous after 50 sessions and %s after 1,000 (target %s)", m, mib(at50), mib(at1000), mib(driverIdleTarget))
-		if at1000 > driverIdleTarget {
-			t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(at1000), mib(driverIdleTarget))
-		}
-		if grew := at1000 - at50; grew > 16<<20 {
-			t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
-		}
-
-		for _, hold := range busyHolds {
-			busy := r.busyMemory(driver, 8, hold)
-			perTurn := (busy - at1000) / 8
-			t.Logf("%s: with 8 turns held %s the driver held %s, %s a turn over its idle %s (target %s)", m, hold.name, mib(busy), mib(perTurn), mib(at1000), mib(driverPerTurnTarget))
-			if perTurn > driverPerTurnTarget {
-				t.Logf("REPORT: over target: a turn held %s costs the driver %s, above %s", hold.name, mib(perTurn), mib(driverPerTurnTarget))
-			}
-		}
-		if m == apart {
-			exec := r.idleMemory(r.proc("executor"), 30*time.Second)
-			t.Logf("%s: the idle executor holds %s anonymous (target %s)", m, mib(exec), mib(executorIdleTarget))
-			if exec > executorIdleTarget {
-				t.Logf("REPORT: over target: the idle executor holds %s, above %s", mib(exec), mib(executorIdleTarget))
-			}
-		}
+		t.Run("turns_not_sessions", func(t *testing.T) {
+			r.sessionCountMemory(t, driver)
+		})
 
 		c := r.dial()
 		read := map[int]int64{}
@@ -100,6 +77,143 @@ func TestDriverMemory(t *testing.T) {
 			t.Errorf("resuming 200 MiB of history read %s, against %s for 20 MiB: the bytes a resume reads must not grow with the history", mib(read[200]), mib(read[20]))
 		}
 	})
+}
+
+func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
+	t.Helper()
+	c := r.dial()
+	held := make([]uuid.UUID, 8)
+	for i := range held {
+		held[i] = r.session(c)
+	}
+	r.idleSessions(50 - len(held))
+	at50 := r.idleMemory(driver, settleWindow)
+	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
+	r.idleSessions(950)
+	at1000 := r.idleMemory(driver, settleWindow)
+	busy1000 := r.memoryWithModelTurnsHeld(t, c, driver, held, 2)
+	delta50, delta1000 := busy50-at50, busy1000-at1000
+	t.Logf("%s: idle at 50: %s, idle at 1,000: %s (target %s); 8 held turns over idle: %s and %s",
+		r.mode, mib(at50), mib(at1000), mib(driverIdleTarget), mib(delta50), mib(delta1000))
+	if growth := delta1000 - delta50; growth > 4<<20 {
+		t.Errorf("busy memory grew with the session count: %s at 50, %s at 1,000 (over idle)", mib(delta50), mib(delta1000))
+	}
+	if at1000 > driverIdleTarget {
+		t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(at1000), mib(driverIdleTarget))
+	}
+	if grew := at1000 - at50; grew > 16<<20 {
+		t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
+	}
+
+	busyTool := r.busyMemory(driver, len(held), busyHolds[0])
+	for _, b := range []struct {
+		name  string
+		bytes int64
+	}{{"on a tool", busyTool}, {"in a model call", busy1000}} {
+		perTurn := (b.bytes - at1000) / int64(len(held))
+		t.Logf("%s: with 8 turns held %s the driver held %s, %s a turn over its idle %s (target %s)",
+			r.mode, b.name, mib(b.bytes), mib(perTurn), mib(at1000), mib(driverPerTurnTarget))
+		if perTurn > driverPerTurnTarget {
+			t.Logf("REPORT: over target: a turn held %s costs the driver %s, above %s", b.name, mib(perTurn), mib(driverPerTurnTarget))
+		}
+	}
+	if r.mode == apart {
+		exec := r.idleMemory(r.proc("executor"), 30*time.Second)
+		t.Logf("%s: the idle executor holds %s anonymous (target %s)", r.mode, mib(exec), mib(executorIdleTarget))
+		if exec > executorIdleTarget {
+			t.Logf("REPORT: over target: the idle executor holds %s, above %s", mib(exec), mib(executorIdleTarget))
+		}
+	}
+}
+
+func (r *rig) memoryWithModelTurnsHeld(t *testing.T, c *client, driver *proc, sids []uuid.UUID, turn int) int64 {
+	t.Helper()
+	held := func(sid uuid.UUID) bool {
+		evs := r.events(sid)
+		starts, replies := ofKind(evs, event.KindTurnStarted), ofKind(evs, event.KindModelReply)
+		return len(starts) == turn && len(replies) == turn-1
+	}
+	pending := make([]*pending, 0, len(sids))
+	for _, sid := range sids {
+		pending = append(pending, c.prompt(sid, "e2e-busy-model: hold the model's answer for seconds.", ""))
+	}
+	for _, sid := range sids {
+		testwait.Eventually(t, "a model turn to be held", func() bool { return held(sid) })
+	}
+	var most int64
+	for range 5 {
+		most = max(most, anonMemory(t, driver.pid()))
+		time.Sleep(500 * time.Millisecond)
+	}
+	for _, sid := range sids {
+		if !held(sid) {
+			t.Fatalf("session %s left its model hold before the memory reading ended", sid)
+		}
+	}
+	for _, p := range pending {
+		if end := p.wait(t, time.Minute); end.Turn != turn || end.Code != string(event.CodeDone) {
+			t.Fatalf("the held model turn ended %+v", end)
+		}
+	}
+	return most
+}
+
+func TestStepClocksChargeTheRightIntervals(t *testing.T) {
+	for _, m := range modes {
+		t.Run(string(m), func(t *testing.T) {
+			r := newRig(t, m)
+			r.startAll()
+			c := r.dial()
+			fast := r.steps(c, r.session(c), "e2e-clock-baseline", "clock-baseline", 2).first
+			slow := r.steps(c, r.session(c), "e2e-clock-delayed", "clock-delayed", 2).first
+			modelDelay := slow.Answered.Sub(slow.Received) - fast.Answered.Sub(fast.Received)
+			toolDelay := slow.ToolRun - fast.ToolRun
+			if modelDelay < 45*time.Millisecond || toolDelay < 75*time.Millisecond {
+				t.Fatalf("did not observe both injected waits: model %s, tool %s", modelDelay, toolDelay)
+			}
+
+			// Hold process launch, scheduling and database commit time constant between samples.
+			noModel := slow
+			noModel.Received = noModel.Received.Add(modelDelay)
+			baseline := noModel
+			baseline.NextRequest = baseline.NextRequest.Add(-toolDelay)
+			baseline.ToolRun -= toolDelay
+			fastHarness, fastInclusive := stepreport.Measure(baseline)
+			toolHarness, toolInclusive := stepreport.Measure(noModel)
+			bothHarness, bothInclusive := stepreport.Measure(slow)
+			within := func(a, b time.Duration) bool {
+				const tolerance = 5 * time.Millisecond
+				return a-b <= tolerance && b-a <= tolerance
+			}
+			if !within(bothHarness, toolHarness) {
+				t.Errorf("harness time includes model time: moved %s for a %s model wait", bothHarness-toolHarness, modelDelay)
+			}
+			if !within(toolHarness, fastHarness) {
+				t.Errorf("harness time includes tool time: moved %s for a %s tool wait", toolHarness-fastHarness, toolDelay)
+			}
+			if !within(bothInclusive, toolInclusive) || !within(toolInclusive-fastInclusive, toolDelay) {
+				t.Errorf("step time with tool moved %s on the model wait and %s on the tool wait; want zero and %s",
+					bothInclusive-toolInclusive, toolInclusive-fastInclusive, toolDelay)
+			}
+		})
+	}
+}
+
+func TestStepReportComparesHarnessTime(t *testing.T) {
+	for _, tc := range []struct {
+		harness, inclusive time.Duration
+		verdict            string
+	}{
+		{12 * time.Millisecond, 25 * time.Millisecond, "target met"},
+		{21 * time.Millisecond, 26 * time.Millisecond, "over target"},
+	} {
+		lines := strings.Split(stepreport.Report(10*time.Millisecond, tc.harness, 18*time.Millisecond, tc.inclusive), "\n")
+		if len(lines) != 2 || !strings.Contains(lines[0], "harness time per step") ||
+			!strings.Contains(lines[0], "p99 "+tc.harness.String()) || !strings.Contains(lines[0], tc.verdict) ||
+			lines[1] != "step time with tool: p50 18ms, p99 "+tc.inclusive.String() {
+			t.Errorf("the report compared step time with tool with the target: %q", lines)
+		}
+	}
 }
 
 // TestStepOverhead (c-footprint), in each mode, the modes one after the other so neither's timing
