@@ -35,12 +35,13 @@
 -- changes requested before it, or a changes request would be overridden by the approval before
 -- it. The rolling rule in `internal/dispatch/store/README.md` permits a
 -- trigger. The `artifact_reviews_event_seq` constraint trigger runs at commit, after the event
--- append; it gives an unsequenced review the sequence of the `artifact.*` event its own
--- transaction appended for its type, document and version. The owner lock keeps those events
--- newest on that owner until commit. An event is the transaction's own when it carries the
--- transaction's `now()` and when `artifact_reviews_own_row`, through `pg_xact_status` and the
--- event's `xmin`, finds the transaction or one of its subtransactions wrote it, so an event
--- written in a savepoint counts and one in another transaction with the same `now()` does not.
+-- append, because every release inserts a review before it appends the review's event; it gives an
+-- unsequenced review the sequence of the `artifact.*` event its own transaction appended for its
+-- type, document and version. The owner lock keeps those events newest on that owner until
+-- commit. An event is the transaction's own when it carries the transaction's `now()` and when
+-- `artifact_reviews_own_row`, through `pg_xact_status` and the event's `xmin`, finds the
+-- transaction or one of its subtransactions wrote it, so an event written in a savepoint counts
+-- and one in another transaction with the same `now()` does not.
 -- Except for inserts with no matching event, an unsequenced review therefore predates `0120`; its
 -- `ACCESS EXCLUSIVE` lock waits for transactions that already inserted a review.
 --

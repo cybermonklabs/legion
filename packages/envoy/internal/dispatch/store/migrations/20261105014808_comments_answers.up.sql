@@ -20,8 +20,9 @@
 -- `comments_replies_to_block` (`0142`) serves a block's replies. The release before this one
 -- names the column in no statement and rolls beside it.
 --
--- graph_edges is re-stated from 20261101183525, the arm list a later migration re-states from,
--- with every one of its arms and the `answers` arm added beside the comment reply arm.
+-- graph_edges is re-stated with every arm of 20261101183525 and the `answers` arm added beside the
+-- comment reply arm; this migration's arm list is the one a later migration re-states from
+-- (20261109215947).
 --
 -- A focused read of a reply also follows `answers` below it. Earlier replies without an `answers`
 -- value still follow `reply_to`. A reply whose `answers` and `reply_to` name the same comment is

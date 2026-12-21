@@ -54,8 +54,10 @@
 -- carries 0066's cost too: Postgres cancels an autovacuum that holds a lock only after the waiter
 -- has waited deadlock_timeout, so an autovacuum of asks, comments, issues, messages or
 -- document_search outlasts this migration's statement wait if the runner's first lock did not
--- cancel it. A holder through every attempt fails that boot; the release before keeps serving, and
--- the next boot applies it.
+-- cancel it. A holder through every attempt fails that boot. Where the Deployment rolls, above one
+-- replica (RollingUpdate), the release before keeps serving; at one replica it is recreated, so the
+-- release before has stopped (infra/gcp/dispatch.go, dispatchStrategyFor). The next boot applies
+-- it.
 --
 -- Every statement is a set, create function or create trigger and rewrites no stored row.
 -- The census of 2026-10-30 measured comments at 110 MiB and messages at 20 MiB;

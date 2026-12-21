@@ -12,9 +12,10 @@
 -- document's row in its write's transaction, and one that leaves younger rows keeps it. A rebuild,
 -- which leaves one row, and a document's deletion delete it too. Every one of those writes holds the
 -- document's advisory lock, so none races another. The sweep deletes, under the same lock, a row
--- whose document holds no row after its first, as a prune or an artifact's deletion (which
--- cascades to doc_updates, not here) leaves it. No foreign key reaches artifacts: it would lock
--- artifacts on every append that records a document.
+-- whose document holds no row after its first, as a prune leaves it; the route that removes a
+-- document deletes its doc_updates rows and this row itself (api/artifact_removal.go,
+-- artifactRemovalClears). No foreign key reaches artifacts: it would lock artifacts on every append
+-- that records a document.
 --
 -- The backfill names every document holding more than one row now. It reads doc_updates (ACCESS
 -- SHARE) and writes only the table it creates.
