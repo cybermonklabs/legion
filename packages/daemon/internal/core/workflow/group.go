@@ -82,13 +82,8 @@ func groupMember(t Task, role string) int64 {
 	return 0
 }
 
-// memberStanding says whether place is an active member of the group of joined steps t stands at,
-// whose run stands beside the other members' while the group runs: t runs or is held, waits for
-// nothing (stepStanding's rule: a task that waits stands at no step), at a group of more than one
-// step. A member waits for its own agent at its own place, so a wait of one member ends no other
-// member's run; a group whose decision holds its task at the attestation gate stands at no step,
-// and the settle ends every member's run, as it ends a single held step's (CHECK's ruling of
-// 2026-12-20 03:21Z).
+// A member's wait for an agent does not end another member's run. A task-wide wait, such as
+// the attestation gate, ends the whole group's runs.
 func memberStanding(t Task, place int64) bool {
 	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && grouped(t) && slices.Contains(groupOf(t), place)
 }
@@ -121,9 +116,7 @@ type groupTake struct {
 
 // reportMember is the place of the member of a group a report is of, 0 for none: the report's role
 // works an active member of the running task the report scopes to (scopeTask), whose group holds
-// more than one step. A report of a member while its task waits (its group's decision held it at
-// the gate, or for its children) serves no run, though the member's claim names the ended run's
-// generation; report counts it nowhere and tells its claim so (lateMember).
+// more than one step.
 func reportMember(s State, r Report) (int, int64) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
@@ -500,16 +493,9 @@ func groupHead(s State, t Task) string {
 	return ""
 }
 
-// readMember is the member of t at p as settleGroup reads it. A report that names no commit is of
-// the head its run started on, and where the record holds no start head of its run, of the commit
-// the step whose work the group reads reported (workFromHandoff), as the engine's join read it. A
-// member that is no reviewer passed where its row completed with no fail (rowPasses). The
-// reviewer's report is its round, read again now (reviewRound): the head its decision read,
-// approved or not; an approval that stands and waits only on GitHub's merge state passes (waiting),
-// and a round that no longer ends needs the reviewer again (invalidated), unless a push is on its
-// way from the approved head (onItsWay). Where the task's own work is on main (onMain), no review
-// on GitHub decides the review step: a reviewer that completed is read by its report alone, as a
-// member that is no reviewer is, at the head its completion reported (spec, "A review round").
+// Prefer the run's start head over the handoff head so an implicit commit on a rerun
+// cannot be mistaken for the original head. For work already on main, the completed
+// report decides the review because GitHub can no longer decide its round.
 func (st *stepping) readMember(t Task, p int64) memberReport {
 	step := t.Line[p-1]
 	view := memberView(t, p)
@@ -519,6 +505,9 @@ func (st *stepping) readMember(t Task, p int64) memberReport {
 		head: cmp.Or(row.Commit, entry.StartHead, workFromHandoff(st.s, t).Head)}
 	if step.Phase != Reviewing {
 		m.passed = rowPasses(row)
+		if step.Phase == Implementing && t.PassedHead != "" && (onMain(t) || mergedToMain(st.s.PullRequest)) {
+			m.head = t.PassedHead
+		}
 		return m
 	}
 	m.reviewer = true
@@ -756,13 +745,8 @@ func namesReturn(m memberReport) bool {
 	return !m.reviewer && !m.passed
 }
 
-// endGroupRuns tells the owner each member's step finished, in place order, and ends each member's
-// run but own's: passed, or failed and returned to target where it failed. The end of own's run is
-// the move's own (worked): the carried member on a pass, a failed member on a return (failedOwn).
-// So is the notice of the group's last member (ended), which the move tells after the start it
-// makes, as any move tells the step it ended, so the owner hears the steps' ends in place order
-// and the last of them names what the move named, the acceptance's pull requests among them (the
-// engine's endNotices).
+// The move sends the last notice after starting the next step so the notices stay
+// in plan order and only the last one names the reason for the move.
 func (st *stepping) endGroupRuns(t Task, reports []memberReport, own memberReport, target int64) (ended Notice, worked StepRecord) {
 	for i, m := range reports {
 		notice, run := endingOf(st.s, memberView(t, m.place), m.step.Phase, m.row, m.entry)
@@ -906,12 +890,8 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 	st.carry = nil
 }
 
-// failedOwn is the member whose run's end a group's return makes its own (endGroupRuns, worked),
-// which the return ends failed: carried where it failed, else the first member that failed. The
-// report the return carries may be of a member that passed, where no failed member's row stands (a
-// request for changes on GitHub its reviewer has not completed, carriedOf), and that member's run
-// still ends passed, as each step's run ends with its own report (R25: each step reports on the
-// head, and the return carries every report).
+// A return may carry a passing member's handoff when a GitHub rejection has no
+// completed reviewer handoff. Attribute the failure to a failed member, not the carrier.
 func failedOwn(reports []memberReport, carried memberReport) memberReport {
 	if !carried.passed {
 		return carried
@@ -922,14 +902,8 @@ func failedOwn(reports []memberReport, carried memberReport) memberReport {
 	return carried
 }
 
-// returnGroupAttested is the attestation gate of the group's return, on an attesting plan whose task
-// at ti implements nothing: each failed member that failed inputs it attests, read at that member's
-// own place, holds the task for attestation and tells each input's failed head (holdAttestedAt), and
-// each input any of them failed returns to its implementation once, the first member that failed it
-// naming why, the return carrying every member's report (R25: "returns the task once ... and the
-// return carries every report"). Where any did, the group's reports are released and each member's
-// run ends, passed or failed returning nowhere, as the run of an attester's own failure that returns
-// its inputs ends; true where it holds the task.
+// Return each failed input once even if several members name it. Keep all members'
+// reports for the worker who fixes the input, not just the first failure.
 func (st *stepping) returnGroupAttested(ti int, reports []memberReport) bool {
 	if !st.s.Attests || implements(st.s.Tasks[ti]) {
 		return false

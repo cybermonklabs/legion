@@ -5,6 +5,7 @@ import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.SettleWaits
+set_option maxErrors 100000
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -4021,7 +4022,12 @@ theorem getLastD_map_place (f : Int64 → MemberReport) (hf : ∀ p, (f p).place
 theorem readMember_place (st : Stepping) (t : Task) (p : Int64) : (readMember st t p).place = p := by
   unfold readMember
   dsimp only
-  split <;> rfl
+  by_cases hReview : ((stepAt t p).1.phase != Reviewing) = true
+  · rw [ite_eq_left hReview]
+  · rw [ite_eq_right hReview]
+    by_cases hMain : (onMain (memberView t p) && (rowAt st.s.rows t.id p (stepAt t p).1.role).completed != 0) = true
+    · rw [ite_eq_left hMain]
+    · rw [ite_eq_right hMain]
 
 /-- The group's pass ends at the last member of its active group. -/
 theorem passGroup_last (st : Stepping) (t : Task) :
@@ -4897,16 +4903,38 @@ theorem Ok.returnGroupMove {Z : Stepping} {ti : Nat} {T : Task} {reports : List 
   have hR := Ok.returnWork (c := c) (reason := reason) (n := E.2.1) (w := E.2.2) hY hret
   exact ok_update hR hR.lines
 
+private theorem tellGroupFailuresOnMain_tasks (Z : Stepping) (t : Task) (reports : List MemberReport) :
+    (tellGroupFailuresOnMain Z t reports).s.tasks = Z.s.tasks := by
+  unfold tellGroupFailuresOnMain
+  refine foldl_cases (fun x : Stepping => x.s.tasks = Z.s.tasks) _ ?_ reports Z rfl
+  intro x m hx
+  unfold tellGroupFailureOnMain
+  dsimp only
+  repeat' split
+  all_goals simpa only [C5Reach.emit_tasks] using hx
+
+private theorem Ok.tellGroupFailuresOnMain {Z : Stepping} {t : Task} {reports : List MemberReport} (h : Ok s e A Z) :
+    Ok s e A (tellGroupFailuresOnMain Z t reports) := by
+  unfold Workflow.tellGroupFailuresOnMain
+  refine foldl_cases (Ok s e A) _ ?_ reports Z h
+  intro x m hx
+  split
+  · exact hx
+  · ok_unfold [Workflow.tellGroupFailureOnMain]
+    repeat' ok_step
+
 theorem Ok.returnGroup {Z : Stepping} {ti : Nat} {T : Task} {reports : List MemberReport} (h : Ok s e A Z)
     (hga : GroupAt s e Z ti T) : Ok s e A (returnGroup Z ti reports) := by
   unfold Workflow.returnGroup
   dsimp only
   split
-  · exact Ok.returnGroupAttested h hga
-  · refine Ok.returnGroupMove hga ?_ ?_ ?_
-    · exact Ok.endGroupRuns h
-    · exact endGroupRuns_tasks _ _ _ _ _
-    · exact groupReturnTarget_cases _ _ _
+  · exact Ok.tellGroupFailuresOnMain h
+  · split
+    · exact Ok.returnGroupAttested h hga
+    · refine Ok.returnGroupMove hga ?_ ?_ ?_
+      · exact Ok.endGroupRuns h
+      · exact endGroupRuns_tasks _ _ _ _ _
+      · exact groupReturnTarget_cases _ _ _
 
 /-! #### The settle -/
 
@@ -4952,7 +4980,7 @@ theorem Ok.settleGroup {Z : Stepping} {ti : Nat} {T : Task} (h : Ok s e A Z) (hg
       · rw [wholeGroupOf_congr hga.line hga.at_] at hm
         rw [hga.at_] at hlt
         exact Ok.enterGroupAgain h hga hm hlt
-    exact key _ he0 (unreadyEarlier_mem _ _ _)
+    exact key _ ((Bool.and_eq_true _ _).mp he0).1 (unreadyEarlier_mem _ _ _)
   split
   · exact Ok.returnGroup h hga
   split
@@ -5238,9 +5266,13 @@ theorem settle_returnGroup_frame {Z : Stepping} {ti : Nat} {T : Task} {reports :
   unfold Workflow.returnGroup
   dsimp only
   split
-  · obtain ⟨h1, h2⟩ := returnGroupAttested_frame (reports := reports) hga hW
-    exact ⟨fun hd => h2 (hN hd), T, h1, hnext⟩
-  · exact returnGroupMove_frame hga hW (endGroupRuns_tasks _ _ _ _ _) hwait hN hnext
+  · have hTasks := tellGroupFailuresOnMain_tasks Z (Z.s.tasks.getD ti default) reports
+    refine ⟨fun _ => congrArg (List.map (·.id)) hTasks, T, ?_, hnext⟩
+    rwa [hTasks]
+  · split
+    · obtain ⟨h1, h2⟩ := returnGroupAttested_frame (reports := reports) hga hW
+      exact ⟨fun hd => h2 (hN hd), T, h1, hnext⟩
+    · exact returnGroupMove_frame hga hW (endGroupRuns_tasks _ _ _ _ _) hwait hN hnext
 
 /-- The group's pass: the task moves on from its group's last member, waiting there for its attestation at most (the
 source: `T` at that member, which the event moves the group past). -/
@@ -5571,19 +5603,21 @@ def EndsHold (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
 theorem Ok.endHold {st : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : Ok s e A st)
     (hen : EndsHold s e st ti) : Ok s e A (endHold st ti reason w) := by
   ok_unfold [Workflow.endHold]
-  repeat' ok_step2
-  all_goals first
-    | exact h.lines
-    | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
-    | (unfold MergeEntered
-       intro hd
-       obtain ⟨-, hE⟩ := hen hd
-       exact Or.inl hE)
-    | exact Or.inl (hen (by assumption)).2
-    | (unfold StandsIn
-       intro hd
-       obtain ⟨hti, -⟩ := hen hd
-       exact ⟨ti, stands_put' hti rfl⟩)
+  split
+  · exact Ok.enterMember (ok_emit' h rfl) (C5Frames.linked_getD h.lines ti) fun hd => Or.inl (hen hd).2
+  · repeat' ok_step2
+    all_goals first
+      | exact h.lines
+      | exact C5Frames.linked_of_fields (C5Frames.linked_getD h.lines _) rfl rfl
+      | (unfold MergeEntered
+         intro hd
+         obtain ⟨-, hE⟩ := hen hd
+         exact Or.inl hE)
+      | exact Or.inl (hen (by assumption)).2
+      | (unfold StandsIn
+         intro hd
+         obtain ⟨hti, -⟩ := hen hd
+         exact ⟨ti, stands_put' hti rfl⟩)
 
 /-- The copy's test of a pull request that ends a hold holds only of a merged or closed one. -/
 theorem settled_states {pr : PullRequest} {c : String}
@@ -5646,6 +5680,9 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     · rw [if_neg hl]
       exact good_nil
   rw [if_neg hg]
+  unfold Workflow.releaseImplementation
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind, id_pure, id_run]
   repeat' split
   all_goals (try dsimp only)
   all_goals first
@@ -7843,6 +7880,9 @@ def sameFail : Report := { by_ "tester2" "u" 1 "" VerdictFail with returnTo := 2
 /-- The control: the same failure, naming the planner's step (place 1). -/
 def sameFail1 : Report := { sameFail with returnTo := 1 }
 
+def sameAt3 : State :=
+  { sameAt2 with tasks := [memberView (sameAt2.tasks.getD 0 default) 3] }
+
 /-- Task `a` held for its attestation at its group's first member: no member stands (`memberStanding`), so a member's
 report is a late member's (`C5Frames.LateMember`). -/
 def lateHeld : State :=
@@ -7850,8 +7890,8 @@ def lateHeld : State :=
     tasks := [{ (default : Task) with
                 id := "a", line := sameLine, «at» := 2, state := TaskRunning, wait := WaitAttestation }] }
 
-/-- `tester2`'s pass, of the member at place 3. -/
-def lateReport : Report := by_ "tester2" "u" 1 "" VerdictPass
+/-- The first member's report is placed in the raw state even though the group's wait makes it late. -/
+def lateReport : Report := by_ Tester "t" 1 "{}" VerdictPass
 
 /-- Planning, then a group of a tester's step and a checker's step (places 2 and 3, joined), both run by agent `x`. -/
 def turnLine : List LineStep :=
@@ -8183,11 +8223,11 @@ theorem member_taken_at_view_witness :
       f.close.kind == ObligationStep && f.close.episode == 9 && f.close.outcome == Core.Advanced) = true := by
   decide
 
-/-- The control: naming the planner's step (place 1), the failure is taken at the input as at the view, and the step
-closes the same start as advanced. -/
+/-- Where the task already stands at `tester2`, rule 9a reads that run even before projecting the member's view.
+The failure names the planner's step, and the step closes episode 9 as advanced. -/
 theorem member_taken_at_view_control :
-    Taken sameAt2 sameFail1 ∧
-    (step sameAt2 (NewReport 200 sameFail1)).2.any (fun f => f.kind == EffectClose &&
+    Taken sameAt3 sameFail1 ∧
+    (step sameAt3 (NewReport 200 sameFail1)).2.any (fun f => f.kind == EffectClose &&
       f.close.kind == ObligationStep && f.close.episode == 9 && f.close.outcome == Core.Advanced) = true := by
   decide
 
@@ -8203,7 +8243,7 @@ theorem late_member_taken_witness :
 /-- The control: the same report of the same group, its task waiting for nothing, is no late member's: its member
 stands, and `report` reads it at the member's place. -/
 theorem late_member_taken_control :
-    memberStanding (sameAt2.tasks.getD 0 default) 3 = true ∧ ¬ C5Frames.LateMember sameAt2 lateReport := by
+    memberStanding (sameAt2.tasks.getD 0 default) 2 = true ∧ ¬ C5Frames.LateMember sameAt2 lateReport := by
   decide +kernel
 
 /-- `lateReport` naming no task and serving no run: `scopeTask` finds task `a` by its claim's run. -/

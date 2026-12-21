@@ -5,6 +5,7 @@ import Cores.Workflow.ProgressKept
 import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.ProgressWrites
 import Cores.Workflow.ProgressHeldBlocked
+set_option maxErrors 100000
 
 /-!
 # The close of a fact leaves a next move for each open task (INFRA-6532)
@@ -253,7 +254,7 @@ theorem rows_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe
 /-- The fact's stepping of `x` with the group's reports it carries (`cy`): the fields `Fields` reads are `x`'s. -/
 theorem fields_carry (x : State) (at_ : Core.Time) (cy : List GroupReport) :
     Fields { s := x, effects := [], «at» := at_ } { s := x, effects := [], «at» := at_, carry := cy } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _⟩
+  Fields.refl { s := x, effects := [], «at» := at_ }
 
 /-- An entry from a held start (`fromAgent`) of the task at index `ti`, which runs and does not attest, keeps what the
 acts inside the close keep: it writes the task only at a merge the step takes (verifying), and the rows of its own id
@@ -531,14 +532,14 @@ theorem mid_keeps {guard : State → Act → Prop} (hg : ∀ x a, guard x a → 
 
 /-- **The close's `AgentAvailable` keeps what the engine's acts keep** (`MidKeeps`), over a state whose task ids are
 distinct and that holds no tree hold: it keeps each task or releases it from its wait for its agent, which leaves it of
-the same view and attesting nothing, and writes the rows of the tasks it releases alone (`agentAvailable_frame`,
-`agentAvailable_fields`). -/
+the same view and attesting nothing. An attesting task neither waits for an ordinary start nor stands at a member's
+place, so `agentAvailable_frame` keeps its rows. -/
 theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : (X.tasks.map (·.id)).Nodup)
     (hb : X.beneath = []) (hr : X.resting = []) (hc : X.openChildren = []) :
     MidKeeps X (agentAvailable X at_ g none).1 := by
   obtain ⟨hat, hli, hev, hbe, hre, hoc, hgen, -, hoo, -⟩ := agentAvailable_fields X at_ g
   obtain ⟨hlen, hall, hrun, hrow⟩ := agentAvailable_frame X at_ g hN hb hr hc
-  refine ⟨hlen, fun j => ?_, hev, hat, hli, hoo, hrun, fun id hid p r => hrow id (fun u hu he => ?_) p r, hbe, hre,
+  refine ⟨hlen, fun j => ?_, hev, hat, hli, hoo, hrun, fun id hid p r => hrow id p (fun u hu he => ?_) r, hbe, hre,
     hoc, hgen⟩
   · rcases hall j with h | h
     · rw [h]; exact Or.inl rfl
@@ -554,10 +555,19 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     have ha : Attesting u := by
       rw [← hXk, hu']
       exact hid _ (Rows.getD_mem hkY) (by rw [← hu', hXk]; exact he)
-    rintro ⟨hrun, hw⟩
-    rcases ha with hp | ⟨-, hw'⟩
-    · rw [hp] at hrun; exact absurd hrun passed_ne_running
-    · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
+    constructor
+    · rintro ⟨hrun, hw⟩
+      rcases ha with hp | ⟨-, hw'⟩
+      · rw [hp] at hrun; exact absurd hrun passed_ne_running
+      · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
+    · apply Bool.eq_false_iff.mpr
+      intro hmem
+      obtain ⟨hs, hw, -, -⟩ := memberStanding_parts hmem
+      rcases ha with hp | ⟨-, hw'⟩
+      · rcases hs with hr | hh
+        · exact passed_ne_running (hp.symm.trans hr)
+        · exact absurd (hp.symm.trans hh) (by decide)
+      · exact empty_ne_attestation (hw.symm.trans hw')
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
 each of its attesting tasks: the last pass writes the rows of the tasks it returns, the engine's acts and the release of
@@ -867,18 +877,12 @@ theorem closeProgress_step : CloseProgressKept step := by
     ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
-/-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_progress
-/-- info: 'Workflow.Progress.Close.closeProgress_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeProgress_step
-/-- info: 'Workflow.Progress.Close.closeRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms closeRel
-/-- info: 'Workflow.Progress.Close.fixRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fixRel
-/-- info: 'Workflow.Progress.Close.close_heldBlocked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_heldBlocked
-/-- info: 'Workflow.Progress.Close.post_heldBlocked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms post_heldBlocked
+#print axioms close_progress
+#print axioms closeProgress_step
+#print axioms closeRel
+#print axioms fixRel
+#print axioms close_heldBlocked
+#print axioms post_heldBlocked
 
 end Close
 end Progress

@@ -106,6 +106,8 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.inputReturns_trace",
 	"Workflow.Leaves_owed", "Workflow.moveOn_leaves_place", "Workflow.returnWork_leaves_place",
 	"Workflow.returnInput_leaves_place", "Workflow.clause4a", "Workflow.clause3a", "Workflow.ReportRule.valid_placed",
+	"Workflow.clause3a_atRead", "Workflow.clause3a_serial_read", "Workflow.Clause3aJoin.witness", "Workflow.Clause3aJoin.control",
+	"Workflow.EntryReadyCarry.witness", "Workflow.EntryReadyCarry.control",
 )
 
 // The lost-role fixes of LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): a task that leaves a place
@@ -132,6 +134,12 @@ var oweLeavesPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.O
 	"Workflow.Faults.OweLeavesPlace.fires_b", "Workflow.Faults.OweLeavesPlace.refutes_b",
 	"Workflow.Faults.OweLeavesPlace.control_current_b")
 
+var joinRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinRules", "Workflow.JoinRules.returnGroup_onMain")
+
+func TestLean_JoinRules_returnGroup_onMain(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.returnGroup_onMain")
+}
+
 func TestLean_Leaves_owed(t *testing.T) { proofs.Check(t, "Workflow.Leaves_owed") }
 func TestLean_moveOn_leaves_place(t *testing.T) {
 	proofs.Check(t, "Workflow.moveOn_leaves_place")
@@ -142,8 +150,20 @@ func TestLean_returnWork_leaves_place(t *testing.T) {
 func TestLean_returnInput_leaves_place(t *testing.T) {
 	proofs.Check(t, "Workflow.returnInput_leaves_place")
 }
-func TestLean_clause4a(t *testing.T) { proofs.Check(t, "Workflow.clause4a") }
-func TestLean_clause3a(t *testing.T) { proofs.Check(t, "Workflow.clause3a") }
+func TestLean_clause4a(t *testing.T)        { proofs.Check(t, "Workflow.clause4a") }
+func TestLean_clause3a(t *testing.T)        { proofs.Check(t, "Workflow.clause3a") }
+func TestLean_clause3a_atRead(t *testing.T) { proofs.Check(t, "Workflow.clause3a_atRead") }
+func TestLean_clause3a_serial_read(t *testing.T) {
+	proofs.Check(t, "Workflow.clause3a_serial_read")
+}
+func TestLean_Clause3aJoin_witness(t *testing.T) { proofs.Check(t, "Workflow.Clause3aJoin.witness") }
+func TestLean_Clause3aJoin_control(t *testing.T) { proofs.Check(t, "Workflow.Clause3aJoin.control") }
+func TestLean_EntryReadyCarry_witness(t *testing.T) {
+	proofs.Check(t, "Workflow.EntryReadyCarry.witness")
+}
+func TestLean_EntryReadyCarry_control(t *testing.T) {
+	proofs.Check(t, "Workflow.EntryReadyCarry.control")
+}
 func TestLean_ReportRule_valid_placed(t *testing.T) {
 	proofs.Check(t, "Workflow.ReportRule.valid_placed")
 }

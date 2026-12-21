@@ -45,12 +45,6 @@ func TestAnOwnApprovalWaitingOnGitHubConcealsNoLinkedPullRequestOfTheRound(t *te
 	}
 }
 
-// A start the engine hands the core for a group of joined steps names no report (Events.Start), so
-// each member it starts reads the work the group reads, the report of the step before the group
-// (R25: "Legion starts each of them at that head", on that step's work), where the record holds that
-// step's completion; where it holds none, the start carries no report, which its carrier could not
-// render.
-//
 // The fault it catches is a hand-off that gives each member the start's own report alone (its
 // control: completedWork dropped from handGroup), under which the first case starts both members on
 // no report.

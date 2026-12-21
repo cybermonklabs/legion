@@ -2,12 +2,6 @@ package workflow
 
 import "testing"
 
-// A member that is no reviewer and whose phase writes no verdict, the planner or the implementer,
-// passes for its group when it completes with no fail (R25: the task returns only where one of the
-// steps it joins failed). Task a: a lint step, then a checker and the member joined; both reported
-// at h2, the checker its pass and the member its completion, which carries no verdict. The settle
-// moves a on past its group, with no return.
-//
 // The fault it catches is a pass read as a pass verdict alone (its control: `row.Verdict ==
 // VerdictPass` in place of rowPasses in readMember), under which the member's completion fails its
 // group and a returns.

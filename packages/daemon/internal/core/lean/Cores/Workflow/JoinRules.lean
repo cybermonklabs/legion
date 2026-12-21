@@ -1,5 +1,6 @@
 import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.ProofsBase
+set_option maxErrors 100000
 
 /-!
 # The rules of a group of joined steps (R25), in the small design
@@ -395,11 +396,10 @@ theorem settleGroup_return {st : Stepping} {ti : Nat} (h : Decided st ti) (hs : 
   simp only [Id.run, c1, c2, c3, c4, c5, hf, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.not_true]
   try rfl
 
-/-- Rule 2, the return: where the attestation gate holds nothing, the group's return is one return of the task, to
-`groupReturnTarget`, carrying every member's report (`groupReportsOf`), its own run end a failed member's
-(`failedOwn`). -/
+/-- Rule 2: off main, where the attestation gate holds nothing, the group returns the task once to
+`groupReturnTarget`, carrying every member's report. The run ended as failed belongs to `failedOwn`. -/
 theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport}
-    (h : (returnGroupAttested st ti reports).1 = false) :
+    (hm : onMain (st.s.tasks.getD ti default) = false) (h : (returnGroupAttested st ti reports).1 = false) :
     returnGroup st ti reports =
       let t := st.s.tasks.getD ti default
       let target := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
@@ -410,8 +410,15 @@ theorem returnGroup_once {st : Stepping} {ti : Nat} {reports : List MemberReport
           ti target (carriedReport (carriedOf reports true)) (rejectionOf reports) ended.2.1 ended.2.2 with
         carry := [] } := by
   unfold returnGroup
-  simp only [h, Bool.false_eq_true, ↓reduceIte]
-  try rfl
+  simp only [hm, h, Bool.false_eq_true, ↓reduceIte]
+
+/-- Rule 2: where the task's work is on main, the group tells the failing members and does not return the task. -/
+theorem returnGroup_onMain {st : Stepping} {ti : Nat} {reports : List MemberReport}
+    (hm : onMain (st.s.tasks.getD ti default) = true) :
+    returnGroup st ti reports = tellGroupFailuresOnMain st (st.s.tasks.getD ti default) reports := by
+  unfold returnGroup
+  dsimp only
+  exact ite_eq_left hm
 
 /-- Rule 2, each run ends with its own report: where a member failed, the member whose run the return ends failed as
 its own (`failedOwn`) failed, whatever report the return carries. -/
@@ -1085,6 +1092,9 @@ theorem twoStale_take_turns :
 
 /-- info: 'Workflow.JoinRules.returnGroup_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnGroup_once
+
+/-- info: 'Workflow.JoinRules.returnGroup_onMain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnGroup_onMain
 
 /-- info: 'Workflow.JoinRules.rerunTask_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rerunTask_clears

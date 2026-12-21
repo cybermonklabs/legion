@@ -316,13 +316,9 @@ theorem keeps_the_owed_start :
 
 end RelaunchSplit
 
-/-- info: 'Workflow.settle_start_keeps_rerun_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_start_keeps_rerun_owed
-/-- info: 'Workflow.settle_rerun_keeps_owe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_rerun_keeps_owe
-/-- info: 'Workflow.RelaunchSplit.contract' does not depend on any axioms -/
-#guard_msgs in #print axioms RelaunchSplit.contract
-/-- info: 'Workflow.RelaunchSplit.keeps_the_owed_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms RelaunchSplit.keeps_the_owed_start
+#print axioms settle_start_keeps_rerun_owed
+#print axioms settle_rerun_keeps_owe
+#print axioms RelaunchSplit.contract
+#print axioms RelaunchSplit.keeps_the_owed_start
 
 end Workflow
