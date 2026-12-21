@@ -65,6 +65,9 @@ func TestAHandedOverOrphanKeepsItsPlan(t *testing.T) {
 		t.Fatalf("handed-over child = %#v, want its own tree at generation 2, still reviewing: the fixture must be a carried hand-over", got)
 	}
 
+	// PutPlan stores a task's shadow at its count (record.PlanTask.PassShadow), and the carry copies
+	// both, so each generation reads its task with the shadow at Pass: a gap of 0.
+	task.PassShadow = task.Counts.Pass
 	carried := version
 	carried.Generation = 2
 	carriedTask := task
