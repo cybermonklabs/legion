@@ -73,6 +73,19 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 	before := commitOn(mainTip, map[string]string{"README.md": "before the move\n"}, "an entry before the move")
 	moveAfter := testrepo.MoveCommit(t, r, before, asksMove())
 	around := commitOn(moveAfter, map[string]string{"README.md": "after the move\n"}, "an entry after the move")
+	// Merges that integrate the move's pull request, or the move with an unrelated edit, and
+	// another pull request at once, as `jj new main A B` does.
+	another := commitOn(mainTip, map[string]string{"OTHER.md": "another pull request\n"}, "another pull request")
+	integrate := func(pullRequest string) string {
+		t.Helper()
+		tree := testrepo.Git(t, dir, "merge-tree", "--write-tree", pullRequest, another)
+		merge, err := r.CommitTree(ctx, nil, tree, []string{mainTip, pullRequest, another}, "an integration merge\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return merge
+	}
+	integration, mixedIntegration := integrate(move), integrate(mixed)
 
 	asks := []string{asksMoveID}
 	for _, tc := range []struct {
@@ -84,6 +97,8 @@ func TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead(t *testing.T)
 	}{
 		{name: "a merge group of the move's entry and then another pull request's", mode: "merged-range", originMain: mainTip, head: unrelated, moves: asks},
 		{name: "a merge group with unrelated entries before and after the move", mode: "merged-range", originMain: mainTip, head: around, moves: asks},
+		{name: "a merge group whose merge integrates the move's pull request and another", mode: "merged-range", originMain: mainTip, head: integration, moves: asks},
+		{name: "a merge group whose merge integrates the move with an unrelated edit and another pull request", mode: "merged-range", originMain: mainTip, head: mixedIntegration, moves: asks, problem: "README.md"},
 		{name: "a merge group entry that is the move with an unrelated edit", mode: "merged-range", originMain: mainTip, head: mixed, moves: asks, problem: "README.md"},
 		{name: "a merge group entry that edits a map main has merged", mode: "merged-range", originMain: move, head: editsMerged, problem: registry + "/manifest.json"},
 		{name: "a merge group entry that adds a malformed map", mode: "merged-range", originMain: mainTip, head: malformed, refusal: "bad-move-map"},
