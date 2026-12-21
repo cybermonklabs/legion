@@ -44,7 +44,7 @@ const task = (id: string, attributes: Record<string, string> = {}) => ({
 });
 /** A supported one-task plan whose one task, rig-a, names ROLE as its sub-owner (`owner`) and so no
  * steps: the plan the sub-owner probes give the plan-check and the label's launch. */
-function subOwnerPlan(role: string): PlanRequest {
+export function subOwnerPlan(role: string): PlanRequest {
   return PlanRequest.parse({
     artifactId: ARTIFACT,
     version: 2,
@@ -53,7 +53,7 @@ function subOwnerPlan(role: string): PlanRequest {
   });
 }
 /** Each request differs from a supported one-task plan only in the feature being asked about. */
-const FEATURE_PLANS = {
+export const FEATURE_PLANS = {
   stepAgents: PlanRequest.parse({
     artifactId: ARTIFACT,
     version: 2,
@@ -90,7 +90,7 @@ const FEATURE_PLANS = {
  * alone, so that no step after the implementer's attests its implementation. Attestation is the
  * rule that Legion refuses such a task, so only a refusal of this plan that names attestation
  * shows it: a prompt's sentence that names attestation is no rule. */
-const UNATTESTED_PLAN = PlanRequest.parse({
+export const UNATTESTED_PLAN = PlanRequest.parse({
   artifactId: ARTIFACT,
   version: 2,
   latestVersion: 2,
@@ -106,7 +106,7 @@ const ROLE_KEYS: Readonly<Record<string, string>> = { acceptance: "owner" };
  * ROLE's key where ROLE_KEYS gives one, which differs from the others only in the step after the
  * implementer's. The head's plan-check takes it where that step attests the implementation step,
  * and refuses it, naming attestation, where it does not. */
-function attestPlan(role: string): PlanRequest {
+export function attestPlan(role: string): PlanRequest {
   const key = ROLE_KEYS[role];
   return PlanRequest.parse({
     artifactId: ARTIFACT,
@@ -207,8 +207,7 @@ export function labelTree(label: string, env: Environment = process.env): string
 }
 
 /** Reads once; the caller keeps the result by commit and tree digest. Errors are never absence. */
-function readLabelFeatures(label: string): LabelFeatures {
-  const env: Environment = process.env;
+export function readLabelFeatures(label: string, env: Environment = process.env): LabelFeatures {
   const tree = labelTree(label, env);
   const scratch = mkdtempSync(path.join(os.tmpdir(), "label-features-"));
   try {
@@ -522,8 +521,12 @@ function readLabelFeatures(label: string): LabelFeatures {
 
 /** The cached record of the label's tree, read once: the target is keyed by the tree read first,
  * and a record of any other tree, cached or just read, is refused rather than kept under it. */
-function keptLabelFeatures(label: string, cache: string): string {
-  const tree = labelTree(label);
+export function keptLabelFeatures(
+  label: string,
+  cache: string,
+  env: Environment = process.env
+): string {
+  const tree = labelTree(label, env);
   mkdirSync(cache, { recursive: true });
   const target = path.resolve(cache, `${tree}.json`);
   if (existsSync(target)) {
@@ -531,7 +534,7 @@ function keptLabelFeatures(label: string, cache: string): string {
     if (held.labelTree !== tree || held.labelCommit !== tree.slice(0, 40))
       throw new Error(`${target} records another label tree`);
   } else {
-    const value = readLabelFeatures(label);
+    const value = readLabelFeatures(label, env);
     if (value.labelTree !== tree)
       throw new Error(
         `the label's tree changed while its features were read: ${tree} became ${value.labelTree}`
