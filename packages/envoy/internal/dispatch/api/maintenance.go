@@ -147,6 +147,10 @@ func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool,
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
 func maintenancePass(ctx context.Context, pool *store.Pool) {
+	var resuming bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from pg_locks where locktype = 'advisory' and granted and objsubid = 2 and classid = $2::int::oid and objid = hashtext($1)::oid)`, DeliveryResumeLease, duty.LeaseNamespace).Scan(&resuming); err == nil && resuming {
+		return
+	}
 	if err := sweepPassError(ctx, sweepRequestKeys(ctx, pool)); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
