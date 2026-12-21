@@ -6143,29 +6143,23 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 		if err != nil {
 			t.Fatalf("%s publish D35 expiry notice: %v", s.Role, err)
 		}
-		// Wake the outbox scan so passKeptExpiries runs immediately rather than waiting 30s for
-		// keptExpiryReadEvery. The pass moves the cursor inside the wake's window, from the sequence
-		// it stood at to the notice's, so the case compares the wake's answer beside its own others.
-		_, wake := r4NativeCreateIssueForcedAnswer(t, s, "D35 wake outbox")
-
-		r4NativeWaitUntil(t, 12*time.Second, s.Role+" outbox_kept_expiry_cursor advances past D35 notice", func() bool {
-			var cur int64
-			if err := s.Pool.QueryRow(context.Background(),
-				`SELECT coalesce((SELECT sequence FROM outbox_kept_expiry_cursor WHERE id), 0)`).Scan(&cur); err != nil {
-				return false
-			}
-			return cur >= int64(ack.Sequence) && cur > beforeCursor
-		})
-
-		read := r4OutputsExpiryRead{notice: ack.Sequence, prior: beforeCursor}
-		if err := s.Pool.QueryRow(context.Background(), `SELECT sequence, stream_id FROM outbox_kept_expiry_cursor WHERE id`).Scan(&read.cursor, &read.cursorStream); err != nil {
-			t.Fatalf("%s read the expiry notices' cursor: %v", s.Role, err)
-		}
 		info, err := s.Probes.NATSJetStream.StreamInfo(bus.Stream)
 		if err != nil {
 			t.Fatalf("%s read notification stream: %v", s.Role, err)
 		}
-		read.stream = info.Config.Metadata[bus.StreamIDMetadataKey]
+		read := r4OutputsExpiryRead{notice: ack.Sequence, prior: beforeCursor, stream: info.Config.Metadata[bus.StreamIDMetadataKey]}
+		// A pass runs after any scan and every keptExpiryReadEvery besides, so nothing orders the
+		// pass the notice owes against the wake's window but this wait: the window then holds only
+		// what the wake itself writes, a cursor move among it compared as written.
+		r4OutputsAwaitExpiryPass(t, s, read.notice, read.stream)
+		_, wake := r4NativeCreateIssueForcedAnswer(t, s, "D35 wake outbox")
+		if err := r4OutputsOwedPassInWindow(s.Role, read.notice, wake.RequestEffects); err != nil {
+			t.Error(err)
+		}
+
+		if err := s.Pool.QueryRow(context.Background(), `SELECT sequence, stream_id FROM outbox_kept_expiry_cursor WHERE id`).Scan(&read.cursor, &read.cursorStream); err != nil {
+			t.Fatalf("%s read the expiry notices' cursor: %v", s.Role, err)
+		}
 		read.copies = r4OutputsRows(t, s, "outbox_role_copy_expiries", "event=999999", `event_id = 999999 ORDER BY role, keep_attempt`)
 		read.envelopes = r4NativeOutputStoredEvents(t, s, 999999, ack.Sequence)
 
@@ -6246,8 +6240,8 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 // and line (r4OutputsExpiryRead) to each side's own run: cursors at each side's notice in each
 // side's stream, and lines naming that notice, compare equal from B to H; a cursor one past its
 // notice, a cursor naming the other side's stream and a line naming another sequence each fail.
-// The sequence each side's cursor stood at before its notice, which its wake's window moves it
-// from, binds to the other side's own and to no other sequence.
+// The sequence each side's cursor stood at before its notice, from which the pass the notice owes
+// moves it, binds to the other side's own and to no other sequence.
 func TestIdentifierR4OutputsExpiryCursorNamesEachSidesNotice(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
@@ -6294,6 +6288,127 @@ func TestIdentifierR4OutputsExpiryCursorNamesEachSidesNotice(t *testing.T) {
 	}
 	if _, bound := binder.match("117", "5"); bound {
 		t.Error("a cursor one past the other side's prior one must not bind")
+	}
+}
+
+// r4OutputsExpiryPassBound is how long the expiry-role case waits for the pass its notice owes
+// before the wake's window: with nothing else waking it, the publisher hold's holder runs the
+// pass every keptExpiryReadEvery, 30 s at W, B and H (outbox/role_expiry.go; Outbox.serve,
+// outbox/lease.go), and bounds each read of the stream at probeTimeout, 2 s (lease.go).
+const r4OutputsExpiryPassBound = 45 * time.Second
+
+// r4OutputsExpiryCursorShort is the failure of role's wait for the pass its notice owes, while
+// its cursor (cursor, in cursorStream) stands short of the notice, stored at sequence notice of
+// stream: no pass has read it. Nil once the cursor is at the notice or past it in that stream; a
+// cursor past it is the expiry read's comparison's to judge.
+func r4OutputsExpiryCursorShort(role string, notice uint64, stream string, cursor int64, cursorStream string) error {
+	if cursorStream == stream && cursor >= int64(notice) {
+		return nil
+	}
+	return fmt.Errorf("%s: outbox_kept_expiry_cursor stands at %d in stream %q, short of its expiry notice at %d in stream %q, as the setup:wake window would open",
+		role, cursor, cursorStream, notice, stream)
+}
+
+// r4OutputsAwaitExpiryPass waits, within r4OutputsExpiryPassBound, for s's expiry pass to move its
+// cursor to the notice at sequence notice of stream, and fails t naming s's role where the cursor
+// still stands short of it (r4OutputsExpiryCursorShort).
+func r4OutputsAwaitExpiryPass(t *testing.T, s *identifierRoleStack, notice uint64, stream string) {
+	t.Helper()
+	deadline := time.Now().Add(r4OutputsExpiryPassBound)
+	short := testwait.UntilPolling(t, 50*time.Millisecond, s.Role+" expiry pass moves outbox_kept_expiry_cursor to its notice, or "+r4OutputsExpiryPassBound.String()+" to pass", func() (error, bool) {
+		var cursor int64
+		var cursorStream string
+		if err := s.Pool.QueryRow(context.Background(),
+			`SELECT coalesce((SELECT sequence FROM outbox_kept_expiry_cursor WHERE id), 0), coalesce((SELECT stream_id FROM outbox_kept_expiry_cursor WHERE id), '')`).Scan(&cursor, &cursorStream); err != nil {
+			t.Fatalf("%s read the expiry notices' cursor: %v", s.Role, err)
+		}
+		err := r4OutputsExpiryCursorShort(s.Role, notice, stream, cursor, cursorStream)
+		return err, err == nil || !time.Now().Before(deadline)
+	})
+	if short != nil {
+		t.Fatalf("%v, after %s", short, r4OutputsExpiryPassBound)
+	}
+}
+
+// r4OutputsOwedPassInWindow is the failure of role's wake whose window, delta, holds the pass the
+// notice at sequence notice owes: the cursor row written to the notice from short of it, or added
+// at it. Nil where the window holds no such write; a cursor move from the notice on, which the
+// wake itself caused, is the window's comparison's.
+func r4OutputsOwedPassInWindow(role string, notice uint64, delta *identifierRequestEffectDelta) error {
+	if delta == nil {
+		return nil
+	}
+	sequence := func(image map[string]any) (int64, bool) {
+		n, err := strconv.ParseInt(fmt.Sprint(image["sequence"]), 10, 64)
+		return n, image != nil && err == nil
+	}
+	for _, row := range delta.Tables["outbox_kept_expiry_cursor"] {
+		before, _ := row.Columns["before"].(map[string]any)
+		after, _ := row.Columns["after"].(map[string]any)
+		to, written := sequence(after)
+		if !written || to < int64(notice) {
+			continue
+		}
+		if from, had := sequence(before); !had || from < int64(notice) {
+			return fmt.Errorf("%s setup:wake window holds the expiry pass its notice at %d owes: outbox_kept_expiry_cursor written from %v to %d inside it",
+				role, notice, before["sequence"], to)
+		}
+	}
+	return nil
+}
+
+// TestIdentifierR4OutputsExpiryPassLandsBeforeTheWake holds the expiry-role case's order: the pass
+// a side's notice owes lands before the setup:wake window opens. A cursor at its notice or past it
+// in its own stream ends the wait; a cursor short of the notice, in another stream or not yet
+// written fails, naming the side. A wake window that holds the owed pass, as W's lf form recorded
+// it with no wait before the window (cursor 6 to its notice 8, run 20261221T150107Z-6c765ce1e64a-
+// 94da) or as a first pass adds the row, fails naming the side; a window with no cursor row, or
+// one whose move starts at the notice, passes to the window's comparison.
+func TestIdentifierR4OutputsExpiryPassLandsBeforeTheWake(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		cursor       int64
+		cursorStream string
+		short        bool
+	}{
+		"at-the-notice":         {cursor: 8, cursorStream: "stream-w"},
+		"past-the-notice":       {cursor: 9, cursorStream: "stream-w"},
+		"short-of-the-notice":   {cursor: 6, cursorStream: "stream-w", short: true},
+		"in-another-stream":     {cursor: 8, cursorStream: "stream-b", short: true},
+		"no-cursor-written-yet": {short: true},
+	} {
+		err := r4OutputsExpiryCursorShort("W", 8, "stream-w", c.cursor, c.cursorStream)
+		if (err != nil) != c.short {
+			t.Errorf("%s: short=%v, want %t", name, err, c.short)
+		}
+		if err != nil && !strings.HasPrefix(err.Error(), "W: ") {
+			t.Errorf("%s: the failure must name the side: %v", name, err)
+		}
+	}
+	image := func(sequence int) map[string]any {
+		return map[string]any{"id": true, "sequence": json.Number(strconv.Itoa(sequence)), "stream_id": "stream-w"}
+	}
+	window := func(rows ...r4TableRow) *identifierRequestEffectDelta {
+		return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"outbox_kept_expiry_cursor": rows}}
+	}
+	for name, c := range map[string]struct {
+		delta *identifierRequestEffectDelta
+		owed  bool
+	}{
+		"the-owed-pass-with-no-wait":  {window(r4TableRow{Key: "id=true", Columns: map[string]any{"operation": "changed", "before": image(6), "after": image(8)}}), true},
+		"a-first-pass-adding-the-row": {window(r4TableRow{Key: "id=true", Columns: map[string]any{"operation": "added", "after": image(8)}}), true},
+		"no-cursor-row":               {window(), false},
+		"a-move-the-wake-caused":      {window(r4TableRow{Key: "id=true", Columns: map[string]any{"operation": "changed", "before": image(8), "after": image(9)}}), false},
+		"a-move-short-of-the-notice":  {window(r4TableRow{Key: "id=true", Columns: map[string]any{"operation": "changed", "before": image(5), "after": image(6)}}), false},
+		"no-window":                   {nil, false},
+	} {
+		err := r4OutputsOwedPassInWindow("W", 8, c.delta)
+		if (err != nil) != c.owed {
+			t.Errorf("%s: owed=%v, want %t", name, err, c.owed)
+		}
+		if err != nil && !strings.HasPrefix(err.Error(), "W setup:wake window") {
+			t.Errorf("%s: the failure must name the side and the window: %v", name, err)
+		}
 	}
 }
 
