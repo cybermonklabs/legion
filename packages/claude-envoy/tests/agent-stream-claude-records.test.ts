@@ -700,32 +700,49 @@ function drawnTaskCalls() {
 }
 
 // The mod reports a result as Claude Code handles it, and the follower can read its row only
-// later: a to-do update's result drawn in between already says what the update changed, from the
-// call the table drew, as its row says once it is read.
-test("a to-do update's result drawn before the records read its row says what it changed in its first frame, from its call", () => {
+// later. A task tool's result drawn in between draws no list, since only its row records whether
+// Claude Code refused it, and says what it changed once that row is read; a `TodoWrite`'s, whose
+// call is the whole new list, says it from its call.
+test("a task tool's result drawn before the records read its row draws no list until its row is read, and a TodoWrite's draws its call's list", () => {
   const { drawn, fed, records } = drawnTaskCalls()
   try {
     const create = { activeForm: "Reading the notes", subject: "Read the notes" }
+    const created = drawn("toolu_create", "TaskCreate", create)
+    expect(created()).toBeUndefined()
     for (const row of taskRows("toolu_create", "TaskCreate", create, { task: { id: "1" } }, 0)) {
       fed(row)
     }
+    expect(created()).toMatchObject({
+      changes: [{ content: "Read the notes", to: "pending" }],
+      kind: "plan",
+    })
     const update = { status: "in_progress", taskId: "1" }
     const updated = drawn("toolu_update", "TaskUpdate", update)
-    const changes = [{ content: "Read the notes", from: "pending", to: "in_progress" }]
-    expect(updated()).toMatchObject({ changes, kind: "plan" })
+    expect(updated()).toBeUndefined()
     for (const row of taskRows("toolu_update", "TaskUpdate", update, { success: true }, 500)) {
       fed(row)
     }
-    expect(updated()).toMatchObject({ changes, kind: "plan" })
+    expect(updated()).toMatchObject({
+      changes: [{ content: "Read the notes", from: "pending", to: "in_progress" }],
+      kind: "plan",
+    })
+    const todos = [
+      { activeForm: "Writing the summary", content: "Write the summary", status: "in_progress" },
+    ]
+    const written = drawn("toolu_write", "TodoWrite", { todos })
+    expect(written()).toMatchObject({
+      kind: "plan",
+      plan: { entries: [{ content: "Write the summary", status: "in_progress" }] },
+    })
   } finally {
     records.stop()
   }
 })
 
-// Claude Code records an update it refused as `success: false`, with no `is_error`, and the list
-// stays as it was: once that row is read, the update's result draws no list, and an update drawn
-// after it is read on the list without the refused change.
-test("a refused to-do update's result drawn before its row draws no list once its row is read, and a later update's first frame leaves the refused change out", () => {
+// Claude Code records an update it refused as `success: false`, with no `is_error`, which the
+// mod's report of the result does not carry: the update's result draws no list before its row is
+// read nor after, and a later update says what it changed without the refused change.
+test("a refused to-do update's result draws no list before or after its row is read, and a later update leaves the refused change out", () => {
   const { drawn, fed, records } = drawnTaskCalls()
   try {
     const create = { activeForm: "Reading the notes", subject: "Read the notes" }
@@ -734,11 +751,16 @@ test("a refused to-do update's result drawn before its row draws no list once it
     }
     const refusal = { status: "completed", taskId: "1" }
     const refused = drawn("toolu_refused", "TaskUpdate", refusal)
-    expect(refused()).toMatchObject({ kind: "plan" })
+    expect(refused()).toBeUndefined()
     const record = { success: false, taskId: "1", updatedFields: [] }
     for (const row of taskRows("toolu_refused", "TaskUpdate", refusal, record, 500)) fed(row)
     expect(refused()).toBeUndefined()
-    const later = drawn("toolu_later", "TaskUpdate", { status: "in_progress", taskId: "1" })
+    const update = { status: "in_progress", taskId: "1" }
+    const later = drawn("toolu_later", "TaskUpdate", update)
+    expect(later()).toBeUndefined()
+    for (const row of taskRows("toolu_later", "TaskUpdate", update, { success: true }, 1_000)) {
+      fed(row)
+    }
     expect(later()).toMatchObject({
       changes: [{ content: "Read the notes", from: "pending", to: "in_progress" }],
       kind: "plan",
@@ -798,11 +820,11 @@ function resultViews(frames: readonly AgentStreamFrame[], id: string): unknown[]
 }
 
 // Live, the follower can read a row later than a reported row waits for its place
-// (`AGENT_STREAM_HELD_ROW_MS`), and the result then goes out first. A create's own row is the only
-// one that records its task's id, and the model names the task by that id in the update. Claude
-// Code writes the task to its store before it returns the create's result, so the update's first
-// frame says what it changed, though the follower has read neither row.
-test("live, an update of a task whose create's row the follower has not read yet says what it changed in its first frame", async () => {
+// (`AGENT_STREAM_HELD_ROW_MS`), and the result then goes out first. Only a task tool's row records
+// whether Claude Code applied the update, so its first frame draws no list and the row shows its
+// call's status; once the follower reads the rows, each result goes out again saying what it
+// changed.
+test("live, a task tool's result the follower has not read the row of draws no list in its first frame, and says what it changed once the row is read", async () => {
   const configDir = temp()
   const transcript = join(configDir, "projects", PROJECT, `${SESSION}.jsonl`)
   await mkdir(dirname(transcript), { recursive: true })
@@ -825,11 +847,6 @@ test("live, an update of a task whose create's row the follower has not read yet
     await waitFor(
       async () => live.frames(SESSION).some((frame) => frame.kind === "subagents"),
       "the transcript read through",
-    )
-    await mkdir(join(configDir, "tasks", SESSION), { recursive: true })
-    await writeFile(
-      join(configDir, "tasks", SESSION, "1.json"),
-      JSON.stringify({ ...create, blockedBy: [], blocks: [], id: "1", status: "pending" }),
     )
     jest.useFakeTimers()
     try {
@@ -865,12 +882,25 @@ test("live, an update of a task whose create's row the follower has not read yet
     } finally {
       jest.useRealTimers()
     }
-    expect(resultViews(live.frames(SESSION), "toolu_update")[0]).toEqual({
+    expect(resultViews(live.frames(SESSION), "toolu_create")).toEqual([undefined])
+    expect(resultViews(live.frames(SESSION), "toolu_update")).toEqual([undefined])
+    await appendFile(
+      transcript,
+      jsonl([
+        ...taskRows("toolu_create", "TaskCreate", create, { task: { id: "1" } }, 1_000),
+        ...taskRows("toolu_update", "TaskUpdate", update, { success: true }, 2_000),
+      ]),
+    )
+    await waitFor(
+      async () => resultViews(live.frames(SESSION), "toolu_update").at(-1) !== undefined,
+      "the update's result drawn again once its row is read",
+    )
+    expect(resultViews(live.frames(SESSION), "toolu_update").at(-1)).toEqual({
       changes: [{ content: "Read the notes", from: "pending", to: "in_progress" }],
       kind: "plan",
       plan: { entries: [{ ...created, status: "in_progress" }] },
     })
-    expect(resultViews(live.frames(SESSION), "toolu_create")[0]).toEqual({
+    expect(resultViews(live.frames(SESSION), "toolu_create").at(-1)).toEqual({
       changes: [{ content: "Read the notes", to: "pending" }],
       kind: "plan",
       plan: { entries: [{ ...created, status: "pending" }] },

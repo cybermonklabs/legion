@@ -1,10 +1,11 @@
 kind: Added
 body: |-
   A Claude Code session's live view: a to-do update's result says what the update changed in the
-  list before it, in its first frame, also where the mod reports the result before the
-  transcript's row is read, the update's or that of the create of the task it names, whose id
-  such a create then takes from Claude Code's task store, and on a history page; an update Claude
-  Code refused (`success: false`) draws no list and changes no later update's; a subagent call's
+  list before it, a `TodoWrite`'s in its first frame, also where the mod reports the result before
+  the transcript's row is read, a task tool's once that row is read, since only the row records an
+  update Claude Code refused, and on a history page; until then a task tool's row shows its call's
+  status; an update Claude Code refused (`success: false`) draws no list and changes no later
+  update's; a subagent call's
   result names the child it started with its title, kind, state and transcript cursor, and goes
   out again whenever that entry changes, also once the frame's cap left the child out; a task
   notification names the child it is about by its id, and one read before the rows that start

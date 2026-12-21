@@ -23,11 +23,9 @@ import {
   RECORDS_MAX,
 } from "./claude-subagents"
 import {
-  type ClaudeStoredTask,
   type ClaudeTaskChange,
   ClaudeTaskList,
   readClaudeTaskStore,
-  readClaudeTaskStoreNow,
   storedPlan,
   taskId,
 } from "./claude-task-list"
@@ -402,31 +400,20 @@ export class ClaudeSessionRecords {
   }
 
   /** The session's whole list right after the update the call `toolCallId` made, and what that
-   *  update changed in the list before it (`agentStreamPlanUpdate`). A result drawn before its row
-   *  is read, as the mod reports one, takes the update from its call (`call`), the task tool's
-   *  name and arguments, until the row's own update is read (`ClaudeTaskList.preview`). Only that
-   *  row records a create's id, but Claude Code writes the task to its store before it returns the
-   *  result, so such a create takes the id of the task the store holds for it, and an update the
-   *  model makes of that task by its id says what it changed. */
+   *  update changed in the list before it (`agentStreamPlanUpdate`). A `TodoWrite` result drawn
+   *  before its row is read, as the mod reports one, takes the update from its call (`call`), the
+   *  whole new list, until the row's own update is read (`ClaudeTaskList.preview`). A task tool's
+   *  result draws none until its row is read: Claude Code can refuse an update with no error
+   *  (`success: false`), which only that row records and the mod's report does not carry. */
   planView(
     toolCallId: string,
     call?: { readonly name: string; readonly input: unknown },
   ): AgentStreamToolResultView | undefined {
+    const drawn =
+      call?.name === "TodoWrite" ? taskChange(call.name, call.input, toolCallId) : undefined
     const update =
       this.#tasks.update(toolCallId) ??
-      (call === undefined
-        ? undefined
-        : this.#tasks.preview(toolCallId, () => {
-            const created =
-              call.name === "TaskCreate"
-                ? this.#storedCreate(
-                    readClaudeTaskStoreNow(this.#options.configDir, this.#options.sessionId),
-                    call.input,
-                    true,
-                  )
-                : undefined
-            return taskChange(call.name, call.input, created ?? toolCallId)
-          }))
+      (drawn === undefined ? undefined : this.#tasks.preview(toolCallId, drawn))
     return update === undefined ? undefined : agentStreamPlanUpdate(update.previous, update.plan)
   }
 
@@ -624,8 +611,7 @@ export class ClaudeSessionRecords {
     if (this.#childrenChanged) this.#schedule()
   }
 
-  /** What a task tool's result did to the list, the session's or a subagent's: nothing where it
-   *  `failed`, an error or an update Claude Code refused (`success: false`). `created` is a
+  /** What a task tool's result did to the list, the session's or a subagent's. `created` is a
    *  create's id where its row records one; elsewhere the task store's is read. */
   #taskResult(
     call: CallRecord,
@@ -635,17 +621,16 @@ export class ClaudeSessionRecords {
     created: string | undefined,
     live: boolean,
   ): void {
-    if (failed) {
-      this.#tasks.refuse(toolCallId)
-      return
-    }
+    if (failed) return
+    const input = fieldsOf(call.input)
     if (call.name !== "TaskCreate" || created !== undefined) {
       const change = taskChange(call.name, call.input, created ?? "")
       if (change !== undefined) this.#change(at, toolCallId, change, live)
       return
     }
-    const subject = fieldsOf(call.input)?.["subject"]
+    const subject = input?.["subject"]
     if (typeof subject !== "string") return
+    const description = input?.["description"]
     const claim = async (): Promise<void> => {
       await this.#followed.promise
       await this.#options.readThrough?.()
@@ -658,33 +643,18 @@ export class ClaudeSessionRecords {
         return
       }
       const stored = await readClaudeTaskStore(this.#options.configDir, this.#options.sessionId)
-      if (this.#stopped) return
-      const task = this.#storedCreate(stored, call.input, false)
-      const change = task === undefined ? undefined : taskChange(call.name, call.input, task)
+      if (this.#stopped || stored === undefined) return
+      const claimed = this.#tasks.createdIds()
+      const task = stored.find(
+        (candidate) =>
+          !claimed.has(candidate.id) &&
+          candidate.subject === subject &&
+          (typeof description !== "string" || candidate.description === description),
+      )
+      const change = task === undefined ? undefined : taskChange(call.name, call.input, task.id)
       if (change !== undefined) this.#change(at, toolCallId, change, live)
     }
     this.#readStore(claim)
-  }
-
-  /** The id of the task of Claude Code's store `stored` that the create of `input` made: the
-   *  oldest of its subject, and of its description where it gives one, that no create the list
-   *  holds took, nor, with `previewed`, one drawn before its row was read. */
-  #storedCreate(
-    stored: readonly ClaudeStoredTask[] | undefined,
-    input: unknown,
-    previewed: boolean,
-  ): string | undefined {
-    const fields = fieldsOf(input)
-    const subject = fields?.["subject"]
-    const description = fields?.["description"]
-    if (stored === undefined || typeof subject !== "string") return undefined
-    const claimed = this.#tasks.createdIds(previewed)
-    return stored.find(
-      (candidate) =>
-        !claimed.has(candidate.id) &&
-        candidate.subject === subject &&
-        (typeof description !== "string" || candidate.description === description),
-    )?.id
   }
 
   #change(

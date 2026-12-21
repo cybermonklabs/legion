@@ -485,9 +485,10 @@ interface DescribedMessage {
  * a call that started work that can outlive it, which reads as the session's work says (`result`);
  * its children view lists the children it started, each as its row shows it now (`startedChild`).
  * A to-do update's result reads the list from the session's records, given the update's call as
- * the table drew it, so a result the mod reports before its row is read says what it changed in
- * its first frame (`planView`). Each image is listed where the session's transcript holds it, and
- * the session's records read its bytes from there.
+ * the table drew it, so a `TodoWrite` result the mod reports before its row is read says what it
+ * changed in its first frame, and a task tool's says it once its row is read (`planView`). Each
+ * image is listed where the session's transcript holds it, and the session's records read its
+ * bytes from there.
  */
 export function claudeToolDescriber(records: ClaudeToolRecords): AgentStreamToolDescriber {
   const at = (message: DescribedMessage): number | undefined =>
