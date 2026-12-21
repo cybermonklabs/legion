@@ -162,10 +162,11 @@ The fill's x86_64 leg also builds the test binary of every package (`go test -c 
 and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
 internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
 builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's one host-go reader is the daemon
-module's forced-order target (`forced_order_daemon_test`, in ci.yaml's test-x86_64 legs):
-forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a
-copy of go.work with absolute `use` paths and nats-server replaced by a hooked
+now, whose objects Bazel's own caches hold. The race build's host-go readers are the daemon
+module's forced-order targets (`forced_order_daemon_test` and `forced_order_intake_test`, in
+ci.yaml's test-x86_64 legs): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/`
+(the intake's target `./internal/intake/`) in the daemon module, in a copy of go.work with absolute
+`use` paths and nats-server replaced by a hooked
 copy in a new temporary directory. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
@@ -399,8 +400,8 @@ In the test-arm64 legs they are, one a line:
 - callout_check_stack_test's nine commands (`dev-stack.sh --callout`)
 - core_natslive_test's Dispatch and listener (cmdtest.BuildCommand)
 - gcp_natslive_test's listener (cmdtest.BuildCommand)
-- readme_guard's Dispatch server
 
+readme_guard reads declared builds of its Dispatch servers (packages/envoy/cmd/dispatch-readme-guard/revisions.bzl) and runs no go.
 The envoy module's tag vets, which vetted each package with its tests and so read its test variant, run the declared Go SDK now.
 A plain build compiles each package those commands import, and each command's main package, as the commands build them: cgo on, no `-trimpath`, no tag.
 Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, from an empty build cache: `go build -o /dev/null ./...` took 192 s and left 1,732 MB of build cache.
@@ -804,6 +805,34 @@ Nothing deletes an old entry: an entry is about 5 MB, and GitHub evicts one no r
 zsh stays on every leg, not only on the legs whose tests read it: it is on PATH, and
 `tools/bazelci/runtimeinputs/runner_tools.txt` names it, so its bytes are in every test's
 `LEGION_RUNNER_TOOLS` key. A leg without it would give its tests other keys than every other leg's.
+
+## A Bazel job's host go is Bazel's Go SDK
+
+A job that runs `.github/actions/setup-bazel` and runs a host `go` gives setup-bazel `host-go: 'true'` and runs no actions/setup-go.
+Its host go runs in the graph checks' `go list`, each leg's `go tool test2json`, setup-bazel's `export-go-env`, the steps that build with `go` or run `go run`, and the tests outside the sandbox, which find it on the PATH and GOROOT that `.bazelrc` passes them.
+
+The host go is the Go SDK Bazel already uses.
+rules_go's go_sdk extension takes its version from go.work (`MODULE.bazel#go_sdk.from_file`) and fetches that go.dev archive, whose sha256 MODULE.bazel.lock's facts hold, into Bazel's output base, from the repository cache setup-bazel restores first.
+The extension also writes the repository go_host_compatible_sdk_label, whose defs.bzl names the first SDK that runs on the host.
+`.github/actions/setup-bazel/host-go.sh` finds that repository and the SDK's with `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads the output base with `bazel info`.
+None of the three loads or analyses a target, so the step adds no analysis for a later Bazel command to discard.
+They pass no startup option, and every later Bazel command of the job reads the same rc startup line (`.bazelrc`'s `startup --host_jvm_args`), so the server they start serves the rest of the job and none replaces it.
+The usual way to reach that SDK, `bazel run @rules_go//go -- env GOROOT`, builds go_bin_runner, so it analyses targets that the job's next Bazel command, with other options, discards.
+
+The step runs after the repository cache's restore, so the SDK comes from that cache, and before the sandbox step, which reads the `GOCACHE` and `GOMODCACHE` that `export-go-env` exports from the host go, and the identity step, which hashes the `go` and `gofmt` on PATH.
+It exports `GOROOT` as the SDK repository's path, `external/<repository>` under the output base, and not the path that resolves to: go takes its root from its executable's resolved path, and a repository contents cache moves the SDK into a directory with a new name for each entry.
+`GOROOT` and `PATH` are in each test's key (`.bazelrc`'s `test:ci --test_env=GOROOT` and `test --test_env=PATH`), so when a job first takes its host go from Bazel each cacheable test of its legs runs once more, and the keys then stay put.
+A missing SDK, a failed command or a version that differs from go.work's fails the step with its cause; no job falls back to the runner image's Go, which is another version.
+
+Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and unpacked the whole toolchain in each such job, on the critical path of each test leg: in merge-group run 50323644911 at `main` `faa4b347`, 35 jobs ran setup-go for 257 s in all, 4 to 10 s each, and each of them then ran setup-bazel, whose Bazel fetches the same archive.
+
+What it changes for the Go families: nothing in their keys.
+In a job where a key reads `steps.setup-go.outputs.go-version`, the step with the id setup-go runs `.github/actions/setup-bazel/go-version.sh --output`, which reads the version from go.work as go_sdk.from_file does, its toolchain line first, and gives it in setup-go's form, `1.27.3`.
+It downloads nothing and starts no Bazel, so it keeps setup-go's place before the Go cache restores, and each key reads the text of the key its fill saved.
+It refuses a version with no patch number.
+Go keys a compile on the compiler's own build ID and hides GOROOT for a package of the standard library (cmd/go/internal/work/exec.go, buildActionID), and the two Go installs are one archive, so a restored object is a hit; a link's key holds GOROOT (linkActionID), so a binary the fill linked under setup-go's GOROOT is linked again, from the restored objects.
+
+A job that runs no setup-bazel keeps setup-go, because it would otherwise start Bazel only to get Go.
 
 ## The entry the targets job restores
 
