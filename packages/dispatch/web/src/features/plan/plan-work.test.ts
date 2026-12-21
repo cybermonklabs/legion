@@ -118,17 +118,32 @@ test("a task keeps all runs of its document without interpreting its item ID", (
   ]);
 });
 
+const replacementPlan = {
+  id: "replacement",
+  versions: shownPlan.versions.map((version) => ({ ...version, number: 3 })),
+};
+
 test.each([
-  ["no blocks", [], shownPlan, true],
-  ["a different block", ["retained"], shownPlan, true],
-  ["no displayed document", [], undefined, true],
-  ["a replacement document", ["retained"], { ...shownPlan, id: "replacement" }, false],
+  ["no blocks", [], shownPlan, false],
+  ["a different block", ["retained"], shownPlan, false],
+  ["no displayed document", [], undefined, false],
+  ["a replacement document without the block", ["retained"], replacementPlan, false],
+  ["a replacement document with the same block ID", ["compile"], replacementPlan, true],
 ] as const)(
-  "Plan places a Legion item's runs when its block is missing (%s)",
-  (_shape, blocks, displayed, matchesItem) => {
+  "Plan keeps the selected Legion document's runs (%s)",
+  (_shape, blocks, displayed, inPlanRow) => {
     const selected = { artifact_id: shownPlan.id, version: 5 };
     const earlier = { artifact_id: shownPlan.id, version: 3 };
     const other = { artifact_id: "other-plan", version: 3 };
+    const replacementRuns =
+      displayed === replacementPlan
+        ? [
+            run("displayed-document", "compile", "p3", {
+              artifact_id: replacementPlan.id,
+              version: 3,
+            }),
+          ]
+        : [];
     const item: PlanItem = {
       block_id: "compile",
       issue: "CORE-1",
@@ -145,27 +160,34 @@ test.each([
       [item],
       [
         {
-          document: earlier,
+          document: selected,
           needs: ["setup"],
           steps: [
-            run("same-document", "compile", "p1", earlier),
-            run("different-document", "compile", "p2", other),
+            run("same-document", "compile", "earlier-plan", earlier),
+            run("selected-version", "compile", "p1", selected),
+            run("different-document", "compile", "p1", other),
+            ...replacementRuns,
           ],
           task: "compile",
         },
       ],
       displayed
     );
-    expect(joined.byBlock.size).toBe(0);
-    expect(joined.extra[0]?.item).toBe(item);
-    expect(joined.extra[0]?.runs?.rows.map(({ id, planVersion }) => [id, planVersion])).toEqual(
-      matchesItem ? [["same-document", 3]] : []
-    );
-    expect(joined.extra[0]?.runs?.recordedTask?.needs).toEqual(matchesItem ? ["setup"] : undefined);
+    expect(joined.byBlock.size).toBe(inPlanRow ? 1 : 0);
+    expect(joined.extra).toHaveLength(inPlanRow ? 0 : 1);
+    const row = inPlanRow ? joined.byBlock.get("compile") : joined.extra[0];
+    expect(row?.item).toBe(item);
+    expect(row?.runs?.rows.map(({ id, planVersion }) => [id, planVersion])).toEqual([
+      ["same-document", 3],
+      ["selected-version", undefined],
+      ...(inPlanRow ? [["displayed-document", undefined]] : []),
+    ]);
+    expect(row?.runs?.recordedTask?.needs).toEqual(["setup"]);
     expect(joined.unmatched.at(-1)?.recordedTask).toBeUndefined();
-    expect(joined.unmatched.map(({ rows }) => rows.map(({ id }) => id))).toEqual(
-      matchesItem ? [["different-document"]] : [["same-document"], ["different-document"]]
-    );
+    expect(joined.unmatched.map(({ rows }) => rows.map(({ id }) => id))).toEqual([
+      ["different-document"],
+      ...(!inPlanRow && replacementRuns.length ? [["displayed-document"]] : []),
+    ]);
   }
 );
 

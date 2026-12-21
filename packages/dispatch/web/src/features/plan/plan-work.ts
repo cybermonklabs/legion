@@ -66,11 +66,7 @@ export function joinPlanWork(
       byBlock.set(block, { item, runs });
     } else {
       extra.push({ item, key: item.item_id, runs, title: item.title });
-      if (
-        runs !== undefined &&
-        item.plan_document &&
-        (planDocument === undefined || item.plan_document.artifact_id === planDocument.id)
-      ) {
+      if (runs !== undefined && item.plan_document) {
         extraRuns ??= new Map();
         extraRuns.set(runs.task, { document: item.plan_document, work: runs });
       }
@@ -82,6 +78,15 @@ export function joinPlanWork(
     recordedTask?: PlanStepTask
   ): PlanRuns | undefined => {
     if (artifactId !== planDocument?.id || !blocks.has(taskId)) {
+      // Legion can still be running the earlier document while Plan shows its replacement.
+      const row = byBlock.get(taskId);
+      if (
+        row?.item?.kind === "legion" &&
+        row.item.task_id === taskId &&
+        row.item.plan_document?.artifact_id === artifactId
+      ) {
+        return row.runs;
+      }
       const entry = extraRuns?.get(taskId);
       return entry?.document.artifact_id === artifactId ? entry.work : undefined;
     }
@@ -113,7 +118,10 @@ export function joinPlanWork(
         const work = runsForDocumentTask(taskId, document.artifact_id);
         if (work !== undefined) {
           const version =
-            planDocument === undefined ? extraRuns?.get(taskId)?.document.version : currentVersion;
+            document.artifact_id === planDocument?.id
+              ? currentVersion
+              : (byBlock.get(taskId)?.item?.plan_document ?? extraRuns?.get(taskId)?.document)
+                  ?.version;
           if (document.version !== version) row.planVersion = document.version;
           work.rows.push(row);
           continue;
