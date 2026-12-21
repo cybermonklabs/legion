@@ -177,7 +177,8 @@ func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 // rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
 // of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
 // (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// each frame the daemon sends the shim. It changes nothing it carries.
+// each frame the daemon sends the shim. It changes nothing it carries, but for the one turn end a
+// proof arms it to drop (dropTurnEnd).
 type rigRelay struct {
 	address  string
 	upstream atomic.Value
@@ -187,6 +188,24 @@ type rigRelay struct {
 	mu    sync.Mutex
 	links []*relayLink
 	seq   int
+	// ends is the record of each claim a proof armed a drop of a turn end for (dropTurnEnd), and
+	// watching whether there is one, so the copy of a proof that arms none reads no shim's frame.
+	ends     map[claim.Token]*relayEnds
+	watching atomic.Bool
+}
+
+// relayEnds is what the relay did with the agent_end frames one claim's shims sent the daemon
+// once a proof armed a drop for that claim: the channel the drop is sent on, nil once the drop is
+// made, and when it carried each agent_end after the drop.
+type relayEnds struct {
+	drop    chan relayDrop
+	carried []time.Time
+}
+
+// relayDrop is the agent_end the relay dropped: when, and the connection that sent it.
+type relayDrop struct {
+	at   time.Time
+	conn string
 }
 
 // relayConn is the record of one connection the relay carried, named by the launch its boot
@@ -352,6 +371,7 @@ func (r *rigRelay) carry(shim net.Conn) {
 }
 
 // copyLines copies one direction line by line, and records each frame of the daemon's to the shim.
+// Of a shim's frames it drops the one agent_end a proof armed a drop for (dropsEnd).
 func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toShim bool) {
 	for {
 		line, err := from.ReadBytes('\n')
@@ -365,14 +385,72 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 				c.rec.toShim = append(c.rec.toShim, frame)
 				r.mu.Unlock()
 			}
-			if _, werr := to.Write(line); werr != nil {
-				return
+			if toShim || !r.dropsEnd(c, line) {
+				if _, werr := to.Write(line); werr != nil {
+					return
+				}
 			}
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+// dropTurnEnd arms the relay to drop the next agent_end a shim of token sends the daemon, so the
+// daemon never reads that turn's end. The channel receives the drop once it is made; endsCarried
+// is every agent_end of token's the relay carried after it. An agent_end too large for one line
+// crosses as an rpc_chunk sequence, whose type the relay does not read: it carries that one, and
+// the channel stays empty.
+func (r *rigRelay) dropTurnEnd(token claim.Token) <-chan relayDrop {
+	drop := make(chan relayDrop, 1)
+	r.mu.Lock()
+	if r.ends == nil {
+		r.ends = map[claim.Token]*relayEnds{}
+	}
+	r.ends[token] = &relayEnds{drop: drop}
+	r.mu.Unlock()
+	r.watching.Store(true)
+	return drop
+}
+
+// endsCarried is when the relay carried each agent_end of token's to the daemon after the one it
+// dropped (dropTurnEnd), oldest first.
+func (r *rigRelay) endsCarried(token claim.Token) []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ends := r.ends[token]; ends != nil {
+		return slices.Clone(ends.carried)
+	}
+	return nil
+}
+
+// dropsEnd reads one line c's shim sent, once a proof armed a drop for c's claim, and answers
+// whether the relay drops it: the claim's first agent_end since the drop was armed. It records
+// each later agent_end of the claim's, which the relay carries.
+func (r *rigRelay) dropsEnd(c *relayLink, line []byte) bool {
+	if !r.watching.Load() {
+		return false
+	}
+	r.mu.Lock()
+	ends := r.ends[c.rec.claim]
+	r.mu.Unlock()
+	if ends == nil {
+		return false
+	}
+	frame := relayFrameOf(line)
+	if frame.typ != shimwire.TypeAgentEnd {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ends.drop == nil {
+		ends.carried = append(ends.carried, frame.at)
+		return false
+	}
+	ends.drop <- relayDrop{at: frame.at, conn: c.rec.label()}
+	ends.drop = nil
+	return true
 }
 
 // relayFrameOf is the record of one line: its type, read without the frame's own rules, so a line
