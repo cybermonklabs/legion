@@ -33,8 +33,11 @@ bun_test(
         # daemon-go-job-run.sh fetches the nats-server row with it, nats-server.sh's
         # fetch_nats_release that same row, and source-scan.ts the shfmt row.
         "//.github/scripts:fetch_ci_tool",
-        # daemon-go-job.test.ts reads the Postgres service's max_connections from its command.
+        # daemon-go-job.test.ts reads the Postgres service's max_connections and settings from its
+        # command.
         "//.github/scripts:postgres-service-settings.sh",
+        # daemon-go-job.test.ts holds the Job's preload to the pg_stat server's (BUILD.bazel there).
+        "//bazel/postgres:all_files",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
