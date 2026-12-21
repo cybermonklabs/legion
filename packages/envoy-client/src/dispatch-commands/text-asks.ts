@@ -88,8 +88,7 @@ export function settledAskLines(asks: readonly TextAsk[]): string[] {
       return [`Resolved ${id}`];
     }
     if (ask.state !== "answered" || ask.answered_by === undefined) return [];
-    const words =
-      ask.answer === undefined || ask.answer === "" ? undefined : oneLineJson(ask.answer);
+    const words = ask.answer === undefined || ask.answer === "" ? undefined : ask.answer;
     const chose =
       ask.selected === undefined || ask.selected.length === 0
         ? undefined
