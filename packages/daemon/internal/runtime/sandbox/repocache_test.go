@@ -969,6 +969,84 @@ func TestTheRepositoryCacheSweepStopsWhenItsContextEnds(t *testing.T) {
 	}
 }
 
+func TestRepositoryCacheSweepReachesTheNextRepositoryAfterATimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		terminating bool
+	}{
+		{"a desired cache is still terminating", true},
+		{"a stored cache's retention patch does not answer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const bound = time.Minute
+			first, second := ghrepo.MustParse("acme/alpha"), ghrepo.MustParse("acme/zeta")
+			firstName, secondName := CacheSandboxName(testProject, first), CacheSandboxName(testProject, second)
+			stuck := cacheObject(t, first, "uid-stuck", modeRunning, "")
+			if tc.terminating {
+				stamp := metav1.NewTime(rigNow)
+				stuck.SetDeletionTimestamp(&stamp)
+			} else {
+				annotations := stuck.GetAnnotations()
+				annotations[annotationCacheUnusedAt] = rigNow.Format(time.RFC3339)
+				stuck.SetAnnotations(annotations)
+			}
+			fc := clocktest.New(rigNow)
+			var reads atomic.Int64
+			g := newRig(t, []k8sruntime.Object{stuck}, withOptions(func(o *Options) {
+				o.BootTimeout = 2 * bound
+				o.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{first, second} }
+			}), func(g *rig, _ *Options) {
+				if tc.terminating {
+					g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+						// The second GET is the first check waiting for deletion. Keep returning
+						// the real fixture, but put that check at the sweep's deadline.
+						if a.(k8stesting.GetAction).GetName() == firstName && reads.Add(1) == 2 {
+							fc.Advance(bound)
+						}
+						return false, nil, nil
+					})
+				} else {
+					g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+						if a.(k8stesting.PatchAction).GetName() != firstName {
+							return false, nil, nil
+						}
+						// The API leaves the retention mark unchanged when the write times out.
+						fc.Advance(bound)
+						return true, nil, context.DeadlineExceeded
+					})
+				}
+			})
+			g.r.clock = fc
+			sweeper := cacheSweeper(t, g.r)
+			pass := func() error {
+				reads.Store(0)
+				ctx, cancel := fc.WithTimeout(g.ctx, bound)
+				defer cancel()
+				return sweeper.SweepRepositoryCaches(ctx)
+			}
+
+			if err := pass(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("first cache pass = %v, want its deadline with %s still incomplete", err, firstName)
+			}
+			if s := g.sandbox(secondName); s != nil {
+				t.Fatalf("the expired first pass reached %s; want it left for the next pass", secondName)
+			}
+			if err := pass(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("second cache pass: %v", err)
+			}
+			if s := g.sandbox(firstName); s == nil || s.UID != stuck.GetUID() ||
+				(tc.terminating && s.DeletionTimestamp == nil) ||
+				(!tc.terminating && s.Annotations[annotationCacheUnusedAt] == "") {
+				t.Fatalf("the first cache %s did not remain blocked across both passes", firstName)
+			}
+			if s := g.sandbox(secondName); s == nil || s.mode() != modeRunning {
+				t.Fatalf("the next bounded cache pass did not ensure %s while %s was still incomplete", secondName, firstName)
+			}
+		})
+	}
+}
+
 // The cache sweep makes a missing cache, keeps it, replaces its pod if it drifts, and retires a
 // cache outside the set: marked with when it left the set, kept while that is under Retain, then
 // deleted in the foreground with its volume. A cache back in the set loses the mark and stays.

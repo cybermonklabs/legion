@@ -123,7 +123,8 @@ each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starti
 
 An issue pod's launch makes its repository's cache when there is none yet.
 The daemon runs a separate cache pass when the background orphan sweep starts, after boot has reconciled claims, and after each periodic orphan reconciliation, once a minute.
-Each cache pass has one sweep interval to finish. If it runs out of time, the daemon logs an error and revisits caches the pass did not reach on the next sweep.
+Each pass works in Sandbox name order and has one sweep interval to finish.
+If it runs out of time, the daemon logs an error. The next pass starts after the last Sandbox it tried and wraps around, so a cache that is still stuck does not block all later caches on every pass.
 Boot does not wait for a cache pass.
 
 The pass creates a missing cache (its Sandbox `Suspended`, then its Secret owned by that Sandbox, then its pod template and `Running`), and gives a cache a new pod if its pod runs another image than the daemon's, runs as a ServiceAccount other than the one a cache pod runs as now (`runtime.kubernetes.pod.service_account`, or `runtime.kubernetes.repository_cache.service_account` while the bucket is on), has ended, or was left `Suspended`, or if its Sandbox's pod template reserves other than `runtime.kubernetes.repository_cache.resources` now says, binds another bucket or account than the configuration does ("The bucket", below), or places its pod other than the daemon now would (a RuntimeClass other than `gvisor`, or a node selector or tolerations other than `runtime.kubernetes.scheduling`'s, such as the retired Legion pool's `legion.dev/pool` selector and toleration that a cache an earlier release made carries).

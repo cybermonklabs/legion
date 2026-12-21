@@ -893,12 +893,16 @@ func (r *Runtime) storedCaches() []*unstructured.Unstructured {
 	var caches []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
-		if u.GetLabels()[labelCache] != "" && u.GetDeletionTimestamp() == nil {
+		if isStoredCache(u) {
 			caches = append(caches, u)
 		}
 	}
 	slices.SortFunc(caches, func(a, b *unstructured.Unstructured) int { return strings.Compare(a.GetName(), b.GetName()) })
 	return caches
+}
+
+func isStoredCache(u *unstructured.Unstructured) bool {
+	return u.GetLabels()[labelCache] != "" && u.GetDeletionTimestamp() == nil
 }
 
 // refreshCacheTokens runs on the gh refresher's tick, after the walk of the role and boot Secrets:
@@ -928,6 +932,12 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 	}
 }
 
+type cacheSweepWork struct {
+	name   string
+	stored *unstructured.Unstructured
+	repo   ghrepo.Repository
+}
+
 // SweepRepositoryCaches judges each stored repository cache separately from claim
 // reconciliation. The cache set (Options.CacheRepositories) is the repositories of the project's
 // live issue records and of the launches since the daemon last read them. For each stored cache
@@ -944,15 +954,16 @@ func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 // retention old or more, and otherwise has that time written under annotationCacheUnusedAt in the
 // patch that removes the old annotation, so it retires one retention after its first mark; one
 // none of whose marks parses is marked with now in that patch, with a warning naming each value,
-// and kept one retention. Then every member's cache is ensured (EnsureRepositoryCache): one
-// missing is made, and a drifted or dead cache pod is replaced. The daemon schedules this pass
+// and kept one retention. For each repository in the set the pass also ensures its cache:
+// it creates one that is missing and replaces a drifted or dead pod. The daemon schedules this pass
 // after boot reconciliation and periodically thereafter. While the project is paused
 // (Options.Paused) it reads no cache set, ensures none, and retires every stored cache it can
 // judge, its marks and its retention aside, once no launch begun before the pause still reads
 // it (retirePausedCache). The first pass after resume makes the set's caches again. Each cache
 // runs under its launch turn, fenced to the Sandbox as the store held it. Individual cache
-// failures are logged and retried at the next pass;
-// cancellation ends the pass and is returned to its caller.
+// failures are logged and retried on later passes. If the pass runs out of time, the next
+// starts after the Sandbox it last attempted and wraps around, so that Sandbox cannot hold
+// later ones back every time.
 func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -962,23 +973,58 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	if !paused {
 		cached = r.cacheRepositories()
 	}
-	for _, u := range r.storedCaches() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := r.sweepCache(ctx, u, cached, pause, paused); err != nil && ctx.Err() == nil {
-			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", u.GetName(), "err", err)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	work := make([]cacheSweepWork, 0, 2*len(cached))
+	for _, obj := range r.sandboxes.GetStore().List() {
+		if u := obj.(*unstructured.Unstructured); isStoredCache(u) {
+			work = append(work, cacheSweepWork{name: u.GetName(), stored: u})
 		}
 	}
 	for _, repo := range cached {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := r.EnsureRepositoryCache(ctx, repo); err != nil && ctx.Err() == nil {
-			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", CacheSandboxName(r.project, repo), "repo", repo.String(), "err", err)
+		work = append(work, cacheSweepWork{name: CacheSandboxName(r.project, repo), repo: repo})
+	}
+	// Within a Sandbox name, judge its stored marks before ensuring the cache.
+	slices.SortStableFunc(work, func(a, b cacheSweepWork) int { return strings.Compare(a.name, b.name) })
+
+	r.mu.Lock()
+	after := r.cacheSweepAfter
+	r.mu.Unlock()
+	start := 0
+	if after != "" {
+		if next := slices.IndexFunc(work, func(w cacheSweepWork) bool { return w.name > after }); next >= 0 {
+			start = next
 		}
 	}
-	return ctx.Err()
+	var last string
+	for range work {
+		if ctx.Err() != nil {
+			break
+		}
+		w := work[start]
+		start++
+		if start == len(work) {
+			start = 0
+		}
+		last = w.name
+		if w.stored != nil {
+			if err := r.sweepCache(ctx, w.stored, cached, pause, paused); err != nil && ctx.Err() == nil {
+				r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", w.name, "err", err)
+			}
+			continue
+		}
+		if err := r.EnsureRepositoryCache(ctx, w.repo); err != nil && ctx.Err() == nil {
+			r.log.Warn("sandbox runtime: repository cache sweep failed; tried at the next sweep", "sandbox", w.name, "repo", w.repo.String(), "err", err)
+		}
+	}
+	err := ctx.Err()
+	if err == context.DeadlineExceeded && last != "" {
+		r.mu.Lock()
+		r.cacheSweepAfter = last
+		r.mu.Unlock()
+	}
+	return err
 }
 
 // projectPaused is the project's pause flag (Options.Paused): the open pause and true while the

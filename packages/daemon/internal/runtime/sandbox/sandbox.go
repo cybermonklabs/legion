@@ -346,6 +346,9 @@ type Runtime struct {
 	// occupiedCaches are the cache names RepositoryCache found held by another repository's cache and
 	// has logged, so each is logged once.
 	occupiedCaches map[string]bool
+	// cacheSweepAfter is the last Sandbox attempted by a cache pass that ran out of time.
+	// The next pass starts after this name. Read and written under mu.
+	cacheSweepAfter string
 	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
 	cacheHealth map[string]cacheHealthRead
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
