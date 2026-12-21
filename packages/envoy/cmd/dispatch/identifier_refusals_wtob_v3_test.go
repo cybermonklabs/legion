@@ -1538,7 +1538,7 @@ func wtobWB42Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if n := len(b.Tables["text_trees"]); n > 0 {
 		return fmt.Errorf("B's document write stores %d text_trees rows, where the entry permits B none", n)
 	}
-	stored := map[string]bool{}
+	stored, keys := map[string]bool{}, []string{}
 	for _, row := range w.Tables["text_trees"] {
 		image := wtobFxImage(row, "after")
 		sum := wtobFxText(image["sum"])
@@ -1558,9 +1558,17 @@ func wtobWB42Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 			return fmt.Errorf("W's text_trees row %s was stored at %v, outside W's window", row.Key, image["created_at"])
 		}
 		stored[sum] = true
+		keys = append(keys, row.Key)
 	}
-	out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-42", Source: "the display tree W's document write stores beside the version",
-		Side: 0, Table: "text_trees", WholeTable: true})
+	takeOut := identifierWToBTakeOut{Entry: "WB-42", Source: "the display tree W's document write stores beside the version", Side: 0, Table: "text_trees"}
+	// Where B's capture read the table and its window changed no row, W keeps the table with its
+	// tree rows taken out, so the two tables' presence stays compared.
+	if _, read := b.Tables["text_trees"]; read {
+		takeOut.Rows = keys
+	} else {
+		takeOut.WholeTable = true
+	}
+	out.TakeOuts = append(out.TakeOuts, takeOut)
 	return nil
 }
 
