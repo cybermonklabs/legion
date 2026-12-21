@@ -142,6 +142,7 @@ func checkPostCurrent(ctx context.Context, q store.Queryer, current func(context
 
 // Publish consumes one repository's decisions under the caller's publication lease. An owed
 // decision remains retryable until its write and journal agree, even if another head was posted.
+// Each head must occur at most once: planning reads each head's journal before any runs are sent.
 func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo string, posts []HeadPost) (PublishOutcome, error) {
 	if len(posts) == 0 {
 		return PublishOutcome{Complete: true}, nil
@@ -149,6 +150,18 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") || p.Tables != CheckRunTables || p.CheckName == "" || p.Pool == nil || lease == nil || p.GitHub == nil {
 		return PublishOutcome{}, errors.New("check publication needs a repository, check, named journal, GitHub client and database lease")
+	}
+	heads := make([]string, len(posts))
+	seen := make(map[string]struct{}, len(posts))
+	for i, post := range posts {
+		if post.Conclusion != "success" && post.Conclusion != "failure" {
+			return PublishOutcome{}, fmt.Errorf("invalid conclusion %q for %s", post.Conclusion, post.Head)
+		}
+		if _, duplicate := seen[post.Head]; duplicate {
+			return PublishOutcome{}, fmt.Errorf("check publication batch repeats head %q", post.Head)
+		}
+		seen[post.Head] = struct{}{}
+		heads[i] = post.Head
 	}
 	prefix := p.LogPrefix
 	if prefix == "" {
@@ -163,13 +176,6 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		return PublishOutcome{RetryAt: due}, err
 	}
 	m.token = token
-	heads := make([]string, len(posts))
-	for i, post := range posts {
-		if post.Conclusion != "success" && post.Conclusion != "failure" {
-			return PublishOutcome{}, fmt.Errorf("invalid conclusion %q for %s", post.Conclusion, post.Head)
-		}
-		heads[i] = post.Head
-	}
 	rows, err := j.readVerdicts(ctx, lease, repo, p.appID, heads)
 	if err != nil {
 		return PublishOutcome{}, err

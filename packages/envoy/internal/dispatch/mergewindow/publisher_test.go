@@ -297,3 +297,71 @@ func TestAGroupCommitsCreateReservesAtTheFullBound(t *testing.T) {
 		t.Fatalf("live group blocked below the full budget: %+v, writes=%+v", out, writes)
 	}
 }
+
+func TestThePublisherRefusesDuplicateHeadsBeforeWriting(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	other := post
+	other.Head = "2222222222222222222222222222222222222222"
+	lease, err := f.Store.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	out, err := f.publisher.Publish(t.Context(), lease, mergewindowtest.Repo, []mergewindow.HeadPost{other, post, post})
+	if err == nil || out != (mergewindow.PublishOutcome{}) || f.Attempts() != 0 || f.CheckMints(mergewindowtest.Repo) != 0 {
+		t.Fatalf("duplicate heads must refuse the whole batch before a GitHub call: %+v, writes=%d, err=%v", out, f.Attempts(), err)
+	}
+	var rows int
+	if err := lease.QueryRow(t.Context(), `select (select count(*) from check_run_verdicts) +
+		(select count(*) from check_run_post_attempts)`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("rejected batch left %d journal rows: %v", rows, err)
+	}
+}
+
+func TestADestroyedMergeGroupUsesTheHalfBudget(t *testing.T) {
+	for _, state := range []string{"live", "destroyed"} {
+		t.Run(state, func(t *testing.T) {
+			f := newPublisher(t)
+			post := f.post("failure")
+			f.group(post.Head)
+			if state == "destroyed" {
+				f.Exec(`update merge_window_merge_groups set destroyed_at=now() where repo=$1 and head_sha=$2`, mergewindowtest.Repo, post.Head)
+			}
+			at := f.attempts("merge_window_post_attempts", mergewindow.CapWaitPostsPerMinute)
+			out := f.publish(post)
+			if state == "destroyed" {
+				if out.Complete || out.Created != 0 || f.Attempts() != 0 || !out.RetryAt.Equal(at.Add(time.Minute)) {
+					t.Fatalf("a destroyed group's commit took the full limit: %+v, writes=%d", out, f.Attempts())
+				}
+			} else if !out.Complete || out.Created != 1 || f.Attempts() != 1 {
+				t.Fatalf("a live group's commit waited at the half limit: %+v, writes=%d", out, f.Attempts())
+			}
+		})
+	}
+}
+
+func TestThePublisherRetriesALostConclusionUpdateInPlace(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("success")
+	f.publish(post)
+	f.RefuseWrites(http.MethodPatch, http.StatusBadGateway, 1)
+	post.Conclusion, post.Revision = "failure", 18
+	if out := f.publish(post); out.Complete || out.Updated != 0 || f.Attempts() != 2 {
+		t.Fatalf("a lost conclusion update was taken as complete: %+v, writes=%d", out, f.Attempts())
+	}
+	f.Clock.Advance(time.Minute)
+	out := f.publish(post)
+	writes := f.Posted()
+	if out.Updated != 1 || len(writes) != 2 || f.Attempts() != 3 || writes[1].Method != http.MethodPatch ||
+		writes[1].ID != writes[0].ID || writes[1].Status != "completed" || writes[1].Conclusion != "failure" {
+		t.Fatalf("retry of the lost conclusion update did not patch the same run: %+v, writes=%+v", out, writes)
+	}
+	f.Clock.Advance(10 * time.Minute)
+	if out := f.publish(post); !out.Complete || f.Attempts() != 3 {
+		t.Fatalf("the settled update was not kept: %+v, writes=%d", out, f.Attempts())
+	}
+	if id, rev, _, conclusion, confirmed := f.row(post.Head); id != writes[0].ID || rev != 18 || conclusion != "failure" || !confirmed {
+		t.Fatalf("wrong recovered publication: run=%d revision=%d conclusion=%s confirmed=%t", id, rev, conclusion, confirmed)
+	}
+}
