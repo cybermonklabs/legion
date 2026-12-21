@@ -661,6 +661,22 @@ func lostChecker() *Engine {
 	return engine
 }
 
+// assertNoWorkerEndQueued fails unless the outbox holds, for key, no row that ends, closes or
+// retires a worker (end_session, tree_close, issue_close, retire_task, each an op a writer can
+// queue: record.SuperviseOp) and no worker-died notice: what a boot that stopped a task, or held
+// it for a lost role, would have written. when names the act the test read it after.
+func assertNoWorkerEndQueued(t *testing.T, pool *pgxpool.Pool, key, when string) {
+	t.Helper()
+	for _, op := range []string{"end_session", "tree_close", "issue_close", "retire_task"} {
+		if rows := superviseRowsOf(t, pool, key, op); len(rows) != 0 {
+			t.Fatalf("%s queued the %s rows %+v of %s, want none: it stops no task", when, op, rows, key)
+		}
+	}
+	if died := noticesOf(t, pool, key, "worker-died"); len(died) != 0 {
+		t.Fatalf("%s told the worker-died notices %+v of %s, want none: no start of a lost role was due", when, died, key)
+	}
+}
+
 // A move back out of merging onto a step whose role the deployment no longer defines starts that
 // step, as every move back does (design row 3), and ends the open retro beside the merge of its run
 // as any move back out of merging ends it (endRetroAtReturn): stopped, with the cause return.
@@ -706,9 +722,10 @@ func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t
 
 // A boot under a deployment that no longer defines the role of a step its task still has to run
 // stops nothing and stores no lost state (design row 3): the checker running at step 2 keeps its
-// task running there, and no suspend of it is queued. A failed claim's hold at that step stays a
-// hold, which a person's todo retries by starting the checker again, whose claim then fails to
-// start for the lost role (TestAStepWhoseRoleOrModelTheDeploymentLostStartsAndItsFailureTellsTheController).
+// task running there, and no row that ends, closes or retires a worker is queued. A failed claim's
+// hold at that step stays a hold, which a person's todo retries by starting the checker again,
+// whose claim then fails to start for the lost role (daemon's
+// TestARestartWithoutARoleFailsOnlyTheDueStart).
 func TestABootUnderADeploymentThatLostARoleStopsNoTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a running step", func(t *testing.T) {
@@ -722,9 +739,7 @@ func TestABootUnderADeploymentThatLostARoleStopsNoTask(t *testing.T) {
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
 			t.Fatalf("task a after the boot = %s at %+v, want running at step 2", task.State, task.Place)
 		}
-		if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
-			t.Fatalf("the boot queued the suspends %+v, want none", suspends)
-		}
+		assertNoWorkerEndQueued(t, pool, root.Key, "the boot")
 	})
 
 	t.Run("a step a failed claim holds", func(t *testing.T) {
@@ -764,6 +779,7 @@ func TestABootPassesOverAParentThatWaitsOnItsChildren(t *testing.T) {
 	if issue := issueOf(t, pool, engine, waiting.Key); issue.ChildrenWait == nil || issue.ChildrenWait.Start != phase.Reviewing {
 		t.Fatalf("%s after the boot holds %+v, want the start of reviewing", waiting.Key, issue.ChildrenWait)
 	}
+	assertNoWorkerEndQueued(t, pool, waiting.Key, "the boot")
 }
 
 // A return out of awaiting_children onto a step whose role the deployment no longer defines starts
@@ -825,9 +841,10 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *test
 }
 
 // A child the waiting line starts whose first step names a role the deployment no longer defines
-// starts that step as every first step starts (design row 3): the checker's start is queued, and
-// the child stands at step, where its claim's failure to start holds it and tells the controller
-// (TestAStepWhoseRoleOrModelTheDeploymentLostStartsAndItsFailureTellsTheController).
+// starts that step as every first step starts (design row 3): the checker's start is queued, the
+// child stands at step, and the architect above it is told that the child started (its
+// child-status notice). The claim's failure to start then tells the controller (daemon's
+// TestARestartWithoutARoleFailsOnlyTheDueStart).
 func TestAChildWhoseFirstStepsRoleTheDeploymentLostStartsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -842,8 +859,10 @@ func TestAChildWhoseFirstStepsRoleTheDeploymentLostStartsIt(t *testing.T) {
 		t.Fatalf("the first step of LEGION-209 queued the checker's starts %+v, want one", starts)
 	}
 	assertWalksAt(t, pool, engine, "LEGION-209", phase.Step, stepPlace(1))
+	if started := noticesOf(t, pool, "LEGION-209", "child-status"); len(started) != 1 {
+		t.Fatalf("the child-status notices of LEGION-209 = %+v, want one: the architect above is told that its child started", started)
+	}
 }
-
 
 // An engine whose configuration sets no deployment holds Legion's own roles (New), and both
 // readers of the deployment that write a step's type read them there: the project's default steps

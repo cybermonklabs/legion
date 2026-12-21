@@ -118,9 +118,9 @@ func TestATypoInModelsRefusesTheLoadAndStopsNoTask(t *testing.T) {
 
 // A daemon that restarts with settings whose `models` no longer lists the model of a role the
 // plan in force defines, while a step of that role is still to run, stops nothing at its boot
-// (design row 3): the prober running at step 2 on m-b keeps its task running, and no suspend of it
-// is queued. Its next start fails for the model
-// (TestAStepWhoseRoleOrModelTheDeploymentLostStartsAndItsFailureTellsTheController).
+// (design row 3): the prober running at step 2 on m-b keeps its task running, and no row that
+// ends, closes or retires a worker is queued. Its next start fails for the model at its launch
+// (daemon's TestALaunchOfAPlanRoleOnAModelTheDeploymentNoLongerListsIsRefusedAsUnavailable).
 func TestABootUnderSettingsThatNoLongerListAPlanRolesModelStopsNoTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -131,9 +131,37 @@ func TestABootUnderSettingsThatNoLongerListAPlanRolesModelStopsNoTask(t *testing
 	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
 		t.Fatalf("task a after the boot = %s at %+v, want running at step 2", task.State, task.Place)
 	}
-	if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
-		t.Fatalf("the boot queued the suspends %+v, want none", suspends)
+	assertNoWorkerEndQueued(t, pool, root.Key, "the boot")
+}
+
+// The move into a step of a role the plan in force defines on a model the deployment no longer
+// lists starts that role, as every move starts its step (design row 3): the model is checked at
+// the launch (daemon's TestALaunchOfAPlanRoleOnAModelTheDeploymentNoLongerListsIsRefusedAsUnavailable),
+// whose refusal holds no task and tells the controller
+// (TestALostModelsNoticeWithholdsTokenShapedConfiguredModels). The plan, taken while the settings
+// listed m-a and m-b, defines prober on m-b; under settings that list m-a alone, the implementer's
+// pass moves task a to step 2 and queues the prober's start there.
+func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStartsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	before := listingModels("m-a", "m-b")
+	root := stepRoot(t, pool, phase.Admitted)
+	planProbedOnModel(t, pool, before, root, "m-b", "implementer", "prober")
+	move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	after := listingModels("m-a")
+	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
+		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
+	if result := applyFacts(t, pool, after)("impl-1", pass); result.Refusal != nil {
+		t.Fatalf("the implementer's pass was refused: %+v", result.Refusal)
 	}
+
+	if task := taskOf(t, pool, after, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
+		t.Fatalf("task a after the implementer's pass = %s at %+v, want running at step 2, the prober's", task.State, task.Place)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, "prober"); len(starts) != 1 {
+		t.Fatalf("the prober's starts = %+v, want one: its model is checked at its launch, not at the move", starts)
+	}
+	assertNoWorkerEndQueued(t, pool, root.Key, "the move")
 }
 
 // An unavailable-role notice uses the failure reported by the launch. It reads no configured

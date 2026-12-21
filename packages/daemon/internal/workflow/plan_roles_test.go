@@ -104,7 +104,5 @@ func TestAStepOfARoleOfAPlanIsNoLostRole(t *testing.T) {
 	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != at {
 		t.Fatalf("task a after the boot = %s at %+v, want running at step 2", task.State, task.Place)
 	}
-	if suspends := superviseRequests(t, pool, "suspend"); len(suspends) != 0 {
-		t.Fatalf("suspend rows after the boot = %v, want none", suspends)
-	}
+	assertNoWorkerEndQueued(t, pool, key, "the boot")
 }
