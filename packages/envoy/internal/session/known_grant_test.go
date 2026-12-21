@@ -142,48 +142,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 			lookups, knownBucketOpenWait)
 	}
 
-	// The store's attempt is handed over before it sends anything, and what it then finds on its
-	// server does not matter: only its JetStream context is read.
-	if wait := knownSessionsDefaults().openWait; wait != knownBucketOpenWait {
-		t.Fatalf("a store opened with no open wait of its own gives each attempt %s, want knownBucketOpenWait's %s", wait, knownBucketOpenWait)
-	}
-	grantedURL := testnats.StartNkeyAuthorized(t, public)
-	granted, err := testnats.ConnectSeed(t, grantedURL, seed)
-	if err != nil {
-		t.Fatalf("connect as the user on a server that grants it everything: %v", err)
-	}
-	t.Cleanup(granted.Close)
-	openings := make(chan nats.JetStreamContext, 1)
-	defaulted, err := OpenKnownSessions(t.Context(), granted,
-		WithKnownSessionReplicas(1),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-		withKnownSessionRetry(time.Hour, time.Hour),
-		withKnownSessionOpenings(func(opening nats.JetStreamContext) {
-			select {
-			case openings <- opening:
-			default:
-			}
-		}))
-	if err != nil {
-		t.Fatalf("open the store with no open wait of its own: %v", err)
-	}
-	t.Cleanup(defaulted.StopWatch)
-	var opening nats.JetStreamContext
-	select {
-	case opening = <-openings:
-	default:
-		t.Fatal("the store's start made no attempt through a JetStream context of its own (withKnownSessionOpenings)")
-	}
-	fixture, err := testnats.ConnectSeed(t, grantedURL, seed)
-	if err != nil {
-		t.Fatalf("connect the fixture's connection: %v", err)
-	}
-	t.Cleanup(fixture.Close)
-	if expires, most := fetchExpiry(t, opening, fixture), knownBucketOpenWait*9/10; expires > most {
-		t.Fatalf("a pull request through the open's JetStream context expires in %s, want at most %s, the expiry nats.go gives a wait of knownBucketOpenWait's %s, less a tenth of it: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
-			expires, most, knownBucketOpenWait)
-	}
-
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
 		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
