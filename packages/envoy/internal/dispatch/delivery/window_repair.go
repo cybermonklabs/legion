@@ -213,7 +213,8 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 		errs = append(errs, fmt.Errorf("order merge window repositories: %w", err))
 		repos = r.repos
 	}
-	colds, read := 0, []string(nil)
+	colds := 0
+	var files []windowFileTarget
 	for i, full := range repos {
 		if ctx.Err() != nil {
 			r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
@@ -235,13 +236,14 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 				continue
 			}
 		}
-		if whole {
+		read, err := r.readRepository(ctx, full, whole, through, &cost)
+		if read.whole {
 			colds++
 		}
-		if err := r.readRepository(ctx, full, whole, through, &cost); err != nil {
+		if err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
-		} else if whole {
-			read = append(read, full)
+		} else if target, ok := read.target(full); ok {
+			files = append(files, target)
 		}
 	}
 	caughtUp := false
@@ -259,10 +261,10 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 			errs = append(errs, err)
 		}
 	}
-	// The pull requests' changed files are read after every repository, with time of their own past
-	// the pass's deadline, and only for the repositories this pass read whole: a repair's own reads
-	// name the pull requests whose files it owes (readApprovedFiles, passFileHeads).
-	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), read, &cost)...)
+	// The pass's one file step: the changed files of every pull request its reads read, by any path
+	// (a complete read, a repair, a complete read a lost base push promoted), with time of their own
+	// past the pass's deadline.
+	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), files, &cost)...)
 	r.logUnread(&cost)
 	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "repair", !complete, "complete_reads", colds,
 		"events_caught_up", caughtUp, "failed", len(errs),
@@ -275,11 +277,12 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	return errors.Join(errs...)
 }
 
-// windowUnknownReads bounds the complete reads in a row a repository gets because its last one
-// left an open pull request with no mergeable answer, GitHub still computing the merges after a
-// base move: each costs the repository's list again, one query per 100 open pull requests, so
-// three bound one base move at four complete reads in the 15 minutes after it, where the answers
-// took longer than one pass to come.
+// windowUnknownReads bounds the complete reads in a row a repository gets at one base because its
+// last one left an open pull request with no mergeable answer, GitHub still computing the merges
+// after the base moved there: each costs the repository's list again, one query per 100 open pull
+// requests, so three bound one base move at four complete reads in the 15 minutes after it, where
+// the answers took longer than one pass to come. The run counts for its base
+// (merge_window_repositories.mergeable_unknown_base), so the next base move begins a run of its own.
 const windowUnknownReads = 3
 
 // windowColdStartOwed is whether full owes a complete read: no complete read of it is recorded, a
@@ -297,7 +300,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
 				or coalesce(w.base_moved_at >= w.complete_read_at, false)
-				or w.mergeable_unknown_reads between 1 and $4
+				or (w.mergeable_unknown_reads between 1 and $4 and w.mergeable_unknown_base is not distinct from w.base_sha)
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
 			from merge_window_repositories w where w.repo = $1), true)`,
@@ -378,30 +381,31 @@ func (r *WindowReconcile) finishWindowEvents(ctx context.Context, through *windo
 
 // repairPullRequests is a repair's read of repo's pull requests (readRepository): one direct read
 // of each that owes a repair (windowRepairsDue), at most windowRepairReads, each debt it read
-// ended (endWindowRepairs). It answers whether every read owed was made: not where more were owed
+// ended (endWindowRepairs). It answers the pull requests it read, which the pass's file step reads
+// the files of (readPassFiles), and whether every read owed was made: not where more were owed
 // than it reads, nor where a read failed, which leaves its pull request owed and is logged. A rate
 // limit or the end of ctx is its error, which ends the repository's read.
-func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) (bool, error) {
+func (r *WindowReconcile) repairPullRequests(ctx context.Context, repo windowRepo, checkMode bool, cost *windowPassCost) ([]int, bool, error) {
 	due, more, err := r.windowRepairsDue(ctx, repo, checkMode)
 	if err != nil || len(due) == 0 {
-		return !more, err
+		return nil, !more, err
 	}
 	started, err := r.windowClock(ctx)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	readErr := r.readDirect(ctx, repo, due, cost)
 	if err := r.endWindowRepairs(ctx, repo.full, due, started); err != nil {
-		return false, errors.Join(readErr, err)
+		return nil, false, errors.Join(readErr, err)
 	}
 	if readErr != nil {
 		if _, limited := githubapp.AsRateLimit(readErr); limited || ctx.Err() != nil {
-			return false, readErr
+			return nil, false, readErr
 		}
 		r.logger.Warn("dispatch: merge window: a repair read failed; the pull request stays owed", "repo", repo.full, "error", readErr)
-		return false, nil
+		return due, false, nil
 	}
-	return !more, nil
+	return due, !more, nil
 }
 
 // windowRepairsDue is the open pull requests of repo that owe the repair pass a read, at most

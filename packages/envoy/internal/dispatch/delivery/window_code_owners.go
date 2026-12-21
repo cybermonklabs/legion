@@ -97,17 +97,28 @@ func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo)
 	return err
 }
 
-// readPassFiles reads, after every repository's read of a complete pass, the changed files of the
-// pull requests of each of repos, the repositories the pass read completely, in their order
-// (passFileHeads, readHeadsFiles). It first chooses each repository's pull requests, within
+// windowFileTarget names the pull requests of one repository whose changed files a pass's one file
+// step reads (readPassFiles): every pull request the window reads where the pass read the
+// repository whole (all), and otherwise the pull requests the pass read by name (numbers). Each
+// path of a pass that reads pull requests adds its own to the pass's set (WindowReconcile.sweep);
+// no path reads files of its own.
+type windowFileTarget struct {
+	full    string
+	all     bool
+	numbers []int
+}
+
+// readPassFiles is a pass's one file step: after every repository's read, it reads the changed
+// files of the pull requests of targets, the set the pass's reads built, in their order
+// (passFileHeads, readHeadsFiles). It first chooses each target's pull requests, within
 // windowFileChooseTimeout, so cost counts those of a repository the end of the reads left
 // unreached among those not read, and the time the choosing took; then it reads until the later of
 // passEnd, the pass's deadline, and windowFileReadsLeast from the end of the choosing. outer, the
 // pass's context before its deadline, bounds both, so a repository read that took the whole pass
 // still leaves them time, and the choosing takes none of the reads' least time. Their end is no
 // failure, nor is the choosing's; any other error is the repository's, named for its changed files.
-func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time, repos []string, cost *windowPassCost) []error {
-	if len(repos) == 0 {
+func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time, targets []windowFileTarget, cost *windowPassCost) []error {
+	if len(targets) == 0 {
 		return nil
 	}
 	type chosen struct {
@@ -119,16 +130,16 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 	start := r.clock.Now()
 	choose, cancelChoose := r.clock.WithTimeout(outer, windowFileChooseTimeout)
 	var unchosen []string
-	for _, full := range repos {
+	for _, target := range targets {
 		if r.fileChoosing != nil {
 			r.fileChoosing()
 		}
-		repo, heads, err := r.passFileHeads(choose, full)
+		repo, heads, err := r.passFileHeads(choose, target)
 		if err != nil {
 			if choose.Err() == nil {
-				errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", full, err))
+				errs = append(errs, fmt.Errorf("merge window %s: changed files: %w", target.full, err))
 			} else {
-				unchosen = append(unchosen, full)
+				unchosen = append(unchosen, target.full)
 			}
 			continue
 		}
@@ -164,13 +175,15 @@ func (r *WindowReconcile) readPassFiles(outer context.Context, passEnd time.Time
 	return errs
 }
 
-// passFileHeads chooses the pull requests of full whose changed files a pass reads: each the window
-// reads (ReadWindow) with none recorded at its head and base, at most windowFileReads of them,
-// where full's recorded rules require a code owner's review in review mode; first those whose own
-// read never failed at that head and base, in number order, then the least recently failed
-// (merge_window_file_failures). A pull request the end of the reads leaves unread keeps its code
-// owners unread until a later read, and its place.
-func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windowRepo, []PullRequestHead, error) {
+// passFileHeads chooses the pull requests of target whose changed files a pass reads: each the
+// window reads (ReadWindow) with none recorded at its head and base, of every pull request where
+// target reads the repository whole and of target's numbers otherwise, at most windowFileReads of
+// them, where the repository's recorded rules require a code owner's review in review mode; first
+// those whose own read never failed at that head and base, in number order, then the least
+// recently failed (merge_window_file_failures). A pull request the end of the reads leaves unread
+// keeps its code owners unread until a later read, and its place.
+func (r *WindowReconcile) passFileHeads(ctx context.Context, target windowFileTarget) (windowRepo, []PullRequestHead, error) {
+	full := target.full
 	repo, err := settingRepo(full)
 	if err != nil {
 		return repo, nil, err
@@ -201,7 +214,7 @@ func (r *WindowReconcile) passFileHeads(ctx context.Context, full string) (windo
 	}
 	var unread []PullRequestHead
 	for _, p := range read.PullRequests {
-		if !p.filesRead {
+		if !p.filesRead && (target.all || slices.Contains(target.numbers, p.Head.Number)) {
 			unread = append(unread, p.Head)
 		}
 	}

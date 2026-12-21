@@ -344,3 +344,90 @@ func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
 		t.Errorf("after an unfenced read, #7 owes %d reads, want none", got)
 	}
 }
+
+// codeOwnersRepairRig is a reconcile of acme/widgets against g, whose rules require a code owner's
+// review, with #7 and #8 open and approved, a caught-up event feed and its cold start made, which
+// read both pull requests' files once.
+func codeOwnersRepairRig(t *testing.T) (*WindowReconcile, *codeOwnersGitHub) {
+	t.Helper()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files:      map[int][]any{7: {file("skills/x/SKILL.md", "")}, 8: {file("README.md", "")}}}
+	r := newCodeOwnersReconcile(t, g)
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(t.Context()); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[7] != 1 || g.fileReads[8] != 1 {
+		t.Fatalf("control: the cold start read the files of #7 %d and #8 %d times, want once each", g.fileReads[7], g.fileReads[8])
+	}
+	return r, g
+}
+
+// A push to a pull request already approved, which the repair pass reads by name with no complete
+// read, has its changed files, and so its code owners, read at its new head in that same pass: the
+// pass reads files in one step for every pull request any of its reads read, a repair's among them.
+// #7 is approved at head-7 with its files read; its synchronize is lost, a read through the App
+// moves its head row to head-7b, and the repair pass reads #7 alone. Its files at head-7b are read
+// in that pass, once, and #8's not again.
+//
+// Fails where only a complete read's pull requests reach the file step: #7's files wait for the
+// next complete read, an hour away.
+func TestARepairedPushHasItsCodeOwnersReadInTheSamePass(t *testing.T) {
+	t.Parallel()
+	r, g := codeOwnersRepairRig(t)
+	ctx := t.Context()
+	g.mu.Lock()
+	for _, pull := range g.pulls {
+		if pull["number"] == 7 {
+			pull["headRefOid"] = "head-7b"
+			pull["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)[0].(map[string]any)["commit"] = map[string]any{"oid": "head-7b"}
+		}
+	}
+	g.moved = map[int]string{7: "head-7b"}
+	g.mu.Unlock()
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7b",
+		HeadRef: "branch-7", BaseRef: "main", State: "open"}); err != nil {
+		t.Fatalf("move #7's head row: %v", err)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	if got := windowHeadAndDraft(t, ctx, r.pool, 7); got != "head=head-7b draft=false" {
+		t.Fatalf("control: #7's facts after the repair pass = %s, want head-7b: the pass repaired it", got)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[7] != 2 || g.fileReads[8] != 1 {
+		t.Errorf("after the repair pass the files of #7 were read %d times and #8's %d, want #7's once more at its new head and #8's not again", g.fileReads[7], g.fileReads[8])
+	}
+}
+
+// A repair pass whose queue read finds the base moved with no push event the window applied reads
+// the repository whole, and the pass's file step reads the files of every pull request that read
+// recorded: #9, opened while no event reached the window, is recorded by that complete read, and
+// its files are read in the same pass.
+//
+// Fails where the read's promotion to a complete read stays inside it: the pass reads #9's files
+// at no point before the next complete read.
+func TestAPromotedCompleteReadReadsTheFiles(t *testing.T) {
+	t.Parallel()
+	r, g := codeOwnersRepairRig(t)
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 9, "main")
+	g.mu.Lock()
+	g.pulls = append(g.pulls, windowTestPull(9, "main"))
+	g.files[9] = []any{file("skills/y/SKILL.md", "")}
+	g.base = "base-2"
+	g.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass that finds the base moved: %v", err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[9] != 1 {
+		t.Errorf("the pass whose read the base move made complete read #9's files %d times, want once", g.fileReads[9])
+	}
+}

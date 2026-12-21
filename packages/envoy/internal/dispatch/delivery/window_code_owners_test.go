@@ -50,6 +50,7 @@ type codeOwnersGitHub struct {
 	failOnce          map[int][]byte
 	moved             map[int]string
 	noCommit          bool
+	base              string // the default branch's head the queue read answers; "base" when empty
 	slow              func()
 	slowFiles         func(number int)
 	// slowQuery, when set, runs as each GraphQL query arrives, with its repository and its text,
@@ -98,11 +99,15 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		}
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		base := g.base
+		if base == "" {
+			base = "base"
+		}
 		data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 		switch nameWithOwner := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]); {
 		case strings.Contains(body.Query, "mergeQueue"):
 			data["repository"] = map[string]any{"nameWithOwner": nameWithOwner,
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
+				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			nodes := make([]any, len(g.pulls))
@@ -117,7 +122,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
 				return
 			}
-			repository := map[string]any{"root": map[string]any{"oid": "base"}}
+			repository := map[string]any{"root": map[string]any{"oid": base}}
 			if g.noCommit {
 				repository["root"] = nil
 			}
@@ -127,8 +132,8 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 				if !ok || name == "owner" {
 					continue
 				}
-				if commit != "base" {
-					t.Errorf("the CODEOWNERS read asks for %q, want the base's head", expression)
+				if commit != base {
+					t.Errorf("the CODEOWNERS read asks for %q, want the base's head %q", expression, base)
 				}
 				switch text, found := g.codeOwners[path]; {
 				case found && text == "<tree>":
@@ -566,7 +571,7 @@ func TestAPassFileReadWakesTheEvaluatorThoughItsEndCutsTheReads(t *testing.T) {
 	ctx, cancel := r.clock.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var cost windowPassCost
-	if errs := r.readPassFiles(ctx, r.clock.Now(), []string{"acme/widgets"}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
+	if errs := r.readPassFiles(ctx, r.clock.Now(), []windowFileTarget{{full: "acme/widgets", all: true}}, &cost); len(errs) != 0 || cost.filesRead != 1 || cost.filesLeft != 1 {
 		t.Fatalf("the file reads whose time ended in #8's list answered %v and counted %d lists read and %d not read; want no failure, #7 read and #8 left", errs, cost.filesRead, cost.filesLeft)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the pass's file read of #7", true)

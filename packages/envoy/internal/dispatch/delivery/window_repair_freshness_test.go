@@ -108,7 +108,9 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 	}
 }
 
-// The window's events count as applied where the delivery durable is bound and the stream holds
+// The caught-up rule over each state of the delivery durable, as a WindowEventFeed answers it (the
+// real durable's reading is TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing): the
+// window's events count as applied where the delivery durable is bound and the stream holds
 // nothing for it, undelivered or unacknowledged, even where its acknowledgement floor lies below
 // the stream's last sequence: the floor moves only when a message the durable's filters take
 // arrives, and ENVOY_NOTIFICATIONS carries the agent, Dispatch, Slack and CI subjects its filters
@@ -120,7 +122,7 @@ func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testin
 // the stream's last sequence stamps nothing, and neither does one no holder is bound to.
 //
 // Fails where the floor alone decides: the pass stamps no read_at.
-func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T) {
+func TestTheCaughtUpRuleReadsEachStateOfTheDurable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
@@ -159,11 +161,13 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 // answer, GitHub still computing the merges, owes another complete read: the merge bot takes a
 // pull request only where GitHub reads it mergeable at its head, and an UNKNOWN keeps no answer.
 // The next pass reads the repository whole again, and goes on while the answers are missing, at
-// most windowUnknownReads passes in a row; once GitHub answers, no pass reads it whole again. A
-// read at no base move owes none: a pull request GitHub leaves unanswered then is one more reads
-// cannot help.
+// most windowUnknownReads passes in a row at that base; once GitHub answers, no pass reads it whole
+// again. A read at no base move owes none: a pull request GitHub leaves unanswered then is one more
+// reads cannot help. The run counts for its base, so a second base move, its pull request still
+// unanswered after the first run used its reads, gets a run of its own.
 //
-// Fails where an unknown answer owes nothing: the pass after the first reads no list.
+// Fails where an unknown answer owes nothing: the pass after the first reads no list. Fails where
+// the run does not count for its base: the second base move gets no retries.
 func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -177,29 +181,44 @@ func TestAnUnknownMergeableAnswerOwesAnotherCompleteRead(t *testing.T) {
 	if err := r.Repair(ctx); err != nil {
 		t.Fatalf("the cold start: %v", err)
 	}
-	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the read after the base move: %v", err)
-	}
-	lists := windowGitHubReadsOf(fake).lists
-	// The base move's own complete read is the first of the run; windowUnknownReads more follow it
-	// while an answer is missing.
-	for pass := 1; pass <= windowUnknownReads; pass++ {
+	// run checks one base move's run: its own complete read, windowUnknownReads more while the answer
+	// is missing, and none past them.
+	run := func(move string, moveBase func()) {
+		t.Helper()
+		moveBase()
+		before := windowGitHubReadsOf(fake).lists
 		if err := r.Repair(ctx); err != nil {
-			t.Fatalf("the pass after %d unknown answers: %v", pass, err)
+			t.Fatalf("%s: the read after the base move: %v", move, err)
 		}
-		if got, want := windowGitHubReadsOf(fake).lists, lists+pass; got != want {
-			t.Fatalf("after %d passes the window read the list %d times, want %d: each unknown answer owes another complete read", pass, got, want)
+		lists := windowGitHubReadsOf(fake).lists
+		if lists != before+1 {
+			t.Fatalf("%s: the pass after the base move read the list %d times, want once", move, lists-before)
+		}
+		for pass := 1; pass <= windowUnknownReads; pass++ {
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("%s: the pass after %d unknown answers: %v", move, pass, err)
+			}
+			if got, want := windowGitHubReadsOf(fake).lists, lists+pass; got != want {
+				t.Fatalf("%s: after %d passes the window read the list %d times, want %d: each unknown answer owes another complete read", move, pass, got, want)
+			}
+		}
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("%s: the pass past the bound: %v", move, err)
+		}
+		if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
+			t.Errorf("%s: past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", move, windowUnknownReads, got, want)
 		}
 	}
-	if err := r.Repair(ctx); err != nil {
-		t.Fatalf("the pass past the bound: %v", err)
-	}
-	if got, want := windowGitHubReadsOf(fake).lists, lists+windowUnknownReads; got != want {
-		t.Errorf("past %d unknown reads in a row the window read the list %d times, want %d: the reads are bounded", windowUnknownReads, got, want)
-	}
+	run("the first base move, a push event's", func() {
+		if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	run("the second base move, found by the queue read", func() {
+		fake.mu.Lock()
+		fake.base = "base-2"
+		fake.mu.Unlock()
+	})
 
 	fake.mu.Lock()
 	fake.pulls[0]["mergeable"] = "MERGEABLE"

@@ -205,6 +205,66 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	}
 }
 
+// The window's events count as applied, read off the real delivery durable through the production
+// feed (NewWindowEventFeed), where the durable holds nothing for its holder though its
+// acknowledgement floor lies below the stream's last sequence: a real intake applies one window
+// event and acknowledges it, then a message of another lane, notifications.dispatch.*, which the
+// durable's filters leave out, is stored last, as the stream carries between GitHub's events in
+// production. The floor moves only on a message the filters take, so it stays below the stream's
+// last sequence; the feed reads NumPending and NumAckPending 0 off the durable, and the repair
+// pass stamps read_at. Control: the feed reads the floor below the stream's last sequence, so the
+// floor alone cannot say caught up.
+//
+// Fails where the feed's reading of the durable's pending counts is not NumPending and
+// NumAckPending (a delivered count, say), or where the floor alone decides.
+func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.mu.Unlock()
+	in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, r.pool), NewAttributor())
+	in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+	stop := runIntake(t, in)
+	defer stop()
+	observer := intakeTestClient(t)
+	awaitBoundDurable(t, observer)
+	feed := NewWindowEventFeed(observer)
+	r.WithEventFeed(feed)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the cold start: %v", err)
+	}
+	cold, _ := windowReadAt(t, ctx, r.pool)
+
+	publishWindowBody(t, observer, "pr.7.review", "pull_request_review", windowReviewBody(7, 701, "bob", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z"))
+	awaitAcknowledged(t, observer)
+	other, err := observer.JS().Publish(bus.DispatchTopicPrefix+"window.probe", []byte(`{}`))
+	if err != nil {
+		t.Fatalf("publish a message of another lane: %v", err)
+	}
+	stream, err := feed.Stream(ctx)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	consumer, err := feed.Consumer(ctx)
+	if err != nil {
+		t.Fatalf("read the delivery durable: %v", err)
+	}
+	if !consumer.Bound || stream.LastSeq < other.Sequence || consumer.AckFloor >= stream.LastSeq {
+		t.Fatalf("control: the feed reads bound=%t floor %d and the stream's last sequence %d (the other lane's message %d), want a bound durable whose floor lies below the stream's last sequence",
+			consumer.Bound, consumer.AckFloor, stream.LastSeq, other.Sequence)
+	}
+
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass: %v", err)
+	}
+	if stamped, _ := windowReadAt(t, ctx, r.pool); !stamped.After(cold) {
+		t.Errorf("read_at after the repair pass = %s, the cold start's %s: the feed read %+v off the durable, want it caught up (nothing pending or unacknowledged)",
+			stamped, cold, consumer)
+	}
+}
+
 // windowWaitFor polls until holds answers true, for at most windowTestWait, so a row that fails
 // fails in seconds rather than at the test binary's deadline: a test that holds a lock of its own
 // cannot wait for the intake's stop, which waits for the handler the lock holds.
