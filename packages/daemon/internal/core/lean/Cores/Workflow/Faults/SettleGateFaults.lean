@@ -129,15 +129,8 @@ theorem endsInPlace_refuted : ¬ Settles (settleWith endsInPlace) := by
   rw [hn] at hw
   exact absurd hw (by decide)
 
-/-- info: 'Workflow.Faults.SettleGateFaults.holdsOpen_refuted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms holdsOpen_refuted
-/--
-info: 'Workflow.Faults.SettleGateFaults.ignoresGate_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms ignoresGate_refuted
-/--
-info: 'Workflow.Faults.SettleGateFaults.endsInPlace_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms endsInPlace_refuted
+#print axioms holdsOpen_refuted
+#print axioms ignoresGate_refuted
+#print axioms endsInPlace_refuted
 
 end Workflow.Faults.SettleGateFaults

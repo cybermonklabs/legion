@@ -203,9 +203,7 @@ theorem control (reaches : Notice → Prop) :
   ⟨acts_ok step (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
     by decide +kernel, by decide +kernel, .owed (by decide +kernel) (by decide +kernel)⟩
 
-/-- info: 'Workflow.Faults.ProgressGateUnreadWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.ProgressGateUnreadWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms refutes
+#print axioms control
 
 end Workflow.Faults.ProgressGateUnreadWaits

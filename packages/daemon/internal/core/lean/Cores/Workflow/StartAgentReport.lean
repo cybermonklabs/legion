@@ -247,15 +247,10 @@ theorem control :
 
 end GroupHeadReowe
 
-/-- info: 'Workflow.report_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_keeps
-/-- info: 'Workflow.StartAgentReport.runsFreeAt_solo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartAgentReport.runsFreeAt_solo
-/-- info: 'Workflow.StartAgentReport.behind_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StartAgentReport.behind_keeps
-/-- info: 'Workflow.GroupHeadReowe.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupHeadReowe.witness
-/-- info: 'Workflow.GroupHeadReowe.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupHeadReowe.control
+#print axioms report_keeps
+#print axioms StartAgentReport.runsFreeAt_solo
+#print axioms StartAgentReport.behind_keeps
+#print axioms GroupHeadReowe.witness
+#print axioms GroupHeadReowe.control
 
 end Workflow

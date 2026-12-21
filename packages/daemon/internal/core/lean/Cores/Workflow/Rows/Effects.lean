@@ -298,8 +298,7 @@ theorem starts_enterMember_ge (id : String) (st : Stepping) (t : Task) (p : Int6
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   simp only [starts] at hr hmo hwm ⊢
-  simp only [count_ite, count_ite', count_emit, count_tellEnded, count_mk, hmo, hwm]
-  kinds
+  simp only [count_ite, count_ite', count_tellEnded, count_mk, hmo, hwm]
   repeat' split
   all_goals first | omega | exact hr _ _ _ _ _ _ _ _ _ _
 

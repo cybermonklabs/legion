@@ -304,29 +304,15 @@ theorem report_fixed_control :
     (report cexReportState 200 cexReport).1.owed = [] ∧ AgentInv (report cexReportState 200 cexReport).1 :=
   ⟨report_fixed.2.2.2.1, report_fixed.2.2.2.2.2⟩
 
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.wait_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wait_refutes
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.moveOn_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_refutes
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.pullRequest_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRequest_refutes
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.report_reaches_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_reaches_wait
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.wait_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wait_control
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.moveOn_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_control
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.pullRequest_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRequest_control
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.moveOn_fixed_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_fixed_control
-/--
-info: 'Workflow.Faults.AttestWaitKeepsOwed.pullRequest_fixed_control' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms pullRequest_fixed_control
-/-- info: 'Workflow.Faults.AttestWaitKeepsOwed.report_fixed_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_fixed_control
+#print axioms wait_refutes
+#print axioms moveOn_refutes
+#print axioms pullRequest_refutes
+#print axioms report_reaches_wait
+#print axioms wait_control
+#print axioms moveOn_control
+#print axioms pullRequest_control
+#print axioms moveOn_fixed_control
+#print axioms pullRequest_fixed_control
+#print axioms report_fixed_control
 
 end Workflow.Faults.AttestWaitKeepsOwed

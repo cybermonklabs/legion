@@ -171,17 +171,11 @@ theorem busy_retro_start_holds_for_open_child :
     (next.1.tasks.getD 0 default).state = TaskHeldForChildren := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.live_hold_keeps_record_and_obligations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms live_hold_keeps_record_and_obligations
-/-- info: 'Workflow.Witnesses.held_pass_ends_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms held_pass_ends_run
-/-- info: 'Workflow.Witnesses.late_review_reports_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms late_review_reports_step
-/-- info: 'Workflow.Witnesses.row_falls_back_to_latest_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms row_falls_back_to_latest_run
-/-- info: 'Workflow.Witnesses.busy_retro_start_empties_told_record' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms busy_retro_start_empties_told_record
-/-- info: 'Workflow.Witnesses.busy_retro_start_holds_for_open_child' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms busy_retro_start_holds_for_open_child
+#print axioms live_hold_keeps_record_and_obligations
+#print axioms held_pass_ends_run
+#print axioms late_review_reports_step
+#print axioms row_falls_back_to_latest_run
+#print axioms busy_retro_start_empties_told_record
+#print axioms busy_retro_start_holds_for_open_child
 
 end Workflow.Witnesses

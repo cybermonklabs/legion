@@ -82,8 +82,13 @@ func groupMember(t Task, role string) int64 {
 	return 0
 }
 
-// A member's wait for an agent does not end another member's run. A task-wide wait, such as
-// the attestation gate, ends the whole group's runs.
+// memberStanding says whether place is an active member of the group of joined steps t stands at,
+// whose run stands beside the other members' while the group runs: t runs or is held, waits for
+// nothing (stepStanding's rule: a task that waits stands at no step), at a group of more than one
+// step. A member waits for its own agent at its own place, so a wait of one member ends no other
+// member's run; a group whose decision holds its task at the attestation gate stands at no step,
+// and the settle ends every member's run, as it ends a single held step's (CHECK's ruling of
+// 2026-12-20 03:21Z).
 func memberStanding(t Task, place int64) bool {
 	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && grouped(t) && slices.Contains(groupOf(t), place)
 }
@@ -116,7 +121,9 @@ type groupTake struct {
 
 // reportMember is the place of the member of a group a report is of, 0 for none: the report's role
 // works an active member of the running task the report scopes to (scopeTask), whose group holds
-// more than one step.
+// more than one step. A report of a member while its task waits (its group's decision held it at
+// the gate, or for its children) serves no run, though the member's claim names the ended run's
+// generation; report counts it nowhere and tells its claim so (lateMember).
 func reportMember(s State, r Report) (int, int64) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
@@ -137,7 +144,7 @@ func reportMember(s State, r Report) (int, int64) {
 // (GroupReturnTo): the step it named, or for one that named none the step such a failure returns
 // to (returnPlace), the same for every member of the group. A reviewer's round is read again when
 // the group settles (readMember), so its failure keeps no step here.
-func (st *stepping) afterMemberReport(ti int, first int64, inputWaiters []AgentWaiter) {
+func (st *stepping) afterMemberReport(ti int, first int64) {
 	g := st.group
 	st.group = nil
 	t := st.s.Tasks[ti]
@@ -153,7 +160,7 @@ func (st *stepping) afterMemberReport(ti int, first int64, inputWaiters []AgentW
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	if g.reported {
 		st.forgetMember(t.ID, g.place)
-		st.settleGroup(ti, inputWaiters)
+		st.settleGroup(ti)
 	}
 	if g.settle {
 		st.settleAttestations()
@@ -194,16 +201,8 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 	step := t.Line[p-1]
 	claim := claimOf(st.s, view, p)
 	if step.Phase == Accepting {
-		run := Run{Task: t.ID, Place: p, Role: step.Role, Claim: claim}
-		// A hand-off can repeat before the carrier has opened the owner's real run.
-		if fromAgent && slices.Contains(st.s.Runs, run) {
-			st.tellEnded(told)
-			return
-		}
-		st.s.Runs = putRun(st.s.Runs, run)
+		st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: p, Role: step.Role, Claim: claim})
 		st.tellEnded(told)
-		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeOwnerStepStart,
-			Task: t.ID, Place: p, Role: step.Role, Phase: step.Phase, Why: reason}})
 		return
 	}
 	if st.memberBusy(view, step, claim) {
@@ -363,79 +362,18 @@ func memberStarted(s State, t Task, p int64) bool {
 	})
 }
 
-// CheckMemberStarts refuses a loaded state that a member's start could not update safely:
-// releasing one wait must not owe a second held start or expose members the core has not entered.
-func CheckMemberStarts(s State) error {
-	for i, o := range s.RunningAgents {
-		if i > 0 {
-			prev := s.RunningAgents[i-1]
-			if prev.Task > o.Task || (prev.Task == o.Task && prev.Place >= o.Place) {
-				return fmt.Errorf("running agent snapshot is not in strict task and place order: task %s at place %d follows task %s at place %d",
-					o.Task, o.Place, prev.Task, prev.Place)
-			}
-		}
-		ti, ok := taskIndex(s.Tasks, o.Task)
-		if !ok || !memberStanding(s.Tasks[ti], o.Place) {
-			continue
-		}
-		if step, _ := stepAt(s.Tasks[ti], o.Place); o.Agent != step.Agent {
-			return fmt.Errorf("task %s at joined place %d has logical agent %q in the running snapshot, want %q from its plan", o.Task, o.Place, o.Agent, step.Agent)
-		}
-	}
-	for _, t := range s.Tasks {
-		if t.Wait == WaitAgent && grouped(t) {
-			return fmt.Errorf("task %s at joined place %d has a task-level agent wait", t.ID, t.At)
-		}
-	}
-	type waitKey struct {
-		task  string
-		place int64
-		role  string
-	}
-	var seen map[waitKey]struct{}
-	for _, w := range s.AgentWaiters {
-		ti, ok := taskIndex(s.Tasks, w.Task)
-		if !ok || !memberStanding(s.Tasks[ti], w.Place) || invalidAgentWait(s, w) != "" {
-			continue
-		}
-		if len(s.AgentWaiters) > 1 {
-			if seen == nil {
-				seen = make(map[waitKey]struct{}, len(s.AgentWaiters))
-			}
-			k := waitKey{w.Task, w.Place, w.Role}
-			if _, found := seen[k]; found {
-				return fmt.Errorf("task %s at joined place %d has two held starts for role %s", w.Task, w.Place, w.Role)
-			}
-			seen[k] = struct{}{}
-		}
-		for _, o := range s.Owed {
-			if o.Task == w.Task && o.Place == w.Place && o.Role == w.Role {
-				return fmt.Errorf("task %s at joined place %d has both a held start and an owed start for role %s", w.Task, w.Place, w.Role)
-			}
-		}
-	}
-	return nil
-}
-
-// A report can free an agent for another member in the same step. A wait opened during
-// that step must stay open: if an existing wait has the same time, task order can put
-// the new one first even though it was not in the queue when the event arrived.
-func (st *stepping) startWaitingMembers(ti int, inputWaiters []AgentWaiter) {
+// startWaitingMembers starts, in place order, each active member of the task at ti's group whose
+// start waits in the agent queue (waitMember) and whose agent is now free (agentWaitReady), as
+// agentAvailable starts a free waiter (startMemberWait): a member's report frees its agent in the
+// step that takes it, so the member that waited for that agent starts in the same step.
+func (st *stepping) startWaitingMembers(ti int) {
 	t := st.s.Tasks[ti]
 	if !memberStanding(t, t.At) || st.s.Lingers {
 		return
 	}
 	for _, p := range groupOf(t) {
 		i := slices.IndexFunc(st.s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == p && w.Episode != 0 })
-		if i < 0 {
-			continue
-		}
-		w := &st.s.AgentWaiters[i]
-		queued := slices.ContainsFunc(inputWaiters, func(prior AgentWaiter) bool {
-			return prior.Episode == w.Episode && prior.Task == w.Task && prior.Place == w.Place &&
-				prior.Role == w.Role && prior.Generation == w.Generation
-		})
-		if !queued || invalidAgentWait(st.s, *w) != "" || !agentWaitReady(st.s, i) {
+		if i < 0 || invalidAgentWait(st.s, st.s.AgentWaiters[i]) != "" || !agentWaitReady(st.s, i) {
 			continue
 		}
 		st.startMemberWait(ti, i)
@@ -508,9 +446,16 @@ func groupHead(s State, t Task) string {
 	return ""
 }
 
-// Prefer the run's start head over the handoff head so an implicit commit on a rerun
-// cannot be mistaken for the original head. For work already on main, the completed
-// report decides the review because GitHub can no longer decide its round.
+// readMember is the member of t at p as settleGroup reads it. A report that names no commit is of
+// the head its run started on, and where the record holds no start head of its run, of the commit
+// the step whose work the group reads reported (workFromHandoff), as the engine's join read it. A
+// member that is no reviewer passed where its row completed with no fail (rowPasses). The
+// reviewer's report is its round, read again now (reviewRound): the head its decision read,
+// approved or not; an approval that stands and waits only on GitHub's merge state passes (waiting),
+// and a round that no longer ends needs the reviewer again (invalidated), unless a push is on its
+// way from the approved head (onItsWay). Where the task's own work is on main (onMain), no review
+// on GitHub decides the review step: a reviewer that completed is read by its report alone, as a
+// member that is no reviewer is, at the head its completion reported (spec, "A review round").
 func (st *stepping) readMember(t Task, p int64) memberReport {
 	step := t.Line[p-1]
 	view := memberView(t, p)
@@ -520,9 +465,6 @@ func (st *stepping) readMember(t Task, p int64) memberReport {
 		head: cmp.Or(row.Commit, entry.StartHead, workFromHandoff(st.s, t).Head)}
 	if step.Phase != Reviewing {
 		m.passed = rowPasses(row)
-		if step.Phase == Implementing && t.PassedHead != "" && (onMain(t) || mergedToMain(st.s.PullRequest)) {
-			m.head = t.PassedHead
-		}
 		return m
 	}
 	m.reviewer = true
@@ -598,16 +540,15 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 //   - a member's report is of another head than the group's (groupHead), or a reviewer's round no
 //     longer ends: the run of each such member ends, and it starts again on that head, and the
 //     group waits for it (rerunMembers);
-//   - a member before the active ones holds no pass of that head: the task re-enters from the
-//     earliest such member (unreadyEarlier) unless its work is on main, where it can neither go
-//     back nor count the stale pass;
-//   - a member failed: if the work is on main, tell the failed members and return nothing;
-//     otherwise the task returns once to the earliest step the failures name (returnGroup).
+//   - a member before the active ones holds no pass of that head: the task enters the group again
+//     from the earliest such member (unreadyEarlier);
+//   - a member failed: the task returns once, to the earliest step the failed reports name
+//     (returnGroup), carrying every member's report;
 //   - each passed, and a reviewer's approval waits only on GitHub's merge state: the group waits
 //     for GitHub's answer;
 //   - each passed on one head: the task moves on past the group's last member once (passGroup),
 //     carrying every member's report.
-func (st *stepping) settleGroup(ti int, inputWaiters []AgentWaiter) {
+func (st *stepping) settleGroup(ti int) {
 	t := st.s.Tasks[ti]
 	if t.State != TaskRunning || t.Wait != "" || !grouped(t) {
 		return
@@ -615,7 +556,7 @@ func (st *stepping) settleGroup(ti int, inputWaiters []AgentWaiter) {
 	members := groupOf(t)
 	for _, p := range members {
 		if !tookReport(t, p) {
-			st.startWaitingMembers(ti, inputWaiters)
+			st.startWaitingMembers(ti)
 			return
 		}
 	}
@@ -637,8 +578,7 @@ func (st *stepping) settleGroup(ti int, inputWaiters []AgentWaiter) {
 		st.rerunMembers(ti, reports, stale, head)
 		return
 	}
-	earliest := unreadyEarlier(st.s, t, head)
-	if earliest != 0 && !onMain(t) {
+	if earliest := unreadyEarlier(st.s, t, head); earliest != 0 {
 		st.enterGroupAgain(ti, earliest)
 		return
 	}
@@ -647,7 +587,7 @@ func (st *stepping) settleGroup(ti int, inputWaiters []AgentWaiter) {
 		st.returnGroup(ti, reports)
 		return
 	}
-	if earliest != 0 || slices.ContainsFunc(reports, func(m memberReport) bool { return m.waiting }) {
+	if slices.ContainsFunc(reports, func(m memberReport) bool { return m.waiting }) {
 		return
 	}
 	st.passGroup(ti, reports)
@@ -760,8 +700,13 @@ func namesReturn(m memberReport) bool {
 	return !m.reviewer && !m.passed
 }
 
-// The move sends the last notice after starting the next step so the notices stay
-// in plan order and only the last one names the reason for the move.
+// endGroupRuns tells the owner each member's step finished, in place order, and ends each member's
+// run but own's: passed, or failed and returned to target where it failed. The end of own's run is
+// the move's own (worked): the carried member on a pass, a failed member on a return (failedOwn).
+// So is the notice of the group's last member (ended), which the move tells after the start it
+// makes, as any move tells the step it ended, so the owner hears the steps' ends in place order
+// and the last of them names what the move named, the acceptance's pull requests among them (the
+// engine's endNotices).
 func (st *stepping) endGroupRuns(t Task, reports []memberReport, own memberReport, target int64) (ended Notice, worked StepRecord) {
 	for i, m := range reports {
 		notice, run := endingOf(st.s, memberView(t, m.place), m.step.Phase, m.row, m.entry)
@@ -844,20 +789,6 @@ func rejectionOf(reports []memberReport) string {
 	return ""
 }
 
-func (st *stepping) tellGroupFailureOnMain(t Task, m memberReport) {
-	told := Told{Kind: ToldFailureOnMain, Key: fmt.Sprintf("%s:%d:%s:group:%d:%d:%d:%s",
-		st.s.Issue, st.s.Generation, t.ID, m.place, m.entry.Entry, t.JoinAttempt, m.head)}
-	if slices.Contains(st.s.Told, told) {
-		return
-	}
-	st.s.Told = putTold(st.s.Told, told)
-	if claim := cmp.Or(m.entry.Claim, m.step.Claim); claim != "" && isIssueKey(st.s.Issue) {
-		body := fmt.Sprintf("The %s step at place %d of task %s failed, but the work is already on main: the failure is main's. Nothing was sent back. Pass this step and tell the architect what fails on main.",
-			m.step.Role, m.place, t.ID)
-		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: claim, Role: m.step.Role, Body: body}})
-	}
-}
-
 // returnGroup returns the task at ti once, every member having reported on one head and at least
 // one failed: to the earliest step a failed member's report returns the task to, the step the group
 // keeps for the failures of its members that are no reviewers (GroupReturnTo), and for a failed
@@ -868,18 +799,10 @@ func (st *stepping) tellGroupFailureOnMain(t Task, m memberReport) {
 // member that failed inputs it attests returns those inputs instead, read at its own place
 // (returnAttestedAt), and the group's task is held for attestation (returnGroupAttested).
 func (st *stepping) returnGroup(ti int, reports []memberReport) {
-	t := st.s.Tasks[ti]
-	if onMain(t) {
-		for _, m := range reports {
-			if !m.passed {
-				st.tellGroupFailureOnMain(t, m)
-			}
-		}
-		return
-	}
 	if st.returnGroupAttested(ti, reports) {
 		return
 	}
+	t := st.s.Tasks[ti]
 	fallback := returnPlace(memberView(t, t.At), 0)
 	var earliest int64
 	for _, m := range reports {
@@ -905,8 +828,12 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 	st.carry = nil
 }
 
-// A return may carry a passing member's handoff when a GitHub rejection has no
-// completed reviewer handoff. Attribute the failure to a failed member, not the carrier.
+// failedOwn is the member whose run's end a group's return makes its own (endGroupRuns, worked),
+// which the return ends failed: carried where it failed, else the first member that failed. The
+// report the return carries may be of a member that passed, where no failed member's row stands (a
+// request for changes on GitHub its reviewer has not completed, carriedOf), and that member's run
+// still ends passed, as each step's run ends with its own report (R25: each step reports on the
+// head, and the return carries every report).
 func failedOwn(reports []memberReport, carried memberReport) memberReport {
 	if !carried.passed {
 		return carried
@@ -917,8 +844,14 @@ func failedOwn(reports []memberReport, carried memberReport) memberReport {
 	return carried
 }
 
-// Return each failed input once even if several members name it. Keep all members'
-// reports for the worker who fixes the input, not just the first failure.
+// returnGroupAttested is the attestation gate of the group's return, on an attesting plan whose task
+// at ti implements nothing: each failed member that failed inputs it attests, read at that member's
+// own place, holds the task for attestation and tells each input's failed head (holdAttestedAt), and
+// each input any of them failed returns to its implementation once, the first member that failed it
+// naming why, the return carrying every member's report (R25: "returns the task once ... and the
+// return carries every report"). Where any did, the group's reports are released and each member's
+// run ends, passed or failed returning nowhere, as the run of an attester's own failure that returns
+// its inputs ends; true where it holds the task.
 func (st *stepping) returnGroupAttested(ti int, reports []memberReport) bool {
 	if !st.s.Attests || implements(st.s.Tasks[ti]) {
 		return false

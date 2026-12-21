@@ -409,9 +409,6 @@
 // withdraws waits on a lifecycle word (a run end, a backlog move, a project pause):
 // AgentAvailable moots each wait that no longer stands, as above.
 //
-// A report or pull request event settling a joined group can start its ready members already
-// in the event's input queue. Any wait the event opens must wait for a later event.
-//
 // AwaitAgent at time t takes AgentStart where its Task runs at its Place and the task's step there
 // is its Role and Phase on its Claim (claimOf); otherwise it changes nothing. Where AgentWaiters
 // holds a core-owned wait (Episode above 0) of that task, place and Generation that is still

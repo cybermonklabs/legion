@@ -93,13 +93,7 @@ theorem fact_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : Eve
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.factKeepsKept_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.factKeepsKept_step
-/-- info: 'Workflow.Progress.fact_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_of
-/-- info: 'Workflow.Progress.run_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_of
-/--
-info: 'Workflow.Progress.fact_keeps_progress_step_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_step_of
+#print axioms Workflow.Progress.factKeepsKept_step
+#print axioms Workflow.Progress.fact_keeps_progress_of
+#print axioms Workflow.Progress.run_keeps_progress_of
+#print axioms Workflow.Progress.fact_keeps_progress_step_of

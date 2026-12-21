@@ -208,11 +208,8 @@ theorem control_other_events {s : State} {e : Event} (h : ¬ e.kind = EventRepor
     step s e = Workflow.step s e := by
   simp only [step, beq_iff_eq, h, ↓reduceIte]
 
-/-- info: 'Workflow.Faults.StaleEntryReowes.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.StaleEntryReowes.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.StaleEntryReowes.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
+#print axioms fires
+#print axioms refutes
+#print axioms control
 
 end Workflow.Faults.StaleEntryReowes

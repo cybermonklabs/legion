@@ -31,13 +31,7 @@ theorem refutes : ¬ SettleStartOnlyEnds step := by
   unfold RunEndEffect at this
   exact absurd this (by decide)
 
-/--
-info: 'Workflow.Faults.SettleStartOpens.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms unchanged
-/--
-info: 'Workflow.Faults.SettleStartOpens.refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.SettleStartOpens

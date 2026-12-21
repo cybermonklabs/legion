@@ -108,7 +108,9 @@ func (w Walk) agentsAt() []claim.Agent {
 // first step too, where the join stands, beside the rows of each step's own phase and place, where
 // a move into a later step of it runs that step alone; and each pass out of a step of the join
 // moves to the step after its last (done at that last step where the join ends a line with no
-// retro), while each fail returns as stepRows and StoredTableOf say.
+// retro), while each fail returns as stepRows and StoredTableOf say. The report of one step of a
+// join moves nothing by itself: the join moves once each of its steps has reported (settleJoin),
+// on the trigger of what they came to.
 func joinedTable(line []phase.Phase, steps []record.PlanStep) []Row {
 	rows := StoredTableOf(line)
 	together := func(at int) bool { return steps[at-1].Together }
@@ -202,14 +204,25 @@ func (s TaskScope) stepsToStart() []TaskScope {
 	return starts
 }
 
-// Each fact can settle the join again, for example when GitHub's merge state changes.
-func (e *Engine) reportJoinedBy(ctx context.Context, tx pgx.Tx, s TaskScope, place int, pr *record.PullRequest, by string) error {
+// reportJoined takes the report of the step at place, a step of the join s's task stands at, as the
+// join's (record.Store.ReportJoinedStep), with returnTo, the step a failed report named as the one
+// its task returns to (0 for none), and has the workflow core settle the join on the record as that
+// write leaves it (settleGroup) on pr, the task's own pull request.
+func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place, returnTo int, pr *record.PullRequest) error {
+	return e.reportJoinedBy(ctx, tx, s, place, returnTo, pr, fmt.Sprintf("report of step %d", place))
+}
+
+// reportJoinedBy is reportJoined under by, the key of the fact that brought the report: the core's
+// event takes its key from it, so each fact that brings a joined report settles the join once, and
+// a later fact that brings the same step's report again (GitHub's later answer to a review that
+// waited on it) settles it again.
+func (e *Engine) reportJoinedBy(ctx context.Context, tx pgx.Tx, s TaskScope, place, returnTo int, pr *record.PullRequest, by string) error {
 	issue, w := s.issue, s.walk
-	if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, place, 0); err != nil {
+	if err := e.store.ReportJoinedStep(ctx, tx, issue.Key, issue.Generation, w.Task, place, returnTo); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a step of a join reported", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
-		"place", placeWords(record.TaskPlace{Kind: record.PlaceStep, Position: place}))
+		"place", placeWords(record.TaskPlace{Kind: record.PlaceStep, Position: place}), "returnTo", returnTo)
 	return e.settleGroup(ctx, tx, s, pr, fmt.Sprintf("report of step %d by %s", place, by))
 }
 
@@ -232,4 +245,35 @@ func moveReport(issue record.Issue, handoff record.PhaseRow, reports []record.Ph
 		return startReport(issue, handoff, to)
 	}
 	return joinedStartReport(issue, reports, to)
+}
+
+// endNotices is what a move of w's task out of from tells the architect of the step it ends: one,
+// the notice of that step's end (noticeFor), and, for the move of a join that tells one, reports
+// being its steps' phases rows in place order, a phase-finished for each step of the join in its
+// place, with that step's role, the phase its role runs as, its worker's summary and, from the
+// tester, its verdict. The last notice keeps the move's reason, including the pull requests named
+// at acceptance. noticeFor tells a phase-finished or nothing, so the kind of each is that constant,
+// which the walk of the senders of a person's decision reads
+// (TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord).
+func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.PhaseRow) []record.Notice {
+	if reports == nil || one.Kind == "" {
+		return []record.Notice{one}
+	}
+	place, _ := w.PlaceOf(from)
+	if len(reports) > 0 && reports[0].StepTask == w.Task && reports[0].StepPlace > 0 {
+		place = record.TaskPlace{Kind: record.PlaceStep, Position: reports[0].StepPlace}
+	}
+	places := w.joinAt(place)
+	notices := make([]record.Notice, len(reports))
+	for i, row := range reports {
+		ran := from
+		if i < len(places) {
+			ran = w.steps()[places[i]-1]
+		}
+		notices[i] = record.Notice{Kind: "phase-finished", Role: row.Role, Phase: ran, Summary: row.Summary, Verdict: row.Verdict}
+		if i == len(reports)-1 {
+			notices[i].Reason = one.Reason
+		}
+	}
+	return notices
 }

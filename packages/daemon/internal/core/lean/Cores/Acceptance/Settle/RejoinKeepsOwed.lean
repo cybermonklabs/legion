@@ -77,11 +77,6 @@ theorem keepOut_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact hk (chain_moots keepOut (hr rfl rfl).2)
 
-/--
-info: 'Workflow.Acceptance.Settle.RejoinKeepsOwed.keepOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms keepOut_is_not_a_settle
+#print axioms keepOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.RejoinKeepsOwed

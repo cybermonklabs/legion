@@ -2,6 +2,12 @@ package workflow
 
 import "testing"
 
+// A member that is no reviewer and whose phase writes no verdict, the planner or the implementer,
+// passes for its group when it completes with no fail (R25: the task returns only where one of the
+// steps it joins failed). Task a: a lint step, then a checker and the member joined; both reported
+// at h2, the checker its pass and the member its completion, which carries no verdict. The settle
+// moves a on past its group, with no return.
+//
 // The fault it catches is a pass read as a pass verdict alone (its control: `row.Verdict ==
 // VerdictPass` in place of rowPasses in readMember), under which the member's completion fails its
 // group and a returns.
@@ -32,7 +38,7 @@ func TestAJoinedCompletionWithNoVerdictPassesForItsGroup(t *testing.T) {
 			if m := st.readMember(s.Tasks[0], 3); !m.passed {
 				t.Fatalf("the %s's completion with no verdict read as %+v, want a pass for its group", member.Role, m)
 			}
-			st.settleGroup(0, s.AgentWaiters)
+			st.settleGroup(0)
 			if a := st.s.Tasks[0]; a.Pass != 0 || a.State == TaskRunning {
 				t.Fatalf("a after its group's settle = %+v (effects %s), want it moved on past its group with no return: each joined step passed",
 					a, encoded(st.effects))

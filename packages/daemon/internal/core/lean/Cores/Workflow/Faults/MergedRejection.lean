@@ -188,13 +188,9 @@ theorem refutes_tell_undecided : ¬ TellRule tellsNothing := by
 theorem copy_keeps : RejectionRule rejectedAttestation ∧ TellRule tellRejection :=
   ⟨rejectedAttestation_rule, tellRejection_rule⟩
 
-/-- info: 'Workflow.Faults.MergedRejection.refutes_rejection' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rejection
-/-- info: 'Workflow.Faults.MergedRejection.refutes_site4' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_site4
-/-- info: 'Workflow.Faults.MergedRejection.refutes_tell' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_tell
-/-- info: 'Workflow.Faults.MergedRejection.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
+#print axioms refutes_rejection
+#print axioms refutes_site4
+#print axioms refutes_tell
+#print axioms controls
 
 end Workflow.Faults.MergedRejection

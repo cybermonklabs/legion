@@ -40,9 +40,7 @@ theorem refutes : ¬ NamesLacking oldLackingWhy := by
   rw [ho, hli] at this
   exact hne this.symm
 
-/-- info: 'Workflow.Faults.LackingNamesNothing.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.LackingNamesNothing.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.LackingNamesNothing

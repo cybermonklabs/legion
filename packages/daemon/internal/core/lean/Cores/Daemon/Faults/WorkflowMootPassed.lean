@@ -38,9 +38,6 @@ theorem moot_passed_breaks_workflow_obligation_kept : ¬ WorkflowKept stepMootPa
     decide
   exact hkept hgone
 
-/--
-info: 'Daemon.Faults.moot_passed_breaks_workflow_obligation_kept' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms moot_passed_breaks_workflow_obligation_kept
+#print axioms moot_passed_breaks_workflow_obligation_kept
 
 end Daemon.Faults

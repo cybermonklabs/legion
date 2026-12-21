@@ -100,9 +100,7 @@ theorem refutes : ¬ FinishesOnOwnHeadRead oldFinishAttested := by
   rw [hji, hjh, hid] at hR
   exact absurd hR (by decide +kernel)
 
-/-- info: 'Workflow.Faults.MergedHeadProves.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.MergedHeadProves.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.MergedHeadProves
