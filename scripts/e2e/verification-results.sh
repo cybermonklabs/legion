@@ -153,6 +153,7 @@ work=''
 nats_pid=''
 fake_envoy_pid=''
 fake_github_pid=''
+actions_issuer_pid=''
 dispatch_pid=''
 
 # cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh,
@@ -164,6 +165,7 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   stop_pid "$dispatch_pid"
+  stop_pid "$actions_issuer_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
@@ -264,6 +266,15 @@ github_url=http://127.0.0.1:$github_port
 note "fake GitHub on $github_url"
 pass
 
+begin actions-issuer
+start_process actions_issuer bun "$root/scripts/e2e/lib/verification-results-actions.ts" "$work" "$github_url"
+await_start actions_issuer "$actions_issuer_pid" 60 "the local Actions issuer to publish its transport" \
+  test -s "$work/actions-transport.json"
+actions_api=$(jq -er .api "$work/actions-transport.json")
+actions_proxy=$(jq -er .proxy "$work/actions-transport.json")
+actions_ca=$(jq -er .ca "$work/actions-transport.json")
+pass
+
 begin dispatch
 # The server gets this environment and nothing else. Identity is the production cookie, minted at
 # the dev sign-in route (DISPATCH_DEV_SIGNIN=1) with a signing key the process generates for itself;
@@ -295,13 +306,17 @@ start_with_settings dispatch \
   DISPATCH_APP_CLIENT_ID=Iv1.e2efake \
   DISPATCH_APP_PEM_B64="$app_pem" \
   DISPATCH_DEV_SIGNIN=1 \
-  DISPATCH_GITHUB_API_BASE="$github_url" \
+  DISPATCH_GITHUB_API_BASE="$actions_api" \
+  HTTPS_PROXY="$actions_proxy" \
+  NO_PROXY=127.0.0.1,localhost \
+  SSL_CERT_FILE="$actions_ca" \
   DISPATCH_IDENTITY=cookie \
   DISPATCH_INSECURE_COOKIE=1 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   DISPATCH_PORT="$dispatch_port" \
   DISPATCH_SERVER_URL="$dispatch_url" \
   DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=2s \
+  DISPATCH_TEST_CREATE_STAGED=1 \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_RECONCILE_AT_START=1 \
   DISPATCH_WEB_DIST="$work/web-dist" \
@@ -317,6 +332,8 @@ pass
 check=cases
 status=0
 VERIFICATION_RESULTS_E2E_AGENT_TOKEN=$agent_token \
+  VERIFICATION_RESULTS_E2E_ACTIONS_API=$actions_api \
+  VERIFICATION_RESULTS_E2E_WORK=$work \
   VERIFICATION_RESULTS_E2E_CASES=$cases \
   VERIFICATION_RESULTS_E2E_DATABASE_URL=$database_url \
   VERIFICATION_RESULTS_E2E_DISPATCH_CLI=$dispatch_cli \

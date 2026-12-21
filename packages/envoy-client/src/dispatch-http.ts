@@ -157,7 +157,11 @@ import {
   sleep,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
-import type { MergeBotShadowV2, MergeBotStagingsV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  MergeBotShadowV2,
+  MergeBotStagingsV2,
+  paths,
+} from "@legion/contracts/dispatch-api-v2";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -3135,6 +3139,19 @@ export class DispatchClient {
    *  /api/v2 alone. */
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  async ciTargetReports(
+    project: string,
+    commit: string,
+    target: string
+  ): Promise<
+    paths["/api/v2/projects/{key}/ci-targets"]["get"]["responses"][200]["content"]["application/json"]
+  > {
+    return this.#json("GET", ["api", "v2", "projects", project, "ci-targets"], undefined, {
+      commit,
+      target,
+    });
   }
 
   /** Stagings begun on one UTC day, including unsent pushes and issue departures. */

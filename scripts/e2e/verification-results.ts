@@ -69,6 +69,7 @@ import {
   publishRoleHolders,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
+import { runTargetProcessProof, targetCaseNames } from "./lib/verification-results-targets";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.VERIFICATION_RESULTS_E2E_AGENT_TOKEN ?? "";
@@ -603,6 +604,7 @@ const caseNames = [
   "dash-refused",
   "dash-refused-every-flag",
   "values-kept",
+  ...targetCaseNames,
 ] as const;
 
 /** The cases VERIFICATION_RESULTS_E2E_CASES names, comma-separated. Where it names none, every
@@ -3464,5 +3466,40 @@ await runCase("values-kept", async () => {
     rmSync(scratch, { force: true, recursive: true });
   }
 });
+
+if (selectedCases.length === 0 || targetCaseNames.some((name) => selectedCases.includes(name))) {
+  const actionsApi = process.env.VERIFICATION_RESULTS_E2E_ACTIONS_API;
+  const work = process.env.VERIFICATION_RESULTS_E2E_WORK;
+  if (!actionsApi || !work)
+    setupFailed(
+      "Actions report proof",
+      new Error("the script did not start the local Actions fixture")
+    );
+  await runTargetProcessProof({
+    dispatchUrl,
+    githubUrl: actionsApi,
+    work,
+    runCase,
+    asPerson,
+    seedIssue,
+    publishPullRequest,
+    awaitSQL,
+    sql,
+    check: (issue) => checkOf(issue, "target"),
+    readReports: async (commit, target) => {
+      const run = await runDispatch([
+        "ci-targets",
+        "--project",
+        "TGT",
+        "--commit",
+        commit,
+        "--target",
+        target,
+      ]);
+      if (run.code !== 0) throw new Error(`dispatch ci-targets failed: ${run.stdout}${run.stderr}`);
+      return JSON.parse(run.stdout);
+    },
+  });
+}
 
 summarise();

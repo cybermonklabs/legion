@@ -582,6 +582,33 @@
       ]
     },
     {
+      "tool": "dispatch_ci_targets",
+      "call": "valid",
+      "args": {
+        "commit": "4086481cc79380029ef5fc9c399356917316a22e",
+        "project": "ACME",
+        "target": "//example:checks_test"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/projects/ACME/ci-targets?commit=4086481cc79380029ef5fc9c399356917316a22e&target=//example:checks_test",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"reports\": []",
+        "}"
+      ]
+    },
+    {
       "tool": "dispatch_claim",
       "call": "valid",
       "args": {

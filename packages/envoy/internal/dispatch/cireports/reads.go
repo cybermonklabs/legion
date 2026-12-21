@@ -83,3 +83,39 @@ func StateAt(ctx context.Context, q Querier, repository, commit string, sel cita
 	answer.RecordedAt = recorded[answer.ReportID]
 	return answer, nil
 }
+
+type TargetReport struct {
+	RunID         int64              `json:"run_id"`
+	RunAttempt    int64              `json:"run_attempt"`
+	CheckRunID    int64              `json:"check_run_id"`
+	Job           string             `json:"job"`
+	Unit          string             `json:"unit"`
+	Configuration string             `json:"bazel_configuration"`
+	RecordedAt    time.Time          `json:"recorded_at"`
+	Records       []citarget.Record  `json:"records" nullable:"false"`
+	Summaries     []citarget.Summary `json:"summaries" nullable:"false"`
+}
+
+// TargetReportsAt reads only target observations; a selection or an overflow mark is not a report.
+func TargetReportsAt(ctx context.Context, q Querier, repository, commit, label string) ([]TargetReport, error) {
+	rows, err := q.Query(ctx, `
+		select h.run_id,h.run_attempt,h.check_run_id,h.job,h.unit,h.bazel_configuration,h.recorded_at,r.records,r.summaries
+		from ci_target_reports h join ci_target_rows r on r.report_id=h.id and r.target=$3
+		where lower(h.repository)=$1 and h.commit_sha=$2
+		order by h.recorded_at desc,h.id desc limit $4`,
+		strings.ToLower(repository), commit, label, citarget.MaxTargetRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	reports := []TargetReport{}
+	for rows.Next() {
+		var r TargetReport
+		if err := rows.Scan(&r.RunID, &r.RunAttempt, &r.CheckRunID, &r.Job, &r.Unit, &r.Configuration,
+			&r.RecordedAt, &r.Records, &r.Summaries); err != nil {
+			return nil, err
+		}
+		reports = append(reports, r)
+	}
+	return reports, rows.Err()
+}

@@ -118,6 +118,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   recordDeploy: (client) =>
     client.recordDeploy({ repo: "acme/widgets", program: "worker", commit: "1".repeat(40) }),
   deploys: (client) => client.deploys("acme/widgets"),
+  ciTargetReports: (client) => client.ciTargetReports("ACME", "a".repeat(40), "//example:checks_test"),
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),

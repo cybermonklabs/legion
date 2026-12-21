@@ -885,8 +885,7 @@ type RouteMux interface {
 // GET /api/v2/me name its cut, caller-introspection routes answer with no cut, and the reads of
 // several records leave each member's route to answer the token. Every other read and GET
 // /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Every route that states neither
-// ResultsScope (routeDecl.ResultsScope), which no /api/v2 row states, nor CallerIntrospection
-// answers a results token 403 RESULTS_ONLY_TOKEN.
+// ResultsScope or CallerIntrospection answers a broker results token 403 RESULTS_ONLY_TOKEN.
 // These refusals come before anything else the route does (refuseLimitedToken).
 //
 // The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
@@ -1890,11 +1889,8 @@ const (
 	credentialNoBearer
 	// credentialSharedToken is the deployment's shared agent token (DISPATCH_AGENT_TOKEN).
 	credentialSharedToken
-	// credentialActionsToken is a bearer shaped as a JWT, on any request but a /api/v2 one, whose
-	// unverified iss names GitHub Actions' issuer, where Dispatch verifies a CI job's own GitHub
-	// Actions token (Deps.ActionsTokens). /api/v2 serves no results route, and the codes of the
-	// token's refusals are /api/v1's alone, so such a bearer of a /api/v2 request is read as any
-	// other JWT-shaped bearer, as a service token or a personal token.
+	// credentialActionsToken is a JWT whose issuer selects the GitHub Actions verifier, on
+	// /api/v1 or a v2 route that accepts Actions reports.
 	credentialActionsToken
 	// credentialServiceToken is any other bearer shaped as a JWT, where Dispatch verifies
 	// service-account tokens (Deps.OIDC).
@@ -1926,12 +1922,20 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 		return credentialNoBearer, ""
 	case auth.MatchesSharedAgentToken(r, token, s.deps.AgentTokens):
 		return credentialSharedToken, ""
-	case s.deps.ActionsTokens != nil && oidc.LooksLikeJWT(token) && requestAPIVersion(r) == apiV1 && s.deps.ActionsTokens.Issues(token):
+	case s.deps.ActionsTokens != nil && oidc.LooksLikeJWT(token) && acceptsActionsToken(r) && s.deps.ActionsTokens.Issues(token):
 		return credentialActionsToken, token
 	case s.deps.OIDC != nil && oidc.LooksLikeJWT(token):
 		return credentialServiceToken, token
 	}
 	return credentialPersonalToken, token
+}
+
+func acceptsActionsToken(r *http.Request) bool {
+	if requestAPIVersion(r) == apiV1 {
+		return true
+	}
+	route, ok := mountedRoute(r.Context())
+	return ok && route.ActionsReport
 }
 
 // The three credentials every request of their kind shares. Each is a fact of the deployment
@@ -2265,9 +2269,9 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // routes are the exception (routeRow.CallerIntrospection). register wraps every route
 // of the table in it, both versions' alike, with the mounted route, which carries all three: its
 // read class (routeRow.Read: a row's own, or a route file's routeDecl.Read, which v1Route copies), whether
-// a results token may call it (apiRoute.ResultsScope: a route file's routeDecl.ResultsScope,
-// which no /api/v2 row states) and whether an approve-only token may (apiRoute.ApproveOnly, which
-// applyApprovePolicy stamps); and GET /ws/live with the zero route, which the gate names GET
+// it admits results credentials (ResultsScope for legacy writes, ActionsReport for Actions only)
+// and whether an approve-only token may (apiRoute.ApproveOnly, which applyApprovePolicy stamps);
+// and GET /ws/live with the zero route, which the gate names GET
 // /ws/live (liveSocketRoute) and which classes nothing as a read and states neither. It reads
 // every credential that can be limited:
 //
@@ -2336,7 +2340,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			next(w, r)
 			return
 		}
-		if !resultsScope && resultsOnlyRequest(r) {
+		if !resultsScope && resultsOnlyRequest(r) && !(route.ActionsReport && resolvedCredential(r.Context()).Actions != nil) {
 			writeError(w, r, apicode.ResultsOnlyToken, s.resultsRefusalOf(r))
 			return
 		}
@@ -2412,16 +2416,13 @@ func resultsOnlyRefusal(routes []apiRoute) string {
 		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
-// actionsTokenRefusal is resultsOnlyRefusal for a GitHub Actions token: the routes that state
-// ResultsScope, the one place Dispatch takes the token, and then only the caller-introspection
-// routes that are public. Dispatch reads the token only on /api/v1 (credentialOf), where no route
-// states CallerIntrospection, so its caller reaches such a route only where the route reads no
-// credential, as any caller does.
+// actionsTokenRefusal lists the legacy results writes and the v2 CI report writes. Public
+// caller-introspection routes remain accessible without credentials.
 func actionsTokenRefusal(routes []apiRoute) string {
 	var listed, public []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.ResultsScope {
+		if route.ResultsScope || route.ActionsReport {
 			listed = append(listed, name)
 		}
 		if route.CallerIntrospection && route.Auth == authPublic {

@@ -227,6 +227,11 @@ type specCheckRunAnswer struct {
 	name, headSHA string
 }
 
+type reportJobFixture struct {
+	runID, attempt, checkRun int64
+	name, head               string
+}
+
 // specGitHubRepositoryID and specGitHubOwnerID are the ids GitHub names for
 // cybermonklabs/legion and its owner, the repository_id and repository_owner_id of the probe's
 // claims, which specGitHub answers for every repository.
@@ -247,24 +252,26 @@ const (
 // tree and of a blob, so a test can see a cached read made once, and a read that never happened,
 // and keeps each workflow file asked for as "<commit> <path>".
 type specGitHub struct {
-	mu               sync.Mutex
-	defaultBranch    string
-	repositoryID     int64
-	ownerID          int64
-	checkRuns        map[int64]specCheckRunAnswer
-	files            map[string]map[string]string
-	workflows        map[string]map[string]string
-	repositoryStatus int
-	checkRunStatus   int
-	filesStatus      int
-	workflowStatus   int
-	truncated        bool
-	padding          int
-	repositoryReads  int
-	checkRunReads    int
-	treeReads        int
-	blobReads        int
-	workflowsAsked   []string
+	mu                     sync.Mutex
+	defaultBranch          string
+	repositoryID           int64
+	ownerID                int64
+	checkRuns              map[int64]specCheckRunAnswer
+	reportJobs             map[int64]reportJobFixture
+	reportHeadRepositoryID int64
+	files                  map[string]map[string]string
+	workflows              map[string]map[string]string
+	repositoryStatus       int
+	checkRunStatus         int
+	filesStatus            int
+	workflowStatus         int
+	truncated              bool
+	padding                int
+	repositoryReads        int
+	checkRunReads          int
+	treeReads              int
+	blobReads              int
+	workflowsAsked         []string
 }
 
 // specGitHubRefusal answers status, where it is set, as GitHub answers a read it refuses or fails,
@@ -318,6 +325,34 @@ func (g *specGitHub) serve(t *testing.T) string {
 			return
 		}
 		fmt.Fprintf(w, `{"id":%d,"name":%q,"head_sha":%q,"status":"in_progress"}`, id, run.name, run.headSHA)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		job, ok := g.reportJobs[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%d,"run_id":%d,"run_attempt":%d,"name":%q,"head_sha":%q,"check_run_url":%q}`,
+			id, job.runID, job.attempt, job.name, job.head, fmt.Sprintf("https://api.github.com/repos/example-org/example-repo/check-runs/%d", job.checkRun))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs/{id}/attempts/{attempt}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		attempt, _ := strconv.ParseInt(r.PathValue("attempt"), 10, 64)
+		if id != reportProbeRunID || attempt != 1 {
+			http.NotFound(w, r)
+			return
+		}
+		headRepositoryID := g.reportHeadRepositoryID
+		if headRepositoryID == 0 {
+			headRepositoryID = specGitHubRepositoryID
+		}
+		fmt.Fprintf(w, `{"id":%d,"run_attempt":%d,"event":"pull_request","path":".github/workflows/ci.yaml","head_sha":%q,"head_repository":{"id":%d}}`,
+			id, attempt, actionsPullHead, headRepositoryID)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()

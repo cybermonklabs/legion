@@ -1,0 +1,201 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+)
+
+const (
+	reportProbeRunID      int64 = 47761148249
+	reportTargetsCheckRun int64 = 146500009991
+	reportRelayCheckRun   int64 = 146500009992
+)
+
+const reportRelayJobs = `  targets:
+    runs-on: ubuntu-latest
+    steps:
+      - run: printenv
+  selection-report:
+    needs: targets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ./.github/actions/dispatch-results
+`
+
+func selectionReportBody(commit, tree, comparison string) map[string]any {
+	return map[string]any{
+		"commit": commit, "tested_tree": tree, "base": actionsScheduleCommit,
+		"comparison_head": comparison, "configuration": "ci",
+		"universe": []any{map[string]any{"label": reportedTarget, "tags": []string{}}},
+		"reached":  []string{}, "not_selected": []string{reportedTarget},
+		"producer": map[string]any{"job": "targets", "check_run_id": reportTargetsCheckRun, "run_id": reportProbeRunID, "run_attempt": 1},
+	}
+}
+
+func relayToken(t *testing.T, rig *actionsResultsRig, sender string) string {
+	t.Helper()
+	rig.github.workflows[actionsMergeCommit][actionsCIWorkflowPath] = actionsCIWorkflow + reportRelayJobs
+	rig.github.checkRuns[reportRelayCheckRun] = specCheckRunAnswer{name: sender, headSHA: actionsPullHead}
+	rig.github.reportJobs = map[int64]reportJobFixture{reportTargetsCheckRun: {runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: actionsPullHead}}
+	return rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath), func(claims map[string]any) {
+		claims["check_run_id"] = strconv.FormatInt(reportRelayCheckRun, 10)
+	})
+}
+
+func TestASelectionSnapshotOfTheTargetsJobIsTaken(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := relayToken(t, rig, "selection-report")
+	body := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+	// The verified check-run lookup, not the producer's claimed job or attempt, decides provenance.
+	body["producer"] = map[string]any{"job": "other", "check_run_id": reportTargetsCheckRun, "run_id": 17, "run_attempt": 2}
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+	var producer, relay, base string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select header->>'producer_job',header->>'job',base_sha from ci_selection_reports`).Scan(&producer, &relay, &base); err != nil {
+		t.Fatal(err)
+	}
+	if producer != "targets" || relay != "selection-report" || base != actionsScheduleCommit {
+		t.Fatalf("stored selection producer=%q relay=%q base=%q", producer, relay, base)
+	}
+}
+
+func TestStagingSelectionStoresTheSelectorBase(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	rig.github.workflows[actionsStagingCommit][actionsCIWorkflowPath] = actionsCIWorkflow + reportRelayJobs
+	rig.github.checkRuns[reportRelayCheckRun] = specCheckRunAnswer{name: "selection-report", headSHA: actionsStagingCommit}
+	rig.github.reportJobs = map[int64]reportJobFixture{
+		reportTargetsCheckRun: {runID: reportProbeRunID, attempt: 1, checkRun: reportTargetsCheckRun, name: "targets", head: actionsStagingCommit},
+	}
+	token := rig.actionsToken(t, actionsProbeOwnClaims, eventRun("push", actionsStagingRef, actionsStagingCommit, reportRelayCheckRun))
+	body := selectionReportBody(actionsStagingCommit, actionsStagingCommit, "")
+	body["base"] = "abc123"
+	assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), http.StatusBadRequest, "RESULT_INPUT")
+	// This SHA is arbitrary and GitHub has no fixture for it.
+	const base = "7d90f3750483a76b541205d14c7d6b0beb9d43af"
+	body["base"] = base
+	id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+	var stored string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select base_sha from ci_selection_reports where id=$1`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != base {
+		t.Fatalf("stored base %q, want %q", stored, base)
+	}
+}
+
+func TestAPullRequestRunsSelectionWithAComparisonHeadIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := relayToken(t, rig, "selection-report")
+	response := agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, selectionReportBody(actionsPullHead, actionsMergeCommit, actionsOtherCommit), token)
+	assertReportRefusal(t, response, http.StatusBadRequest, "RESULT_INPUT")
+}
+
+func TestSelectionReportIsAnExplicitComplement(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := relayToken(t, rig, "selection-report")
+	for _, row := range []struct {
+		name   string
+		change func(map[string]any)
+	}{
+		{"missing or incomplete complement", func(b map[string]any) { b["not_selected"] = []string{} }},
+		{"missing universe", func(b map[string]any) { delete(b, "universe") }},
+		{"null universe", func(b map[string]any) { b["universe"] = nil }},
+		{"missing reached set", func(b map[string]any) { delete(b, "reached") }},
+		{"null reached set", func(b map[string]any) { b["reached"] = nil }},
+		{"missing not_selected set", func(b map[string]any) { delete(b, "not_selected") }},
+		{"null not_selected set", func(b map[string]any) { b["not_selected"] = nil }},
+		{"overlap", func(b map[string]any) { b["reached"] = []string{reportedTarget} }},
+		{"target outside universe", func(b map[string]any) { b["reached"] = []string{"//example:outside"} }},
+		{"duplicate universe member", func(b map[string]any) { u := b["universe"].([]any); b["universe"] = append(u, u[0]) }},
+		{"missing configuration", func(b map[string]any) { delete(b, "configuration") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+			row.change(body)
+			assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), http.StatusBadRequest, "RESULT_INPUT")
+		})
+	}
+	if stored := countRows(t, rig.database, `select count(*) from ci_selection_reports`); stored != 0 {
+		t.Fatalf("invalid inventories stored %d snapshots", stored)
+	}
+	body := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+	body["reached"], body["not_selected"] = []string{reportedTarget}, []string{}
+	id := assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+	var selected bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select selected from ci_selection_rows where report_id=$1`, id).Scan(&selected); err != nil {
+		t.Fatal(err)
+	}
+	if !selected {
+		t.Fatal("a reached target held back by the run became nonselected")
+	}
+	body["universe"], body["reached"], body["not_selected"] = []any{}, []string{}, []string{}
+	id = assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token))
+	if rows := countRows(t, rig.database, `select count(*) from ci_selection_rows where report_id=$1`, id); rows != 0 {
+		t.Fatalf("explicitly empty snapshot invented %d targets", rows)
+	}
+}
+
+func TestSelectionReportRefusesAnUnverifiedRelayOrProducer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, sender, code string
+		status             int
+		change             func(*reportJobFixture)
+	}{
+		{"sender is another job of ci.yaml", "go-checks", "CHECK_NOT_THIS_JOBS", 409, nil},
+		{"different run", "selection-report", "CHECK_RUN_NOT_THE_RUNS", 403, func(j *reportJobFixture) { j.runID++ }},
+		{"different attempt", "selection-report", "CHECK_RUN_NOT_THE_RUNS", 403, func(j *reportJobFixture) { j.attempt++ }},
+		{"different head", "selection-report", "CHECK_RUN_NOT_THE_RUNS", 403, func(j *reportJobFixture) { j.head = actionsOtherCommit }},
+		{"different check-run URL", "selection-report", "CHECK_RUN_NOT_THE_RUNS", 403, func(j *reportJobFixture) { j.checkRun = reportRelayCheckRun }},
+		{"GitHub names another job", "selection-report", "CHECK_NOT_THIS_JOBS", 409, func(j *reportJobFixture) { j.name = "go-checks" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newActionsResultsRig(t)
+			token := relayToken(t, rig, row.sender)
+			if row.change != nil {
+				producer := rig.github.reportJobs[reportTargetsCheckRun]
+				row.change(&producer)
+				rig.github.reportJobs[reportTargetsCheckRun] = producer
+			}
+			body := selectionReportBody(actionsPullHead, actionsMergeCommit, "")
+			assertReportRefusal(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, body, token), row.status, row.code)
+			if rows := countRows(t, rig.database, `select count(*) from ci_selection_reports`); rows != 0 {
+				t.Fatalf("refused relay wrote %d snapshots", rows)
+			}
+		})
+	}
+}
+
+func TestReportRoutesAcceptTheWritersShape(t *testing.T) {
+	t.Parallel()
+	rig := newActionsResultsRig(t)
+	token := relayToken(t, rig, "selection-report")
+	fixture := func(name string) []byte {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", "citarget", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	var target map[string]any
+	if err := json.Unmarshal(fixture("target-report.json"), &target); err != nil {
+		t.Fatal(err)
+	}
+	target["commit"] = actionsPullHead
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, targetReportPath, target, ownTargetToken(t, rig)))
+	var snapshots []map[string]any
+	if err := json.Unmarshal(fixture("selection-report.json"), &snapshots); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := snapshots[0]
+	snapshot["commit"], snapshot["tested_tree"], snapshot["base"] = actionsPullHead, actionsMergeCommit, actionsScheduleCommit
+	assertReportStored(t, agentRequest(t, rig.handler, http.MethodPost, selectionReportPath, snapshot, token))
+}

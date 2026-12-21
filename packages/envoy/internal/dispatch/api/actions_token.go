@@ -62,8 +62,7 @@ type actionsTokenClaims struct {
 //   - 503 ACTIONS_ISSUER_UNAVAILABLE: GitHub's discovery document or keys could not be read, so
 //     the token was never judged, for the reason OIDC_ISSUER_UNAVAILABLE is a 503.
 //
-// A token of another issuer, and any token of a /api/v2 request, never reaches here: credentialOf
-// sends it to the service-token verifier, or takes it for a personal token.
+// A bearer whose issuer does not match is left to the ordinary credential classifier.
 func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	var claims actionsTokenClaims
 	_, err := s.deps.ActionsTokens.VerifyClaims(r.Context(), token, &claims)

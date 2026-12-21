@@ -235,6 +235,20 @@ The work directory, under `TMPDIR`, holds the binaries and the logs of natsd, th
 removed when the run passes, kept (without the binaries) and printed when it fails.
 Every process the run started is stopped on any exit.
 
+**Bazel reports and selections.**
+The `target-row-*` cases run the report action's `plan` and `report` steps against the same Dispatch process, with a local GitHub Actions issuer and test-job metadata.
+The reporter sends Bazel observations from a recorded invocation shape; the real `dispatch ci-targets` command reads the stored report before the test reads the check's decision.
+The selection cases distinguish an explicitly unselected target, which is not due, from a selected target that has no report.
+
+The `relay-row-*` cases verify that only `selection-report` can send the `targets` job's snapshot and that another run, attempt or job cannot substitute for that producer.
+Run each refusal case alone against a build with its corresponding condition removed. The case must fail because Dispatch stored the invalid selection, not because the fixture or action stopped before the report call:
+
+| Case | Condition to remove for the negative control |
+| --- | --- |
+| `relay-row-2-another-job-of-ci-yaml-refused` | The sender must be `selection-report`. |
+| `relay-row-3-another-run-or-attempt-refused` | The producer must be in the relay's run and attempt. |
+| `relay-row-4-another-named-job-refused` | GitHub must map the producer's check run to `targets`. |
+
 **Negative control.**
 Built from the pull request's base commit, `cd99d1b266d7`, which serves no `POST /api/v1/issues/{key}/results`, the same run fails at `the-results-route-is-served` and stops there:
 
