@@ -82,12 +82,16 @@ func (g *Guard) checkPrivateGraphQL(ctx context.Context, req GhRequest, call ghA
 	if body.unprovenVariables {
 		return problem
 	}
-	ids := op.nodeIDs(body.variables)
-	// An ID-looking argument can itself contain a private name. Do not send it in the read.
-	if rules != nil && rules.checkPrivateNames(ctx, nil, ids) != nil {
+	targets, proved := op.destinations(body.variables)
+	if !proved || (rules == nil && len(targets.repos) != 0) {
 		return problem
 	}
-	if privateGraphQLResolvesOutsideLegion(ctx, req.QueryPrivateNodes, ids) {
+	// Do not put a matched ID or repository name in the verification request.
+	if rules != nil && (rules.checkPrivateNames(ctx, nil, targets.ids) != nil ||
+		rules.checkPrivateNames(ctx, nil, targets.repos) != nil) {
+		return problem
+	}
+	if privateGraphQLResolvesOutsideLegion(ctx, req.QueryPrivateNodes, targets) {
 		return nil
 	}
 	return problem

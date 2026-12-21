@@ -22,7 +22,8 @@ It also checks REST writes that upload or delete repository contents, create Git
 It decodes base64 contents, blobs, and file additions in `createCommitOnBranch` before scanning them.
 For REST fields that use a placeholder, supply the complete text with `--raw-field` instead.
 It scans the expanded command for a GitHub CLI alias and does not run shell aliases.
-On a GraphQL mutation with a match, the wrapper makes one read for the target node IDs.
+On a GraphQL mutation with a match, the wrapper uses at most one read to resolve the target node IDs and named commit repositories.
+It refuses an explicitly named Legion repository without a read.
 It refuses the mutation unless the read proves that every destination is outside Legion.
 This check does not apply to the daemon's own GitHub client.
 It reads `PRIVATE_NAMES_GITLEAKS_CONFIG`, or `gitleaks/private-names.toml` under `$XDG_CONFIG_HOME` if nonempty and `$HOME/.config` otherwise.

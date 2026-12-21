@@ -206,3 +206,55 @@ func TestLegionGhChecksGraphQLCommitText(t *testing.T) {
 		})
 	}
 }
+
+func TestLegionGhChecksEveryGraphQLCommitDestination(t *testing.T) {
+	t.Parallel()
+	run := privateNamesGh(t)
+	rules := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "rules.toml"), ghPrivateNamesTestRules)
+	const commentID = "I_kwDOExampleNode"
+	const query = `mutation Write($input:CreateCommitOnBranchInput!,$subject:ID!){addComment(input:{subjectId:$subject,body:"Clean comment"}){clientMutationId} createCommitOnBranch(input:$input){commit{oid}}}`
+	for _, tc := range []struct {
+		name, requested, canonical string
+		wantRefusal, wantRead      bool
+	}{
+		{"Legion", "cybermonklabs/legion", "cybermonklabs/legion", true, false},
+		{"former name", "sjawhar/legion", "cybermonklabs/legion", true, false},
+		{"redirect to Legion", "cybermonklabs/old-example", "cybermonklabs/legion", true, true},
+		{"unresolved named repository", "cybermonklabs/old-example", "", true, true},
+		{"both outside Legion", "cybermonklabs/other", "cybermonklabs/other", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload := `{"query":"` + strings.ReplaceAll(query, `"`, `\"`) + `","variables":{"subject":"` + commentID +
+				`","input":{"branch":{"repositoryNameWithOwner":"` + tc.requested + `","branchName":"main"},` +
+				`"expectedHeadOid":"0123456789abcdef0123456789abcdef01234567","message":{"headline":"Commit"},` +
+				`"fileChanges":{"additions":[{"path":"example.md","contents":"` +
+				base64.StdEncoding.EncodeToString([]byte(fakePrivateName)) + `"}]}}}}`
+			file := writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "mutation.json"), payload)
+			lookup := filepath.Join(t.TempDir(), "lookup")
+			env := map[string]string{
+				"PRIVATE_NAMES_GITLEAKS_CONFIG": rules, "GH_STANDIN_NODE_RECORD": lookup,
+				"GH_STANDIN_NODE_RESPONSE": `{"data":{"nodes":[{"__typename":"Issue","repository":{"nameWithOwner":"cybermonklabs/other"}}],` +
+					`"repo0":{"nameWithOwner":"` + tc.canonical + `"}}}`,
+			}
+			code, sent, stderr := run(t, env, "", "api", "graphql", "--input", file)
+			if tc.wantRefusal {
+				if code != 2 || sent != "" || !strings.Contains(stderr, "private-name rules match") || strings.Contains(stderr, fakePrivateName) {
+					t.Errorf("exit %d, sent %q, stderr %q; want a redacted refusal", code, sent, stderr)
+				}
+			} else if code != 0 || sent != "api graphql --input /dev/fd/3\n" || stderr != "" {
+				t.Errorf("exit %d, sent %q, stderr %q; want the entirely external mutation to pass", code, sent, stderr)
+			}
+			read := readRecord(t, lookup)
+			if tc.wantRead {
+				if strings.Count(read, commentID) != 1 || strings.Count(read, "query PrivateNamesRepositories") != 1 ||
+					!strings.Contains(read, `repo0: repository(owner:`) || !strings.Contains(read, `"owner0":"cybermonklabs"`) ||
+					strings.Contains(read, fakePrivateName) {
+					t.Errorf("lookup %q; want one read for both destinations, with no submitted text", read)
+				}
+			} else if read != "" {
+				t.Errorf("explicitly protected destination made a lookup: %q", read)
+			}
+		})
+	}
+}

@@ -246,7 +246,14 @@ var privateGraphQLTargets = map[string]string{
 	"updatePullRequestReviewComment":  "pullRequestReviewCommentId",
 }
 
-func (op ghPrivateOperation) nodeIDs(variables map[string]any) []string {
+type ghPrivateDestinations struct {
+	ids   []string
+	repos []string
+}
+
+func (op ghPrivateOperation) destinations(variables map[string]any) (ghPrivateDestinations, bool) {
+	var targets ghPrivateDestinations
+	repos := make(map[string]struct{})
 	ids := make(map[string]struct{})
 	ok := op.visitFields(variables, func(field string, args map[string]any) bool {
 		if field == "__typename" {
@@ -256,11 +263,16 @@ func (op ghPrivateOperation) nodeIDs(variables map[string]any) []string {
 		if field == ghCreateCommitOnBranch {
 			branch, _ := input["branch"].(map[string]any)
 			id, _ := branch["id"].(string)
-			if !privateGraphQLLooksLikeID(id) || branch["repositoryNameWithOwner"] != nil || branch["branchName"] != nil {
+			repo, _ := branch["repositoryNameWithOwner"].(string)
+			name, _ := branch["branchName"].(string)
+			switch {
+			case privateGraphQLLooksLikeID(id) && branch["repositoryNameWithOwner"] == nil && branch["branchName"] == nil:
+				ids[id] = struct{}{}
+			case branch["id"] == nil && name != "" && privateGraphQLRepoOutsideLegion(repo):
+				repos[repo] = struct{}{}
+			default:
 				return false
 			}
-			// File contents and paths are data, not node IDs.
-			ids[id] = struct{}{}
 			return true
 		}
 		target, known := privateGraphQLTargets[field]
@@ -271,15 +283,20 @@ func (op ghPrivateOperation) nodeIDs(variables map[string]any) []string {
 		collectPrivateGraphQLIDs(ids, args)
 		return true
 	})
-	if !ok || len(ids) == 0 {
-		return nil
+	if !ok || len(ids)+len(repos) == 0 {
+		return ghPrivateDestinations{}, false
 	}
-	out := make([]string, 0, len(ids))
+	targets.ids = make([]string, 0, len(ids))
 	for id := range ids {
-		out = append(out, id)
+		targets.ids = append(targets.ids, id)
 	}
-	slices.Sort(out)
-	return out
+	targets.repos = make([]string, 0, len(repos))
+	for repo := range repos {
+		targets.repos = append(targets.repos, repo)
+	}
+	slices.Sort(targets.ids)
+	slices.Sort(targets.repos)
+	return targets, true
 }
 
 // visitFields resolves defaults and walks the selected operation's top-level fields,

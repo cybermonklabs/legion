@@ -3,6 +3,7 @@ package leakguard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"strings"
@@ -283,10 +284,7 @@ func privateGraphQLJSONValue(dec *json.Decoder, depth int) (any, bool) {
 	}
 }
 
-// privateGraphQLNodeQuery never includes any part of the caller's document, even if that
-// document has no mutation. Only node IDs go in the variables of this fixed read.
-const privateGraphQLNodeQuery = `query PrivateNamesRepositories($ids: [ID!]!) {
-  nodes(ids: $ids) {
+const privateGraphQLNodeSelection = `  nodes(ids: $ids) {
     __typename
     ... on Repository { nameWithOwner }
     ... on Issue { repository { nameWithOwner } }
@@ -299,20 +297,51 @@ const privateGraphQLNodeQuery = `query PrivateNamesRepositories($ids: [ID!]!) {
     ... on Discussion { repository { nameWithOwner } }
     ... on DiscussionComment { discussion { repository { nameWithOwner } } }
   }
-}`
+`
 
-func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context.Context, []byte) ([]byte, error), ids []string) bool {
-	if len(ids) == 0 || query == nil || ctx.Err() != nil {
+// privateGraphQLDestinationQuery builds one read without copying any query text
+// from the caller. Destination IDs and names go only in GraphQL variables.
+func privateGraphQLDestinationQuery(targets ghPrivateDestinations) ([]byte, error) {
+	var document strings.Builder
+	document.WriteString("query PrivateNamesRepositories(")
+	vars := make(map[string]any)
+	if len(targets.ids) != 0 {
+		document.WriteString("$ids: [ID!]!")
+		vars["ids"] = targets.ids
+	}
+	for i, repo := range targets.repos {
+		if i != 0 || len(targets.ids) != 0 {
+			document.WriteString(", ")
+		}
+		fmt.Fprintf(&document, "$owner%d: String!, $name%d: String!", i, i)
+		owner, name, _ := strings.Cut(repo, "/")
+		vars[fmt.Sprintf("owner%d", i)] = owner
+		vars[fmt.Sprintf("name%d", i)] = name
+	}
+	document.WriteString(") {\n")
+	if len(targets.ids) != 0 {
+		document.WriteString(privateGraphQLNodeSelection)
+	}
+	for i := range targets.repos {
+		fmt.Fprintf(&document, "  repo%d: repository(owner: $owner%d, name: $name%d) { nameWithOwner }\n", i, i, i)
+	}
+	document.WriteByte('}')
+	return json.Marshal(struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}{document.String(), vars})
+}
+
+func privateGraphQLRepoOutsideLegion(repo string) bool {
+	_, err := ghrepo.Parse("", repo)
+	return err == nil && !strings.EqualFold(repo, "cybermonklabs/legion") && !strings.EqualFold(repo, "sjawhar/legion")
+}
+
+func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context.Context, []byte) ([]byte, error), targets ghPrivateDestinations) bool {
+	if query == nil || ctx.Err() != nil {
 		return false
 	}
-	type variables struct {
-		IDs []string `json:"ids"`
-	}
-	request := struct {
-		Query     string    `json:"query"`
-		Variables variables `json:"variables"`
-	}{privateGraphQLNodeQuery, variables{ids}}
-	body, err := json.Marshal(request)
+	body, err := privateGraphQLDestinationQuery(targets)
 	if err != nil {
 		return false
 	}
@@ -334,15 +363,26 @@ func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context
 		Discussion  nested     `json:"discussion"`
 	}
 	var response struct {
-		Data struct {
-			Nodes []node `json:"nodes"`
-		} `json:"data"`
-		Errors []json.RawMessage `json:"errors"`
+		Data   map[string]json.RawMessage `json:"data"`
+		Errors []json.RawMessage          `json:"errors"`
 	}
-	if json.Unmarshal(raw, &response) != nil || len(response.Errors) != 0 || len(response.Data.Nodes) != len(ids) {
+	if json.Unmarshal(raw, &response) != nil || len(response.Errors) != 0 {
 		return false
 	}
-	for _, node := range response.Data.Nodes {
+	for i := range targets.repos {
+		var result repository
+		if json.Unmarshal(response.Data[fmt.Sprintf("repo%d", i)], &result) != nil || !privateGraphQLRepoOutsideLegion(result.Name) {
+			return false
+		}
+	}
+	if len(targets.ids) == 0 {
+		return true
+	}
+	var nodes []node
+	if json.Unmarshal(response.Data["nodes"], &nodes) != nil || len(nodes) != len(targets.ids) {
+		return false
+	}
+	for _, node := range nodes {
 		var repo string
 		switch node.Type {
 		case "Repository":
@@ -354,7 +394,7 @@ func privateGraphQLResolvesOutsideLegion(ctx context.Context, query func(context
 		case "DiscussionComment":
 			repo = node.Discussion.Repository.Name
 		}
-		if _, err := ghrepo.Parse("", repo); err != nil || strings.EqualFold(repo, "cybermonklabs/legion") || strings.EqualFold(repo, "sjawhar/legion") {
+		if !privateGraphQLRepoOutsideLegion(repo) {
 			return false
 		}
 	}
