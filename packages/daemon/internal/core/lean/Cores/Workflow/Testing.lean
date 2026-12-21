@@ -34,13 +34,16 @@ the move decides the report once the task no longer waits. A wait for the agent 
 rule 9a refuses a report of a task that runs no step where it stands. -/
 def WaitsForTaskWait : String := "task-wait"
 
-/-- Go's `testingMove`: one wait or one move back of the testing move at the tested head. -/
+/-- Go's `testingMove`: one wait or one move back of the testing move at the tested head. A wait for the checks names
+those it waits for (`waiting`) and those of them whose CI job has not ended (`notEnded`; every other check of `waiting`
+has no state). -/
 structure TestingMove where
   head : String := ""
   waitsFor : String := ""
   serial : Int64 := 0
   record : String := ""
   waiting : List String := []
+  notEnded : List String := []
   recorded : String := ""
   bound : Bool := false
   failing : List FailingCheck := []
@@ -61,7 +64,10 @@ def unboundSentence (m : TestingMove) : String :=
   else if m.waitsFor == WaitsForSet then
     "the move waits for Dispatch's states at " ++ m.head
   else if m.waitsFor == WaitsForChecks then
-    "the move waits for the states of " ++ ", ".intercalate m.waiting ++ " at " ++ m.head
+    "the move waits for the states of " ++
+      ", ".intercalate (m.waiting.map fun c =>
+        if m.notEnded.contains c then c ++ " (CI job not ended)" else c ++ " (state missing)") ++
+      " at " ++ m.head
   else if m.waitsFor == WaitsForHead then
     "the move waits for a read of the pull request after the tester's report: the tester tested " ++ m.head ++
       ", the record holds " ++ m.recorded ++ ", and " ++ ", ".intercalate m.waiting ++ " have not ended at " ++ m.head
@@ -202,9 +208,10 @@ def testingMoveOf (s : State) (t : Task) (row : Row) (head : String) : TestingMo
   let movedTo := if observed then former else ""
   let (waiting, failing) := judgeStates ts s.leavesCI movedTo
   if waiting.length > 0 then
+    let notEnded := waiting.filter (fun c => (checkStateOf ts.states c).2)
     if owesRead && (judgeStates ts s.leavesCI former).1.length == 0 then
-      return { head, waitsFor := WaitsForHead, waiting, recorded := former }
-    return { head, waitsFor := WaitsForChecks, waiting }
+      return { head, waitsFor := WaitsForHead, waiting, notEnded, recorded := former }
+    return { head, waitsFor := WaitsForChecks, waiting, notEnded }
   if failing.length > 0 then
     return { head, failing }
   return {}

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -34,9 +35,10 @@ const (
 
 // testingMove is one wait or one move back of the testing move at the tested Head: a wait names
 // what it waits for (WaitsFor), the fence's Serial and the report's Record, the checks whose states
-// it waits for (Waiting), for a wait for the head the head the record holds (Recorded), and whether
-// its bound passed (Bound); a move back has no WaitsFor and names each check that does not pass
-// (Failing). Its sentence is the words of the task the work goes back with and of the owner's
+// it waits for (Waiting) and those of them whose CI job has not ended (NotEnded; every other check
+// of Waiting has no state), for a wait for the head the head the record holds (Recorded), and
+// whether its bound passed (Bound); a move back has no WaitsFor and names each check that does not
+// pass (Failing). Its sentence is the words of the task the work goes back with and of the owner's
 // notice, so the words and the notice's fields are one value.
 type testingMove struct {
 	Head     string
@@ -44,6 +46,7 @@ type testingMove struct {
 	Serial   int64
 	Record   string
 	Waiting  []string
+	NotEnded []string
 	Recorded string
 	Bound    bool
 	Failing  []FailingCheck
@@ -62,7 +65,14 @@ func (m testingMove) sentence() string {
 	case WaitsForSet:
 		return "the move waits for Dispatch's states at " + m.Head
 	case WaitsForChecks:
-		return "the move waits for the states of " + strings.Join(m.Waiting, ", ") + " at " + m.Head
+		named := make([]string, len(m.Waiting))
+		for i, check := range m.Waiting {
+			named[i] = check + " (state missing)"
+			if slices.Contains(m.NotEnded, check) {
+				named[i] = check + " (CI job not ended)"
+			}
+		}
+		return "the move waits for the states of " + strings.Join(named, ", ") + " at " + m.Head
 	case WaitsForHead:
 		return "the move waits for a read of the pull request after the tester's report: the tester tested " + m.Head +
 			", the record holds " + m.Recorded + ", and " + strings.Join(m.Waiting, ", ") + " have not ended at " + m.Head

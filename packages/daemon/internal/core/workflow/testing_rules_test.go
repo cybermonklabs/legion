@@ -322,7 +322,7 @@ func testingSequences() []sequence {
 		fenceUnmetWords = "the move holds the task in testing: test record rec-test names check states serial 3, and at its bound the daemon still holds " +
 			"no state event of the issue through it, so nothing has decided the tester's step at h2; an event that reaches serial 3 decides it then"
 		setWords   = "the move waits for Dispatch's states at h2"
-		lintWords  = "the move waits for the states of lint at h2"
+		lintWords  = "the move waits for the states of lint (state missing) at h2"
 		headWords  = "the move waits for a read of the pull request after the tester's report: the tester tested h2, the record holds h3, and ci have not ended at h2"
 		headUnread = "the move could not read the pull request after the tester's report, so it holds the task: the tester tested h2, " +
 			"the record holds h3, and ci have not ended at h2"
@@ -423,6 +423,17 @@ func testingSequences() []sequence {
 	gateWait := TestingWait{Task: "m", Entry: 1, Completed: 200, Record: "rec-m", Serial: 2, Tested: "m1"}
 	moved := movedOn(waitingOn(statesTesting(allYes), r3, "h2", 0), 200, 1)
 
+	// holding is s with the record holding tested, as the state events that brought those states
+	// leave it before the event a case applies.
+	holding := func(s State, tested ...TestedStates) State { return with(s, func(s *State) { s.Tested = tested }) }
+	lintFails := statesHeld("a", "h2", true, []string{"lint", "unit"}, no("lint", "failed"), yes("unit"))
+	lintFailed := FailingCheck{Check: "lint", State: "no", Reason: "failed"}
+	const lintFailedWords = "these checks do not pass at h2: lint: no (failed)"
+	readAfterTaken := atHead(movedTaken, "h3", 250)
+	ciWaitsTaken := pending(waitingOn(statesTesting(ciWaits), r3, "h2", 2), waitOf(3))
+	const ciWords = "the move waits for the states of ci (CI job not ended) at h2"
+	passesAtH3 := atHead(statesTesting(unitFails, statesHeld("a", "h3", true, []string{"unit"}, yes("unit"))), "h3", 0)
+
 	return []sequence{
 		{
 			name: "a tester's report on a serial record is taken with no verdict, keeping its serial, its named return and the tested head, " +
@@ -501,7 +512,8 @@ func testingSequences() []sequence {
 			control: "a not-ended CI check fails at the current head; or a read is asked while the pull request stands at the tested head",
 			start:   statesTesting(ciTwoWaits),
 			steps: []step{{NewReport(200, r3), pending(waitingOn(statesTesting(ciTwoWaits), r3, "h2", 2), waitOf(3)),
-				[]Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForChecks, "the move waits for the states of ci, ci-2 at h2", "ci", "ci-2")}}},
+				[]Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForChecks,
+					"the move waits for the states of ci (CI job not ended), ci-2 (CI job not ended) at h2", "ci", "ci-2")}}},
 		},
 		{
 			name:    "a CI check whose job ended with no result fails",
@@ -532,7 +544,7 @@ func testingSequences() []sequence {
 			start:   movedLintMissing,
 			steps: []step{
 				{NewReport(200, r3), pending(waitingOn(movedLintMissing, r3, "h2", 3), waitOf(3)), []Effect{readTested(1, waitOf(3)), waitBound(2, waitOf(3)),
-					waitTold(3, "tests pass", "h2", WaitsForChecks, "the move waits for the states of ci, lint at h2", "ci", "lint")}},
+					waitTold(3, "tests pass", "h2", WaitsForChecks, "the move waits for the states of ci (CI job not ended), lint (state missing) at h2", "ci", "lint")}},
 				{NewTesting(300, CauseHeadUnread, waitOf(3)), pending(waitingOn(movedLintMissing, r3, "h2", 3), waitOf(3)), nil},
 			},
 		},
@@ -811,5 +823,142 @@ func testingSequences() []sequence {
 			}), append(append(inputReturned(1, "a", cImplA, "a1", 3, cHandoff("tests pass", testBody)),
 				inputReturned(3, "b", cImplB, "b1", 4, cHandoff("tests pass", testBody))...), cEnd(5, ResultFailed))}},
 		},
+		{
+			name:    "a second bound of a wait for the set tells nothing",
+			control: "tellTestingBoundOnce tells at every bound of the same report",
+			start:   statesTesting(noSet),
+			steps: []step{
+				{NewReport(200, r3), setWaits, []Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForSet, setWords)}},
+				{boundEvent(310, waitOf(3)), boundTold(setWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForSet, boundWords+setWords)}},
+				{boundEvent(320, waitOf(3)), boundTold(setWaits, 3), nil},
+			},
+		},
+		{
+			name:    "a state event that brings the set before the bound decides the wait for the set, and the bound then tells nothing",
+			control: "a state event decides no report that waits for the set, so the bound tells of the wait; or the bound tells after the task moved on",
+			start:   holding(setWaits, allYes),
+			steps: []step{
+				{stateEvent(300), movedOn(holding(setWaits, allYes), 300, 3), statesPassed(3, passHandoff)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(holding(setWaits, allYes), 300, 3)), nil},
+			},
+		},
+		{
+			name:    "a state event that brings the set after the bound told the wait for the set still decides",
+			control: "a report whose bound told is decided no more",
+			start:   holding(boundTold(setWaits, 3), allYes),
+			steps:   []step{{stateEvent(400), movedOn(holding(boundTold(setWaits, 3), allYes), 400, 4), statesPassed(4, passHandoff)}},
+		},
+		{
+			name:    "a second bound of a wait for a check's state tells nothing",
+			control: "tellTestingBoundOnce tells at every bound of the same report",
+			start:   statesTesting(lintMissing),
+			steps: []step{
+				{NewReport(200, r3), lintWaits, []Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForChecks, lintWords, "lint")}},
+				{boundEvent(310, waitOf(3)), boundTold(lintWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForChecks, boundWords+lintWords, "lint")}},
+				{boundEvent(320, waitOf(3)), boundTold(lintWaits, 3), nil},
+			},
+		},
+		{
+			name:    "a state event that brings the check's state before the bound decides the wait for it, and the bound then tells nothing",
+			control: "a state event decides no report that waits for a check, so the bound tells of the wait; or the bound tells after the task moved on",
+			start:   holding(lintWaits, allYes),
+			steps: []step{
+				{stateEvent(300), movedOn(holding(lintWaits, allYes), 300, 3), statesPassed(3, passHandoff)},
+				{boundEvent(310, waitOf(3)), fired(movedOn(holding(lintWaits, allYes), 300, 3)), nil},
+			},
+		},
+		{
+			name:    "a state event that brings the check's state after the bound told the wait for it still decides",
+			control: "a report whose bound told is decided no more",
+			start:   holding(boundTold(lintWaits, 3), lintFails),
+			steps: []step{{stateEvent(400), returnedTo(holding(boundTold(lintWaits, 3), lintFails), 400, 2, 4),
+				statesReturned(4, 2, passHandoff, lintFailedWords, lintFailed)}},
+		},
+		{
+			name:    "a second bound of a wait for the read of the head tells nothing",
+			control: "tellTestingBoundOnce tells at every bound of the same report",
+			start:   movedAway,
+			steps: []step{
+				{NewReport(200, r3), movedTaken, []Effect{readTested(1, waitOf(3)), waitBound(2, waitOf(3)),
+					waitTold(3, "tests pass", "h2", WaitsForHead, headWords, "ci")}},
+				{boundEvent(340, waitOf(3)), boundTold(movedTaken, 4), []Effect{waitTold(4, "tests pass", "h2", WaitsForHead, boundWords+headWords, "ci")}},
+				{boundEvent(350, waitOf(3)), boundTold(movedTaken, 4), nil},
+			},
+		},
+		{
+			name:    "a read answered before the bound decides the wait for the read of the head, and the bound then tells nothing",
+			control: "a read decides no report that waits for the head, so the bound tells of the wait; or the bound tells after the task moved back",
+			start:   readAfterTaken,
+			steps: []step{
+				{NewTesting(300, CauseHeadRead, TestingWait{}), returnedTo(readAfterTaken, 300, 2, 4), statesReturned(4, 2, passHandoff, movedWords, ciMovedFailed)},
+				{boundEvent(310, waitOf(3)), fired(returnedTo(readAfterTaken, 300, 2, 4)), nil},
+			},
+		},
+		{
+			name:    "a read answered after the bound told the wait for the read of the head still decides",
+			control: "a report whose bound told is decided no more",
+			start:   atHead(boundTold(movedTaken, 4), "h3", 250),
+			steps: []step{{NewTesting(400, CauseHeadRead, TestingWait{}), returnedTo(atHead(boundTold(movedTaken, 4), "h3", 250), 400, 2, 5),
+				statesReturned(5, 2, passHandoff, movedWords, ciMovedFailed)}},
+		},
+		{
+			name:    "the bound of a wait for a CI check whose job has not ended names the check and that its CI job has not ended",
+			control: "the notice names a CI check whose job has not ended as one whose state is missing; or the bound of a wait for checks tells nothing",
+			start:   statesTesting(ciWaits),
+			steps: []step{
+				{NewReport(200, r3), ciWaitsTaken, []Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForChecks, ciWords, "ci")}},
+				{boundEvent(310, waitOf(3)), boundTold(ciWaitsTaken, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForChecks, boundWords+ciWords, "ci")}},
+			},
+		},
+		{
+			name:    "a report that names its commit is decided on that commit's states while the task's own pull request stands at another head",
+			control: "testedHeadOf takes the open pull request's head before the report's commit, so the states at h3 pass the step",
+			start:   passesAtH3,
+			steps: []step{{NewReport(200, r3), returnedTo(waitingOn(passesAtH3, r3, "h2", 1), 200, 2, 2),
+				append([]Effect{readTested(1, waitOf(3))}, statesReturned(2, 2, passHandoff, failedWords, unitFailed)...)}},
+		},
+		{
+			name:    "the same failing check of the same report sends a task whose work is not on main back to the implementer, naming the check",
+			control: "failedOnMain reads every task as on main, so no failing check sends work back",
+			start:   statesTesting(unitFails),
+			steps:   []step{{NewReport(200, r3), returned, statesReturned(1, 2, passHandoff, failedWords, unitFailed)}},
+		},
+	}
+}
+
+// A tester's report that names no commit is read at the head of the task's own pull request when it
+// is taken, and keeps that head: after a push moves the pull request to h3, where every check
+// passes, the decision at the head move still reads h2, where lint fails, and sends the work back.
+//
+// The fault it catches is a decision that reads the pull request's head again, not the head the
+// report was taken at.
+func TestTestingReportWithNoCommitKeepsItsHeadThroughAPush(t *testing.T) {
+	t.Parallel()
+	noCommit := statesReport(3, func(r *Report) { r.Commit = "" })
+	start := statesTesting(statesHeld("a", "h2", true, []string{"lint", "unit"}, yes("unit")))
+	taken, effects := Step(start, NewReport(200, noCommit))
+	if want := pending(waitingOn(start, noCommit, "h2", 2), waitOf(3)); !reflect.DeepEqual(taken, want) {
+		t.Fatalf("the report left\n%s\nwant\n%s\nits row keeping h2, the pull request's head when it was taken", encoded(taken), encoded(want))
+	}
+	if want := []Effect{waitBound(1, waitOf(3)), waitTold(2, "tests pass", "h2", WaitsForChecks,
+		"the move waits for the states of lint (state missing) at h2", "lint")}; !reflect.DeepEqual(effects, want) {
+		t.Fatalf("the report emitted\n%s\nwant\n%s", encoded(effects), encoded(want))
+	}
+	pushed := with(atHead(taken, "h3", 0), func(s *State) {
+		s.Tested = []TestedStates{
+			statesHeld("a", "h2", true, []string{"lint", "unit"}, no("lint", "failed"), yes("unit")),
+			statesHeld("a", "h3", true, []string{"lint", "unit"}, yes("lint"), yes("unit")),
+		}
+	})
+	got, effects := Step(pushed, NewTesting(300, CauseHeadMove, TestingWait{}))
+	carried := statesHandoff("tests pass", testBody)
+	carried.Head = ""
+	back := statesReturned(4, 2, carried, "these checks do not pass at h2: lint: no (failed)", FailingCheck{Check: "lint", State: "no", Reason: "failed"})
+	back[3].Step.Commit = ""
+	if want := returnedTo(pushed, 300, 2, 4); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the push the head move left\n%s\nwant\n%s\nthe work sent back on the states at h2", encoded(got), encoded(want))
+	}
+	if want := append([]Effect{readTested(3, waitOf(3))}, back...); !reflect.DeepEqual(effects, want) {
+		t.Errorf("after the push the head move emitted\n%s\nwant\n%s\na read of the pull request and the return naming lint at h2", encoded(effects), encoded(want))
 	}
 }

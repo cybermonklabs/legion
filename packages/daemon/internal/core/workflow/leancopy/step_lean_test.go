@@ -571,6 +571,23 @@ func generateTesting(seed uint64) (workflow.State, []workflow.Event) {
 		firstCause = workflow.CauseState
 	}
 
+	// One run in three, of the rest, waits for two checks at the tested head: one whose state the set
+	// holds no longer ends its CI job, and one with no state at all.
+	if firstCause == "" && r.IntN(3) == 0 {
+		s.LeavesCI, t.PullState, t.PullHead, t.PullReadAt, t.Wait = false, workflow.PullRequestOpen, commit, 0, ""
+		if !reports {
+			row := &s.Rows[len(s.Rows)-1]
+			row.Verdict, row.SerialKnown, row.TestedHead = "", true, commit
+		} else {
+			rep.SerialKnown, rep.Commit = true, commit
+		}
+		testedHead = commit
+		s.Tested = []workflow.TestedStates{{Task: t.ID, Repo: genRepo, Head: commit, FenceReached: true, SetKnown: true,
+			Checks: []string{"ci", "lint"}, States: []workflow.CheckState{
+				{Check: "ci", State: "unknown", Reason: "no_result", CICase: "ci-ci"}}}}
+		firstCause = workflow.CauseState
+	}
+
 	// One attesting run in five, of the rest, holds c at its gate for its attestation, and the engine
 	// hands it its own step's start first: nothing changes.
 	var events []workflow.Event
@@ -2536,6 +2553,7 @@ var stepRules = []string{
 	"testing: a states decision settles pending evidence of an earlier entry",
 	"testing: a states pass with no commit records the tested head, not the moved pull head",
 	"testing: a task held at a verifying is no standing report",
+	"testing: a wait for the checks names a missing state and a not-ended CI job",
 	"await agent: a start handed to a task that waits for its attestation changes nothing",
 }
 
@@ -2598,6 +2616,10 @@ func testingReached(seen map[string]bool, before workflow.State, e workflow.Even
 			n := f.Notice
 			if n.WaitsFor != "" {
 				seen["testing: told it waits for "+n.WaitsFor] = true
+				if n.WaitsFor == workflow.WaitsForChecks && strings.Contains(n.Why, "(state missing)") &&
+					strings.Contains(n.Why, "(CI job not ended)") {
+					seen["testing: a wait for the checks names a missing state and a not-ended CI job"] = true
+				}
 			}
 			if strings.HasPrefix(n.Why, "at the bound of its wait") {
 				seen["testing: told at the bound of its wait"] = true

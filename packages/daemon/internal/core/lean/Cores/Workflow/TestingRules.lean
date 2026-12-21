@@ -85,6 +85,12 @@ theorem checkStateOf_eq (states : List CheckState) (check : String) :
   simp only [Id.run, h]
   cases states.find? (fun s => s.check == check) <;> rfl
 
+/-- The copy's test that the set holds a check's state is the rule's. -/
+theorem checkStateOf_held (states : List CheckState) (check : String) :
+    (checkStateOf states check).2 = (stateAt states check).isSome := by
+  rw [checkStateOf_eq]
+  cases stateAt states check <;> rfl
+
 /-- The copy's `testedStatesOf` is `entryAt`. -/
 theorem testedStatesOf_eq (tested : List TestedStates) (task head : String) :
     testedStatesOf tested task head = match entryAt tested task head with
@@ -228,15 +234,18 @@ def mainNames (s : State) (t : Task) (row : Row) : List String :=
 def fenceMove (row : Row) (head : String) : TestingMove :=
   { head, waitsFor := WaitsForFence, serial := row.serial, record := row.record }
 
-/-- doc.go, the set held at head known: "A check that waits makes T wait for the checks, naming those checks, or for
-the head where a read is owed and the same judgement with former as MovedTo leaves no check waiting. Else a check that
-fails returns the work. Else every judged check passes." MovedTo is former where observed. -/
+/-- doc.go, the set held at head known: "A check that waits makes T wait for the checks, naming each of those checks
+and whether its state is missing or its CI job has not ended, or for the head where a read is owed and the same
+judgement with former as MovedTo leaves no check waiting. Else a check that fails returns the work. Else every judged
+check passes." MovedTo is former where observed, and a waiting check whose state the set holds is one whose CI job has
+not ended. -/
 def judgedMove (s : State) (t : Task) (row : Row) (head : String) (ts : TestedStates) : TestingMove :=
   let movedTo := if Observed t row head then former t head else ""
+  let notEnded := (waitsOn ts s.leavesCI movedTo).filter fun c => (stateAt ts.states c).isSome
   if waitsOn ts s.leavesCI movedTo ≠ [] then
     if OwesRead s t row head ∧ waitsOn ts s.leavesCI (former t head) = [] then
-      { head, waitsFor := WaitsForHead, waiting := waitsOn ts s.leavesCI movedTo, recorded := former t head }
-    else { head, waitsFor := WaitsForChecks, waiting := waitsOn ts s.leavesCI movedTo }
+      { head, waitsFor := WaitsForHead, waiting := waitsOn ts s.leavesCI movedTo, notEnded, recorded := former t head }
+    else { head, waitsFor := WaitsForChecks, waiting := waitsOn ts s.leavesCI movedTo, notEnded }
   else if failsOn ts s.leavesCI movedTo ≠ [] then { head, failing := failsOn ts s.leavesCI movedTo }
   else {}
 
@@ -666,6 +675,7 @@ theorem testingMoveOf_rule (s : State) (t : Task) (row : Row) (head : String) :
           decide_eq_true_eq]
         unfold judgedMove
         dsimp only
+        simp only [checkStateOf_held]
         generalize waitsOn ts s.leavesCI (if Observed t row head then former t head else "") = w
         generalize failsOn ts s.leavesCI (if Observed t row head then former t head else "") = f
         generalize waitsOn ts s.leavesCI (former t head) = w0

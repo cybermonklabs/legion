@@ -73,6 +73,18 @@ func judgeStates(ts TestedStates, leavesCI bool, movedTo string) (waiting []stri
 	return waiting, failing
 }
 
+// notEnded is each check of waiting whose state ts holds: judgeStates waits on a held state only
+// where it is a CI check whose job has not ended.
+func notEnded(ts TestedStates, waiting []string) []string {
+	var checks []string
+	for _, check := range waiting {
+		if _, held := checkStateOf(ts.States, check); held {
+			checks = append(checks, check)
+		}
+	}
+	return checks
+}
+
 func checkStateOf(states []CheckState, check string) (CheckState, bool) {
 	for _, s := range states {
 		if s.Check == check {
@@ -194,7 +206,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		waiting, failing := judgeStates(ts, st.s.LeavesCI, movedTo)
 		switch {
 		case len(waiting) > 0:
-			move = testingMove{Head: head, WaitsFor: WaitsForChecks, Waiting: waiting}
+			move = testingMove{Head: head, WaitsFor: WaitsForChecks, Waiting: waiting, NotEnded: notEnded(ts, waiting)}
 			if atFormer, _ := judgeStates(ts, st.s.LeavesCI, former); owesRead && len(atFormer) == 0 {
 				move.WaitsFor, move.Recorded = WaitsForHead, former
 			}

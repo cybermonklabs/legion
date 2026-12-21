@@ -1014,9 +1014,10 @@
 //     LeavesCI, a check whose state names a CICase is not judged; yes passes; a check whose state
 //     names a CICase, whose job has not Ended and whose Reason is no_result or read_failed waits,
 //     but fails, naming former as its MovedTo, where observed (below); every other state fails. A
-//     check that waits makes T wait for the checks, naming those checks, or for the head where a
-//     read is owed and the same judgement with former as MovedTo leaves no check waiting. Else a
-//     check that fails returns the work. Else every judged check passes.
+//     check that waits makes T wait for the checks, naming each of those checks and whether its
+//     state is missing or its CI job has not ended, or for the head where a read is owed and the
+//     same judgement with former as MovedTo leaves no check waiting. Else a check that fails
+//     returns the work. Else every judged check passes.
 //
 // Before those clauses, where head is not "": former is the head of T's own pull request where it
 // is open at another head than head, and observed says PullReadAt is after the row's Completed, so
