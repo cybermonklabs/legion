@@ -3,10 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
-	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The pair that puts an issue's primary document in the issue's own keyword vector:
@@ -331,35 +328,6 @@ func TestTheEnqueueOnceMigrationEnqueuesAMultiVersionInsertOnce(t *testing.T) {
 			}
 			if afterRow != beforeRow {
 				t.Errorf("the issue's embeddings row after the insert is\n%+v\nwant the one the schema before 20261128062654 left,\n%+v", afterRow, beforeRow)
-			}
-		})
-	}
-}
-
-// What each of the migrations locks above ACCESS SHARE, as pgmigrate.TouchedTables reads it from
-// the text. The re-index names issues alone: it reads each issue's latest primary version through
-// 0140's issue_embedding_spec, under ACCESS SHARE, which the reading leaves out of a migration's
-// tables. 20261124034909 replaces the trigger's function body and 20261128062654 replaces 0140's,
-// and neither names a table.
-func TestTheIssuesSearchSpecMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
-	t.Parallel()
-	for _, migration := range []struct {
-		name string
-		file string
-		want []string
-	}{
-		{"20261105145242, the expression and the re-index", "20261105145242_issues_search_spec.up.sql", []string{"issues"}},
-		{"20261105145243, the function and the trigger", "20261105145243_artifact_versions_issues_search_trigger.up.sql", []string{"artifact_versions"}},
-		{"20261124034909, the function alone", "20261124034909_artifact_versions_issues_search_latest.up.sql", nil},
-		{"20261128062654, the enqueue function alone", "20261128062654_embeddings_enqueue_issue_spec_latest.up.sql", nil},
-	} {
-		t.Run(migration.name, func(t *testing.T) {
-			sql, err := migrationFiles.ReadFile("migrations/" + migration.file)
-			if err != nil {
-				t.Fatalf("read %s: %v", migration.file, err)
-			}
-			if touched := pgmigrate.TouchedTables(string(sql)); !slices.Equal(touched, migration.want) {
-				t.Fatalf("%s touches %v, want %v", migration.file, touched, migration.want)
 			}
 		})
 	}

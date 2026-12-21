@@ -53,6 +53,8 @@ const (
 		"GitHub group run the runner replaces never runs it; the queue's merge_group run keeps it."
 	dispatchOnlyReason = "Not needed: its if: admits only a workflow_dispatch of a force-march " +
 		"branch, never a group run."
+	forceMarchRefReason = "Not needed: its if: needs a force-march ref, which of ci.yaml's " +
+		"triggers only a workflow_dispatch gives, so no group run runs it."
 	pullRequestOnlyReason = "Not needed: its if: admits only a pull request, and it has " +
 		"continue-on-error, so no group run owes it."
 	pullRequestLintReason = "Not needed: its if: admits only a pull request that is not a draft, " +
@@ -69,6 +71,8 @@ const (
 	undeclaredToolsReason = "No runner equivalent yet: neither the runner's image nor the " +
 		"executor's workers write /opt/legion-undeclared-tools, so a runner run does not refuse a " +
 		"test that runs a declared tool's program undeclared, as a host leg of the group run does."
+	workerTarCacheReason = "Not needed as a check: a native runner without the GitHub archive " +
+		"builds and checks the same worker image from source."
 )
 
 // recorded is the runner's own record of a check it runs as a script or as part of its run: a
@@ -94,11 +98,17 @@ func owed(id, job, step string, failsGroup bool, runner func(RunnerEvidence) Out
 	return Check{ID: id, Job: job, Step: step, FailsGroup: failsGroup, Runner: runner}
 }
 
-// legChecks are the steps every test leg runs after its setup, in ci.yaml's order. A host leg
-// (test-arm64, test-x86_64) also runs the test Docker's canary and the Postgres service's two
-// checks before its tests, and warns when its evidence upload failed.
+// legChecks are the steps every test leg runs once Bazel is set up, in ci.yaml's order. The build
+// graph that a graph-reading test reads (bazel/staged_graph.bzl) is of the staging's commit, so no
+// image holds it: the runner owes it as it owes each preparation. A host leg (test-arm64,
+// test-x86_64) also runs the test Docker's canary and the Postgres service's two checks before its
+// tests, and its evidence upload continues on error, so a failed upload warns in the step after it
+// and fails no group; test-browser's upload fails its leg.
 func legChecks(job string, host bool) []Check {
-	var checks []Check
+	checks := []Check{
+		setup(job, "Read whether this leg runs a test that reads the build graph"),
+		owed("prepare", job, "Write the build graph for this leg's tests that read it", true, runnerPrepare),
+	}
 	if host {
 		checks = append(checks,
 			owed("ci-step", job, "Check the test Docker's contract", true, runnerCIStep),
@@ -112,8 +122,10 @@ func legChecks(job string, host bool) []Check {
 		notNeeded("held", job, "Start no tests for a group the queue no longer holds", heldReason, true),
 		owed("tests", job, "Run this leg's ordinary bazel test", true, runnerTests),
 		owed("evidence", job, "Keep the ordinary run's evidence", true, recorded("evidence")),
-		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true),
-		setup(job, "Keep this leg's evidence"))
+		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true))
+	upload := setup(job, "Keep this leg's evidence")
+	upload.FailsGroup = !host
+	checks = append(checks, upload)
 	if host {
 		checks = append(checks, setup(job, "Warn that this leg's evidence was not kept"))
 	}
@@ -157,7 +169,6 @@ var RequiredChecks = func() []Check {
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
 		notNeeded("pr-title", "pr-title", "Check the pull request's title, body, branch name, commits, comments and reviews", prTitleReason, true),
 		notNeeded("lint", "pr-title", "Check the whole tree with Biome", pullRequestLintReason, false),
-		notNeeded("lint", "pr-title", "Check the changed shell files with ShellCheck", pullRequestLintReason, false),
 
 		notNeeded("private-names", "private-names", "uses actions/checkout", privateNamesReason, true),
 		notNeeded("private-names", "private-names", "Stop when the queue no longer holds this run's group", privateNamesReason, true),
@@ -188,9 +199,7 @@ var RequiredChecks = func() []Check {
 	checks = append(checks,
 		notNeeded("undeclared-tools", "test-arm64", "Shadow the runner's copies of the declared tools for cacheable tests", undeclaredToolsReason, true),
 		setup("test-arm64", "Pull the test container images"),
-		setup("test-arm64", "Set up Bazel"),
-		setup("test-arm64", "Read whether this leg runs a test that reads the build graph"),
-		setup("test-arm64", "Write the build graph for this leg's tests that read it"))
+		setup("test-arm64", "Set up Bazel"))
 	checks = append(checks, legChecks("test-arm64", true)...)
 	checks = append(checks,
 		setup("test-arm64", "Set up Bazel for the graph checks"),
@@ -226,6 +235,13 @@ var RequiredChecks = func() []Check {
 		"Hand the live tests the docker provider plugin",
 		"Generate en_US.UTF-8 where the runner lacks it",
 		"uses docker/setup-buildx-action",
+	} {
+		checks = append(checks, setup("test-x86_64", step))
+	}
+	checks = append(checks,
+		notNeeded("setup", "test-x86_64", "uses actions/cache/restore worker-tar-v1- #worker-tar-cache", workerTarCacheReason, true),
+		notNeeded("setup", "test-x86_64", "Give the worker image build its restored tar cache", workerTarCacheReason, true))
+	for _, step := range []string{
 		"Pull the test container images",
 		"Install the prepush strace recorder",
 	} {
@@ -233,21 +249,18 @@ var RequiredChecks = func() []Check {
 	}
 	checks = append(checks,
 		notNeeded("undeclared-tools", "test-x86_64", "Shadow the runner's copies of the declared tools for cacheable tests", undeclaredToolsReason, true),
-		setup("test-x86_64", "Set up Bazel"),
-		setup("test-x86_64", "Read whether this leg runs a test that reads the build graph"),
-		setup("test-x86_64", "Write the build graph for this leg's tests that read it"))
+		setup("test-x86_64", "Set up Bazel"))
 	checks = append(checks, legChecks("test-x86_64", true)...)
 
 	checks = append(checks, legSetup("test-browser")...)
 	checks = append(checks,
 		setup("test-browser", "uses ./.github/actions/setup-bun"),
-		setup("test-browser", "Set up Bazel"),
-		setup("test-browser", "Read whether this leg runs a test that reads the build graph"),
-		setup("test-browser", "Write the build graph for this leg's tests that read it"))
+		setup("test-browser", "Set up Bazel"))
 	checks = append(checks, legChecks("test-browser", false)...)
 
 	return append(checks,
 		notNeeded("rerun", "ci-ok", "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
+		notNeeded("train-refused", "ci-ok", "Refuse an attempt of the train that another actor started", forceMarchRefReason, true),
 		setup("ci-ok", "uses actions/checkout"),
 		setup("ci-ok", "uses ./.github/actions/setup-bun"),
 		// The runner runs packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts over its

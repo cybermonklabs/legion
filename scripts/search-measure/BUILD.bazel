@@ -1,11 +1,14 @@
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# Job test-arm64: the search-measure helpers' thirteen unittest modules in scripts/search-measure.
-# Stand-ins answer for Dispatch and the model gateway on 127.0.0.1, so the tests need no outside
-# network; pg_test.py reads Envoy's DSN corpus. stream_test's CopyIntoPostgresTest runs the
-# declared psql (the postgresql tool) against the Postgres the postgres service starts
-# (LEGION_TEST_PG_DSN), and fails under GITHUB_ACTIONS without one. tool_harness_test runs the label
-# src from the runfiles tree under with-tools.sh, with the service added.
+# Job test-arm64: the search-measure helpers' twenty unittest modules in scripts/search-measure.
+# Stand-ins answer for Dispatch, kubectl and the model gateway on 127.0.0.1, so the tests need no
+# cluster and no outside network; pg_test.py reads Envoy's DSN corpus. stream_test's
+# CopyIntoPostgresTest runs the declared psql (the postgresql tool) against the Postgres the
+# postgres service starts (LEGION_TEST_PG_DSN), and fails under GITHUB_ACTIONS without one.
+# tool_harness_test runs the label src from the runfiles tree under with-tools.sh, with the service
+# added. The copy-run modules (copy_*_test) check log frames, command admission and scoring, script
+# and restore execution in the Job, rate estimates, token refresh, query cache keys and coverage
+# waits.
 tool_harness_test(
     name = "unittest_test",
     src = "//bazel/sh:python-unittest.sh",
@@ -24,6 +27,13 @@ tool_harness_test(
         "quality_leave_out_test",
         "quality_candidates_test",
         "dispatch_read_test",
+        "copy_frames_test",
+        "copy_run_test",
+        "copy_run_job_test",
+        "copy_rates_test",
+        "copy_token_test",
+        "copy_cache_test",
+        "copy_coverage_test",
     ],
     data = glob(["**"]) + [
         "//packages/envoy/scripts:reads_scripts_search_measure",
