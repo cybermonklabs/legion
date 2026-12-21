@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agentloop.go",
         "call.go",
+        "compaction.go",
         "convert.go",
         "decide.go",
         "doc.go",
@@ -37,6 +38,7 @@ go_test(
     srcs = [
         "cache_test.go",
         "call_test.go",
+        "compaction_test.go",
         "convert_test.go",
         "decide_test.go",
         "kinds_test.go",

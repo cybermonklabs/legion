@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    `agentloop.Call` can request provider compaction on OpenAI Responses and Anthropic Messages, including Azure Anthropic. A caller can save the returned compaction block and replay it to the same model and API kind. Anthropic's compaction text is not streamed to the caller as assistant prose.
+time: 2026-12-21T03:24:24Z
+custom:
+    Issue: INFRA-9156
