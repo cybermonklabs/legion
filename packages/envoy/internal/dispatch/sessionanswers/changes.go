@@ -309,10 +309,10 @@ func reachStatement(commandOutcomes bool) string {
 		union all
 		select 'declined', id from decline_ids
 	) x join asks a on a.id::text = x.id` + askOwnerJoins + `
-	where ` + readableAsk("$9") + `
+	where ` + readablePost("$9") + `
 	union all
 	select 'comment', x.id from comment_ids x join comments c on c.id::text = x.id` + commentOwnerJoins + `
-	where c.author->>'kind' = 'user' and ` + readableComment("$9") + `
+	where c.author->>'kind' = 'user' and ` + readablePost("$9") + `
 	union all
 	select 'message', x.id
 	from (

@@ -458,17 +458,7 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 
 func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	// The session access policy checks for a backfill marker by existence, not by row key.
-	const marker = "session_projects_filled"
-	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation == marker && (node.Loops > 1 || node.Rows > 1) {
-			t.Errorf("%s checks the backfill marker per row: %v rows in %v loops", subject, node.Rows, node.Loops)
-		}
-	}
-	unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool {
-		return scan == "Seq Scan on "+marker
-	})
-	if len(unkeyed) > 0 {
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
 	}
 }

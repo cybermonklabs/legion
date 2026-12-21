@@ -87,6 +87,7 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	toReader, toAsker, toRole := "session:"+answersReader, "session:"+answersAsker, "role:reviewer"
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
+	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "Routed to the reader", "status": "backlog"}, at.Add(-time.Second))
 	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
 	// that state for a read at a cut (asof's messageDeliveriesShadow).
 	deliver := func(m *writtenMessage, session, state string) {

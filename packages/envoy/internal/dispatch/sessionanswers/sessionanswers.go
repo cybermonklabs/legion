@@ -183,11 +183,11 @@ var cutPublicationQuery = `
 		  and (` + access.ViewerFlag("$4", "all") + ` or case
 		    when x.type in ('ask.answered', 'ask.resolved') then exists (
 		      select 1 from asks a` + askOwnerJoins + `
-		      where a.id::text = x.id and ` + readableAsk("$4") + `
+		      where a.id::text = x.id and ` + readablePost("$4") + `
 		    )
 		    when x.type = 'comment.created' then exists (
 		      select 1 from comments c` + commentOwnerJoins + `
-		      where c.id::text = x.id and ` + readableComment("$4") + `
+		      where c.id::text = x.id and ` + readablePost("$4") + `
 		    )
 		    when x.type in ('message.created', 'message.answered') then exists (
 		      select 1 from messages m
@@ -313,16 +313,10 @@ const commentOwnerJoins = `
 	left join issues i on i.key = c.issue_key
 	left join artifacts ar on ar.id = c.artifact_id`
 
-func readableOwner(viewer string) string {
-	return access.OwnedRowClause("coalesce(i.project_key, ar.project_key)", "ar.session_id", viewer)
-}
-
-func readableAsk(viewer string) string {
-	return `((a.issue_key is null and ar.project_key is null and ar.session_id is not null) or ` + readableOwner(viewer) + `)`
-}
-
-func readableComment(viewer string) string {
-	return `((c.issue_key is null and ar.project_key is null and ar.session_id is not null) or ` + readableOwner(viewer) + `)`
+func readablePost(viewer string) string {
+	const project = "coalesce(i.project_key, ar.project_key)"
+	return `(case when ` + project + ` is null then ar.session_id is not null
+		else ` + access.ProjectClause(project, viewer) + ` end)`
 }
 
 func readableMessage(viewer string) string {
@@ -350,7 +344,7 @@ func itemRows(viewer string) string {
 	join asks a on a.id::text = x.id
 	cross join lateral (select ` + asks.NodeAnswerJSONOf("a") + ` as answer) n` + askOwnerJoins + `
 	where n.answer is not null and (n.answer->>'at')::timestamptz >= $2
-	  and ` + readableAsk(viewer) + `
+	  and ` + readablePost(viewer) + `
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -366,7 +360,7 @@ func itemRows(viewer string) string {
 	join comments c on c.id::text = x.id
 	left join asks a on a.id = c.ask_id` + commentOwnerJoins + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
-	  and ` + readableComment(viewer) + `
+	  and ` + readablePost(viewer) + `
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
@@ -460,7 +454,7 @@ func itemRows(viewer string) string {
 	from decline_ids x
 	join asks a on a.id::text = x.id` + askOwnerJoins + `
 	where (x.resolution->>'at')::timestamptz >= $2
-	  and ` + readableAsk(viewer)
+	  and ` + readablePost(viewer)
 }
 
 const itemOrder = ` order by at desc, id desc`
