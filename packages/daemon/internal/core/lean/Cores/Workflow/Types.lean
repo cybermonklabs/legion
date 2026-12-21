@@ -706,8 +706,8 @@ structure PullRequestKey where
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
-/-- Tells the architect that the core owes the entry of a step whose worker's sessions ended launch_failure_limit times
-at that run no more (`workerLostJudge`). -/
+/-- Tells the architect that the core owes the entry of a step whose worker's sessions ended at least
+launch_failure_limit times at that run no more (`workerLostJudge`). -/
 def NoticeRestartsStopped : String := "worker-restarts-stopped"
 
 structure Notice where
