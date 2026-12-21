@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The `/api/v1` Dispatch OpenAPI document declares `SessionAnswersResponse.cursor` (optional), the
+  query parameter `after` of `GET /api/v1/agents/{session_id}/answers`, its second `200` answer
+  `SessionAnswersChanges` (`session_id`, `cursor`, `changed`, `removed`) with `SessionAnswerRef`
+  (`kind`, `id`), and the refusal code `ANSWERS_CURSOR_STALE` (409). A reader written before them
+  reads each list as before.
+time: 2026-12-20T05:11:32Z
+custom:
+  Issue: INFRA-3663
