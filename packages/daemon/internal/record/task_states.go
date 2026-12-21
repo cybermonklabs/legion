@@ -24,6 +24,8 @@ func (s *Postgres) PublishTaskStates(enqueue func(context.Context, pgx.Tx, Outbo
 	s.taskStatesEnqueue, s.taskStatesNow = enqueue, now
 }
 
+const taskStateEntries = `jsonb_agg(jsonb_build_object('task_id', task.task, 'state', task.state) order by task.task)`
+
 func (s *Postgres) queueTaskStates(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
 	if s.taskStatesEnqueue == nil || generation == 0 {
 		return nil
@@ -40,8 +42,8 @@ func (s *Postgres) queueTaskStates(ctx context.Context, tx pgx.Tx, issue string,
 		select 1 from outbox where issue = $1 and kind = $3 and (payload->>'plan_generation')::bigint > $2
 	) then (
 		select jsonb_build_object('plan_generation', $2::bigint, 'tasks',
-			coalesce(jsonb_agg(jsonb_build_object('task_id', task, 'state', state) order by task), '[]'::jsonb))
-		from plan_tasks where issue = $1 and generation = $2
+			coalesce(`+taskStateEntries+`, '[]'::jsonb))
+		from plan_tasks task where task.issue = $1 and task.generation = $2
 	) end`, issue, int64(generation), string(OutboxKindTaskStates), at).Scan(&payload)
 	if err != nil {
 		return fmt.Errorf("snapshot the task states of %s at generation %d: %w", issue, generation, err)
@@ -66,7 +68,7 @@ func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, projec
 	_, err := tx.Exec(ctx, `with snapshots as (
 		select task.issue, task.generation,
 			jsonb_build_object('plan_generation', task.generation, 'tasks',
-				jsonb_agg(jsonb_build_object('task_id', task.task, 'state', task.state) order by task.task)) as payload
+				`+taskStateEntries+`) as payload
 		from plan_tasks task join issues issue on issue.key = task.issue and issue.generation = task.generation
 		where issue.project = $1 and task.generation > 0
 		group by task.issue, task.generation
