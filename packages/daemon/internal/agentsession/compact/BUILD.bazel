@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "compact",
+    srcs = ["render.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/compact",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@com_github_charmbracelet_x_ansi//:ansi",
+        "@org_golang_x_image//font",
+        "@org_golang_x_image//font/gofont/gomono",
+        "@org_golang_x_image//font/opentype",
+        "@org_golang_x_image//font/sfnt",
+        "@org_golang_x_image//math/fixed",
+    ],
+)
+
+go_test(
+    name = "compact_test",
+    srcs = ["render_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":compact"],
+)
