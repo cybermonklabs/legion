@@ -900,7 +900,7 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"workflow transition: a failed step's move of the held parent, the tester's fail and a review's request for changes, whose task stops where no earlier step takes its work back (stopUnreturned)", func(t *testing.T, h heldParent) any {
+		{"workflow transition: a failed step's move of the held parent, the tester's fail and a review's request for changes, whose step runs again where no earlier step takes its work back (R7)", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, trigger := range []TriggerKind{TriggerTesterFailed, TriggerReviewRejected} {
 				answers = append(answers, fmt.Sprintf("%s: %s", trigger, h.r.written(t, key, func(ctx context.Context, tx pgx.Tx) (intake.Result, error) {

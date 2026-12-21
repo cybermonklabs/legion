@@ -25,8 +25,8 @@ func standsAt(id string, state record.TaskState, place record.TaskPlace, reason 
 // An issue whose plan holds several tasks stands where its least finished work stands: each task
 // done or left, done; else the phase of its running task that comes first in today's order, a step
 // of a role the deployment defines at the place of implementing; else, where no task runs and one
-// is held or stopped, held from the phase of the first such task in that order, for that task's
-// hold reason, or task-stopped for a stopped task; else, each task that is not done waiting,
+// is held, held from the phase of the first such task in that order, for that task's
+// hold reason; else, each task that is not done waiting,
 // admitted. A held task is read by its state (record.TaskHeld) and its own hold reason.
 //
 // The fault it catches is an issue whose slot or status follows the wrong task (its control:

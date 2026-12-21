@@ -963,7 +963,7 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 // architect's retry of an issue held from step for its checker's failed claim restarts the checker
 // and puts the issue back at step; the operator's restart of the checker on an issue at step
 // restarts it, and a restart of a role that works no step of it is refused; and a person's todo on
-// a root whose stopped task's first step is the critic's starts the critic again at step 1.
+// a root held for its critic's failed claim at its first step starts the critic again at step 1.
 func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry of a hold from step", func(t *testing.T) {

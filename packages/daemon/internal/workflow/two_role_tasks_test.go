@@ -252,8 +252,8 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 // and retries naming a and then b release each held task and start each one's role again, told the
 // retry's reason.
 //
-// The fault it catches is a failed claim that holds every task of the issue (its control: a held or
-// stopped task holds the issue whatever task runs, under which the issue stands held while b runs).
+// The fault it catches is a failed claim that holds every task of the issue (its control: a held
+// task holds the issue whatever task runs, under which the issue stands held while b runs).
 func TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

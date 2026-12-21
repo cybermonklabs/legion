@@ -36,8 +36,8 @@ func copyRemovals(t *testing.T, pool *pgxpool.Pool) []record.TaskCopyRemove {
 
 // A task that a later version removes has its working copy removed: one row, queued in the
 // version's transaction, names the branch it held. Task k runs its tester's step on
-// its own branch, and z, the task that merges, waits on it; a, an implementer's task, stopped
-// on the issue's own branch, b, a reviewer's, stopped on its own branch, and w waits, never
+// its own branch, and z, the task that merges, waits on it; a, an implementer's task, waits
+// on the issue's own branch, b, a reviewer's, waits on its own branch, and w waits, never
 // started, with no branch. Version 2 removes a, b and w: one row removes b's working copy, and
 // none names a's or w's. a held the issue's own branch, whose working copy is the issue's own and
 // goes only with the issue's removal; w never started, so it has none. Version 3 adds b back: b
@@ -91,8 +91,7 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 
 // A plan of one task queues no removal of a working copy when a later version replaces that task:
 // the one task of a plan holds the issue's own branch, whose working copy is the issue's own. Task
-// x, an implementer's, runs on the issue's branch and its owner stops it; version 2 gives task y in
-// its place.
+// x, an implementer's, waits on the issue's branch; version 2 gives task y in its place.
 func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -64,14 +64,14 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 	return issue
 }
 
-// A stopped task and a parent held for its children stand in held, and each path that
+// A parent held for its children stands in held, and each path that
 // brings an issue back to work picks the role it gives work to by the role of the issue's phase,
-// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
+// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives it
 // work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
 // queuedPhaseOwners) and the silence repair (workerSilent, through phaseWorkerRecord). The
 // fourth path, a re-admission's promotion, is admission's. Each path's twins, issues on today's plan
 // in the same phases, are resumed as today.
-func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
+func TestAHeldParentGetsNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
 		for _, h := range heldWorks {
@@ -153,14 +153,14 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 
 // No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate,
 // both of its decisions, and the operator's restart of the role (restartPhase; `legion claims
-// retry` sends a held issue's retry as the architect's, api's retryClaim) refuse a stopped task
-// 409 TASK_STOPPED and a parent held for its children 409 HELD_FOR_CHILDREN, each naming why and
+// retry` sends a held issue's retry as the architect's, api's retryClaim) refuse a parent held for
+// its children 409 HELD_FOR_CHILDREN, naming why and
 // what starts the work again, and change nothing: the hold stays with its reason, no role starts
 // and no notice is written. An escalation is refused the same way, since it would overwrite the
 // reason. The twin of each is a hold of an issue on today's plan (seedAt), a failed claim's
 // (reason none), which each release resumes as today: the retry and the restart give back the
 // phase and start its role, and the escalation records `escalated` and tells the controller.
-func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
+func TestARetryOfAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
 	waiting := intake.Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: "LEGION-208 waits before its retro while these issues beneath it are still in the workflow: " + beneath + ". " +

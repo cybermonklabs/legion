@@ -7,7 +7,7 @@ package workflow
 // records it, and its report is written onto the ended step (reportEndedStep). The subtests ask
 // of explicitly stored joined rows and of an owner's serial plan
 // `implementer reviewer acceptance:owner`.
-// The controls still refuse: a stopped task, the report of a superseded entry, and a duplicate.
+// The controls still refuse: the report of a superseded entry, and a duplicate.
 
 import (
 	"context"
