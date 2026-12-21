@@ -1906,6 +1906,7 @@ class EmptyLegs(unittest.TestCase):
                     self.assertEqual((enabled, postgres), (False, []))
                     continue
                 self.assertEqual((enabled, len(postgres)), (True, 1))
+                self.assertEqual(shlex.split(commands[postgres[0]])[-1], "$CI_LEG_TOOLS/connections")
                 canary = next(i for i, cmd in enumerate(commands) if "ci-leg.sh docker-canary" in cmd)
                 ordinary = next(i for i, cmd in enumerate(commands) if "ci-leg.sh ordinary" in cmd)
                 self.assertLess(setup, canary)

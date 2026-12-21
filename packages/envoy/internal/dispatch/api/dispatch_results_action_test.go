@@ -147,10 +147,12 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	repo := newResultsActionRepo(t)
+	repo := newResultsActionRepo(t, "sha1")
 	s := &resultsActionSuite{action: action, bun: bun, dispatchEntry: dispatchEntry, report: report, actionPath: actionPath, specCheck: specCheck, ciReport: ciReport, sh: sh, fakes: fakes, repo: repo}
 
 	t.Run("a report from the leg envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go with its test's verdict", s.writesALegsReport)
+	t.Run("64-digit workflow and check run commits write at the check run head", s.writesAtSHA256CheckRunHead)
+	t.Run("invalid workflow and check run commit IDs are refused before any write", s.refusesInvalidCommitIDs)
 	t.Run("the merge bot's staging push writes each check of its leg at the pushed commit, joining the tailnet with the push identity", s.writesAStagingPushsReport)
 	t.Run("a staging push whose config names no push identity writes without the tailnet and says so as an error", s.writesAStagingPushWithNoIdentityLoudly)
 	t.Run("ci.yaml's own step of the action in test-arm64, run from its leg test-arm64 (2) with the inputs ci.yaml gives it, writes each check of test-arm64, which the results route serves", s.writesACILegsReport)

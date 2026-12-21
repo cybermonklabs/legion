@@ -187,10 +187,10 @@ func resultsActionGit(t *testing.T, dir string, args ...string) string {
 // files and the workflow file, which a merge queue's run tested; the branch head, a pull request's
 // head on that commit; the branch base, which adds base.yaml to it; and the branch pull, the merge
 // commit of head into base, which a pull request's run checks out.
-func newResultsActionRepo(t *testing.T) resultsActionRepo {
+func newResultsActionRepo(t *testing.T, objectFormat string) resultsActionRepo {
 	t.Helper()
 	origin := t.TempDir()
-	resultsActionGit(t, origin, "init", "-q")
+	resultsActionGit(t, origin, "init", "-q", "--object-format="+objectFormat)
 	for path, content := range map[string]string{
 		".dispatch/spec/probes.yaml": resultsActionSpec,
 		resultsActionCalledPath:      resultsActionWorkflow,
