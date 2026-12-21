@@ -89,9 +89,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  Legion opens the pull request of an integration task, whose testing and review steps attest the tasks selected by `attests`, or the implementation inputs from `needs` when the selection is absent.
+  Legion opens the pull request of an integration task, whose testing and review steps attest the implementation tasks selected by `attests`, or the implementation inputs from `needs` when the selection is absent.
   The workflow refuses a new or newly unattested implementation task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
-  The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
+  The workflow checks the steps a version may change and carries the other steps as registered. It refuses an attester that shares an implementation key with work it attests, or a step that now attests a done task it did not attest before. These refusals leave the plan in force and start no steps. They do not apply to Legion's generated plan in the owner-alone experiment group.
+  Configuration loading applies the key refusal to `default_steps` before any plan can run those steps.
+  The engine and these checks judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.

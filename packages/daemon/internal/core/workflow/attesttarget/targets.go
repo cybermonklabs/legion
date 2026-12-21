@@ -5,10 +5,32 @@ import (
 	"slices"
 )
 
+type Selection uint8
+
+const (
+	Inherited Selection = iota
+	OwnWork
+	Explicit
+)
+
+func Select(implements bool, explicit []string) Selection {
+	switch {
+	case implements:
+		return OwnWork
+	case explicit != nil:
+		return Explicit
+	default:
+		return Inherited
+	}
+}
+
 // Direct returns nil only when the task uses the default resolution of its needs.
 func Direct(task string, implements bool, explicit, needs []string, taskIDs iter.Seq[string]) []string {
-	if implements {
+	switch Select(implements, explicit) {
+	case OwnWork:
 		return []string{task}
+	case Inherited:
+		return nil
 	}
 	switch len(explicit) {
 	case 0:

@@ -310,7 +310,7 @@ func TestAttestationRefusalsCheckOnlySelectedTasks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tasks := []Task{{ID: "a"}, {ID: "b"}, {ID: "integration", Needs: []string{"a", "b"}, Attests: tc.attests}}
-			refusals := AttestationRefusals(tasks, effective, nil, map[string]bool{"b": true})
+			refusals := AttestationRefusals(tasks, effective, AttestationStanding{Done: map[string]bool{"b": true}})
 			if !tc.refused {
 				if len(refusals) != 0 {
 					t.Errorf("the unselected task b caused a refusal: %+v", refusals)
@@ -325,6 +325,27 @@ func TestAttestationRefusalsCheckOnlySelectedTasks(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAttestationRefusalsCompareStoredAndNewSelectionsForDoneWork(t *testing.T) {
+	t.Parallel()
+	tasks := func(target string) []Task {
+		return []Task{{ID: "a"}, {ID: "b"}, {ID: "integration", Needs: []string{"a", "b"}, Attests: []string{target}}}
+	}
+	steps := map[string][]AttestationStep{
+		"a":           {{Step: Step{Role: "implementer"}, Type: TypeImplementation}},
+		"b":           {{Step: Step{Role: "implementer"}, Type: TypeImplementation}},
+		"integration": {{Step: Step{Role: "tester"}, Type: TypeTesting}},
+	}
+	held := AttestationStanding{Tasks: tasks("a"), Steps: steps, Done: map[string]bool{"b": true}}
+	if got := AttestationRefusals(tasks("b"), steps, held); len(got) != 1 ||
+		got[0].Task != "integration" || !strings.Contains(got[0].Reason, "newly attests task b, which is done") {
+		t.Errorf("newly attesting done work: got %+v, want refusal of task b", got)
+	}
+	held.Tasks = tasks("b")
+	if got := AttestationRefusals(tasks("b"), steps, held); len(got) != 0 {
+		t.Errorf("already attesting done work: got %+v, want no refusal", got)
 	}
 }
 
