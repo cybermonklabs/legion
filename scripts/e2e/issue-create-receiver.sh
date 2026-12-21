@@ -162,7 +162,7 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
     backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
     other-project) assertion='ASSERT on-controller-other-project-v1-root FAIL' ;;
-    # The issue pod's create can fail for any reason; the cause must be the scope the broker gave it.
+    # Require the broker to have granted the issue pod issue-create, besides the failed create.
     pod-name)
       assertion='ASSERT on-issue-pod-v1-root FAIL'
       cause='ASSERT issue-pod-real-credential-scopes ok=false {"status":200,"scopes":["issue-create"]'
