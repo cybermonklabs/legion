@@ -56,6 +56,10 @@ type Runner struct {
 	s       Settings
 	now     func() time.Time
 	execute func(context.Context, *record)
+	// detectBound passes a run's detection bound, which falls at at: on the clock, as clockBound
+	// passes it. A test passes it on a fact of the run and of its start signal w instead, since the
+	// steps before the run's commands take a time the test cannot bound.
+	detectBound func(at time.Time, w *startSignal) <-chan time.Time
 
 	mu sync.Mutex
 	// runs is each run the volume holds a record of, by its identity.
@@ -109,7 +113,7 @@ func Open(s Settings) (*Runner, error) {
 	} else {
 		_ = f.Close()
 	}
-	r := &Runner{s: s, now: time.Now, runs: map[string]Request{}}
+	r := &Runner{s: s, now: time.Now, detectBound: clockBound, runs: map[string]Request{}}
 	r.execute = r.run
 	if line, err := RemoteExecutorIn(r.checkoutDir()); err != nil {
 		return nil, err

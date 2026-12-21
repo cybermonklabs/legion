@@ -86,6 +86,12 @@ case "$cmd:$target" in
         printf '{"id":{"testResult":{"label":"//c:c_test"}},"testResult":{"executionInfo":{"cachedRemotely":true}}}\n' >> "$bep"
         touch "$rec/cached"
       fi
+      if [ -f "$rec/hold" ]; then
+        # Hold until the start signal's watch ends (at most 60 s), and record whether it ended.
+        n=0
+        while [ ! -f "$rec/watch-ended" ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done
+        if [ -f "$rec/watch-ended" ]; then echo "watched" >> "$rec/$arch.order"; else echo "unwatched" >> "$rec/$arch.order"; fi
+      fi
       if [ -f "$rec/test-sleep" ]; then
         sleep "$(cat "$rec/test-sleep")"
       fi
