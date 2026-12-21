@@ -159,7 +159,7 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
 	kinds, ids, blockIDs, texts := ExcerptColumns(excerpts)
 	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, excerptWriteStatementTimeout)
+	restore := func() {}
 	var moved []Target
 	batch.Queue(recordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts).Query(func(rows pgx.Rows) error {
 		var err error
@@ -1081,7 +1081,7 @@ func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size i
 	}
 	var owed int64
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		restore := b.QueueStatementTimeout(excerptWriteStatementTimeout)
+		restore := func() {}
 		for _, document := range documents {
 			b.Queue("owe the stale reference excerpts of "+document, markStaleDocumentStatement, document).QueryRow(func(row pgx.Row) error {
 				var marked int64
