@@ -1171,10 +1171,10 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil || answer.Proxy.ProxyPassword != answer.AccessToken ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
-	case !placeholder.Whole(answer.AccessToken, resultsPrefix):
-		return nil, ErrPlaceholderForm
 	case secondsErr != nil || seconds <= 0:
 		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
+	case !placeholder.Whole(answer.AccessToken, resultsPrefix):
+		return nil, ErrPlaceholderForm
 	}
 	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil

@@ -433,6 +433,38 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	}
 }
 
+// TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm: an answer with both a placeholder
+// outside the result grant's form and expires_in 0 is refused for its expires_in, not for the
+// form: exit 1, nothing on stdout, and stderr exactly the line of expires_in 0 beside a placeholder
+// of the form, from another broker whose address alone differs. A client that checks the form
+// first prints the form's refusal here.
+func TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm(t *testing.T) {
+	t.Parallel()
+	zero := func(held string) map[string]any {
+		answer := placeholderGrantOf(t, held)
+		answer["expires_in"] = 0
+		return answer
+	}
+	for _, job := range []struct {
+		name string
+		env  []string
+	}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+		t.Run(job.name, func(t *testing.T) {
+			alone := startResultBroker(t, http.StatusOK, zero(resultPlaceholder))
+			_, want, _ := runResultGrant(t, alone, job.env...)
+			if !strings.Contains(want, "answered no usable expires_in") {
+				t.Fatalf("result-grant beside expires_in 0 alone printed %q; want its expires_in refusal", want)
+			}
+			both := startResultBroker(t, http.StatusOK, zero(resultPlaceholder+"\n::warning::planted"))
+			want = strings.ReplaceAll(want, alone.Listener.Addr().String(), both.Listener.Addr().String())
+			stdout, stderr, exit := runResultGrant(t, both, job.env...)
+			if exit != 1 || stdout != "" || stderr != want {
+				t.Errorf("result-grant beside a placeholder outside the form and expires_in 0 = exit %d, stdout %q, stderr %q; want exit 1, nothing on stdout and exactly %q", exit, stdout, stderr, want)
+			}
+		})
+	}
+}
+
 // TestABrokerRefusalRunsNothing: the broker's refusal of the trade is printed, the command never
 // runs, and result-grant exits 1. The refusal quotes the run's token it was sent, as a broker's
 // error may, and the line printed holds [redacted] in its place and never the token.
