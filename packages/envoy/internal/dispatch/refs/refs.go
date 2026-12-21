@@ -27,8 +27,8 @@ import (
 )
 
 // BatchQueryer is a store.Queryer that also sends a pipeline, as a pool and a transaction both do:
-// the surface of a read that sends its statement under a statement_timeout of its own, set and
-// given back by statements around it in the statement's own round trip
+// the surface of a statement, a read or a write, that runs under a statement_timeout of its own,
+// set and given back by statements around it in the statement's own round trip
 // (store.QueueStatementTimeout).
 type BatchQueryer interface {
 	store.Queryer

@@ -25,7 +25,8 @@ body: |-
     a version (an edit, a named version, a rebuild, an ask's or a comment's anchor, a comment's
     delete, an upload, an issue's creation, the decisions step's restore) runs that index's reads
     and writes at 150 s and keeps its own bound for the rest; a document's `block_refs` stamp after
-    its event runs at 150 s too; the other statements that
+    its event, the excerpt reconciliation's record of a document and the marking that owes a stale
+    document's excerpts run at 150 s too; the other statements that
     no Insights row names, 12 rows of `pg_stat_statements` at 30 to 64 s and one row of 4,809,105
     calls, run under the default. Each statement that only takes a lock, a row or a table lock included, lifts the
     session's default while keeping any bound its transaction set of its own. Two operator passes,

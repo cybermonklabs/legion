@@ -524,6 +524,11 @@
 //     (refs/refs.go, queueStamp), which names every block_refs row the index wrote, so it grows
 //     with the version's mentions, on every path that stamps a document, set before it and given
 //     back after it.
+//   - 150 s, excerptWriteStatementTimeout, for the two statements outside a version's index that
+//     write every mention row of one document (refs/excerpts.go): the reconciliation's record
+//     (RecordExcerpts) and the marking's owe of each stale document (MarkStaleExcerpts), set before
+//     them and given back after them. At 150,000 mention rows of one document they took up to
+//     20.6 s and 12.0 s, past a third of the default.
 //
 // Not every statement that production measured past 20 s keeps a bound of its own. Twelve rows of
 // production's pg_stat_statements measured at 30 to 64 s, and its row of 4,809,105 calls with a
