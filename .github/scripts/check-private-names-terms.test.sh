@@ -5,18 +5,18 @@
 # a path, a named target and another command's message masked so the log never prints a term or a
 # fragment of one, overlapping terms and a traced run included; several files a mask prints alike
 # counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
-# list warning on a pull request's event and a review's and failing on the merge queue's, a
-# push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
-# committed rules on every event and refusing a list it was handed; a terms run
-# (PRIVATE_NAME_RULES=terms) applying the list alone, refusing an empty list on every event and a
-# public-only run; a scan of another tree (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the
-# packed Pi plugins' audited upstream matches (six compound-engineering files in Pi Legion's tree,
-# copied from the installed package, and the NATS client's 62 compiled bytes in Pi Envoy's bundle)
-# passing only as audited, while a changed byte, a copy elsewhere, another match, a term, another
-# rule and a path are refused; a pull request's text through check-pr-text.sh, list-only
-# (PR_TEXT_LIST_ONLY=yes) too, a stranger's login never printed; and private-names-text-rules.sh,
-# which chooses whether private-names.yaml's text step is list-only, over local repositories and a
-# stand-in gh.
+# list warning on a pull request's event and a review's, and outside Actions, its stdout saying
+# that the list was not checked, and failing on the merge queue's, a push's and a dispatched
+# run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
+# event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
+# list alone, refusing an empty list on every event and a public-only run; a scan of another tree
+# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the packed Pi plugins' audited upstream
+# matches (six compound-engineering files in Pi Legion's tree, copied from the installed package,
+# and the NATS client's 62 compiled bytes in Pi Envoy's bundle) passing only as audited, while a
+# changed byte, a copy elsewhere, another match, a term, another rule and a path are refused; a
+# pull request's text through check-pr-text.sh, list-only (PR_TEXT_LIST_ONLY=yes) too, a
+# stranger's login never printed; and private-names-text-rules.sh, which chooses whether
+# private-names.yaml's text step is list-only, over local repositories and a stand-in gh.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -755,6 +755,8 @@ check "a missing file exits 2, so an artifact without the entries never passes a
 echo "case: an unset or empty list on a pull request's event warns, and keeps the other rules' exit"
 root=$(fixture terms-unset-pr)
 unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the'
+# The command that runs the check with the list from a secrets broker, public-only off.
+by_hand='run the check under it: agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
 run_check_as pull_request - "$root"
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
 check "pull_request, unset: warns that only the rules the script spells ran" "$(contains "$out" "$unset_warning")"
@@ -768,7 +770,7 @@ check "a list of blank lines is an empty one" "$(is "$status:$(contains "$out" "
 run_check_as - - "$root"
 check "outside Actions, an unset list warns too" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 check "outside Actions, the warning names the command that reads the list from a secrets broker" \
-  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$')"
+  "$(contains "$out" "$by_hand")"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
 run_check_as pull_request - "$root"
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
@@ -790,6 +792,46 @@ check "names the hit's file and line" "$(contains "$out" 'docs/notes.md:2: names
 run_check_as pull_request_review "" "$root"
 check "pull_request_review, empty, the same hit: fails, at its line" \
   "$(is "$status:$(contains "$out" 'docs/notes.md:2: names the private deployment repository')" 1:true)"
+
+echo "case: an unset or empty list says on stdout that the deployment's own list was not checked"
+# The warning above is stderr's, so a reader of stdout alone would take a pass of the rules this
+# script spells for a pass of the list. stdout says, beside the verdict, that the list was not
+# checked; outside Actions it ends with the broker command, and on an event it names none.
+root=$(fixture terms-unset-stdout)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
+for event in pull_request pull_request_review; do
+  stdout_only=yes run_check_as "$event" - "$root"
+  check "$event, unset, over a term of the list: exits 0" "$(is "$status" 0)"
+  check "$event, unset: its verdict line on stdout says the list was not checked" \
+    "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+  check "$event, unset: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+  stdout_only=yes run_check_as "$event" "" "$root"
+  check "$event, empty: exits 0 and says so too" "$(is "$status:$(contains "$out" "$unchecked")" 0:true)"
+  check "$event, empty: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+done
+stdout_only=yes run_check_as - - "$root"
+check "outside Actions, unset, over a term of the list: exits 0" "$(is "$status" 0)"
+check "outside Actions: its verdict line on stdout says the list was not checked" \
+  "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+check "and ends with the command that reads the list from a secrets broker" "$(contains "$out" "$by_hand")"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+stdout_only=yes run_check_as pull_request "$planted_terms" "$root"
+check "the list that holds the term fails the same file" "$(is "$status" 1)"
+check "and says nothing of an unchecked list" "$(is "$(contains "$out" 'was not checked')" false)"
+stdout_only=yes run_check_as pull_request "$planted_dotted" "$root"
+check "a list without that term passes it" "$(is "$status" 0)"
+check "and says nothing of an unchecked list either" "$(is "$(contains "$out" 'was not checked')" false)"
+printf '%s\n' "$key-7" >> "$root/docs/notes.md"
+stdout_only=yes run_check_as pull_request - "$root"
+check "pull_request, unset, a hit of the rules the script spells: fails" "$(is "$status" 1)"
+check "and its stdout still says the list was not checked" \
+  "$(contains "$out" "^check-private-names: $unchecked")"
+check "and names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+stdout_only=yes run_check_as - - "$root"
+check "outside Actions, the same hit: fails" "$(is "$status" 1)"
+check "and its stdout's line ends with the broker command" \
+  "$(contains "$out" "^check-private-names: $unchecked.*$by_hand")"
 
 echo "case: an unset list on the merge queue, a push or a dispatched run fails before it scans"
 root=$(fixture terms-unset-queue)
@@ -823,7 +865,7 @@ echo "case: a public-only run checks the rules this script spells on every event
 # plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
 # test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
 # only the four R2 cache secrets, the others no secret), so they run public-only and say so;
-# private-names.yaml's job reads the list, with the base branch's scripts.
+# private-names.yaml's job reads the list, with main's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"
@@ -924,7 +966,7 @@ check "PRIVATE_NAME_RULES other than all or terms: exits 2" "$(is "$status" 2)"
 check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all or terms')"
 
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
-# private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
+# private-names.yaml's job checks main out at trusted/ and the pull request's head at
 # candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
 # files are read as data, and its own copy of the script, here one that passes everything, never
 # runs.
@@ -993,6 +1035,8 @@ items 101 "Looks good." 102 "Owned by ${planted_owner^^}." > "$work/comments.1"
 run_pr_text
 check "an issue comment naming a term fails" "$(is "$status" 1)"
 check "names the comment by its id and line" "$(contains "$out" 'comment:102:1: names a term')"
+check "tells the reader to re-run private-names.yaml's run too, which checks the list" \
+  "$(contains "$out" "private-names.yaml's run, which posts private-names")"
 check "prints neither half of the term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: a stranger whose login holds a term is skipped without the login"
@@ -1010,17 +1054,104 @@ clean_pr
 GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_TERMS='' run_pr_text
 check "a pull request's run passes clean text" "$(is "$status" 0)"
 check "and warns that the list did not run" "$(contains "$out" "$unset_warning")"
+check "its receipt says no term was checked: the title rule and rules 1 to 3, not rule 4" \
+  "$(receipt_is "$out" no-list '["title","1","2","3"]' 2026-12-18T09:30:00Z)"
 clean_pr
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 check "a merge group's run fails with exit 2, the pr-title job's failure" "$(is "$status" 2)"
 check "says the list is missing" \
   "$(contains "$out" '::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a merge_group run')"
+check "prints no receipt, since the check refused the run and applied no rule" "$(is "$(receipts "$out")" 0)"
 clean_pr
 export PRIVATE_NAME_PUBLIC_ONLY=yes
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "a public-only merge group's run passes clean text" "$(is "$status" 0)"
 check "and says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
+check "its receipt names the public-only mode, the title rule and rules 1 to 3" \
+  "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T09:30:00Z)"
+
+echo "case: a pull request's text check that did not reach its verdict prints no receipt"
+# check-pr-text.sh and gh-read.sh copied beside a stand-in check-private-names.sh, so the check can
+# end as no finished run of it does: killed after it read the list, not started, or stopped partway
+# before its closing line.
+stubbed="$work/stubbed-check"
+mkdir -p "$stubbed"
+cp "$script_dir/check-pr-text.sh" "$script_dir/gh-read.sh" "$stubbed/"
+real_pr_text_script=$pr_text_script
+pr_text_script="$stubbed/check-pr-text.sh"
+# stub_check <shell text>: the stand-in check, which runs that text.
+stub_check() {
+  printf '#!/usr/bin/env bash\n%s\n' "$1" > "$stubbed/check-private-names.sh"
+  chmod +x "$stubbed/check-private-names.sh"
+}
+stub_check 'echo "check-private-names: PRIVATE_NAME_TERMS: 3 terms read"; kill -KILL $$'
+clean_pr
+GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a check killed after it read the list: the run fails with the check's exit" "$(is "$status" 137)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+stub_check 'echo "check-private-names: PRIVATE_NAME_TERMS: 3 terms read"; exit 1'
+GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a check that stops partway with exit 1, before its closing line: the run fails" "$(is "$status" 1)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+chmod -x "$stubbed/check-private-names.sh"
+GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a check that does not start: the run fails with the shell's exit" "$(is "$status" 126)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+export PRIVATE_NAME_PUBLIC_ONLY=yes
+GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
+check "public-only, a check that does not start: prints no receipt" "$(is "$(receipts "$out")" 0)"
+unset PRIVATE_NAME_PUBLIC_ONLY
+pr_text_script=$real_pr_text_script
+# The report's sed fails on a temporary directory whose name holds a parenthesis, and loses the
+# check's report with it: the run has no verdict, whatever the check's own exit was.
+mkdir -p "$work/tmp(x"
+TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
+check "a lost report: exits 2, the check's refusal, not sed's 1" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a lost report from a check that passed: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+# A read of the check's report that fails (grep's exit 2) is no "absent", and a receipt jq cannot
+# write is no empty receipt: each leaves the run with no verdict. Shims put first on PATH fail only
+# the receipt's own grep and jq calls and run the real tools for every other call.
+shims="$work/receipt-shims"
+mkdir -p "$shims"
+printf '#!/usr/bin/env bash\nif [ "${1-}" = -qE ] && [[ ${2-} == *"PRIVATE_NAME_TERMS: [0-9]+ terms? read"* ]]; then exit 2; fi\nexec %q "$@"\n' \
+  "$(command -v grep)" > "$shims/grep"
+chmod +x "$shims/grep"
+clean_pr
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a failed read of the report's term count: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the check's report could not be read")"
+rm "$shims/grep"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do if [ "$a" = mode ]; then exit 5; fi; done\nexec %q "$@"\n' \
+  "$(command -v jq)" > "$shims/jq"
+chmod +x "$shims/jq"
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a receipt jq cannot write: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt, not an empty one" "$(is "$(grep -c '^PR_TEXT_RECEIPT' <<< "$out" || true)" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be written")"
+rm "$shims/jq"
+# A report the script cannot print (its cat fails), and a receipt line it cannot print, each leave
+# exit 2 too, not set -e's 1. The cat shim fails only on the report; BASH_ENV defines a printf that
+# fails only for the receipt's format, and runs the builtin otherwise.
+printf '#!/usr/bin/env bash\nif [ "${1-}" != "${1%%/report}" ]; then exit 1; fi\nexec %q "$@"\n' \
+  "$(command -v cat)" > "$shims/cat"
+chmod +x "$shims/cat"
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a report cat cannot print: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the check's report could not be printed")"
+rm "$shims/cat"
+printf '%s\n' "printf() { if [ \"\${1-}\" = 'PR_TEXT_RECEIPT %s\\n' ]; then return 1; fi; builtin printf \"\$@\"; }" \
+  > "$shims/no-receipt-printf.sh"
+BASH_ENV="$shims/no-receipt-printf.sh" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a receipt line that cannot be printed: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
+check "and says why" "$(contains "$out" "^::error::check-pr-text: the receipt could not be printed")"
+rm "$shims/no-receipt-printf.sh"
 
 echo "case: a pull request's text in a list-only run: the list alone, no title rule, and its receipt"
 list_only_body=$(printf 'As %s Labs found.\nRefs LEGION-7' "$company_proper")
@@ -1050,6 +1181,7 @@ for event in pull_request_target pull_request; do
   GITHUB_EVENT_NAME=$event PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
   check "$event, list-only with no list: exits 2" "$(is "$status" 2)"
   check "$event, list-only with no list: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
+  check "$event, list-only with no list: prints no receipt" "$(is "$(receipts "$out")" 0)"
 done
 GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_PUBLIC_ONLY=yes PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
 check "list-only and public-only: exits 2" "$(is "$status" 2)"
@@ -1058,7 +1190,7 @@ PR_TEXT_LIST_ONLY=maybe run_pr_text
 check "PR_TEXT_LIST_ONLY other than yes or no: exits 2, and reads nothing" \
   "$(is "$status:$(wc -l < "$work/calls")" 2:0)"
 
-echo "case: private-names.yaml's text step is list-only only where the head keeps the check's four files and GitHub runs its pull_request workflows"
+echo "case: private-names.yaml's text step is list-only only where the base is main, the head keeps the check's four files and GitHub runs its pull_request workflows"
 # private-names-text-rules.sh, which private-names.yaml runs from main's checkout, decides it. The
 # pull request's history is a bare repository served as GITHUB_SERVER_URL, holding main and each
 # case's head as refs/pull/7/head; the head is checked out at depth 1, as actions/checkout leaves
@@ -1106,7 +1238,8 @@ GH
 chmod +x "$rules_dir/bin/gh"
 # rules_case <from> <message> <edit>: a head branched from <from>, with <edit> run in its tree and
 # committed with <message>, pushed beside main as refs/pull/7/head and checked out at depth 1; the
-# event names it, and the merge base the stand-in answers is git's own.
+# event names it, with main as its base and the repository's default branch, and the merge base the
+# stand-in answers is git's own.
 rules_case() {
   rules_git -C "$rules_src" checkout -q -f -B head "$1"
   (cd "$rules_src" && eval "$3")
@@ -1115,7 +1248,9 @@ rules_case() {
   rules_head=$(rules_git -C "$rules_src" rev-parse HEAD)
   rules_git -C "$rules_src" push -q --force "$rules_remote" main HEAD:refs/pull/7/head
   rules_git -C "$rules_src" merge-base main HEAD > "$rules_dir/merge-base"
-  jq -n --arg head "$rules_head" '{pull_request: {number: 7, head: {sha: $head}}}' > "$rules_dir/event.json"
+  jq -n --arg head "$rules_head" \
+    '{pull_request: {number: 7, head: {sha: $head}, base: {ref: "main"}}, repository: {default_branch: "main"}}' \
+    > "$rules_dir/event.json"
   rm -rf "$rules_dir/head"
   rules_git init -q "$rules_dir/head"
   rules_git -C "$rules_dir/head" fetch -q --depth 1 --no-tags "file://$rules_remote" refs/pull/7/head
@@ -1149,6 +1284,25 @@ mv "$rules_dir/event-base.json" "$rules_dir/event.json"
 run_text_rules
 check "an edit that changes the base beside the title: every rule, naming the base, and nothing is read" \
   "$(is "$status:$decision:$(contains "$out" 'changes its base')::$(cat "$rules_dir/calls")" "0:no:true::")"
+# A task pull request into a join branch cut from main: its merge commit, which pr-title.yaml's run
+# checks out, takes its copies of the four from the join branch and the head together, so the
+# comparison with main does not establish which copies that run applies.
+rules_case main "fix: keep the order" 'printf "more\n" >> docs/notes.md'
+jq '.pull_request.base.ref = "legion/INFRA-1234"' "$rules_dir/event.json" > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "a title edit of a pull request into legion/INFRA-1234 that keeps the base: every rule, naming the base, and nothing is read" \
+  "$(is "$status:$decision:$(contains "$out" 'the base of #7 is legion/INFRA-1234, not main')::$(cat "$rules_dir/calls")" "0:no:true::")"
+jq '.pull_request.base.ref = "main" | .repository.default_branch = "trunk"' "$rules_dir/event.json" > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "a pull request into main where the event names trunk the default branch: every rule, naming both" \
+  "$(is "$status:$decision:$(contains "$out" 'the base of #7 is main, not trunk')" "0:no:true")"
+jq 'del(.repository)' "$rules_dir/event.json" > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "a pull request into main where the event names no default branch: main is taken, list-only" \
+  "$(is "$status:$decision" 0:yes)"
 for path in "${rules_paths[@]}"; do
   rules_case main "fix: change the check" "printf 'weaker\n' >> $path"
   run_text_rules

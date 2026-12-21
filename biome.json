@@ -99,6 +99,7 @@
       "!packages/envoy/scripts/fixtures/slack/event_callback.json",
       "!packages/envoy/scripts/fixtures/slack/url_verification.json",
       "!packages/daemon/internal/githubtest/testdata/captured/**",
+      "!packages/daemon/internal/modelfake/testdata/captured/**",
       "!packages/envoy/internal/githubtest/testdata/access-tokens-216.json",
       "!packages/envoy/internal/githubtest/testdata/app-closed-event.json",
       "!packages/envoy/internal/githubtest/testdata/check-suites-recorded.json",
