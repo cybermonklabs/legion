@@ -301,7 +301,7 @@ jobs:
       # Restore before Go creates read-only module files that can prevent a later restore.
       # ci-caches.yaml's envoy job fills this native compiler cache on main.
       - name: Restore the quality report's native Go cache
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ (!cancelled() && github.event_name == 'pull_request') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -540,7 +540,7 @@ jobs:
       # (ci-leg.sh restores' host-go says why).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
-      - if: steps.restores.outputs.host-go == 'true'
+      - if: ${{ (steps.restores.outputs.host-go == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -557,7 +557,7 @@ jobs:
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - &restore-go-envoy-test
-        if: steps.restores.outputs.host-go == 'true'
+        if: ${{ (steps.restores.outputs.host-go == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -573,7 +573,7 @@ jobs:
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.host-go == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - if: steps.restores.outputs.host-go == 'true'
+      - if: ${{ (steps.restores.outputs.host-go == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -587,7 +587,7 @@ jobs:
         if: steps.restores.outputs.go-envoy-infra == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       - &restore-go-envoy-infra
-        if: steps.restores.outputs.go-envoy-infra == 'true'
+        if: ${{ (steps.restores.outputs.go-envoy-infra == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -596,7 +596,7 @@ jobs:
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
       # why: .github/ci-notes/ci-caches.md#the-elan-home
-      - if: steps.restores.outputs.empty != 'true'
+      - if: ${{ (steps.restores.outputs.empty != 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/elan
@@ -833,7 +833,7 @@ jobs:
       # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests (.bazelrc's
       # test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
-      - if: steps.restores.outputs.host-go == 'true'
+      - if: ${{ (steps.restores.outputs.host-go == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -851,7 +851,7 @@ jobs:
       # build cache, which ci-caches.yaml's envoy-darwin-vet fill saves on main and the vet reads
       # through LEGION_DARWIN_VET_GOCACHE (bazel/go/defs.bzl, go_vet_darwin).
       # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
-      - if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
+      - if: ${{ (steps.restores.outputs.go-envoy-darwin-vet == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-build-darwin
@@ -875,13 +875,13 @@ jobs:
       # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
+        if: ${{ (steps.restores.outputs.dispatch-build-cache == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         with:
           path: |
             ${{ runner.temp }}/dispatch-previous
           key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
+        if: ${{ (steps.restores.outputs.dispatch-build-cache == 'true') && github.ref != 'refs/heads/legion/INFRA-7859.tester-t2' }}
         with:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
