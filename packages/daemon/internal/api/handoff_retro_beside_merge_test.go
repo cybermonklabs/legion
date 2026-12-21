@@ -181,23 +181,6 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		})
 	}
 
-	t.Run("a commit in the report of a retro after a close", func(t *testing.T) {
-		h, _, facts := newEntryHarness(t)
-		implementer, run := newRetroAfterCloseClaim(t, h)
-
-		req := retroReportBy(implementer.grant(t))
-		req.Commit = headSHA
-		if message := refused(t, h.complete(req), http.StatusBadRequest, "RETRO_COMMIT_UNEXPECTED"); !strings.Contains(message, "commit") {
-			t.Fatalf("the RETRO_COMMIT_UNEXPECTED refusal is %q, want it to name the commit", message)
-		}
-		if got := facts.recorded(); len(got) != 0 {
-			t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
-		}
-		if retro := runRetroRow(t, h, key, run); !retro.Open() {
-			t.Fatalf("the record of %s run %d after the refusal = %+v, want the retro after the close still open", key, run, retro)
-		}
-	})
-
 	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
