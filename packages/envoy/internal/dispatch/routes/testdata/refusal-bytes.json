@@ -87,6 +87,40 @@
     "headers": {},
     "body": "{\"code\":\"AUTH_STATE_INVALID\",\"error\":\"invalid or expired state — start over at /auth/start\"}\n"
   },
+  "csp-report-invalid": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_INVALID\",\"error\":\"the body holds no CSP report\"}\n"
+  },
+  "csp-report-too-large": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_TOO_LARGE\",\"error\":\"a CSP report body is at most 64 KiB\"}\n"
+  },
+  "csp-report-too-many": {
+    "status": 413,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_TOO_LARGE\",\"error\":\"a CSP report body holds at most 100 reports\"}\n"
+  },
+  "csp-report-type-unsupported": {
+    "status": 415,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"CSP_REPORT_TYPE_UNSUPPORTED\",\"error\":\"a CSP report is application/csp-report, application/json or application/reports+json\"}\n"
+  },
+  "csp-reports-rate-limited": {
+    "status": 429,
+    "content_type": "application/json",
+    "headers": {
+      "Retry-After": [
+        "1"
+      ]
+    },
+    "body": "{\"code\":\"CSP_REPORTS_RATE_LIMITED\",\"error\":\"too many CSP reports; retry later\"}\n"
+  },
   "dashboard-asset-store-busy": {
     "status": 503,
     "content_type": "application/json",
@@ -144,6 +178,54 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
+  },
+  "github-link-callback-github-error": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"GitHub did not authorize the link; start again in Settings\"}\n"
+  },
+  "github-link-callback-missing-code": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"GitHub link callback: missing code or state in callback\"}\n"
+  },
+  "github-link-callback-state-invalid": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_STATE_INVALID\",\"error\":\"invalid or expired GitHub link state; start again in Settings\"}\n"
+  },
+  "github-link-complete-no-code": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_PARAMS_INVALID\",\"error\":\"the completion needs the code and the state GitHub's callback carried\"}\n"
+  },
+  "github-link-complete-no-flow": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_STATE_INVALID\",\"error\":\"no GitHub link this browser started at this address matches the completion; start again in Settings\"}\n"
+  },
+  "github-link-complete-refused": {
+    "status": 400,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_REFUSED\",\"error\":\"GitHub refused to exchange the code; start again in Settings\"}\n"
+  },
+  "github-link-start-machine-credential": {
+    "status": 403,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"BROWSER_SIGN_IN_REQUIRED\",\"error\":\"a GitHub account link starts from a person's verified browser sign-in, and this request carries a machine credential\"}\n"
+  },
+  "github-link-start-unconfigured": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_LINK_UNCONFIGURED\",\"error\":\"GitHub account linking is not configured on this server (DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN, DISPATCH_GITHUB_LINK_CALLBACK_URL)\"}\n"
   },
   "github-method-not-allowed": {
     "status": 405,

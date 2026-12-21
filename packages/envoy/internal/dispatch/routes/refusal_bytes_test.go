@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,6 +64,8 @@ func TestEachRouterRefusalKeepsItsBytes(t *testing.T) {
 	routerSignInRefusalRows(t, rows)
 	routerDashboardRefusalRows(t, rows)
 	routerGitHubRefusalRows(t, rows)
+	routerGitHubLinkRefusalRows(t, rows)
+	routerCSPRefusalRows(t, rows)
 
 	const path = "testdata/refusal-bytes.json"
 	if *updateRefusalGoldens {
@@ -311,4 +314,55 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-upstream-too-large", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, pull, person), false, false)
 	rows.record(t, "github-upstream-undecodable", "GITHUB_UPSTREAM", 502, request(handler, http.MethodGet, prefix+"b/commits/0123456789abcdef0123456789abcdef01234567/check-runs", person), false, false)
 	rows.record(t, "github-rate-limited", "GITHUB_RATE_LIMITED", 503, request(handler, http.MethodGet, prefix+"b/pulls/2", person), false, false)
+}
+
+// routerGitHubLinkRefusalRows are the GitHub account link's refusals at its start, its one
+// callback and its completion, one row for each body a request can reach; GitHub refuses the
+// completion's code.
+func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	unconfigured := linkSettings
+	unconfigured.ClientSecret = ""
+	handler, cookies := linkRouter(t, unconfigured)
+	rows.record(t, "github-link-start-unconfigured", "GITHUB_LINK_UNCONFIGURED", 503, startLink(handler, http.MethodPost, linkOrigin, cookies, nil), false, false)
+	rig := newLinkCompletionRig(t, &linkGitHub{refusal: "fixed GitHub refusal"})
+	rows.record(t, "github-link-start-machine-credential", "BROWSER_SIGN_IN_REQUIRED", 403,
+		startLink(rig.handler, http.MethodPost, linkOrigin, rig.cookies, map[string]string{"Authorization": "Bearer fixed-token"}), false, false)
+	flow := rig.startAt(t, linkOrigin, rig.cookies)
+	withFlow := append([]*http.Cookie{flow.cookie}, rig.cookies...)
+	rows.record(t, "github-link-callback-missing-code", "GITHUB_LINK_PARAMS_INVALID", 400, rig.callback(url.Values{"state": {flow.state}}), false, false)
+	rows.record(t, "github-link-callback-github-error", "GITHUB_LINK_PARAMS_INVALID", 400, rig.callback(url.Values{"error": {"access_denied"}, "state": {flow.state}}), false, false)
+	rows.record(t, "github-link-callback-state-invalid", "GITHUB_LINK_STATE_INVALID", 400,
+		rig.callback(url.Values{"code": {"fixed-code"}, "state": {"gs1.e30." + strings.Repeat("A", 43)}}), false, false)
+	rows.record(t, "github-link-complete-no-flow", "GITHUB_LINK_STATE_INVALID", 400, rig.complete(linkOrigin, rig.cookies, "fixed-code", flow.state), false, false)
+	rows.record(t, "github-link-complete-no-code", "GITHUB_LINK_PARAMS_INVALID", 400, rig.complete(linkOrigin, withFlow, "", flow.state), false, false)
+	rows.record(t, "github-link-complete-refused", "GITHUB_LINK_REFUSED", 400, rig.complete(linkOrigin, withFlow, "fixed-code", flow.state), false, false)
+}
+
+// routerCSPRefusalRows are POST /api/csp-reports' refusals, its rate limit's under a held clock
+// that refills no room.
+func routerCSPRefusalRows(t *testing.T, rows routerRefusalRows) {
+	t.Helper()
+	handler, ctx := newTestRouterWith(t, func(*AppContextOptions) {})
+	held := time.Now()
+	ctx.now = func() time.Time { return held }
+	post := func(contentType, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, refusalOrigin+"/api/csp-reports", strings.NewReader(body))
+		if contentType != "" {
+			request.Header.Set("Content-Type", contentType)
+		}
+		return routerRefusalRequest(handler, request)
+	}
+	report := `{"csp-report":{"document-uri":"https://dispatch.test/","effective-directive":"img-src","blocked-uri":"https://images.example.com/x.png","disposition":"report"}}`
+	violation := `{"type":"csp-violation","url":"https://dispatch.test/","body":{"documentURL":"https://dispatch.test/","effectiveDirective":"img-src","blockedURL":"https://images.example.com/x.png","disposition":"report"}}`
+	violations := func(n int) string { return "[" + strings.Repeat(violation+",", n-1) + violation + "]" }
+	rows.record(t, "csp-report-type-unsupported", "CSP_REPORT_TYPE_UNSUPPORTED", 415, post("text/plain", report), false, false)
+	rows.record(t, "csp-report-too-large", "CSP_REPORT_TOO_LARGE", 413,
+		post("application/csp-report", `{"csp-report":{"blocked-uri":"https://images.example.com/`+strings.Repeat("a", 65<<10)+`"}}`), false, false)
+	rows.record(t, "csp-report-too-many", "CSP_REPORT_TOO_LARGE", 413, post("application/reports+json", violations(cspReportBurst+1)), false, false)
+	rows.record(t, "csp-report-invalid", "CSP_REPORT_INVALID", 400, post("application/csp-report", `{"x":1}`), false, false)
+	if taken := post("application/reports+json", violations(cspReportBurst)); taken.Code != http.StatusNoContent {
+		t.Fatalf("a list of the limit's whole burst: %d %s, want 204", taken.Code, taken.Body.String())
+	}
+	rows.record(t, "csp-reports-rate-limited", "CSP_REPORTS_RATE_LIMITED", 429, post("application/csp-report", report), false, false)
 }

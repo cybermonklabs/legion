@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -90,6 +91,45 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 			}
 		})
 	}
+	// GitHub's own words at the link's callback, and in its refusal of the code, as the issuer's are
+	// at the sign-in's: each answers its code's fixed message, and neither reaches the log.
+	t.Run("GitHub link callback and exchange", func(t *testing.T) {
+		github := &linkGitHub{refusal: exchangeText + ": " + canary}
+		rig := newLinkCompletionRig(t, github)
+		flow := rig.startAt(t, linkOrigin, rig.cookies)
+		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		for _, refused := range []struct {
+			name     string
+			response *httptest.ResponseRecorder
+			status   int
+			code     string
+		}{
+			{
+				"GitHub's error at the callback",
+				rig.callback(url.Values{"error": {"issuer_only_denial_" + canary}, "error_description": {callbackText + ": " + canary}, "state": {flow.state}}),
+				http.StatusBadRequest, apicode.GitHubLinkParamsInvalid.ServerName(),
+			},
+			{
+				"GitHub's refusal of the code",
+				rig.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, rig.cookies...), "the-code", flow.state),
+				http.StatusBadRequest, apicode.GitHubLinkRefused.ServerName(),
+			},
+		} {
+			answer := requireCodedRefusal(t, refused.name, refused.response, refused.status, refused.code)
+			if body := refused.response.Body.String(); strings.Contains(body, canary) || strings.Contains(body, "issuer_only_denial_") ||
+				strings.Contains(body, callbackText) || strings.Contains(body, exchangeText) {
+				t.Errorf("%s did not replace GitHub's message: %q", refused.name, answer.Error)
+			}
+		}
+		if exchanges := github.seen(http.MethodPost, "/login/oauth/access_token"); len(exchanges) != 1 {
+			t.Errorf("GitHub was asked for %d exchanges, want the completion's one", len(exchanges))
+		}
+		if logs := logged.String(); strings.Contains(logs, canary) || strings.Contains(logs, "issuer_only_denial_") ||
+			strings.Contains(logs, callbackText) || strings.Contains(logs, exchangeText) {
+			t.Errorf("the GitHub link logged GitHub's message: %s", logs)
+		}
+	})
 }
 
 // This token endpoint answers a well-formed object with neither a token nor an OAuth error.

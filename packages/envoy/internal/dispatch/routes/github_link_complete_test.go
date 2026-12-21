@@ -31,13 +31,15 @@ const linkGitHubAccess = "ghu_linkrows_access_not_a_secret"
 
 // linkGitHub is the GitHub a completion row's server exchanges codes at: the token endpoint, which
 // answers every exchange the expiring pair (oauth-expiring's shape) and holds it until release
-// closes where arrived is set, /user, which names octo-alice for linkGitHubAccess, and the
+// closes where arrived is set, or refuses it as GitHub refuses a bad code, with refusal as its
+// description, where refusal is set; /user, which names octo-alice for linkGitHubAccess; and the
 // revocation of one token. It records every request.
 type linkGitHub struct {
 	mu       sync.Mutex
 	requests []linkGitHubRequest
 	arrived  chan struct{}
 	release  chan struct{}
+	refusal  string
 }
 
 type linkGitHubRequest struct {
@@ -59,6 +61,10 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-g.release
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if g.refusal != "" {
+			_, _ = fmt.Fprintf(w, `{"error":"bad_verification_code","error_description":%q}`, g.refusal)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":28800,"refresh_token":"ghr_linkrows_refresh_not_a_secret",`+
 			`"refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`, linkGitHubAccess)
 	case r.Method == http.MethodGet && r.URL.Path == "/user":

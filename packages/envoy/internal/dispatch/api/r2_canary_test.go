@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -191,6 +193,32 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 		})
 	}
 	t.Run("architecture and delivery access", r2SourceAccess)
+	t.Run("merge bot shadow report", r2MergeBotShadow)
+}
+
+// r2MergeBotShadow is the shadow report of a past day whose listing of the CI workflow's
+// merge-group runs GitHub refuses with the canary in its message.
+func r2MergeBotShadow(t *testing.T) {
+	var asked atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"actions":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", r2GitHubToken)
+	mux.HandleFunc("GET /repos/cybermonklabs/legion/actions/workflows/.github%2Fworkflows%2Fci.yaml/runs", func(w http.ResponseWriter, _ *http.Request) {
+		asked.Store(true)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		fmt.Fprintf(w, `{"message":%q}`, r2UpstreamText)
+	})
+	options := r2GitHubOptions(t, mux.ServeHTTP)
+	options.mergeWindowRepos = []string{shadowRepo}
+	handler, _, _ := newTestServer(t, options)
+	logged := r2Capture(t)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
+	r2Refusal(t, response, logged, http.StatusBadGateway, "GITHUB_UNREADABLE", "merge_group runs of "+shadowRepo)
+	if !asked.Load() {
+		t.Error("the shadow report did not list the workflow's runs at GitHub")
+	}
 }
 
 func r2LinkedRead(t *testing.T, mint bool) {
@@ -458,6 +486,46 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 		}
 	})
 	t.Run("reply authorization", r2ListenerReplyRefusals)
+	t.Run("reply to a mention kept for a role", r2KeptRoleReply)
+}
+
+// r2KeptRoleReply is a session's reply to a mention the listener kept for a role, while the
+// listener answers the reply's second lookup of the role, the one that says who may answer what
+// was kept for it (keptRoleHolder), with the canary; the first, the role-holder rule's
+// (lookUpRoleHolderReply), names no holder.
+func r2KeptRoleReply(t *testing.T) {
+	var failing, asked atomic.Bool
+	var lookups atomic.Int32
+	listener := newStoppedAgentListener(t)
+	kept := listener.Config.Handler
+	listener.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failing.Load() && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") && lookups.Add(1) > 1 {
+			asked.Store(true)
+			r2ListenerOutage(w)
+			return
+		}
+		kept.ServeHTTP(w, r)
+	})
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "A kept mention's reply", "before")
+	target := "role:" + unstartedRole
+	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Can the reviewer explain this?", "delivery": "btw",
+		"mentions": []map[string]any{{"target": target}},
+	}))
+	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 ||
+		settled[0].State != model.DeliveryStateQueued || settled[0].SessionID != nil {
+		t.Fatalf("the role mention's attempts = %#v, want one kept for the role", settled)
+	}
+	failing.Store(true)
+	logged := r2Capture(t)
+	response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "first-reviewer"}, "attempt": 1, "target": target, "body": "Answered.",
+	})
+	r2Refusal(t, response, logged, http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "who holds "+unstartedRole)
+	if !asked.Load() {
+		t.Error("the reply did not ask the listener who holds the role")
+	}
 }
 
 func r2ListenerReplyRefusals(t *testing.T) {
