@@ -267,15 +267,6 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		s.mu.Unlock()
 	}()
 	turn := readStepModelsTurn([]byte(body))
-	// Both harnesses run a step's subagent in the background, and hand its report to the agent's
-	// own conversation in a message of their own once it ends: Claude Code's background-task
-	// notice, Oh My Pi's async result. It comes some seconds after the step's turn as a turn of its
-	// own, or beside a tool's result inside the turn, and each carries the subagent's answer.
-	if turn.reports > 0 {
-		s.mu.Lock()
-		s.running = max(0, s.running-turn.reports)
-		s.mu.Unlock()
-	}
 	served := servedResponse{Claim: string(s.token), Asked: turn.model, Model: s.served, Turn: turn.shape}
 	if s.harness == runtime.BackendClaude {
 		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
@@ -286,6 +277,14 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	// harness's own upkeep, no turn of the session. Oh My Pi asks its "routing hint" calls while a
 	// step's turn runs. One read as a prompt would end that turn in the script.
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
+	// Both harnesses run a step's subagent in the background, and hand its report to the agent's
+	// own conversation in a message of their own once it ends: Claude Code's background-task
+	// notice, Oh My Pi's async result. It comes some seconds after the step's turn as a turn of its
+	// own, or beside a tool's result inside the turn, and each carries the subagent's answer. Only a
+	// request of the agent's own conversation hands it over.
+	if served.main() {
+		s.reported(turn.reports)
+	}
 
 	var answer stepModelsAnswer
 	var turnEnded, completes, startsSubagent bool
@@ -327,11 +326,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	if startsSubagent {
-		// Counted as the call goes out, before the subagent's own request comes, so the pane
-		// reads as owing its report from the moment the agent starts the subagent.
-		s.mu.Lock()
-		s.running++
-		s.mu.Unlock()
+		s.startedSubagent()
 	}
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
@@ -354,6 +349,28 @@ func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent) b
 	case <-asked.Done():
 		return false
 	}
+}
+
+// startedSubagent counts a subagent the stand-in's answer starts, as the call goes out and before
+// the subagent's own request comes, so the pane reads as owing its report from the moment the agent
+// starts the subagent (settled).
+func (s *stepModelsStandin) startedSubagent() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running++
+}
+
+// reported counts n subagent reports that a request of the agent's own conversation carried. A
+// pane has at most one subagent outstanding, since its next step starts only after its partner's
+// completion, which waits for this pane to settle; the floor keeps a report carried twice from
+// counting a subagent that never ran.
+func (s *stepModelsStandin) reported(n int) {
+	if n == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = max(0, s.running-n)
 }
 
 // reportOf asks the driver for the report the completion of step carries, and says whether to
@@ -749,7 +766,10 @@ func TestAStandInSettlesOnlyOnceEverySubagentHasReported(t *testing.T) {
 		t.Run(string(harness), func(t *testing.T) {
 			t.Parallel()
 			quietSince := time.Now().Add(-2 * stepModelsAnswerDelay)
-			partner := &stepModelsStandin{harness: harness, answered: quietSince, running: 1}
+			partner := &stepModelsStandin{harness: harness, answered: quietSince}
+			// The step's place-2 answer starts a subagent: the count the stand-in keeps as that call
+			// goes out (ServeHTTP).
+			partner.startedSubagent()
 			if partner.settled(stepModelsAnswerDelay) {
 				t.Fatalf("a stand-in quiet since %s, holding no request, with one subagent not reported, reads as settled; "+
 					"the turn that subagent's report starts is still to come", quietSince.Format(time.RFC3339Nano))
@@ -757,16 +777,19 @@ func TestAStandInSettlesOnlyOnceEverySubagentHasReported(t *testing.T) {
 			completing := &stepModelsStandin{stopped: make(chan struct{})}
 			settled := make(chan bool, 1)
 			go func() { settled <- completing.awaitQuiet(t.Context(), partner) }()
-			// The report arrives, as readStepModelsTurn counts it in the request that carries it, and
-			// the stand-in has been quiet long enough since.
+			// awaitQuiet polls every 100 ms. Five polls with the report still to come must leave the
+			// completion held.
+			if testwait.Holds(500*time.Millisecond, 50*time.Millisecond, func() bool { return len(settled) > 0 }) {
+				t.Fatal("awaitQuiet answered while one subagent of its partner had not reported")
+			}
+			// The report arrives in a request of the agent's own conversation, which
+			// readStepModelsTurn reads and the stand-in counts as ServeHTTP does.
 			turn := readStepModelsTurn([]byte(`{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"` + stepModelsSubagentReport + `"}]}]}`))
 			if turn.reports != 1 {
 				t.Fatalf("a request carrying one subagent report counts %d reports, want 1", turn.reports)
 			}
-			partner.mu.Lock()
-			partner.running = max(0, partner.running-turn.reports)
-			partner.mu.Unlock()
-			if !<-settled {
+			partner.reported(turn.reports)
+			if !testwait.Receive(t, "awaitQuiet's answer once the partner's subagent had reported", settled) {
 				t.Fatal("awaitQuiet answered false once every subagent had reported and the stand-in was quiet")
 			}
 		})
@@ -1767,10 +1790,11 @@ func (r *stepModelsLive) driveTurns() {
 // settleIssue waits until the pane of issue's other claim than token's has settled for
 // stepModelsAnswerDelay (settled), before token's step may complete. That completion starts the
 // issue's next step on that other claim, and the daemon makes the step's start read then. So the
-// read is more than the comparator's two seconds from that claim's last response, the notice turn
-// Claude Code starts some seconds after the claim's previous step among them. In run 50246595479 a
-// tester's notice turn ended 1.767 s before its next step's start read, and c-real took no step of
-// Claude Code.
+// read is more than the comparator's two seconds from that claim's last response, the report turn
+// either harness starts some seconds after the claim's previous step among them. In run
+// 50246595479 a tester's notice turn ended 1.767 s before its next step's start read, and c-real
+// took no step of Claude Code. If the pane never settles, the failure names what it still owes
+// (where), its subagents not reported among it.
 func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) {
 	r.t.Helper()
 	other := issue.implementer
@@ -1778,9 +1802,12 @@ func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) 
 		other = issue.tester
 	}
 	pane := r.panes[other]
-	r.await(string(other)+"'s stand-in to settle before "+string(token)+"'s step completes", stepModelsWait, func() bool {
-		return pane.settled(stepModelsAnswerDelay)
-	})
+	// The question reads the stand-in's own fields alone, so it is asked at the stand-in's own
+	// 100 ms (awaitQuiet).
+	if !testwait.Holds(stepModelsWait, 100*time.Millisecond, func() bool { return pane.settled(stepModelsAnswerDelay) }) {
+		r.fails("the completion's hold", "timed out after %s waiting for %s's stand-in to settle before %s's step completes: %s",
+			stepModelsWait, other, token, pane.where())
+	}
 }
 
 // stepReport is the report the completion of the step event names carries, which the daemon
