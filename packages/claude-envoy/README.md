@@ -777,6 +777,9 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:dispatch-first` is the injected routing text.
 `claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
 `claude-envoy:plain-words` cover messaging, credentials and writing.
+`claude-envoy:spec-statement-review` is read only by a reviewer of a change request of The Spec,
+before its approval request: what no program decides in the proposed statements, checks and terms,
+and the line form of its answer.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which

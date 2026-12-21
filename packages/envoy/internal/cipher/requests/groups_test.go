@@ -75,6 +75,7 @@ func newGroupFixture(t *testing.T) *groupFixture {
 	directory.Set(approversGroup, groupMember, secondMember)
 	loader := policytest.Loader(local)
 	loader.Groups = directory
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("NewCurrent: %v", err)
@@ -547,7 +548,7 @@ func TestAJudgedGroupGrantStaysOnAMembersListWhileTheGroupIsStale(t *testing.T) 
 	f.m.Chain.Groups = f.directory
 	f.m.Judge = func(PendingRequest) {}
 	req := pendingJudgeable(t, f.m, f.asker, f.askerKey, "ACME-12 needs the team key", 600, "TEAM_KEY")
-	dec, err := f.m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := f.m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, f.m.scopeForDecision(ctx, *req.RecordID))
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("the judge's approval of TEAM_KEY = %+v, %v; want a grant", dec, err)
 	}

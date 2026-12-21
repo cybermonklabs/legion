@@ -322,7 +322,6 @@ test("Clear filters, More and +N more are in the bar's height scope at either si
         trigger={{
           children: () => null,
           count: 1,
-          label: "Filters",
           onOpenChange: () => undefined,
           open: false,
         }}

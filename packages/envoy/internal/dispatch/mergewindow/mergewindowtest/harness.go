@@ -632,7 +632,7 @@ func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
 	defer h.GitHub.mu.Unlock()
 	h.GitHub.codeOwners, h.GitHub.servePulls = codeOwners, true
 	h.GitHub.changedFiles = func(base, head string) ([]string, error) {
-		out, err := h.Origin.run(context.Background(), h.Origin.repository(), nil, "diff", "-z", "--name-only", base+"..."+head)
+		out, err := h.Origin.run(context.Background(), h.Origin.Repository(), nil, "diff", "-z", "--name-only", base+"..."+head)
 		return slices.DeleteFunc(strings.Split(out, "\x00"), func(name string) bool { return name == "" }), err
 	}
 }

@@ -50,7 +50,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":answer"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
-    # its release ships linux-x64 alone (x86_64).
+    # its release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     # End and Close reach the engine's map of running answers from the daemon's other goroutines,
     # and an answer's tool calls run on goroutines of their own.

@@ -279,7 +279,8 @@ pr_push() {
 # answers find-pr-payload.sh's QueuedPull read of a pull request with its number and its event's
 # base and head sha: pr-title-check.sh's merge-group case reads two. The files it answers from keep the
 # REST shapes the cases write. The pull request as it is now is `$work/pull` (the event's own
-# unless a case rewrites it): title, body, head.ref and base.ref. The comparison of the base branch
+# unless a case rewrites it): title, body, head.ref, base.ref and updated_at. The comparison of
+# the base branch
 # with the head the query names comes from `$work/compare` (one REST compare page a JSON object,
 # as `gh api --paginate` prints them: each a GraphQL page, the first's total_commits the
 # totalCount) when that head is the event's, and from `$work/pr-commits`, whatever head the pull
@@ -470,8 +471,8 @@ if [ "$1 $2" = "api graphql" ]; then
       else
         $pull[0] as $pull
         | {data: {repository: {pullRequest: (
-            (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
-                baseRefName: ($pull.base.ref // "main")}
+    (if $v.full then {title: $pull.title, body: ($pull.body // ""), headRefName: $pull.head.ref,
+                baseRefName: ($pull.base.ref // "main"), updatedAt: $pull.updated_at}
                 | with_entries(select(.key as $k | $q | test("(^|[^A-Za-z])" + $k + "([^A-Za-z]|$)")))
               else {} end)
             + {baseRef: (if $base_gone then null else
@@ -523,7 +524,8 @@ write_pr_event() {
   jq -n --arg title "$title" --arg branch "$branch" --rawfile body "$work/pr-body" \
     '{pull_request: {number: 7, title: $title, commits: 1,
                       head: {ref: $branch, sha: "event-head-sha"}, base: {sha: "base-sha"},
-                      body: (if $body == "" then null else $body end)}}' \
+                      body: (if $body == "" then null else $body end),
+                      updated_at: "2026-12-18T09:30:00Z"}}' \
     > "$work/event.json"
   jq '.pull_request' "$work/event.json" > "$work/pull"
   rm -f "$work"/comments.* "$work"/reviews.* "$work"/review-comments.* \
@@ -593,6 +595,21 @@ by() {
 }
 
 clean_pr() { write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"; }
+# receipt <output>: the JSON object of a run's PR_TEXT_RECEIPT line.
+receipt() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$1"; }
+# receipt_is <output> <mode> <rules> <updated_at>: true when the run printed one receipt, and it is
+# exactly that mode's, with those rules (a JSON list), for #7 at the event's head, with that
+# updated_at; false otherwise.
+receipt_is() {
+  if [ "$(grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true)" = 1 ] &&
+    jq -e --arg mode "$2" --argjson rules "$3" --arg at "$4" \
+      '. == {mode: $mode, rules: $rules, pull_request: 7, head_sha: "event-head-sha", updated_at: $at}' \
+      <<< "$(receipt "$1")" > /dev/null 2>&1; then
+    echo true
+  else
+    echo false
+  fi
+}
 
 finish_self_log() {
   local suite_status=0

@@ -131,14 +131,14 @@ type observedVisibilityTokens struct {
 	contexts chan context.Context
 }
 
-func (t observedVisibilityTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t observedVisibilityTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	t.contexts <- ctx
-	return t.roleTokens.Token(ctx, role, owner, []string{"legion"})
+	return t.roleTokens.Token(ctx, role, owner)
 }
 
-func (t observedVisibilityTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t observedVisibilityTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	t.contexts <- ctx
-	return t.roleTokens.ReadToken(ctx, role, owner, []string{"legion"})
+	return t.roleTokens.ReadToken(ctx, role, owner)
 }
 
 func TestProjectVisibilityCompletesAfterCallerCancels(t *testing.T) {

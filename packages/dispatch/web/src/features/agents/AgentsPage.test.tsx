@@ -722,7 +722,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
     // Subtracting from open_asks would charge the reader's questions to the agent.
-    // Snoozed agent-turn asks still belong in the second number and under Later in its list.
+    // Snoozed agent-turn asks still belong in the second number and under Snoozed in its list.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",

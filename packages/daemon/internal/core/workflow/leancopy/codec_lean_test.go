@@ -112,7 +112,7 @@ func (g *codecGen) pullRequest() workflow.PullRequest {
 		HeadChecks: g.text(), Checks: g.text(), ReviewRequests: g.num(), ReviewRequestsRead: g.flag(),
 		NullMergeableReads: g.num(), NullMergeableSince: core.Time(g.num()), StateReadAt: core.Time(g.num()),
 		EvidenceReadAt: core.Time(g.num()), ConflictRead: g.text(), ConflictingHead: g.text(),
-		Decision: g.reviewDecision()}
+		Decision: g.reviewDecision(), CommentReviews: g.flag()}
 }
 
 func (g *codecGen) mergeForward() workflow.MergeForward {

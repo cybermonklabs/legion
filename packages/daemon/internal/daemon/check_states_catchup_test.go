@@ -32,12 +32,14 @@ import (
 )
 
 // The heads the state events of these tests name, each a full commit id, as a check.state_changed
-// event names its head; and the migrations whose complete rollback SQL the rollback test reads
-// through wayBackOf.
+// event names its head (statesHeadSHA256 a SHA-256 repository's, 64 lowercase hex digits, as GitHub
+// names a pull request's head there); and the migrations whose complete rollback SQL the rollback
+// test reads through wayBackOf.
 const (
-	statesHeadOne   = "1111111111111111111111111111111111111111"
-	statesHeadTwo   = "2222222222222222222222222222222222222222"
-	statesHeadThree = "3333333333333333333333333333333333333333"
+	statesHeadOne    = "1111111111111111111111111111111111111111"
+	statesHeadTwo    = "2222222222222222222222222222222222222222"
+	statesHeadThree  = "3333333333333333333333333333333333333333"
+	statesHeadSHA256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b"
 
 	checkStatesMigrationFile       = "internal/store/migrations/20261207134402_check_states.up.sql"
 	checkStatesCursorMigrationFile = "internal/store/migrations/20261207134403_check_states_seq.up.sql"
@@ -345,6 +347,34 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}
 	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>10"}; !slices.Equal(got, want) {
 		t.Fatalf("the reads of ACME-1's log = %v, want %v", got, want)
+	}
+}
+
+// A state event at a head of a SHA-256 repository is held as one at a SHA-1 repository's head is:
+// the catch-up reads both through the live decoder and the workflow's handler, the store holds the
+// state at each head, and the cursor passes both. Control: with the decoder taking 40 digits alone
+// as a head, it refuses the event at the SHA-256 head as poison, the catch-up passes it over for
+// good, and the test fails at its read of the state there.
+func TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
+		passedAt(t, "ACME-1", 10, statesHeadSHA256, "k1", "k1"), passedAt(t, "ACME-1", 11, statesHeadOne, "k1", "k1"),
+	}}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+	})
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatalf("the boot's catch-up: %v", err)
+	}
+	for _, head := range []string{statesHeadSHA256, statesHeadOne} {
+		if got, want := heldStates(t, pool, "ACME-1", head), []string{"k1=yes"}; !slices.Equal(got, want) {
+			t.Fatalf("the states ACME-1 holds at %s after the boot = %v, want %v", head, got, want)
+		}
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 11 {
+		t.Fatalf("the cursor after the boot = %d, want 11, past both events", got)
 	}
 }
 

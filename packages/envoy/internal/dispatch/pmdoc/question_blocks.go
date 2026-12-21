@@ -17,10 +17,11 @@ type QuestionBlock struct {
 }
 
 // QuestionBlocks is every question block markdown declares, in document order, the first of each
-// id: each typed block named ask that holds an id, where this package's parser opens one. A fenced
-// example of a directive is code to the parser, and a line of front matter is no markdown to it,
-// so a `copied_from` either carries names no question of this document. refs' question map reads
-// a document's question blocks with it (refs.QuestionMap).
+// id: each typed block of a type that waits on a person (TypeWaitsOnPerson) that holds an id,
+// where this package's parser opens one. A fenced example of a directive is code to the parser,
+// and a line of front matter is no markdown to it, so a `copied_from` either carries names no
+// question of this document. refs' question map reads a document's question blocks with it
+// (refs.QuestionMap).
 //
 // It reads the document's blocks line by line as goldmark (github.com/yuin/goldmark v1.8.6) and
 // this package's own block parsers read them, and builds no tree: ParseRendering of an 848 kB

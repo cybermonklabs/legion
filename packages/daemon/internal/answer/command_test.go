@@ -75,13 +75,14 @@ func commandEngine(t *testing.T, credential config.AnswerCredential) (*Engine, s
 // --max-cost or --max-time. A files store's session is `--resume <the full session id>
 // --session-dir <dir>`; a database store's is `--resume=<the session table's key>` alone
 // (Store.SessionFile), the row's path as the role launcher hands it, with no --session-dir. Each
-// has OMP_SESSION_EXCLUSIVE=1, the engine's own home and agent directory, an empty working
-// directory, and an environment of the engine's listed names alone, with no OMP_PROFILE,
-// PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable carrying a provider's key, and nothing else of
-// the daemon's. The agent directory's settings, which every answer shares, load no project's MCP
-// servers (mcp.enableProjectConfig false), give the judge role the models answers.prices prices,
-// cheapest first, with no fallback past them, move the answer to no larger model
-// (contextPromotion.enabled false), and hold no request's chains and no retry.modelFallback.
+// has OMP_SESSION_EXCLUSIVE=1, OMP_MCP_STARTUP_TIMEOUT_MS=0 and OMP_MCP_TIMEOUT_MS=0, the engine's
+// own home and agent directory, an empty working directory, and an environment of the engine's
+// listed names alone, with no OMP_PROFILE, PI_PROFILE, XDG_* or PI_CONFIG_FILES, no variable
+// carrying a provider's key, and nothing else of the daemon's. The agent directory's settings,
+// which every answer shares, load no project's MCP servers (mcp.enableProjectConfig false), give
+// the judge role the models answers.prices prices, cheapest first, with no fallback past them, move
+// the answer to no larger model (contextPromotion.enabled false), and hold no request's chains and
+// no retry.modelFallback.
 func TestAnswerCommandForEachStore(t *testing.T) {
 	e, engineDir := commandEngine(t, unrunCredential)
 	raw, err := os.ReadFile(filepath.Join(engineDir, "home", ".omp", "agent", "config.yml"))
@@ -156,8 +157,9 @@ func TestAnswerCommandForEachStore(t *testing.T) {
 			}
 			wantEnv := append([]string{
 				"AWS_EC2_METADATA_DISABLED=true", "HOME=" + filepath.Join(engineDir, "home"), "HTTPS_PROXY=http://proxy.example:3128",
-				"LANG=C.UTF-8", "OMP_SESSION_EXCLUSIVE=1", "PATH=/usr/local/bin:/usr/bin:/bin",
-				"PI_CODING_AGENT_DIR=" + filepath.Join(engineDir, "home", ".omp", "agent"), "TMPDIR=/tmp/daemon",
+				"LANG=C.UTF-8", "OMP_MCP_STARTUP_TIMEOUT_MS=0", "OMP_MCP_TIMEOUT_MS=0", "OMP_SESSION_EXCLUSIVE=1",
+				"PATH=/usr/local/bin:/usr/bin:/bin", "PI_CODING_AGENT_DIR=" + filepath.Join(engineDir, "home", ".omp", "agent"),
+				"TMPDIR=/tmp/daemon",
 			}, tc.storeEnv...)
 			slices.Sort(wantEnv)
 			if !slices.Equal(p.env, wantEnv) {
