@@ -1706,6 +1706,7 @@ ENTRIES = {
             "Cores.AgentSession.Faults.OpenedAtPlanned",
             "Cores.AgentSession.Faults.RunInDoubt",
             "Cores.AgentSession.Proofs",
+            "Cores.AgentSession.Wire",
         ],
     },
     "step-daemon": {

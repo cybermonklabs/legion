@@ -3,7 +3,9 @@
 package leanlink
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,14 +69,13 @@ func NewTheorems(project, module string, names ...string) *Theorems {
 	return th
 }
 
-// Built says that the Lake project at dir has its modules built and checked already, so a
-// Theorems of it runs no lake build: LEGION_LEAN_BUILT names that project's directory.
-// entry-test.sh sets it to the daemon cores' project in its copy, as each module's lean_module
-// action (internal/core/lean/cores.bzl) built it with lake build, which fails on a proof that does
-// not hold and on a `#guard_msgs in #print axioms` line that prints another axiom; any other
-// project, such as a test's own, is built as before. Lake's start alone reads the thousands of
-// files of its own library: on a loaded runner a lake build that found every module built took
-// about a minute, and `lake env` about two more.
+// Built says that the Lake project at dir has its modules built and checked already:
+// LEGION_LEAN_BUILT names that project's directory. entry-test.sh sets it to the daemon cores'
+// project in its copy, as each module's lean_module action (internal/core/lean/cores.bzl) built it
+// with lake build, which fails on a proof that does not hold and on a `#guard_msgs in #print
+// axioms` line that prints another axiom; any other project, such as a test's own, is built as
+// before. Lake's start alone reads the thousands of files of its own library: on a loaded runner a
+// lake build that found every module built took about a minute, and `lake env` about two more.
 func Built(dir string) bool {
 	named := os.Getenv("LEGION_LEAN_BUILT")
 	if named == "" {
@@ -85,18 +86,73 @@ func Built(dir string) bool {
 	return errA == nil && errB == nil && a == b
 }
 
-// printAxioms builds modules with lake build in the Lake project at project, unless Built holds,
-// and prints the axioms of names in one Lean process that imports them all. Lean reads the
-// project's builds from its LEAN_PATH, so the print starts no Lake.
+// unbuilt is the first module, among modules and every module of the project they import, whose
+// .olean the project at dir does not hold, and "" when it holds them all. A module with no source
+// in the project is the toolchain's (Init, Std, Lean), which Lean finds by itself.
+func unbuilt(dir string, modules []string) (string, error) {
+	seen := map[string]bool{}
+	queue := slices.Clone(modules)
+	for len(queue) > 0 {
+		module := queue[0]
+		queue = queue[1:]
+		if seen[module] {
+			continue
+		}
+		seen[module] = true
+		path := filepath.FromSlash(strings.ReplaceAll(module, ".", "/"))
+		src, err := os.ReadFile(filepath.Join(dir, path+".lean"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".lake", "build", "lib", "lean", path+".olean")); err != nil {
+			return module, nil
+		}
+		queue = append(queue, headerImports(string(src))...)
+	}
+	return "", nil
+}
+
+// headerImports are the modules a source's header imports: its `import` lines before the first
+// line that is no import, blank line or line comment.
+func headerImports(src string) []string {
+	var imports []string
+	for _, line := range strings.Split(src, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "" || strings.HasPrefix(line, "--"):
+		case strings.HasPrefix(line, "import "):
+			imports = append(imports, strings.Fields(strings.TrimPrefix(line, "import "))...)
+		default:
+			return imports
+		}
+	}
+	return imports
+}
+
+// printAxioms builds modules with lake build in the Lake project at project, unless Built holds
+// and the project holds the build of each module the print imports, and prints the axioms of names
+// in one Lean process that imports them all. A missing build is built, never read as missing.
+// Lean reads the project's builds from its LEAN_PATH, so the print starts no Lake.
 func printAxioms(project string, modules, names []string) printed {
 	dir, err := filepath.Abs(project)
 	if err != nil {
 		return printed{err: err}
 	}
-	if !Built(dir) {
-		build := exec.Command("lake", append([]string{"build"}, modules...)...)
-		build.Dir = dir
-		if out, err := build.CombinedOutput(); err != nil {
+	build := !Built(dir)
+	if !build {
+		missing, err := unbuilt(dir, modules)
+		if err != nil {
+			return printed{err: err}
+		}
+		build = missing != ""
+	}
+	if build {
+		cmd := exec.Command("lake", append([]string{"build"}, modules...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
 			return printed{err: fmt.Errorf("lake build %s: %w\n%s", strings.Join(modules, " "), err, out)}
 		}
 	}
