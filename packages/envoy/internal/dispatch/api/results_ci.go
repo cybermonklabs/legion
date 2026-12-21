@@ -340,13 +340,6 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 	}
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {
-		// The read of the heads this read needs failed, so no head of it was read: the line counts
-		// each as failed, rather than leaving every count at zero on a read that answers 500.
-		for index := range atHeads {
-			if !atHeads[index].skipped {
-				counts.Failed++
-			}
-		}
 		return nil, err
 	}
 	asked := slices.Sorted(maps.Keys(names))
