@@ -18801,12 +18801,18 @@ func TestIdentifierRefusalBuildBindingsRejectOtherSources(t *testing.T) {
 		if res := compare(pending, side("c-r", rWin, "sent", row{"c-r", "session:s", "1", "sent"})); !res.Equal {
 			t.Fatalf("a comment answer that read its attempt pending and one that read it sent must bind where both comment_deliveries rows settled sent: %v", res.Differences)
 		}
-		for name, right := range map[string]identifierObservedAnswer{
-			"no-row":                   side("c-r", rWin, "sent"),
-			"a-row-of-another-attempt": side("c-r", rWin, "sent", row{"c-r", "session:s", "2", "sent"}),
-			"a-row-of-another-target":  side("c-r", rWin, "sent", row{"c-r", "session:t", "1", "sent"}),
+		// In the another-target pair both sides hold the same rows, one of the attempt's target at
+		// attempt 2 and one of another target at attempt 1, so the window rows pair and only the rule,
+		// which matches the target too, finds no row of the attempt.
+		for name, pair := range map[string][2]identifierObservedAnswer{
+			"no-row":                   {pending, side("c-r", rWin, "sent")},
+			"a-row-of-another-attempt": {pending, side("c-r", rWin, "sent", row{"c-r", "session:s", "2", "sent"})},
+			"a-row-of-another-target": {
+				side("c-l", lWin, "pending", row{"c-l", "session:s", "2", "failed"}, row{"c-l", "session:t", "1", "sent"}),
+				side("c-r", rWin, "sent", row{"c-r", "session:s", "2", "failed"}, row{"c-r", "session:t", "1", "sent"}),
+			},
 		} {
-			if res := compare(pending, right); res.Equal {
+			if res := compare(pair[0], pair[1]); res.Equal {
 				t.Errorf("%s: the answers must differ", name)
 			}
 		}
