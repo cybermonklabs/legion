@@ -1807,6 +1807,18 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
         "it reads earlier steps' outputs and no file at all",
     ),
     (
+        ".github/workflows/frontdoor-tailscale-image.yaml", "build", "image",
+        (
+            'image=$(.github/scripts/repo-paths.sh frontdoor_tailscale_image)',
+            'echo "image=$image" >> "$GITHUB_OUTPUT"',
+            'echo "IMAGE=$image" >> "$GITHUB_ENV"',
+        ),
+        "derives the repository this build pushes to and hands it to the build step through "
+        "$GITHUB_ENV and to the attest job through $GITHUB_OUTPUT; .github/scripts/repo-paths.sh "
+        "is the one file of the tree it reads, which the image's build does not read, so the "
+        "step justifies no breadth of the trigger",
+    ),
+    (
         ".github/workflows/worker-image.yaml", "build", "contract_order",
         (
             "if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then",

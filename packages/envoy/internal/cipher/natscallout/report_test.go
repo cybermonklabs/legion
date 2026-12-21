@@ -57,7 +57,7 @@ func (t *tally) count(key string) int64 {
 // A refusal that logged its own line, even after answering, would wait behind the reporter
 // and raise the log handler's high-water mark above one record.
 //
-//nolint:paralleltest // each refusal must be heard within half a second (requireRefusedAtOnce).
+//nolint:paralleltest // the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)

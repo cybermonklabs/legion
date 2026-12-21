@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -44,6 +45,12 @@ type handlerFunc func(context.Context, pgx.Tx, Fact) (Result, error)
 
 func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 	return f(ctx, tx, fact)
+}
+
+// filtersTake reports whether one of filters takes subject, as the NATS server matches a
+// consumer's filter subject (server.SubjectMatchesFilter).
+func filtersTake(filters []string, subject string) bool {
+	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
 }
 
 func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
@@ -1113,7 +1120,7 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 
 // Envoy's goldens (packages/contracts/fixtures/github-envelopes, which its golden test writes from
 // its webhook fixtures) are the subjects its listener publishes. For each, the consumer configured
-// with the payload's repository filters on a prefix of the golden's topic and decodes the workflow
+// with the payload's repository has a filter that takes the golden's topic and decodes the workflow
 // fact the golden carries: the two sides spell a repository's subject segments alike, a dotted name
 // included. The golden push, which is to main, decodes to the BasePush of that base, and the same
 // push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
@@ -1142,9 +1149,8 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				t.Fatalf("decode golden: %v", err)
 			}
 			repository := ghrepo.MustParse(golden.Payload["repo"].(string))
-			filter := githubFilters([]ghrepo.Repository{repository})[0]
-			if !strings.HasPrefix(golden.Topic, strings.TrimSuffix(filter, ">")) {
-				t.Fatalf("%s's consumer filters %s, which does not match Envoy's %s", repository, filter, golden.Topic)
+			if filters := githubFilters([]ghrepo.Repository{repository}); !filtersTake(filters, golden.Topic) {
+				t.Fatalf("%s's consumer filters %q, none of which takes Envoy's %s", repository, filters, golden.Topic)
 			}
 			decode := func() decodedMessage {
 				t.Helper()
@@ -1339,8 +1345,8 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 		`"name":"release","status":"completed","conclusion":"success","started_at":"2026-10-12T10:01:21Z",` +
 		`"completed_at":"2026-10-12T10:02:02Z","head_sha":"f15b4562bb3b9ba82cf4c25a82ff0a312fc3e80b",` +
 		`"url":"https://github.com/sjawhar/legion/actions/runs/38230245571/job/114758907253"}`
-	if filter := githubFilters(capturedRepositories)[0]; !strings.HasPrefix(subject, strings.TrimSuffix(filter, ">")) {
-		t.Fatalf("the repository's filter %s does not take the job subject %s, so this proves nothing", filter, subject)
+	if filters := githubFilters(capturedRepositories); !filtersTake(filters, subject) {
+		t.Fatalf("the repository's filters %q take no job subject %s, so this proves nothing", filters, subject)
 	}
 	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "job-1", "github", payload), nil)
 	if err != nil {
@@ -1506,12 +1512,10 @@ func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *tes
 	}
 }
 
-// A subject inside a repository's filter does not prove the event is that repository's: a
-// repository whose name holds a dot (`sjawhar/legion.x`) publishes under more segments than an owner
-// and a name, which `sjawhar/legion`'s filter matches. The payload's repository decides, as the
-// shipped daemon's does (reducers.ts registerPrFenced: a pull request whose repository is not its
-// issue's is not registered), so another repository's pull request on a `legion/<KEY>` branch is
-// acknowledged and never reaches a handler.
+// A subject inside a repository's filter does not prove the event is that repository's: the
+// subject is the publisher's word. The payload's repository decides, so another repository's pull
+// request on `sjawhar/legion`'s own pull request subject is acknowledged and never reaches a
+// handler.
 func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1522,7 +1526,7 @@ func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *te
 	defer stop()
 
 	foreign := bytes.ReplaceAll(capturedGitHubEnvelope(t, "pr-opened.json"), []byte("sjawhar/legion"), []byte("sjawhar/legion.x"))
-	sent := publish(t, js, "notifications.github.sjawhar.legion.x.pr.42", foreign)
+	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", foreign)
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), sent)
 	if got := writeCount(t, pool); got != 0 {
 		t.Fatalf("handler writes for another repository's pull request = %d, want 0", got)
