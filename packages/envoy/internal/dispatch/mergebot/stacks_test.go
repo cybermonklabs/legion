@@ -118,6 +118,17 @@ func readyUnprovenRows(prs []mergewindow.PullRequest, numbers ...int) []mergebot
 	return want
 }
 
+func TestMergeBotReadyRecordsAStackLayerWhoseStackIsNotRead(t *testing.T) {
+	t.Parallel()
+	prs := githubStack(1, 2)
+	prs[0].Stack = &mergewindow.StackPlace{Number: 9, Trunk: botBranch}
+	in := windowPass(t, prs)
+	in.Mode = mergebot.ModeLand
+	want := readyUnprovenRows(prs, 1, 2)
+	want[1].OwnReadiness, want[1].Fact = string(mergebot.LeftOutFactNotRead), mergebot.LeftOutFactStack
+	requireGroup(t, mergebot.Build(in), nil, want)
+}
+
 // The bot builds its land group with the repository's place in Stacks: a land-mode bot whose Stacks
 // names the repository takes the stack's unit, and one whose Stacks does not leaves every layer out
 // as stack_not_proven. A bot that never hands Stacks to the group it builds fails the proven case.
