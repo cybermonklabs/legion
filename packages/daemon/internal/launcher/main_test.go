@@ -64,7 +64,7 @@ var guardKeep []string
 // issue pod that variable names the pod's live workspace, so without this a test whose start named
 // no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
 // work in, under the first pass's rule, which removes every lock no process it can see holds,
-// whatever its age (docs/testing.md, "A test that starts jj or git inherits no pod's
+// whatever its age (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's
 // environment"). It keeps guardKeep, the gated live tests' own inputs.
 //
 // It takes out the two variables that name a session store as well, which Guard leaves: Guard
