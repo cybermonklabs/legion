@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
@@ -282,8 +283,10 @@ func TestAHandBackClosesTheGateDrainsCarriesAndLowersTheFence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hand back: %v", err)
 	}
-	if len(drained) != 1 || drained[0] != gateDrain() {
-		t.Fatalf("the hand-back waited %v, want one wait of gateDrain %s", drained, gateDrain())
+	// The drain outlasts the longest request the listener can have in flight at the close, one
+	// githubapp.RequestTimeout, so a drain that only matched gateDrain would pass a drain of zero.
+	if len(drained) != 1 || drained[0] <= githubapp.RequestTimeout {
+		t.Fatalf("the hand-back waited %v, want one wait longer than githubapp.RequestTimeout %s", drained, githubapp.RequestTimeout)
 	}
 	limit, found := h.earlierDispatchHeld()
 	if !found || !limit.Until.Equal(hold.Until) {
