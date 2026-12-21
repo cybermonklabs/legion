@@ -265,17 +265,17 @@ func (w *sqlWalker) walkSQLValue(raw json.RawMessage) error {
 				w.readAlterSequence(body, "sequence")
 			case "TruncateStmt":
 				w.readTruncate(body)
-			case "RenameStmt":
+			case "RenameStmt", "AlterObjectSchemaStmt":
 				w.readAlterSequence(body, "relation")
-				w.readFormatRoutine(kind, body)
-			case "AlterObjectSchemaStmt":
-				w.readAlterSequence(body, "relation")
+				w.readFormatRoutine(renamedRoutine(body))
 			case "DefineStmt":
-				w.readFormatRoutine(kind, body)
+				w.readFormatRoutine(definedAggregate(body))
 			case "DoStmt":
 				err = w.readRoutine(body, true)
 			case "CreateFunctionStmt":
-				w.readFormatRoutine(kind, body)
+				fields, _ := objectFields(body)
+				name, _ := functionName(fields["funcname"])
+				w.readFormatRoutine(name)
 				err = w.readRoutine(body, false)
 			}
 			if err != nil {
@@ -379,29 +379,35 @@ func (w *sqlWalker) readName(raw json.RawMessage) {
 // search path.
 const formatRoutine = "format"
 
-// readFormatRoutine refuses a routine a statement creates, or renames, under the name format, in
-// any schema, case ignored: a CREATE FUNCTION or CREATE PROCEDURE, OR REPLACE included (kind
-// CreateFunctionStmt), a CREATE AGGREGATE (DefineStmt), and an ALTER FUNCTION, PROCEDURE, ROUTINE
-// or AGGREGATE ... RENAME TO (RenameStmt).
-func (w *sqlWalker) readFormatRoutine(kind string, body json.RawMessage) {
-	fields, _ := objectFields(body)
-	var name string
-	switch kind {
-	case "CreateFunctionStmt":
-		name, _ = functionName(fields["funcname"])
-	case "DefineStmt":
-		if rawString(fields["kind"]) == "OBJECT_AGGREGATE" {
-			name, _ = functionName(fields["defnames"])
-		}
-	case "RenameStmt":
-		switch rawString(fields["renameType"]) {
-		case "OBJECT_FUNCTION", "OBJECT_PROCEDURE", "OBJECT_ROUTINE", "OBJECT_AGGREGATE":
-			name = rawString(fields["newname"])
-		}
-	}
+// readFormatRoutine refuses name, case ignored, as the name of a routine a statement creates or
+// renames, in any schema: a CREATE FUNCTION or CREATE PROCEDURE, OR REPLACE included, a CREATE
+// AGGREGATE (definedAggregate), and an ALTER FUNCTION, PROCEDURE, ROUTINE or AGGREGATE ... RENAME
+// TO (renamedRoutine).
+func (w *sqlWalker) readFormatRoutine(name string) {
 	if strings.EqualFold(name, formatRoutine) {
 		w.add(DynamicSQL, "format as the name of a routine, which a bare format() call can run, in a "+w.statementKind)
 	}
+}
+
+// renamedRoutine is the new name a RenameStmt gives a function, procedure, routine or aggregate,
+// "" for any other rename and for an AlterObjectSchemaStmt, which renames nothing.
+func renamedRoutine(body json.RawMessage) string {
+	fields, _ := objectFields(body)
+	switch rawString(fields["renameType"]) {
+	case "OBJECT_FUNCTION", "OBJECT_PROCEDURE", "OBJECT_ROUTINE", "OBJECT_AGGREGATE":
+		return rawString(fields["newname"])
+	}
+	return ""
+}
+
+// definedAggregate is the name a DefineStmt gives an aggregate, "" for any other object it defines.
+func definedAggregate(body json.RawMessage) string {
+	fields, _ := objectFields(body)
+	if rawString(fields["kind"]) != "OBJECT_AGGREGATE" {
+		return ""
+	}
+	name, _ := functionName(fields["defnames"])
+	return name
 }
 
 // readStringConstant refuses a string constant that holds the name nextval or setval anywhere in
@@ -1024,6 +1030,9 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 	if err := w.readRecordDefaults(lines, body); err != nil {
 		return err
 	}
+	// An ALIAS FOR binds a name to another datum and adds none, so the routine's names cannot be
+	// read from its datums: a routine whose body holds the word alias anywhere, comments and
+	// strings included, gets no integer variables.
 	if holdsWholeName(strings.ToLower(body), "alias") {
 		vars = nil
 	}
@@ -1035,8 +1044,6 @@ func (w *sqlWalker) readPLpgSQL(source, body string) error {
 
 // plpgsqlFunction is what the guard reads of one routine of a parsed PL/pgSQL tree: its datums,
 // each under its node name (PLpgSQL_var, PLpgSQL_rec, PLpgSQL_row and the others), and its action.
-// An ALIAS FOR binds a name to another datum and adds none, so a routine whose body names alias is
-// given no integer variables (readPLpgSQL): its names cannot be read from its datums.
 type plpgsqlFunction struct {
 	Datums []map[string]plpgsqlDatum `json:"datums"`
 	Action json.RawMessage           `json:"action"`
@@ -1066,13 +1073,21 @@ func (f plpgsqlFunction) integerVariables(vars map[string]bool) {
 				continue
 			}
 			integer := kind == "PLpgSQL_var" && fields.Datatype != nil &&
-				integerTypes[strings.ToLower(strings.TrimSpace(fields.Datatype.Type.Typname))]
+				integerTypes[keywordSpelling(fields.Datatype.Type.Typname)]
 			if previous, declared := vars[fields.Refname]; declared {
 				integer = integer && previous
 			}
 			vars[fields.Refname] = integer
 		}
 	}
+}
+
+// keywordSpelling is typname, a declared type as the tree writes it (its source text up to the
+// next token), read as the grammar reads a keyword: PostgreSQL's white space trimmed and ASCII
+// letters lowered (asciiLower). PostgreSQL folds nothing else in an unquoted name, so any other
+// character, a double quote included, stays and the name matches no keyword.
+func keywordSpelling(typname string) string {
+	return asciiLower(strings.Trim(typname, " \t\n\r\v\f"))
 }
 
 // readRecordDefaults refuses a routine that gives one of its record variables, on lines (the
@@ -1215,11 +1230,11 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 			var err error
 			switch kind {
 			case "PLpgSQL_stmt_dynexecute":
-				err = w.readDynamicExecution(body)
+				err = w.readDynamicField(body, "query", true)
 			case "PLpgSQL_stmt_dynfors":
-				err = w.readDynamicField(body, "query", false, false)
+				err = w.readDynamicField(body, "query", false)
 			case "PLpgSQL_stmt_open", "PLpgSQL_stmt_return_query":
-				err = w.readDynamicField(body, "dynquery", false, false)
+				err = w.readDynamicField(body, "dynquery", false)
 			case "PLpgSQL_expr":
 				err = w.readPLExpression(body)
 			default:
@@ -1241,26 +1256,20 @@ func (w *sqlWalker) walkPLValue(raw json.RawMessage) error {
 	return nil
 }
 
-// readDynamicExecution reads a PL/pgSQL EXECUTE, the one statement whose query the guard also reads
-// as an integer format() call (formatOfIntegers).
-func (w *sqlWalker) readDynamicExecution(raw json.RawMessage) error {
-	return w.readDynamicField(raw, "query", true, true)
-}
-
-// readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs, and
-// as an integer format() call where formatRead is set. A RETURN QUERY or an OPEN of a static query
-// carries no dynquery: its query is an ordinary expression, which the walk of the statement's
-// other fields reads, so an optional field that is absent is no dynamic SQL. An EXECUTE requires
-// its query field.
-func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, required, formatRead bool) error {
+// readDynamicField reads the field named name of a PL/pgSQL statement as the SQL text it runs;
+// execute marks a plain EXECUTE, which requires its query field and is the one statement whose
+// query the guard also reads as an integer format() call (formatOfIntegers). A RETURN QUERY or an
+// OPEN of a static query carries no dynquery: its query is an ordinary expression, which the walk
+// of the statement's other fields reads, so an optional field that is absent is no dynamic SQL.
+func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, execute bool) error {
 	fields, ok := objectFields(raw)
 	if !ok {
 		w.add(DynamicSQL, "unreadable execute")
 		return nil
 	}
 	value, present := fields[name]
-	if required || (present && string(value) != "null") {
-		if err := w.readDynamicExpression(value, formatRead); err != nil {
+	if execute || (present && string(value) != "null") {
+		if err := w.readDynamicExpression(value, execute); err != nil {
 			return err
 		}
 	}
@@ -1275,11 +1284,11 @@ func (w *sqlWalker) readDynamicField(raw json.RawMessage, name string, required,
 }
 
 // readDynamicExpression reads the expression a dynamic statement runs as SQL text: the statement a
-// string constant holds, or, where formatRead is set, the one an integer format() call runs
+// string constant holds, or, for a plain EXECUTE (execute), the one an integer format() call runs
 // (formatOfIntegers). PostgreSQL evaluates the expression as a whole SELECT, so either is read only
 // where that SELECT holds nothing but its one target (selectedValue); anything else is SQL the
 // guard cannot read.
-func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, formatRead bool) error {
+func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, execute bool) error {
 	body, ok := namedNode(raw, "PLpgSQL_expr")
 	if !ok {
 		w.add(DynamicSQL, "unreadable execute")
@@ -1295,7 +1304,7 @@ func (w *sqlWalker) readDynamicExpression(raw json.RawMessage, formatRead bool) 
 		return err
 	}
 	statement, readable := plainStringConstant(value)
-	if ok && !readable && formatRead {
+	if ok && !readable && execute {
 		statement, readable = w.formatOfIntegers(value)
 	}
 	if !ok || !readable {

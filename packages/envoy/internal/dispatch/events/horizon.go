@@ -52,12 +52,13 @@
 // or index's name, an INSERT or UPDATE target column, a select-list alias, a CREATE EXTENSION's
 // name and an option's name are plain fields of their nodes, not names. A string constant is an
 // A_Const string, searched as text; a routine or DO block body is parsed and read as code, not
-// searched. ALTER TABLE below means every statement libpg_query parses as one: ALTER FOREIGN
-// TABLE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE ... OWNER TO among
-// them. Each comparison a refusal below rests on ignores case, but for extension names and a
-// double-quoted part of a sequence name, which are compared as written; the exempt spellings below
-// must match exactly. White space is a tab, newline, form feed, carriage return or space. It
-// refuses:
+// searched, but for the word alias, which the integer format() rule below searches the whole body
+// for, comments and strings included. ALTER TABLE below means every statement libpg_query parses
+// as one: ALTER FOREIGN TABLE, ALTER VIEW, ALTER MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE
+// ... OWNER TO among them. Each comparison a refusal below rests on ignores case, but for extension
+// names and a double-quoted part of a sequence name, which are compared as written; the exempt
+// spellings below must match exactly. White space is a tab, newline, form feed, carriage return
+// or space. It refuses:
 //   - a call of nextval or setval unless it is spelled bare or as pg_catalog's (what a bare name
 //     resolves to is the catalog guard's check) and its first argument is one string constant,
 //     with no cast, holding a sequence name with or without its schema, each part a plain
@@ -108,14 +109,17 @@
 //     FILTER, WITHIN GROUP, OVER, DISTINCT); its first argument is one string constant with no
 //     cast, its template, and it has at least one other, each an integer literal or a variable
 //     named by one bare name, where every variable of that name in the routine is declared in a
-//     DECLARE section as smallint, integer, bigint or int, keywords the grammar maps to
-//     pg_catalog's types on any search path (a variable PL/pgSQL declares itself, such as a
-//     parameter or a FOR loop's, is not), and the routine's body holds no word alias; its
-//     template holds no $, backslash, -- or /*, and no % but one %s or %L for each other
-//     argument, each outside every quote, with the template's edge, white space, ( or , before it
-//     and the template's edge, white space, ) or , after it (what a bare format resolves to is
-//     kept pg_catalog's by the routine rule above and by the catalog guard); COPY with PROGRAM;
-//     and a CREATE EXTENSION of anything but btree_gin, pg_textsearch and vector;
+//     DECLARE section as smallint, integer, bigint or int, written unquoted in ASCII letters of
+//     either case with nothing around it but PostgreSQL's white space (a space, tab, newline,
+//     carriage return, form feed or vertical tab): keywords the grammar maps to pg_catalog's
+//     int2, int4 and int8 on any search path, which the catalog guard keeps Postgres's own (a
+//     variable PL/pgSQL declares itself, such as a parameter or a FOR loop's, is not), and the
+//     routine's body holds no word alias; its template holds no $, backslash, -- or /*, and no %
+//     but one %s or %L for each other argument, each outside every quote, with the template's
+//     edge, white space, ( or , before it and the template's edge, white space, ) or , after it
+//     (what a bare format resolves to is kept pg_catalog's by the routine rule above and by the
+//     catalog guard); COPY with PROGRAM; and a CREATE EXTENSION of anything but btree_gin,
+//     pg_textsearch and vector;
 //   - a routine or DO block in a language other than sql or plpgsql, a routine with a
 //     SQL-standard body in a language other than sql, or a routine or DO block whose body the
 //     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query
@@ -138,8 +142,9 @@
 // plain table; events_id_seq has CACHE 1, INCREMENT 1 and NO CYCLE; no function but Postgres's
 // own has the name, oid or C function of currval, nextval, setval, lastval or
 // pg_get_serial_sequence, or the name or C function of set_config, pg_reload_conf, lo_export or
-// format; no function's SET clause sets one of eventidtest.TextReadingSettings; and each function
-// in a language other than sql or plpgsql was made by initdb or belongs to an extension.
+// format; pg_catalog's int2, int4 and int8 are Postgres's own base types (oids 21, 23 and 20); no
+// function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
+// language other than sql or plpgsql was made by initdb or belongs to an extension.
 //
 // Three writers set event ids on purpose, outside these checks. The offline seed copies events
 // with explicit ids and setvals events_id_seq past them
