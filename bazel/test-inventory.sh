@@ -54,7 +54,7 @@
 #   them);
 # - bazel-diff's own answers for the lock files: bazel/testdata/f1/go-sum.txt (an empty line after
 #   packages/daemon/go.sum's last) and module-bazel-lock.txt (the same after MODULE.bazel.lock's)
-#   are bazel-diff's answers for those scratch changes, as bazel/affected.sh printed them from the
+#   are bazel-diff's answers for those scratch changes, as bazel-diff printed them from the
 #   commit each names. Each starts with "# changed: <path>", the file the change edits, which git
 #   must still track, and each "# expect: <label>" line is a test the answer must name: the tests
 #   that read that file at the commit it was captured at. Every other line is a label the tool
