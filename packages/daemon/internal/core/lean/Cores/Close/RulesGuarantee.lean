@@ -320,12 +320,11 @@ theorem stamp_migrated (now : Time) (f : Facts) : Migrated now f (stampEntry now
   · rintro ⟨h, hg⟩
     exact stamp_keeps now f h hg
   · intro h
-    by_cases hz : f.entered.isZero = true
-    · simp [stampEntry, hz]
-    · have hg : f.enteredGeneration ≠ f.generation := by
-        intro he
-        exact h ⟨by simpa only [Bool.not_eq_true'] using hz, he⟩
-      simp [stampEntry, hg]
+    cases hz : f.entered.isZero with
+    | true => simp [stampEntry, hz]
+    | false =>
+      have hg : f.enteredGeneration ≠ f.generation := fun he => h ⟨hz, he⟩
+      simp [stampEntry, hz, hg]
 
 /-! ## The axioms check -/
 
