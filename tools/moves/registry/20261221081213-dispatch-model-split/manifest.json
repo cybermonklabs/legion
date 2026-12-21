@@ -1,0 +1,10 @@
+{
+  "id": "20261221081213-dispatch-model-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/model/model.go"],
+  "destinations": ["packages/envoy/internal/dispatch/model/*_model.go"],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/model/model.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/model/model.go"],
+  "reads": ["packages/envoy/internal/dispatch/model/model.go"],
+  "writes": ["packages/envoy/internal/dispatch/model/model.go", "packages/envoy/internal/dispatch/model/*_model.go"]
+}
