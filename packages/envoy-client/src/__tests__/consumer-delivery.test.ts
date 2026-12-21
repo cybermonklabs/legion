@@ -34,6 +34,7 @@ interface RelayInput {
   readonly eventID?: string;
   readonly reply?: string;
   readonly firstHandlingEpoch?: string;
+  readonly firstHandlingReply?: string;
   /** The frame's bytes, for a row driving what the client does with a frame it cannot read. */
   readonly payload?: string;
 }
@@ -49,6 +50,9 @@ function relay(input: RelayInput): RelayMessage {
     ...(input.firstHandlingEpoch === undefined
       ? {}
       : { "Envoy-First-Handling": input.firstHandlingEpoch }),
+    ...(input.firstHandlingReply === undefined
+      ? {}
+      : { "Envoy-First-Handling-Reply": input.firstHandlingReply }),
   };
   return {
     data: new TextEncoder().encode(
@@ -215,6 +219,23 @@ function setup(
 const seqs = (frames: readonly ConsumerFrame[]) => frames.map((frame) => frame.streamSeq);
 const repliesTo = (replies: ReadonlyArray<readonly [string, Published]>, reply: string) =>
   replies.filter(([to]) => to === reply).map(([, body]) => body);
+
+test("first handling is claimed on the publication subject, not the frame acknowledgement", () => {
+  const { delivery, replies, state } = setup();
+  const reply = `_INBOX.relay.${SESSION}.ABCDEFGHIJKLMNOPQRSTUVWXYZ`;
+  const proof = `_INBOX.relay.${SESSION}.first.BCDEFGHIJKLMNOPQRSTUVWXYZA`;
+  state.deliver = (frame) => {
+    const claim = frame.claimFirstHandling?.();
+    expect(claim?.token).toBe("BCDEFGHIJKLMNOPQRSTUVWXYZA");
+    expect(replies).toEqual([
+      [proof, `first:v1:${claim?.key}`],
+      [reply, "received"],
+    ]);
+  };
+  delivery.receive(
+    relay({ seq: 1, reply, firstHandlingEpoch: delivery.epoch().id, firstHandlingReply: proof })
+  );
+});
 
 test("the reserved frame claims first handling before any plain receipt", () => {
   const { delivery, replies, state } = setup();
