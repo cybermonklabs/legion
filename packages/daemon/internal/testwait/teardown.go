@@ -2,6 +2,7 @@ package testwait
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,6 +17,21 @@ const TeardownGrace = 30 * time.Second
 // binary has no cmd/go alarm to stay ahead of, but test cleanup still reports a backend that never
 // leaves instead of waiting without a bound.
 const teardownUnbounded = 5 * time.Minute
+
+var observedDeadline atomic.Pointer[time.Time]
+
+// ObserveBinaryDeadline records Go's actual alarm deadline for cleanup outside
+// m.Run. Fixtures with post-run cleanup call it from a test before allocating.
+func ObserveBinaryDeadline(t testing.TB) {
+	if observedDeadline.Load() != nil {
+		return
+	}
+	if named, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
+		if deadline, bounded := named.Deadline(); bounded {
+			observedDeadline.CompareAndSwap(nil, &deadline)
+		}
+	}
+}
 
 // TeardownDeadline is the deadline for work a test binary runs after m.Run returns. With
 // -test.timeout it is that binary's deadline plus TeardownGrace. With -test.timeout 0 it is
@@ -45,6 +61,7 @@ func TeardownContext(t testing.TB) (context.Context, context.CancelFunc) {
 // teardownDeadlineOf is the test binary's deadline: a *testing.T names its own; another testing.TB
 // (a benchmark) has the -timeout flag's.
 func teardownDeadlineOf(t testing.TB) (time.Time, bool) {
+	ObserveBinaryDeadline(t)
 	if named, ok := t.(interface{ Deadline() (time.Time, bool) }); ok {
 		return named.Deadline()
 	}

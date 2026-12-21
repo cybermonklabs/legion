@@ -44,6 +44,7 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 		// With no Postgres, testdb.PlainDatabase skips t, with testdb's own message.
 		testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
+	testwait.ObserveBinaryDeadline(t)
 	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	template := scratchDispatchTemplateOf(t, server, binary, root)
 	name, err := testdb.RandomName("dispatch_scratch_test")

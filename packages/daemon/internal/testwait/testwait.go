@@ -197,7 +197,7 @@ func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 		return <-ch
 	}
 	start := time.Now()
-	timeout := timeoutFlag()
+	timeout := flagTimeout()
 	receiveMargin := marginOf(timeout)
 	end := deadline.Add(-receiveMargin)
 	value, ended, ok := receive(end, ch)
@@ -252,15 +252,6 @@ func ReceiveWithin[T any](t *testing.T, bound time.Duration, what, why string, c
 	return zero
 }
 
-// timeoutFlag is the test binary's -test.timeout: the span flagDeadline adds to the process's
-// start. Its caller, Receive, reads it only once t.Deadline has reported a deadline, which only
-// that flag sets, so flagDeadline has one. BinaryDeadline reads that flag too, for a TestMain, and
-// adds it to the moment it is called.
-func timeoutFlag() time.Duration {
-	deadline, _ := flagDeadline()
-	return deadline.Sub(started)
-}
-
 // poll asks holds at the package's pace until it reports true. Once the moment giveUpAt names has
 // passed and holds still reports false, gaveUp fails t, with reading's text when the wait has one.
 // A wait that begins with that moment already passed (spent) asks once, and the line printed after
@@ -310,22 +301,27 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline.Add(-Margin), true
 }
 
-// flagDeadline is the -timeout flag's span from the process's start, and false when the flag is
-// absent or 0.
+// flagDeadline uses the actual test alarm once a fixture observes it. Until
+// then it uses the conservative deadline from package initialization.
 func flagDeadline() (time.Time, bool) {
+	if deadline := observedDeadline.Load(); deadline != nil {
+		return *deadline, true
+	}
+	if span := flagTimeout(); span > 0 {
+		return started.Add(span), true
+	}
+	return time.Time{}, false
+}
+
+func flagTimeout() time.Duration {
 	timeout := flag.Lookup("test.timeout")
-	if timeout == nil {
-		return time.Time{}, false
+	if timeout != nil {
+		if getter, ok := timeout.Value.(flag.Getter); ok {
+			span, _ := getter.Get().(time.Duration)
+			return span
+		}
 	}
-	getter, ok := timeout.Value.(flag.Getter)
-	if !ok {
-		return time.Time{}, false
-	}
-	span, ok := getter.Get().(time.Duration)
-	if !ok || span <= 0 {
-		return time.Time{}, false
-	}
-	return started.Add(span), true
+	return 0
 }
 
 // oneLine writes a newline or a carriage return as its escape, so a failure text is one line.
