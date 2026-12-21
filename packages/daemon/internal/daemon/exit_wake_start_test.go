@@ -99,12 +99,17 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	}
 }
 
+func lateA28HoldPreserved(claim supervise.Claim, source supervise.SuspendSource, starts int) bool {
+	return starts == 0 && claim.State == supervise.StateSuspended && claim.SuspendedBy == source &&
+		claim.LastStartRow == 0 && claim.Pending == nil
+}
+
 func TestA28TaskKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		source         supervise.SuspendSource
-		bypassKeep     bool
-		bypassHold     bool
+		name       string
+		source     supervise.SuspendSource
+		bypassKeep bool
+		bypassHold bool
 	}{
 		{"bypass kept task", supervise.SuspendedByExit, true, false},
 		{"kept task", supervise.SuspendedByExit, false, false},
@@ -145,7 +150,7 @@ func TestA28TaskKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
 			claimAfter := machine.Claim()
 			starts := len(resumesOf(r.rt, token))
 			if tc.source != supervise.SuspendedByExit && !tc.bypassHold {
-				if !kept || err == nil || starts != 0 || claimAfter.LastStartRow != 0 || claimAfter.SuspendedBy != tc.source || claimAfter.Pending != nil {
+				if !kept || err == nil || !lateA28HoldPreserved(claimAfter, tc.source, starts) {
 					t.Fatalf("held task %d: kept %t, err %v, starts %d, claim %+v", row.ID, kept, err, starts, claimAfter)
 				}
 				return
@@ -154,7 +159,7 @@ func TestA28TaskKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
 				claimAfter.Pending.ID != fmt.Sprintf("outbox:%d", row.ID) || claimAfter.Pending.Task != task {
 				t.Fatalf("task %d did not produce its exact single architect start: err %v, starts %d, claim %+v", row.ID, err, starts, claimAfter)
 			}
-			if tc.source != supervise.SuspendedByExit && starts == 0 {
+			if tc.bypassHold && lateA28HoldPreserved(claimAfter, tc.source, starts) {
 				t.Fatal("the hold-bypass control did not break the no-start assertion")
 			}
 			if kept == tc.bypassKeep {
