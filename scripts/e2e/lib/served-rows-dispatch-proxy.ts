@@ -286,8 +286,8 @@ export class DispatchProxy {
 
   /** Holds each request `match` takes until `drop`, for a row that kills the server that sends
    *  them and drops what it sent. A request the server wrote just before its kill can reach the
-   *  proxy only once the server has ended, when its connection names no process, so until `end`
-   *  each request of `match`'s method and path traced to no process is dropped too. */
+   *  proxy after the server has ended, when its connection names no process, so until `end` each
+   *  request of `match`'s method and path traced to no process is dropped too. */
   holdForKill(match: DispatchMatch): KillHold {
     const hold = this.rule(match, { kind: "hold", at: "request" });
     const orphans = this.rule({ ...match, caller: "unknown" }, { kind: "drop" });
