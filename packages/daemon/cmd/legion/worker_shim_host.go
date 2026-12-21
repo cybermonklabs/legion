@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -51,17 +52,10 @@ var hostOps = map[string]func(*hostSession, context.Context, paneuser.Request) e
 // hostOpNames is every op this command makes, in name order, as its usage names them: the ops of
 // hostOps and the two detached codegraph builds.
 func hostOpNames() []string {
-	names := append(slices.Collect(maps.Keys(hostOps)), paneuser.OpWarmCodegraphRun, opWarmCodegraphPodRun)
+	names := append(slices.Collect(maps.Keys(hostOps)), paneuser.OpWarmCodegraphRun, shimwire.OpWarmCodegraphPodRun)
 	slices.Sort(names)
 	return names
 }
-
-// opWarmCodegraphPodRun is the detached build of a task's working copy's CodeGraph index that a
-// role's `legion working-copy` starts in an issue pod (warmTaskCopy): warm-codegraph-run's build
-// under the issue pod's guard, as the role's shim builds the issue workspace's
-// (workspace.WarmCodegraphIndex). It reads no request either: the working copy it builds is the
-// word after it in its own argv.
-const opWarmCodegraphPodRun = "warm-codegraph-pod-run"
 
 // newWorkerShimHostCommand is `legion worker-shim host <op>`, the one entry an operator's sudo
 // rule admits: a deployment that names `runtime.tmux.pane_user` lets the daemon's user run this
@@ -108,14 +102,14 @@ func hostWords(_ *cobra.Command, args []string) error {
 	switch {
 	case (len(args) == 2 || len(args) == 3) && args[0] == paneuser.OpWarmCodegraphRun:
 		return nil
-	case len(args) == 2 && args[0] == opWarmCodegraphPodRun:
+	case len(args) == 2 && args[0] == shimwire.OpWarmCodegraphPodRun:
 		return nil
 	case len(args) != 1:
 		return usageError{fmt.Errorf("name one op: %s", strings.Join(hostOpNames(), ", "))}
 	case args[0] == paneuser.OpWarmCodegraphRun:
 		return usageError{fmt.Errorf("name the workspace to build an index of: %s <workspace> [<daemon>]", paneuser.OpWarmCodegraphRun)}
-	case args[0] == opWarmCodegraphPodRun:
-		return usageError{fmt.Errorf("name the working copy to build an index of: %s <workspace>", opWarmCodegraphPodRun)}
+	case args[0] == shimwire.OpWarmCodegraphPodRun:
+		return usageError{fmt.Errorf("name the working copy to build an index of: %s <workspace>", shimwire.OpWarmCodegraphPodRun)}
 	}
 	return nil
 }
@@ -137,7 +131,7 @@ func hostOp(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 			repairer = args[2]
 		}
 		return warmCodegraphRun(ctx, args[1], repairer)
-	case opWarmCodegraphPodRun:
+	case shimwire.OpWarmCodegraphPodRun:
 		return warmCodegraphPodRun(ctx, args[1])
 	}
 	reading := json.NewDecoder(stdin)

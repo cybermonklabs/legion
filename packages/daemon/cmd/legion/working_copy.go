@@ -102,13 +102,14 @@ func makeTaskCopy(cmd *cobra.Command, ws workspaceProcess, jj, dir, branch strin
 
 // warmTaskCopy starts the build of the CodeGraph index of the task's working copy dir, as the
 // role's shim builds the issue workspace's, under the issue pod's guard: it runs detached (`legion
-// worker-shim host warm-codegraph-pod-run`, warmCodegraphPodRun), with its log in the role's
-// TMPDIR, so the role waits on no index. The command starts it where the role's shim says it builds
-// its workspace's index (shimwire.WarmCodegraphEnv), in an issue pod and never on a tmux pane. A
-// build that cannot start is said on stderr and the working copy stands, since a role with no index
-// reads the source instead.
+// worker-shim host warm-codegraph-pod-run`, shimwire.OpWarmCodegraphPodRun, warmCodegraphPodRun),
+// with its log in the role's TMPDIR, so the role waits on no index; the issue pod's memory guard
+// knows it by those words as a CodeGraph warm-up (internal/launcher's codegraphBuild). The command
+// starts it where the role's shim says it builds its workspace's index (shimwire.WarmCodegraphEnv),
+// in an issue pod and never on a tmux pane. A build that cannot start is said on stderr and the
+// working copy stands, since a role with no index reads the source instead.
 func warmTaskCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
-	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"worker-shim", "host", opWarmCodegraphPodRun, dir}); err != nil {
+	if err := detachCodegraphBuild(dir, ws.tempDir(), []string{"worker-shim", "host", shimwire.OpWarmCodegraphPodRun, dir}); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), dir, err)
 	}
 }
