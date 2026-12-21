@@ -26,6 +26,8 @@ That document says what each of those inputs means, and this run reads them the 
   `LEGION_E2E_MODEL` (optional) names the one model every role runs, as `anthropic/<id>`, for an endpoint whose Claude ids are not Anthropic's.
 
 `MULTI_TASK_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `TMPDIR`.
+The run's work directory is under `TMPDIR` too, and the daemon's tmux server listens on a socket there, whose path holds at most 107 bytes:
+`prerequisites` refuses a `TMPDIR` too deep for it, naming the path, so give the run a short one.
 
 ## The release under test
 
