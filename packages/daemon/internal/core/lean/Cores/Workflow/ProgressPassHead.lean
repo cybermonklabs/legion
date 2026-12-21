@@ -492,7 +492,7 @@ theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Ru
 /-- Where the step attests no input, `attestationsKept` builds no row (`Attest.lean:409, 420`). -/
 theorem attestationsKept_nil {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
     (h : attestedInputs s t t.«at» = []) : attestationsKept s t row entry r = [] := by
-  unfold attestationsKept
+  unfold attestationsKept attestationsKeptAt
   simp only [h]
   rfl
 

@@ -2,10 +2,10 @@ import Cores.Workflow.RoundMembers
 import Cores.Workflow.Witnesses.Round
 
 /-!
-# Linked pull requests cannot decide the task's review round
+# GitHub reviews cannot decide the task's review round
 
-The fixtures vary whether the linked pull request at the same head is a draft. Raw reviews of either
-pull request leave the state and effects unchanged. A linked approval cannot hold the round's wait.
+The fixtures vary whether the linked pull request is a draft. A raw review of either pull request
+leaves state and effects unchanged. An approval with no completion behind it cannot hold the wait.
 -/
 
 namespace Workflow.Witnesses.RoundMembers

@@ -255,6 +255,24 @@ theorem reviewRerunDecisionCurrent_iff (s : State) (T : Task) (row : Row) :
     reviewRerunDecisionCurrent s T row = true ↔ CurrentRerunDecision s T row := by
   cases h : reviewRerun T <;> simp [reviewRerunDecisionCurrent, CurrentRerunDecision, h]
 
+/-- No launch snapshot can authorize a linked verdict, even when a legacy row supplies one. -/
+theorem linked_decision_needs_snapshot (row : Row) (entry : Run) (pr : PullRequest)
+    (h : entry.linkedPulls = []) : linkedRoundDecision row entry pr = default := by
+  simp [linkedRoundDecision, h]
+
+/-- A usable linked verdict names both this completion's entry and a checked launch head. -/
+theorem linked_decision_names_launch (row : Row) (entry : Run) (pr : PullRequest)
+    (h : (linkedRoundDecision row entry pr).state ≠ "") :
+    CompletionDecides row row.decision ∧
+      (linkedRoundDecision row entry pr).entry = entry.entry ∧
+      ({ repo := pr.repo, number := pr.number, head := (linkedRoundDecision row entry pr).head } : PullRead) ∈ entry.linkedPulls := by
+  unfold linkedRoundDecision at h ⊢
+  split at h ⊢
+  · rename_i ok
+    simp only [Bool.and_eq_true, completionDecided_iff, beq_iff_eq, List.contains_iff_mem] at ok
+    exact ⟨ok.1.1.1.1.1.1.1, ok.1.1.1.1.1.2, ok.2⟩
+  · exact (h rfl).elim
+
 def linkedRules (t : Core.Time) (row : Row) (entry : Run) : List PullRequest → Nat → Judged → Judged
   | [], _, current => current
   | pr :: rest, index, current =>
