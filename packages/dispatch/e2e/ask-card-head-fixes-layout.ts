@@ -22,7 +22,7 @@ import {
 } from "./ask-card-head-surfaces";
 import { indexedBlockAsk } from "./editor";
 import { openDrawerRow, peekTrigger } from "./inbox-drawer";
-import { inboxPane, readingView, selectRow } from "./inbox-pane";
+import { readingView, selectRow } from "./inbox-pane";
 import { settledState } from "./settled";
 
 const writer = {
@@ -329,7 +329,8 @@ async function readHeadSpace(card: Locator, host: string, issueInStrip = false) 
         : head.querySelector("[data-ask-head-issue]")?.getBoundingClientRect();
       const beside =
         issue !== undefined && issue.top < priority.bottom && priority.top < issue.bottom;
-      const issueLine = issueInStrip || issue === undefined || beside ? 0 : priority.top - issue.top;
+      const issueLine =
+        issueInStrip || issue === undefined || beside ? 0 : priority.top - issue.top;
       return {
         cardSpace: body.getBoundingClientRect().top - frame.getBoundingClientRect().top,
         controlsHeight:

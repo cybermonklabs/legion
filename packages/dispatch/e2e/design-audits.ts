@@ -103,7 +103,10 @@ export async function designFindings(
 ): Promise<string[]> {
   const scope = typeof roots === "string" ? page.locator(roots) : roots;
   return scope.evaluateAll(
-    (rootsFound, { audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes }) => {
+    (
+      rootsFound,
+      { audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes }
+    ) => {
       const counts = new Map<string, number>();
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
 
