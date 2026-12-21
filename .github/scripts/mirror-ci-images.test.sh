@@ -26,7 +26,7 @@
 # (ci_images.py), into it, so the script under test is the file CI runs: it resolves its root
 # from its own path (`cd "$(dirname "$0")/../.."`), which the symlink puts at the fixture root.
 #
-# The last case is the ordering a copy and the gate keep: the package mode of
+# The last of the mirror's cases is the ordering a copy and the gate keep: the package mode of
 # check-ci-images.sh reads which rows the package holds, so the copy for this change must run
 # before it. It runs both scripts over the repository's own .github/ci-images.yaml, against a
 # stand-in package that holds every row but one, and drives the gate through its documented
@@ -43,6 +43,10 @@
 # per digest and platform; the stand-in gh applies each flag of `gh attestation verify` the way
 # gh documents it to the JSON attestation records of the state, so a case fails when pin-built
 # drops or loosens a flag that restricts which attestation passes, and no case compares an argv.
+#
+# One case follows the ordering case, and it is not the mirror's: it runs the tag step of the
+# publish job of .github/workflows/ci-image-build.yaml, which this test's data holds, with
+# stand-ins of its own.
 #
 # Run from anywhere: .github/scripts/mirror-ci-images.test.sh
 # CI runs it as the Bazel test //.github/scripts:mirror_ci_images_test.
@@ -1449,4 +1453,145 @@ set -e
 check "the gate passes after the copy" "$(is "$status" 0)"
 check "with every row in the package" "$(contains "$out" "holds .* row(s), .* of them in the package")"
 
-summary "mirror-ci-images.sh"
+echo "case: ci-image-build.yaml's tag step, while the registry does not show the index it pushed"
+# A registry can answer "not found" for a manifest it has just written, and `crane tag` reads the
+# image before it writes the tag, so the publish job's tag step tags again after a wait. The step's
+# `run:` is read out of the workflow by job and step name and run under `bash -e`, the shell GitHub
+# runs a `run:` with where neither the step nor a `defaults.run.shell` names one, from the
+# repository root, as the job's checkout leaves it, with the environment the job gives it for the
+# pgvector-textsearch image, an index of two platforms. The stand-in docker writes the index
+# digest into the metadata file, as buildx does; the stand-in crane fails its first `unseen` tags
+# as crane does for a manifest the registry does not show; the stand-in sleep waits for nothing
+# and logs each wait. Every stand-in logs its calls under $TAG_STATE, and python3 is the real one,
+# which runs ci_images.py's row_tag as the job does.
+build_workflow="$repository/.github/workflows/ci-image-build.yaml"
+# build_step_run <job> <step name>: that step's `run: |` body, unindented, read as
+# release-push.test.sh's workflow_step_run reads it. The job's lines come in on a here-string, not
+# a pipe: this awk exits at the body's end, and under pipefail the writing side of a pipe it left
+# could fail with SIGPIPE.
+build_step_run() {
+  local job_lines
+  job_lines=$(awk -v job="  $1:" '
+    $0 == job { in_job = 1; next }
+    in_job && /^  [A-Za-z_][A-Za-z0-9_-]*:/ { exit }
+    in_job { print }
+  ' "$build_workflow")
+  awk -v name="      - name: $2" '
+    $0 == name { step = 1; next }
+    step && /^      - / { exit }
+    step && $0 == "        run: |" { body = 1; next }
+    body && $0 != "" && $0 !~ /^          / { exit }
+    body { sub(/^          /, ""); print }
+  ' <<<"$job_lines"
+}
+tag_step=$(build_step_run publish "Tag and record the image this run leaves")
+check "the step's run: is read out of the workflow, through to its summary" \
+  "$(is "$(contains "$tag_step" 'crane tag "\$ref" "\$tag"')|$(contains "$tag_step" 'GITHUB_STEP_SUMMARY')" "true|true")"
+
+TAG_INDEX=sha256:4e5f60718293a4b54e5f60718293a4b54e5f60718293a4b54e5f60718293a4b5
+TAG_AMD64=sha256:5f60718293a4b5c65f60718293a4b5c65f60718293a4b5c65f60718293a4b5c6
+TAG_ARM64=sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
+TAG_REF="$REGISTRY@$TAG_INDEX"
+TAG_NAME=pgvector-textsearch-4e5f6071
+tag_bin="$work/tag-bin"
+mkdir -p "$tag_bin"
+cat > "$tag_bin/docker" <<'SH'
+#!/usr/bin/env bash
+# `docker buildx imagetools create --metadata-file <file> ...`, the one call the step makes.
+printf '%s\n' "$*" >> "${TAG_STATE:?}/docker"
+[ "$1 $2 $3 $4" = "buildx imagetools create --metadata-file" ] || exit 2
+printf '{"containerimage.descriptor": {"digest": "%s"}}\n' "${INDEX_DIGEST:?}" > "$5"
+SH
+cat > "$tag_bin/crane" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${TAG_STATE:?}/crane"
+[ "$1" = tag ] || exit 2
+unseen=$(<"$TAG_STATE/unseen")
+if [ "$unseen" -gt 0 ]; then
+  echo $((unseen - 1)) > "$TAG_STATE/unseen"
+  repository=${2%@*}
+  echo "Error: fetching \"$2\": GET https://${repository%%/*}/v2/${repository#*/}/manifests/${2#*@}: MANIFEST_UNKNOWN: manifest unknown" >&2
+  exit 1
+fi
+SH
+cat > "$tag_bin/sleep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "${TAG_STATE:?}/sleeps"
+SH
+chmod +x "$tag_bin/docker" "$tag_bin/crane" "$tag_bin/sleep"
+tag_state="$work/tag-state"
+tag_temp="$work/tag-temp"
+# run_tag_step <publish> <unseen>: runs the step with PUBLISH=<publish> and crane failing its first
+# <unseen> tags, setting `out` to its combined output and `status` to its exit code. Not a
+# subshell, so both survive the call. The row it starts from names $OTHER.
+run_tag_step() {
+  rm -rf "$tag_state" "$tag_temp"
+  mkdir -p "$tag_state" "$tag_temp/digests"
+  : > "$tag_state/docker"
+  : > "$tag_state/crane"
+  : > "$tag_state/sleeps"
+  : > "$tag_temp/output"
+  echo "$2" > "$tag_state/unseen"
+  printf '%s\n' "$TAG_AMD64" > "$tag_temp/digests/digest-amd64"
+  printf '%s\n' "$TAG_ARM64" > "$tag_temp/digests/digest-arm64"
+  set +e
+  out=$(cd "$repository" && PATH="$tag_bin:$PATH" TAG_STATE="$tag_state" INDEX_DIGEST="$TAG_INDEX" \
+    REGISTRY="$REGISTRY" ROW_DIGEST="$OTHER" PUBLISH="$1" \
+    DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile \
+    PLATFORMS='["linux/amd64","linux/arm64"]' IMAGE_KEY=pgvector-textsearch \
+    RUNNER_TEMP="$tag_temp" GITHUB_OUTPUT="$tag_temp/output" GITHUB_STEP_SUMMARY="$tag_temp/summary" \
+    bash -e -c "$tag_step" 2>&1)
+  status=$?
+  set -e
+}
+# tag_calls <n>: what the crane log holds after <n> tags of the index under its row's tag.
+tag_calls() {
+  local i
+  for ((i = 0; i < $1; i++)); do
+    printf 'tag %s %s\n' "$TAG_REF" "$TAG_NAME"
+  done
+}
+
+run_tag_step true 0
+check "a tag the registry takes at once: exits 0" "$(is "$status" 0)"
+check "  after joining both legs into an index under the staging tag" \
+  "$(is "$(cat "$tag_state/docker")" "buildx imagetools create --metadata-file $tag_temp/index-metadata.json --tag $REGISTRY:pgvector-textsearch-index $REGISTRY@$TAG_AMD64 $REGISTRY@$TAG_ARM64")"
+check "  tags that index once, under the tag ci_images.py's row_tag gives it" \
+  "$(is "$(cat "$tag_state/crane")" "$(tag_calls 1)")"
+check "  waits for nothing" "$(is "$(cat "$tag_state/sleeps")" "")"
+check "  and records the index" \
+  "$(is "$(cat "$tag_temp/output")" "$(printf 'digest=%s\nref=%s' "$TAG_INDEX" "$TAG_REF")")"
+
+run_tag_step true 1
+check "a tag crane can write only at its second try: exits 0" "$(is "$status" 0)"
+check "  shows crane's own words" "$(contains "$out" 'MANIFEST_UNKNOWN: manifest unknown')"
+check "  says it tags again" \
+  "$(contains "$out" "^$TAG_REF is not readable yet; tagging it again in 1s$")"
+check "  after a wait of one second" "$(is "$(tr '\n' ' ' < "$tag_state/sleeps")" "1 ")"
+check "  tags twice" "$(is "$(cat "$tag_state/crane")" "$(tag_calls 2)")"
+check "  and records the index" \
+  "$(is "$(cat "$tag_temp/output")" "$(printf 'digest=%s\nref=%s' "$TAG_INDEX" "$TAG_REF")")"
+
+run_tag_step true 5
+check "a tag crane can write only at its sixth try: exits 0" "$(is "$status" 0)"
+check "  after waits of 1, 2, 4, 8 and 16 seconds" \
+  "$(is "$(tr '\n' ' ' < "$tag_state/sleeps")" "1 2 4 8 16 ")"
+check "  tags six times" "$(is "$(cat "$tag_state/crane")" "$(tag_calls 6)")"
+check "  and records the index" \
+  "$(is "$(cat "$tag_temp/output")" "$(printf 'digest=%s\nref=%s' "$TAG_INDEX" "$TAG_REF")")"
+
+run_tag_step true 6
+check "a tag crane never writes: fails" "$(is "$status" 1)"
+check "  naming the index and the tag" \
+  "$(contains "$out" "^::error::crane could not tag $TAG_REF as $REGISTRY:$TAG_NAME (its words are above)$")"
+check "  after six tries, with waits of 1, 2, 4, 8 and 16 seconds between them" \
+  "$(is "$(tr '\n' ' ' < "$tag_state/sleeps")|$(cat "$tag_state/crane")" "1 2 4 8 16 |$(tag_calls 6)")"
+check "  and records nothing" "$(is "$(cat "$tag_temp/output")" "")"
+
+run_tag_step false 0
+check "a run that published nothing: exits 0" "$(is "$status" 0)"
+check "  pushes and tags nothing" "$(is "$(cat "$tag_state/docker")$(cat "$tag_state/crane")" "")"
+check "  and records the row's digest" \
+  "$(is "$(cat "$tag_temp/output")" "$(printf 'digest=%s\nref=%s' "$OTHER" "$REGISTRY@$OTHER")")"
+
+summary "mirror-ci-images.sh, and the tag step of ci-image-build.yaml, which tags again while the registry does not show the index it pushed"
