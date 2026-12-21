@@ -325,3 +325,24 @@ func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestAReadWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	const namedApp = "98765"
+	run := appsRun(100, namedApp, "in_progress", "", "2026-12-20T00:03:00Z")
+	recordAll(t, s, run, appsRun(200, appsOther, "completed", "failure", "2026-12-20T00:05:00Z"))
+	run.AppID, run.Status, run.Conclusion, run.ObservedAt = "", "completed", "success", "2026-12-20T00:06:00Z"
+	if _, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := recordRunsStored(t, s)
+	if got := st.ChecksByApp[appsCIOK][namedApp]; got.CheckRunID != 100 || got.Status != "completed" || got.Conclusion != "success" {
+		t.Fatalf("the verify read left App %s's run %+v, want run 100 completed with success", namedApp, got)
+	}
+	if got := st.Checks[appsCIOK]; got.CheckRunID != 200 || got.AppID != appsOther {
+		t.Fatalf("the verify read replaced the other App's newer run: %+v", got)
+	}
+}
