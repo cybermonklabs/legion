@@ -37,11 +37,11 @@ import (
 // work, one for the harness and one for each Dispatch process, of which
 // TestDispatchPermissionsOnRealServers runs at most two per image of testnats.Images at once (two
 // parallel subtests, each one startDispatch). So the databases testpg.URL makes on that server and
-// those processes count in its one budget. In CI, core_natslive_test (BUILD.bazel) is an external
-// target with no services of its own, so it inherits the job's DISPATCH_TEST_DATABASE_URL and
-// DISPATCH_TEST_SLOTS_DIR (bazel/go/services.bzl's JOB_URLS) and takes its slots on the job's
-// Postgres. With the variable unset, or under -test.list, it takes nothing, and testpg.URL starts a
-// server of the test's own. Where MainSlots refuses the run it exits 1 and runs no test.
+// those processes count in its one budget. In CI, core_natslive_test (BUILD.bazel) is a
+// requires-docker target, not an external one, so it inherits no job's DISPATCH_TEST_DATABASE_URL
+// (bazel/go/services.bzl's JOB_URLS). With the variable unset, or under -test.list, it takes
+// nothing, and testpg.URL starts a server of the test's own, in CI from the image
+// LEGION_TEST_PG_IMAGE names. Where MainSlots refuses the run it exits 1 and runs no test.
 func TestMain(m *testing.M) {
 	processes := 2 * len(testnats.Images)
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {
