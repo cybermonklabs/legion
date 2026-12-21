@@ -8,16 +8,20 @@ holds no obligation"; the round's obligation closes when "the round is answered 
 to wait on GitHub's merge state, which closes the obligation (a moot close)".
 
 - c2's `openRound` asks the round effect wherever the round is due, also where it waits on GitHub, and records no
-  episode: at the deferred completion at a conflicting head the planted completion asks `[EffectRound,
-  EffectReadMergeState]`, the copy `[EffectReadMergeState]`. `AsksNoWaitingRound` ((a)) and `CompletionOK` ((c) at the
-  completion) refuse it.
-- `waitOnGitHub` without the moot (c2's): an open round (episode 7), then a review event that approves the head so the
-  round waits on GitHub: the planted event keeps the episode and moots nothing; the copy moots and clears.
-  `EndsWaitingRound` ((b)) and `PullRequestOK` ((c) at the pull request event) refuse it.
+  episode: at the deferred completion at a conflicting head the planted completion's lines ask `[EffectRound]`, the
+  copy's nothing (its report asks the deferred read after them). `AsksNoWaitingRound` ((a)) and `CompletionOK` ((c) at
+  the completion) refuse it.
+- c2's `waitOnGitHub`, the read of the merge state with no end of the round obligation where the copy ends it
+  (`endRound`): an open round (episode 7), then a review event that approves the head so the round waits on GitHub:
+  the planted event keeps the episode and moots nothing; the copy moots and clears. `EndsWaitingRound` ((b)) and
+  `PullRequestOK` ((c) at the pull request event) refuse it.
 - `endRound` that moots only where the round waits on GitHub (no `!roundStands` disjunct): a review event at which a
   request for changes at the head returns the task keeps the episode and moots nothing; the copy moots.
   `EndsWaitingRound` and `PullRequestOK` refuse it. Its second control: a round that still runs unanswered keeps its
   episode, no moot, in the copy (`control_running_here`).
+
+Since CoreDeletions-2's 4acf7572 the copy's round ends with `endRound` alone, where it ended with the round's wait on
+GitHub (`waitOnGitHub`, the end and a read); (b) and (c) read the end of the obligation.
 
 Each `control` is the copy's theorem; each `control_*_here` reads the copy on the same state.
 -/
@@ -32,20 +36,20 @@ open Workflow Workflow.RoundObligation Workflow.RoundObligation.Witness
 def AsksNoWaitingRound (openR : Stepping → Nat → StepRecord → Stepping) : Prop :=
   ∀ st ti w, roundWaits st.s (st.s.tasks.getD ti default) = true → openR st ti w = st
 
-/-- (b) over a `waitOnGitHub`: where the round waits on GitHub or no longer stands, the task holds no episode after,
-and the one it held is mooted among the new effects. -/
-def EndsWaitingRound (wait : Stepping → Nat → Stepping) : Prop :=
+/-- (b) over the end of a round obligation (`finish`): where the round waits on GitHub or no longer stands, the task
+holds no episode after, and the one it held is mooted among the new effects. -/
+def EndsWaitingRound (finish : Stepping → Nat → Stepping) : Prop :=
   ∀ st ti, ti < st.s.tasks.length →
     roundWaits st.s (st.s.tasks.getD ti default) = true ∨ roundStands (st.s.tasks.getD ti default) = false →
-    ((wait st ti).s.tasks.getD ti default).round = 0 ∧
+    ((finish st ti).s.tasks.getD ti default).round = 0 ∧
     ((st.s.tasks.getD ti default).round ≠ 0 →
-      Moots ((wait st ti).effects.drop st.effects.length) (roundMoot st.s.issue (st.s.tasks.getD ti default)))
+      Moots ((finish st ti).effects.drop st.effects.length) (roundMoot st.s.issue (st.s.tasks.getD ti default)))
 
 /-- (c) at the reviewer's completion, over a `settleRound`. -/
 def CompletionOK
     (settle : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
   ∀ st ti row «at» c n w, (st.s.tasks.map (·.id)).Nodup → ti < st.s.tasks.length →
-    CompletionRoundOK st ti (waitOnGitHub (settle (clearRound st ti) ti row byCompletion «at» c n w) ti)
+    CompletionRoundOK st ti (endRound (settle (clearRound st ti) ti row byCompletion «at» c n w) ti)
 
 /-- (c) at the pull request event, over a `pullRequestStep`. -/
 def PullRequestOK (prStep : State → Core.Time → PullRequestEvent → State × List Effect) : Prop :=
@@ -54,7 +58,7 @@ def PullRequestOK (prStep : State → Core.Time → PullRequestEvent → State �
 
 theorem control_a : AsksNoWaitingRound Workflow.openRound := openRound_no_round_while_waiting
 
-theorem control_b : EndsWaitingRound Workflow.waitOnGitHub := fun st ti hti hc => waitOnGitHub_round_main st ti hti hc
+theorem control_b : EndsWaitingRound Workflow.endRound := fun st ti hti hc => endRound_round_main st ti hti hc
 
 theorem control_completion : CompletionOK Workflow.settleRound := fun st ti row at_ c n w hN hti =>
   completion_round st ti row at_ c n w hN hti
@@ -116,10 +120,10 @@ def deferredRow : Row :=
 /-- Task `a` at its review, its reviewer completed at the head GitHub reports conflicting, the read deferred. -/
 def deferred : Stepping := { s := state 0 conflictPull [deferredRow], effects := [], «at» := 200 }
 
-/-- The completion's lines of `report` (`clearRound`, `settleRound … byCompletion`, `waitOnGitHub`) with `settle`. -/
+/-- The completion's lines of `report` (`clearRound`, `settleRound … byCompletion`, `endRound`) with `settle`. -/
 def completion (settle : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) :
     Stepping :=
-  waitOnGitHub (settle (clearRound deferred 0) 0 deferredRow byCompletion 200 default default default) 0
+  endRound (settle (clearRound deferred 0) 0 deferredRow byCompletion 200 default default default) 0
 
 /-- The fault fires on (a): the round waits on GitHub, and the planted `openRound` asks the round effect. -/
 theorem fires_a :
@@ -136,10 +140,10 @@ theorem refutes_a : ¬ AsksNoWaitingRound openRound := fun h => by
 theorem control_a_here : (Workflow.openRound deferred 0 default).effects.length = 0 := by
   decide +kernel
 
-/-- The fault fires on (c): the planted completion asks `[EffectRound, EffectReadMergeState]`, a round effect while
-the round waits on GitHub. -/
+/-- The fault fires on (c): the planted completion's lines ask `[EffectRound]`, a round effect while the round waits on
+GitHub. -/
 theorem fires_completion :
-    (completion settleRound).effects.map (·.kind) = [EffectRound, EffectReadMergeState] ∧
+    (completion settleRound).effects.map (·.kind) = [EffectRound] ∧
       roundWaits (completion settleRound).s ((completion settleRound).s.tasks.getD 0 default) = true ∧
       Unanswered (completion settleRound).s 0 = false ∧
       ∃ f ∈ (completion settleRound).effects.drop deferred.effects.length, f.kind = EffectRound := by
@@ -151,9 +155,10 @@ theorem refutes_completion : ¬ CompletionOK settleRound := fun h => by
   have := (h deferred 0 deferredRow 200 default default default (by decide) (by decide)).2.2 f hf hk
   exact absurd (hu.symm.trans this.1) (by decide)
 
-/-- The control on the same state: the copy's completion asks only the read of the merge state. -/
+/-- The control on the same state: the copy's completion lines ask nothing (its report asks the deferred read after
+them). -/
 theorem control_completion_here :
-    (completion Workflow.settleRound).effects.map (·.kind) = [EffectReadMergeState] ∧
+    (completion Workflow.settleRound).effects.map (·.kind) = [] ∧
       ((completion Workflow.settleRound).s.tasks.getD 0 default).round = 0 := by
   decide +kernel
 
@@ -231,10 +236,10 @@ theorem refutes_b : ¬ EndsWaitingRound waitOnGitHub := fun h => by
   obtain ⟨hl, hw, hr⟩ := fires_b
   exact absurd (hr.symm.trans (h approved 0 hl (Or.inl hw)).1) (by decide)
 
-/-- The control on the same state: the copy moots episode 7 and clears it. -/
+/-- The control on the same state: the copy's end of the round obligation moots episode 7 and clears it. -/
 theorem control_b_here :
-    ((Workflow.waitOnGitHub approved 0).s.tasks.getD 0 default).round = 0 ∧
-      Moots (Workflow.waitOnGitHub approved 0).effects (roundMoot approved.s.issue (approved.s.tasks.getD 0 default)) := by
+    ((Workflow.endRound approved 0).s.tasks.getD 0 default).round = 0 ∧
+      Moots (Workflow.endRound approved 0).effects (roundMoot approved.s.issue (approved.s.tasks.getD 0 default)) := by
   decide +kernel
 
 /-- The review event that approves the head. -/
@@ -280,16 +285,7 @@ def endRound (st : Stepping) (ti : Nat) : Stepping :=
     { st with s.tasks := putTask st.s.tasks ti { t with round := 0 } }
   else st
 
-/-- The copy's `waitOnGitHub`, through the planted `endRound`. -/
-def waitOnGitHub (st : Stepping) (ti : Nat) : Stepping :=
-  let st := endRound st ti
-  if roundWaits st.s (st.s.tasks.getD ti default) then
-    (emit st { (default : Effect) with
-      kind := EffectReadMergeState
-      read := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
-  else st
-
-/-- The copy's `roundAfter`, through the planted `waitOnGitHub`. -/
+/-- The copy's `roundAfter`, through the planted `endRound`. -/
 def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
@@ -309,7 +305,7 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     st := settleRound st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
+  return endRound st ti
 
 /-- The copy's `roundEvent`, through the planted `roundAfter`. -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
@@ -335,21 +331,21 @@ def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : St
 def returned : Stepping :=
   { s := { open7 with tasks := [{ task 7 with «at» := 1 }] }, effects := [], «at» := 300 }
 
-/-- The fault fires on (b): the task no longer stands at its round, and the planted `waitOnGitHub` keeps episode 7. -/
+/-- The fault fires on (b): the task no longer stands at its round, and the planted `endRound` keeps episode 7. -/
 theorem fires_b :
     0 < returned.s.tasks.length ∧ roundStands (returned.s.tasks.getD 0 default) = false ∧
-      ((waitOnGitHub returned 0).s.tasks.getD 0 default).round = 7 := by
+      ((endRound returned 0).s.tasks.getD 0 default).round = 7 := by
   decide +kernel
 
 /-- CLOSED: (b) refuses the planted `endRound`. -/
-theorem refutes_b : ¬ EndsWaitingRound waitOnGitHub := fun h => by
+theorem refutes_b : ¬ EndsWaitingRound endRound := fun h => by
   obtain ⟨hl, hs, hr⟩ := fires_b
   exact absurd (hr.symm.trans (h returned 0 hl (Or.inr hs)).1) (by decide)
 
 /-- The control on the same state: the copy moots episode 7 and clears it. -/
 theorem control_b_here :
-    ((Workflow.waitOnGitHub returned 0).s.tasks.getD 0 default).round = 0 ∧
-      Moots (Workflow.waitOnGitHub returned 0).effects (roundMoot returned.s.issue (returned.s.tasks.getD 0 default)) := by
+    ((Workflow.endRound returned 0).s.tasks.getD 0 default).round = 0 ∧
+      Moots (Workflow.endRound returned 0).effects (roundMoot returned.s.issue (returned.s.tasks.getD 0 default)) := by
   decide +kernel
 
 /-- The review event at which a request for changes at the head returns the task. -/

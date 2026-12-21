@@ -696,8 +696,9 @@ no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWait
 limit, the issue's owner, its architect, told at its points), closes it `answered` at the reviewer's next report, which
 clears the task's `round` (`clearRound`; `Daemon.answerRound`), and ends it at the core's round moot (`endRound`,
 `rejoinAttester`). A round that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer,
-which it asks (`waitOnGitHub`); nor does a completion with no round standing (a rerun at the merge of a review-phase
-step of another role). `settleRound` calls it at each exit that moves no task, through `roundOpens`. -/
+which the engine asks (`askMergeState`; CoreDeletions-2's 4acf7572 deleted the core's ask); nor does a completion with
+no round standing (a rerun at the merge of a review-phase step of another role). `settleRound` calls it at each exit
+that moves no task, through `roundOpens`. -/
 def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t && !roundWaits st.s t then

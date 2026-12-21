@@ -13,7 +13,8 @@ not. Each case is read on the copy's step at a person's approval of `h2` (a revi
   approval, and its approval asks no read of GitHub's merge state (no effect at all).
 - `member_review_shares` (the control): the same with `o/r#9` no draft. It is a member, so its review decides the own
   pull request at the head too: the reviewer's row holds the approval, the own pull request's approval reads yes, and
-  `o/r#9`'s approval, waiting on its merge state (none read), asks the read.
+  the step asks no read of GitHub's merge state (CoreDeletions-2's 4acf7572: the engine asks it; before, `o/r#9`'s
+  approval waiting on its merge state had the round ask the read).
 - `own_review_skips_draft`: a person approves the own pull request while `o/r#9`, a draft at the same head, is linked.
   The review decides the own pull request and leaves the draft undecided.
 - `draft_approval_waits_nothing`, `member_approval_waits` (the control): a round whose only approval waiting on its
@@ -58,13 +59,13 @@ theorem draft_review_decides_itself :
       (linkedReview true).1.linked.map (·.decision) = [approvedBy] ∧ (linkedReview true).2 = [] := by
   decide +kernel
 
-/-- The control: a member of the round at the head decides the own pull request too, and its approval, waiting on its
-merge state, asks the read of it. -/
+/-- The control: a member of the round at the head decides the own pull request too; the step asks no read of GitHub's
+merge state (4acf7572). -/
 theorem member_review_shares :
     (linkedReview false).1.rows.map (·.decision) = [approvedBy] ∧
       (linkedReview false).1.pullRequest.approval.yes = true ∧
       (linkedReview false).1.linked.map (·.decision) = [approvedBy] ∧
-      (linkedReview false).2.map (·.kind) = [EffectReadMergeState] := by
+      (linkedReview false).2 = [] := by
   decide +kernel
 
 /-- The own pull request's review decides it, and leaves the linked draft at the same head undecided. -/

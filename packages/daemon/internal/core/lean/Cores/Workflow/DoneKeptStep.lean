@@ -129,19 +129,15 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
-stands (`settleRound`), then its wait on GitHub, or at a read of GitHub's merge state the end of its obligation alone
-(`endRound`). -/
+stands (`settleRound`), then its obligation ends where the round may no longer hold one (`endRound`; CoreDeletions-2's
+4acf7572 deleted the round's own read of GitHub's merge state). -/
 theorem KeepsPast.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsPast a x)
     (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
     KeepsPast a (roundAfter x ti by_) := by
-  have hT : ∀ y : Stepping, KeepsPast a y → KeepsPast a
-      (if (by_ == CauseMergeState) = true then Workflow.endRound y ti else Workflow.waitOnGitHub y ti) := by
-    intro y hy
-    split
-    · exact KeepsPast.endRound hy
-    · exact KeepsPast.waitOnGitHub hy
+  have hT : ∀ y : Stepping, KeepsPast a y → KeepsPast a (Workflow.endRound y ti) :=
+    fun _ hy => KeepsPast.endRound hy
   unfold Workflow.roundAfter
   dsimp only [Id.run]
   split
@@ -191,7 +187,7 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.returnWork (KeepsPast.clearReruns hk) (by rw [clearReruns_length, hk.2.2.1]; exact hlt)
       fun hd => Or.inl (by rw [clearReruns_state, hs] at hd; exact hd)
-  | waitOnGitHub _ ih => exact KeepsPast.waitOnGitHub ih
+  | endRound _ ih => exact KeepsPast.endRound ih
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split

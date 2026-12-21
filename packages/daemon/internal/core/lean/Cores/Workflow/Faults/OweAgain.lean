@@ -165,13 +165,17 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
     st := settleRound st ti row byCompletion «at» carried ended worked
-    st := waitOnGitHub st ti
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
+  if deferred then
+    st := (emit st { (default : Effect) with
+      kind := EffectReadMergeState
+      read := { repo := pr.repo, number := pr.number } }).2
   return settleStep st
 where
   /-- Go's `st.settleAttestations(); return st.s, st.effects`. -/

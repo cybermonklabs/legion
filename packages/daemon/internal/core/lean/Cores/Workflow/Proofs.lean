@@ -255,6 +255,14 @@ def ratedRow (s : State) (t : Core.Time) (r : Report) : Row :=
 def deferredRead (s : State) (t : Core.Time) (r : Report) : Bool :=
   Case.current s r && technicalReadOwed s (Case.task s r) (ratedRow s t r)
 
+/-- A technical read is owed only at a reviewer's completion at `T`'s review. -/
+theorem deferredRead_stands {s : State} {t : Core.Time} {r : Report} (h : deferredRead s t r = true) :
+    Case.stands s r = Reviewing := by
+  unfold deferredRead technicalReadOwed at h
+  cases hs : (standing (Case.task s r) == Reviewing)
+  · simp [hs] at h
+  · exact beq_iff_eq.mp hs
+
 /-- The row of `r.role` at its place once rule 17 took `r`. -/
 def completedRow (s : State) (t : Core.Time) (r : Report) : Row :=
   if deferredRead s t r = true then
@@ -361,13 +369,15 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   else if phase == Reviewing then
     st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
-    st := waitOnGitHub st ti
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
+  if deferredRead s «at» r then
+    st := (emit st (readMergeOf s)).2
   return st
 
 set_option maxHeartbeats 1000000 in
@@ -534,14 +544,14 @@ def readMergeOf (x : State) : Effect :=
   { (default : Effect) with
     kind := EffectReadMergeState, read := { repo := x.pullRequest.repo, number := x.pullRequest.number } }
 
-/-- R3, the round's wait on GitHub (N1 and N11, LEGION 2026-12-17 23:05Z; the owner's ask d5dc55fd, INFRA-6532
-2026-12-19: no program wait on GitHub's merge state): once a reviewer's completion at `T`'s review settled the round,
-read_merge_state of the pull request where the round of `T`, as the step leaves it in `x`, waits on GitHub
-(`roundWaits`: a technical read deferred to GitHub's merge state, or an approval of a pull request of the round waiting
-on its merge state). It opens nothing and closes nothing. No other report asks the read. -/
-def waitRead (s : State) (r : Report) (x : State) : List Effect :=
-  if Case.stands s r = Reviewing ∧ roundWaits x (x.tasks.getD (Case.index s r) default) = true then [readMergeOf x]
-  else []
+/-- R3, the one read of GitHub's merge state a report asks (CoreDeletions-2's 4acf7572; Go `step.go:295-299` at
+ee7c1f79): read_merge_state of the pull request of `s` where the report deferred a technical read to GitHub's merge
+state (`deferredRead`, a reviewer's completion at `T`'s review). It opens nothing and closes nothing. Every other read
+stays the engine's (`askMergeState`) until S3b moves the read request; no other report asks one. Restated from the
+read "where the round of `T`, as the step leaves it in `x`, waits on GitHub" (`roundWaits`), which 4acf7572 deleted with
+`waitOnGitHub`. -/
+def waitRead (s : State) (t : Core.Time) (r : Report) : List Effect :=
+  if deferredRead s t r = true then [readMergeOf s] else []
 
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: the round
 a review round that answers nothing asks (`openRound`), where `T` stands at its review, runs, waits for nothing and is
@@ -967,11 +977,11 @@ def EntersFrom (B : Stepping) (s : State) (t : Core.Time) (r : Report) (s' : Sta
 
 /-- A move on from the stepping `B`, `T` the task with its wait left, its run ending as `w` says (doc.go "To move
 on"): `T` leaves its place (`Leaves`); past the last place T is done (passed where the plan attests and T's line holds
-no merge), else it stands at the next place, which is entered. After the run's end come the retro's rating and, at a
-review, the round's wait on GitHub in the state the move leaves (`waitRead`, R3). -/
+no merge), else it stands at the next place, which is entered. After the run's end come the retro's rating and the
+deferred technical read's read of GitHub's merge state (`waitRead`, R3). -/
 def MovesOnFrom (B : Stepping) (T : Task) (s : State) (t : Core.Time) (r : Report) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
-  let tail := endStepOf w :: rated s t r ++ waitRead s r s'
+  let tail := endStepOf w :: rated s t r ++ waitRead s t r
   let L := Leaves B T.id T.«at»
   (T.«at» + 1 > Int64.ofNat T.line.length →
     s'.tasks = B.s.tasks.set (Case.index s r) { T with state := doneState B.s T } ∧ s'.runs = B.s.runs ∧
@@ -1207,12 +1217,12 @@ def reconciled (s : State) (at_ : Core.Time) : Stepping :=
 3b377c07: a passed task off main that a request for changes returns runs again; at a review its round cleared,
 INFRA-6532 spec R7 revised 2026-12-19: `roundTask`), returns to its place (`target`), its pass count raised, and the
 place entered moved back, from the taken step once `T` left its place for another (`LeavesFor`, LEGION 2026-12-19
-04:37:14Z); after the run's end, at a review, the round's wait on GitHub in the state the return leaves (`waitRead`,
-R3). Restated for Go 3b377c07 (old form: the entered task `{ T with wait := "", «at» := n, pass := T.pass + 1 }`). -/
+04:37:14Z); after the run's end, the deferred technical read's read of GitHub's merge state (`waitRead`, R3). Restated
+for Go 3b377c07 (old form: the entered task `{ T with wait := "", «at» := n, pass := T.pass + 1 }`). -/
 def Returns (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := roundTask s r
   let n := target s r
-  let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s r s'
+  let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s t r
   EntersFrom (LeavesFor (takenR s t r) T n) s t r s' effs
     { T with wait := "", state := TaskRunning, «at» := n, pass := T.pass + 1 } true
     (returnReason s t r) tail
@@ -1316,12 +1326,12 @@ theorem AttestTaken.toR {s : State} {t : Core.Time} {r : Report} {x : State} (hn
 
 /-- Nothing moves: every run and owed task as rule 17 left them, every task too but at a reviewer's completion its
 task's round (`RoundOn`, INFRA-6532 spec R7 revised 2026-12-19), and `notices`, read in the state the step leaves,
-after the closes, then the round's wait on GitHub (`waitRead`, R3); but for its tasks the state is rule 17's taken
-state. -/
+after the closes, then the deferred technical read's read of GitHub's merge state (`waitRead`, R3); but for its tasks
+the state is rule 17's taken state. -/
 def Stays (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) (notices : State → List Effect) :
     Prop :=
   RoundOn s t r s.tasks s' ∧ s'.runs = s.runs ∧ s'.rows = takenRows s t r ∧ s'.owed = owedLeft s r ∧
-    Same effs (closes s r ++ notices s' ++ waitRead s r s') ∧ ∃ L, { s' with tasks := s.tasks } = TakenState s t r L
+    Same effs (closes s r ++ notices s' ++ waitRead s t r) ∧ ∃ L, { s' with tasks := s.tasks } = TakenState s t r L
 
 section Cases
 
@@ -1814,9 +1824,11 @@ def rateStep (s : State) (t : Core.Time) (r : Report) (st : Stepping) : Stepping
         reason := r.reason } }).2
   else st
 
-/-- The round's wait on GitHub after a reviewer's completion at `T`'s review settled the round (R3, `waitOnGitHub`). -/
+/-- The end of the round obligation after a reviewer's completion at `T`'s review settled the round (`endRound`, R7), and
+the deferred technical read's read of GitHub's merge state (R3, `waitRead`). -/
 def readStep (s : State) (t : Core.Time) (r : Report) (st : Stepping) : Stepping :=
-  if (Case.stands s r == Reviewing) = true then waitOnGitHub st (Case.index s r) else st
+  let st := if (Case.stands s r == Reviewing) = true then endRound st (Case.index s r) else st
+  if deferredRead s t r = true then (emit st (readMergeOf s)).2 else st
 
 /-- A report whose task stands at another phase than its merge is no rerun (S3, point 2). -/
 theorem rerun_of_stands {s : State} {r : Report} {X : Phase} (h : Case.stands s r = X) (hX : (X == Merging) = false) :
@@ -1916,6 +1928,10 @@ theorem rerun_stands (hr : Case.rerun s r = true) : Case.stands s r = Merging :=
   simp only [Case.rerun, Bool.and_eq_true, beq_iff_eq] at hr
   exact hr.1.1.1.1.1
 
+/-- A rerun's report defers no technical read: its task stands at its merge, not at its review. -/
+theorem deferredRead_rerun (hr : Case.rerun s r = true) : deferredRead s t r = false :=
+  Bool.eq_false_iff.mpr fun h => absurd ((deferredRead_stands h).symm.trans (rerun_stands hr)) (by decide)
+
 /-- The step after rule 17 of the report of a test or step that runs again in place at its task's merge: a pass is
 `rerunPassed`; a fail on work on main is that run's pass too (LEGION 2026-12-18 15:32Z (b)), and on other work leaves
 the merge's reruns (`clearReruns`) and returns the task (R5). -/
@@ -1936,7 +1952,8 @@ theorem afterTaken_rerun_test (hl : lateReviewReport s (Case.task s r) (Case.row
   have hc := rerun_current hr
   have hst : (Case.stands s r == Retro) = false := by rw [rerun_stands hr]; decide
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, rerunTaken]
-  simp only [hc, hl, hp, hi, ht, hr, hst, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
+  simp only [hc, hl, hp, hi, ht, hr, hst, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
   by_cases hp1 : (r.verdict == VerdictPass) = true <;> by_cases hf1 : (r.verdict == VerdictFail) = true <;>
     by_cases hm : onMain (Case.task s r) = true <;>
@@ -1944,10 +1961,11 @@ theorem afterTaken_rerun_test (hl : lateReviewReport s (Case.task s r) (Case.row
 
 /-- The step after rule 17 of a reviewer's completion at its review step that runs again in place at its task's merge:
 the task's round cleared (the composed route closes its episode on this report, INFRA-6532 spec R7 revised
-2026-12-19), its round settles there, then the round's wait on GitHub (R5, R3). -/
+2026-12-19), its round settles there, then its obligation ends (`endRound`, R5; CoreDeletions-2's 4acf7572 deleted the
+round's own read of GitHub's merge state, and a rerun defers none). -/
 theorem afterTaken_rerun_review (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
     (hr : Case.rerun s r = true) (hv : (phaseOf s r == Reviewing) = true) :
-    afterTaken s t r = waitOnGitHub (settleRound (clearRound (takenSt s t r) (Case.index s r)) (Case.index s r)
+    afterTaken s t r = endRound (settleRound (clearRound (takenSt s t r) (Case.index s r)) (Case.index s r)
       (completedRow s t r) byCompletion t (carried s t r) (ended s t r) (worked s t r)) (Case.index s r) := by
   have hc := rerun_current hr
   have hst : (Case.stands s r == Retro) = false := by rw [rerun_stands hr]; decide
@@ -1957,7 +1975,8 @@ theorem afterTaken_rerun_review (hl : lateReviewReport s (Case.task s r) (Case.r
   have ht : (phaseOf s r == Testing || phaseOf s r == StepPhase) = false := by
     simp only [beq_iff_eq] at hv; rw [hv]; decide
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken]
-  simp only [hc, hl, hp, hi, ht, hv, hr, hst, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
+  simp only [hc, hl, hp, hi, ht, hv, hr, hst, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true,
+    ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
 
 /-- The step after rule 17 of the report of a planning or retro step that runs again in place at its task's merge: its
@@ -1971,7 +1990,8 @@ theorem afterTaken_rerun_plan (hl : lateReviewReport s (Case.task s r) (Case.row
     simp only [Bool.or_eq_true, beq_iff_eq] at hp
     rcases hp with h | h <;> rw [h] <;> decide
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, rerunTaken]
-  simp only [hc, hl, hp, hr, hst, hsp, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
+  simp only [hc, hl, hp, hr, hst, hsp, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+    Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
 
 /-- The step after rule 17 of the report of an implementing step that runs again in place at its task's merge: the
@@ -1988,7 +2008,8 @@ theorem afterTaken_rerun_implementing
   have hsp : (phaseOf s r == StepPhase) = false := by
     simp only [beq_iff_eq] at hi; rw [hi]; decide
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken, rerunTaken]
-  simp only [hc, hl, hp, hi, hr, hst, hsp, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Id.run_pure,
+  simp only [hc, hl, hp, hi, hr, hst, hsp, deferredRead_rerun (t := t) hr, Bool.not_true, Bool.false_eq_true,
+    ↓reduceIte, Bool.true_and, Id.run_pure,
     Bool.and_false, Bool.false_and]
 
 end
@@ -3006,9 +3027,6 @@ theorem emit_unId (st : Stepping) (e : Effect) :
       (emit st e).2.s = { st.s with lastEffect := st.s.lastEffect + 1 } ∧ (emit st e).2.«at» = st.«at» := by
   simp [emit_eq, unId]
 
-/-- The round's wait on GitHub reads no effect counter. -/
-theorem waitRead_last (x : State) (L : Core.EffectID) : waitRead s r { x with lastEffect := L } = waitRead s r x := rfl
-
 /-- The round reads no effect counter. -/
 theorem roundOf_last (s : State) (t : Core.Time) (r : Report) (x : State) (L : Core.EffectID) :
     roundOf s t r { x with lastEffect := L } = roundOf s t r x := rfl
@@ -3029,18 +3047,6 @@ theorem putTask_round_twice (l : List Task) (k : Nat) (x y : Int64) :
     unfold putTask
     rw [List.set_set]
   · rw [putTask_out h, putTask_out h]
-
-/-- The round's wait on GitHub, read where the round of the report's task alone was written, reads as before:
-`roundWaits` reads no round (INFRA-6532 spec R7, revised 2026-12-19). -/
-theorem waitRead_round (x : State) (k : Int64) :
-    waitRead s r { x with tasks := (putTask x.tasks (Case.index s r)
-      { x.tasks.getD (Case.index s r) default with round := k }) } = waitRead s r x := by
-  by_cases hlt : Case.index s r < x.tasks.length
-  · unfold waitRead
-    dsimp only
-    rw [getD_putTask_self hlt]
-    rfl
-  · rw [putTask_out hlt]
 
 /-- The round `roundOf` reads, read where the round of the report's task alone was written, reads as before. -/
 theorem roundOf_round (x : State) (k : Int64) :
@@ -3083,10 +3089,10 @@ theorem endRound_of_ends {st : Stepping} (h : EndsNoRound s r st) (hv : Case.sta
   dsimp only
   rw [if_neg (by rw [h']; decide)]
 
-/-- rate_retro and the round's wait on GitHub (R3) are `rated` and `waitRead` emitted, the wait read in the state the
-move leaves, where the wait ends no round obligation (`EndsNoRound`). -/
+/-- rate_retro and the deferred technical read's read (R3) are `rated` and `waitRead` emitted, where the end of the round
+obligation ends none (`EndsNoRound`). -/
 theorem tail_emitAll (st : Stepping) (h0 : EndsNoRound s r st) :
-    readStep s t r (rateStep s t r st) = emitAll st (rated s t r ++ waitRead s r st.s) := by
+    readStep s t r (rateStep s t r st) = emitAll st (rated s t r ++ waitRead s t r) := by
   by_cases h2 : Case.stands s r = Reviewing
   · have hb : (Case.stands s r == Retro && r.rating != 0) = false := by
       rw [h2, show (Reviewing == Retro) = false from by decide, Bool.false_and]
@@ -3096,29 +3102,29 @@ theorem tail_emitAll (st : Stepping) (h0 : EndsNoRound s r st) :
     have hrated : rated s t r = [] := by
       unfold rated; rw [if_neg (by rw [hb]; decide)]
     unfold readStep
-    rw [if_pos hv, hrate, hrated, List.nil_append]
-    unfold waitOnGitHub
     dsimp only
-    rw [endRound_of_ends h0 h2]
+    rw [if_pos hv, hrate, hrated, List.nil_append, endRound_of_ends h0 h2]
     unfold waitRead
-    by_cases h3 : roundWaits st.s (st.s.tasks.getD (Case.index s r) default) = true
-    · rw [if_pos h3, if_pos (And.intro h2 h3)]; rfl
-    · rw [if_neg h3, if_neg (show ¬ (Case.stands s r = Reviewing ∧
-        roundWaits st.s (st.s.tasks.getD (Case.index s r) default) = true) from fun h => h3 h.2)]; rfl
+    by_cases h3 : deferredRead s t r = true
+    · rw [if_pos h3, if_pos h3]; rfl
+    · rw [if_neg h3, if_neg h3]; rfl
   · have hv : (Case.stands s r == Reviewing) = false := by simpa using h2
-    have hw : waitRead s r st.s = [] := by unfold waitRead; simp only [h2, false_and, ↓reduceIte]
+    have hd : deferredRead s t r = false := Bool.eq_false_iff.mpr fun h => h2 (deferredRead_stands h)
+    have hw : waitRead s t r = [] := by unfold waitRead; rw [hd]; rfl
     unfold readStep
-    rw [if_neg (by rw [hv]; decide), hw, List.append_nil]
+    dsimp only
+    rw [if_neg (by rw [hv]; decide), hd, hw, List.append_nil]
+    simp only [Bool.false_eq_true, ↓reduceIte]
     unfold rateStep rated
     by_cases h1 : (Case.stands s r == Retro && r.rating != 0) = true
     · rw [if_pos h1, if_pos h1]; rfl
     · rw [if_neg h1, if_neg h1]; rfl
 
-/-- rate_retro and the round's wait on GitHub, after the move. -/
+/-- rate_retro and the deferred technical read's read, after the move. -/
 theorem tail_eq (st : Stepping) (h0 : EndsNoRound s r st) :
     (∃ L, (readStep s t r (rateStep s t r st)).s = { st.s with lastEffect := L }) ∧
     (readStep s t r (rateStep s t r st)).effects.map unId =
-      st.effects.map unId ++ (rated s t r ++ waitRead s r st.s).map unId ∧
+      st.effects.map unId ++ (rated s t r ++ waitRead s t r).map unId ∧
     (readStep s t r (rateStep s t r st)).«at» = st.«at» := by
   rw [tail_emitAll st h0]
   exact emitAll_eq st _
@@ -3141,16 +3147,13 @@ variable {s : State} {t : Core.Time} {r : Report}
 def finish (s : State) (t : Core.Time) (r : Report) (E : Stepping) (endE : Effect) : State × List Effect :=
   report.settleStep (readStep s t r (rateStep s t r (emit E endE).2))
 
-theorem waitRead_emit (st : Stepping) (e : Effect) : waitRead s r (emit st e).2.s = waitRead s r st.s := rfl
-
 theorem finish_eq (E : Stepping) (endE : Effect) (h : E.s.attests = false) (h0 : EndsNoRound s r E) :
     (∃ L, (finish s t r E endE).1 = { E.s with lastEffect := L }) ∧
     (finish s t r E endE).2.map unId =
-      E.effects.map unId ++ [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
+      E.effects.map unId ++ [unId endE] ++ (rated s t r ++ waitRead s t r).map unId := by
   obtain ⟨⟨L2, h4⟩, h5, h6⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
   have hatt : (readStep s t r (rateStep s t r (emit E endE).2)).s.attests = false := by
     rw [h4]; exact h
-  rw [waitRead_emit] at h5
   unfold finish
   rw [settleStep_off hatt]
   refine ⟨⟨L2, ?_⟩, ?_⟩
@@ -3263,18 +3266,17 @@ theorem roundOf_nil {s : State} {t : Core.Time} {r : Report} (h : Case.stands s 
 
 theorem tail_app (st : Stepping) (h0 : EndsNoRound s r st) :
     ∃ l, (readStep s t r (rateStep s t r st)).effects = st.effects ++ l ∧
-      l.map unId = (rated s t r ++ waitRead s r st.s).map unId := by
+      l.map unId = (rated s t r ++ waitRead s t r).map unId := by
   rw [tail_emitAll st h0]
   exact emitAll_app st _
 
 theorem finish_app (E : Stepping) (endE : Effect) (h : E.s.attests = false) (h0 : EndsNoRound s r E) :
     ∃ rest, (finish s t r E endE).2 = E.effects ++ rest ∧
-      rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
+      rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s t r).map unId := by
   obtain ⟨⟨L2, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
   have hatt : (readStep s t r (rateStep s t r (emit E endE).2)).s.attests = false := by
     rw [h4]; exact h
   obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
-  rw [waitRead_emit] at m2
   unfold finish
   rw [settleStep_off hatt]
   refine ⟨[{ endE with id := E.s.lastEffect + 1 }] ++ l2, ?_, ?_⟩
@@ -3362,7 +3364,7 @@ theorem finish_of {out : State × List Effect} {E : Stepping} {endE : Effect}
     (h : out = finish s t r E endE) (ha : E.s.attests = false) (h0 : EndsNoRound s r E) :
     (∃ L, out.1 = { E.s with lastEffect := L }) ∧
     ∃ rest, out.2 = E.effects ++ rest ∧
-      rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
+      rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s t r).map unId := by
   subst h
   exact ⟨(finish_eq E endE ha h0).1, finish_app E endE ha h0⟩
 
@@ -3381,22 +3383,21 @@ theorem emitAll_stamped (st : Stepping) (es : List Effect) :
     rw [ih]
     simp [emit_eq, stamped, stampedLast, List.append_assoc]
 
-/-- A move's end before the attestations settle is the run's end, rate_retro and the round's wait on GitHub emitted
-one after another, the wait read in the state the move leaves. -/
+/-- A move's end before the attestations settle is the run's end, rate_retro and the deferred technical read's read
+emitted one after another. -/
 theorem preSettle_eq (E : Stepping) (endE : Effect) (h0 : EndsNoRound s r E) :
-    preSettle s t r E endE = emitAll E (endE :: rated s t r ++ waitRead s r E.s) := by
+    preSettle s t r E endE = emitAll E (endE :: rated s t r ++ waitRead s t r) := by
   unfold preSettle
-  rw [tail_emitAll _ (endsNoRound_emit h0 endE), waitRead_emit]
+  rw [tail_emitAll _ (endsNoRound_emit h0 endE)]
   simp [emitAll, List.foldl_append]
 
 theorem pre_of {S E : Stepping} {endE : Effect} (h : S = preSettle s t r E endE) (h0 : EndsNoRound s r E) :
     (∃ L, S.s = { E.s with lastEffect := L }) ∧
     ∃ rest, S.effects = E.effects ++ rest ∧
-      rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s r E.s).map unId := by
+      rest.map unId = [unId endE] ++ (rated s t r ++ waitRead s t r).map unId := by
   subst h
   obtain ⟨⟨L2, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
   obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (emit E endE).2 (endsNoRound_emit h0 endE)
-  rw [waitRead_emit] at m2
   refine ⟨⟨L2, ?_⟩, [{ endE with id := E.s.lastEffect + 1 }] ++ l2, ?_, ?_⟩
   · show (readStep s t r (rateStep s t r (emit E endE).2)).s = _
     rw [h4, (emit_unId _ _).2.1]
@@ -4037,7 +4038,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
 
 /-- What `enter` makes of the stepping `B` a move starts at, at the end of the move, before the attestations
 settle. At a reviewer's completion the task it enters holds no round (`T'.round = 0`, the completion cleared it), so
-the round's wait on GitHub ends no round obligation (`EndsNoRound`). -/
+the end of the round obligation ends none (`EndsNoRound`). -/
 theorem enters_from {B : Stepping} {T' : Task}
     (hidB : (B.s.tasks.getD (Case.index s r) default).id = T'.id)
     (hti : (taskIndex B.s.tasks T'.id).1 = Case.index s r) (hlt : Case.index s r < B.s.tasks.length)
@@ -4045,18 +4046,16 @@ theorem enters_from {B : Stepping} {T' : Task}
     let X : Stepping := { B with s.tasks := B.s.tasks.set (Case.index s r) T' }
     let S := preSettle s t r (enter X T' mb (carried s t r) reason (ended s t r)) endE
     S.s.applied = B.s.applied ∧ S.s.movedAt = B.s.movedAt ∧ S.s.attests = B.s.attests ∧
-      EntersFrom B s t r S.s S.effects T' mb reason (endE :: rated s t r ++ waitRead s r S.s) := by
+      EntersFrom B s t r S.s S.effects T' mb reason (endE :: rated s t r ++ waitRead s t r) := by
   intro X S
   obtain ⟨ha, hm, hat, hE⟩ := enters (B := B) hidB hti hlt mb (carried s t r) reason (ended s t r)
   have h0 : EndsNoRound s r (enter X T' mb (carried s t r) reason (ended s t r)) := endsNoRound_zero fun hv =>
     (enter_round_at hidB hti hlt mb (carried s t r) reason (ended s t r)).trans (hT0 hv)
   have hS : S = emitAll (enter X T' mb (carried s t r) reason (ended s t r))
-      (endE :: rated s t r ++ waitRead s r (enter X T' mb (carried s t r) reason (ended s t r)).s) :=
+      (endE :: rated s t r ++ waitRead s t r) :=
     preSettle_eq _ _ h0
   rw [emitAll_stamped] at hS
-  have hw : waitRead s r S.s = waitRead s r (enter X T' mb (carried s t r) reason (ended s t r)).s := by
-    rw [hS]; rfl
-  rw [hw, hS]
+  rw [hS]
   exact ⟨ha, hm, hat, enters_extend _ hE⟩
 
 /-- info: 'Workflow.enters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -4220,7 +4219,7 @@ theorem advancesFrom_of {B : Stepping} (hv : Valid s r) (hlt : Case.index s r < 
       rw [hdone]
       rfl
     · unfold Same
-      rw [hrest, waitRead_last]
+      rw [hrest]
       simp [hmap, unId, emit_eq, noticeOf, endStepOf, Leaves]
   · simp only [hd, ↓reduceIte] at hm
     have hr := report_finish0 hm hv
@@ -4354,7 +4353,7 @@ theorem returnWork_takenR (ha : s.attests = false) (hlt : Case.index s r < s.tas
 theorem report_tail {st : Stepping} (h : afterTaken s t r = readStep s t r (rateStep s t r st)) (hv : Valid s r)
     (ha : st.s.attests = false) (h0 : EndsNoRound s r st) :
     (∃ L, (report s t r).1 = { st.s with lastEffect := L }) ∧
-    ∃ l, (report s t r).2 = st.effects ++ l ∧ l.map unId = (rated s t r ++ waitRead s r st.s).map unId := by
+    ∃ l, (report s t r).2 = st.effects ++ l ∧ l.map unId = (rated s t r ++ waitRead s t r).map unId := by
   obtain ⟨⟨L, h4⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) st h0
   obtain ⟨l, e, m⟩ := tail_app (s := s) (t := t) (r := r) st h0
   have hatt : (readStep s t r (rateStep s t r st)).s.attests = false := by rw [h4]; exact ha
@@ -4515,14 +4514,13 @@ theorem stays_of {notices : State → List Effect} (hv : Valid s r) (ha : s.atte
   obtain ⟨l1, e1, m1⟩ := emitAll_app (taken0 s t r) (notices (taken0 s t r).s)
   obtain ⟨⟨L, hL⟩, l, hl1, hl2⟩ := report_tail h hv (by rw [h1]; exact ha) (endsNoRound_off hnv _)
   have hs' : (report s t r).1 = { (taken0 s t r).s with lastEffect := L } := by rw [hL, h1]
-  rw [h1, waitRead_last] at hl2
   rw [hs']
   refine ⟨⟨rfl, rfl⟩, ?_, rfl, rfl, rfl, ?_, L, rfl⟩
   · unfold RoundOn
     rw [if_neg hnv]
     rfl
   unfold Same
-  rw [hl1, e1, hn, waitRead_last]
+  rw [hl1, e1, hn]
   simp only [List.map_append, m1, hl2, rated_nil hret, List.nil_append]
   rfl
 
@@ -4566,8 +4564,6 @@ theorem stays_round (hv : Valid s r) (ha : s.attests = false) (hV : Case.stands 
     show roundOf s t r { Y.s with tasks := (putTask Y.s.tasks (Case.index s r)
       { Y.s.tasks.getD (Case.index s r) default with round := k }) } = _
     rw [roundOf_round, h1, roundOf_last]
-  have hwr : waitRead s r (report s t r).1 = waitRead s r (withRound Y (Case.index s r) k).s := by
-    rw [hL, waitRead_last]
   have hfield : ∀ {α : Type} (f : State → α), f { Y.s with tasks := s.tasks } = f { (taken0 s t r).s with
       lastEffect := L1 } := fun f => by
     rw [h1, hXs.1]
@@ -4587,7 +4583,7 @@ theorem stays_round (hv : Valid s r) (ha : s.attests = false) (hV : Case.stands 
   · unfold Same
     rw [hl1]
     show (Y.effects ++ l).map unId = _
-    rw [e1, hXs.2.1, hro, hwr]
+    rw [e1, hXs.2.1, hro]
     simp only [List.map_append, m1, hl2, rated_nil (t := t) (by rw [stands_beq hV]; decide), List.nil_append,
       List.append_assoc]
   · rw [hL]
@@ -5444,7 +5440,7 @@ decisions the stuck round marks (doc.go lines 736-746) and the last effect id: a
 decision. -/
 def StuckOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   TakenBase s t r s' ∧ RoundOn s t r s.tasks s' ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
-  (∃ l, Same effs (closes s r ++ l ++ roundOf s t r s' ++ waitRead s r s') ∧ (∀ f ∈ l, StuckTell s (Case.task s r) f) ∧
+  (∃ l, Same effs (closes s r ++ l ++ roundOf s t r s' ++ waitRead s t r) ∧ (∀ f ∈ l, StuckTell s (Case.task s r) f) ∧
     (StuckToldBefore s t r → l = []) ∧ (StuckTells s t r → ∃ f ∈ l, IsStuckNotice s (Case.task s r) f)) ∧
   ∃ L rows linked, { s' with tasks := s.tasks } = { TakenState s t r L with rows := rows, linked := linked } ∧
     RowsMarked s t r rows ∧ LinkedMarked s.linked linked
@@ -5534,8 +5530,6 @@ theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hs : Stuck s t r
     show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
       { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
     rw [roundOf_round, h1, roundOf_last]
-  have hwr : waitRead s r (report s t r).1 = waitRead s r (withRound Z (Case.index s r) k).s := by
-    rw [hL, waitRead_last]
   have hx : (report s t r).2 = closes s r ++ l ++ l1 ++ l2 := by
     rw [e2]
     show Z.effects ++ l2 = _
@@ -5552,7 +5546,7 @@ theorem clause_stuck (hv : Valid s r) (ha : s.attests = false) (hs : Stuck s t r
     rw [show Z.s.tasks = Y.s.tasks by rw [h1], hT, hCt, putTask_round_twice]
   · rw [hL]; show Z.s.runs = _; rw [h1]; exact hR
   · rw [hL]; show Z.s.owed = _; rw [h1]; exact hO
-  · rw [hro, hwr]
+  · rw [hro]
     simp only [Same, hx, List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq h]; decide), List.nil_append,
       List.append_assoc]
   · rw [hL]
@@ -5944,7 +5938,7 @@ round and the round's wait on GitHub (`waitRead`, R3: N1 and N11, LEGION 2026-12
 def DeferOutcome (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   TakenBase s t r s' ∧ RoundOn s t r s.tasks s' ∧ s'.runs = s.runs ∧ s'.owed = owedLeft s r ∧
     completedRow s t r ∈ s'.rows ∧ (completedRow s t r).decision.deferred = deferredStuck s.pullRequest (ratedRow s t r) ∧
-    Same effs (closes s r ++ roundOf s t r s' ++ waitRead s r s') ∧ ∃ L, { s' with tasks := s.tasks } = TakenState s t r L
+    Same effs (closes s r ++ roundOf s t r s' ++ waitRead s t r) ∧ ∃ L, { s' with tasks := s.tasks } = TakenState s t r L
 
 /-- The round of a deferred technical read stuck undecided on the issue's own pull request. -/
 def DeferredRound (s : State) (t : Core.Time) (r : Report) : Prop :=
@@ -7541,14 +7535,6 @@ theorem Al.endRound {st : Stepping} {ti : Nat} (h : Al L st) : Al L (endRound st
   ok_unfold [Workflow.endRound]
   repeat' al_step
 
-theorem Al.waitOnGitHub {st : Stepping} {ti : Nat} (h : Al L st) : Al L (waitOnGitHub st ti) := by
-  have h1 : Al L (Workflow.endRound st ti) := Al.endRound h
-  unfold Workflow.waitOnGitHub
-  dsimp only
-  split
-  · exact al_emit h1
-  · exact h1
-
 theorem Al.tellMerger {st : Stepping} {ti : Nat} (h : Al L st) : Al L (tellMerger st ti) := by
   ok_unfold [Workflow.tellMerger]
   repeat' al_step
@@ -7718,7 +7704,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | rerunPassed _ _ _ _ ih => exact Al.rerunPassed ih
   | clearReruns _ _ ih => exact Al.clearReruns ih
   | clearRound _ _ ih => exact Al.clearRound ih
-  | waitOnGitHub _ _ ih => exact Al.waitOnGitHub ih
+  | endRound _ _ ih => exact Al.endRound ih
   | lateReview _ _ _ _ _ ih => exact Al.tellLateReview ih
   | pullRequest _ _ _ _ ih => exact Al.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact al_ite iha ihb
@@ -8241,7 +8227,7 @@ theorem advancesFrom_through {X : Stepping} (hv : Valid s r)
     · rw [hL]; rfl
     · rw [hL]; rfl
     · unfold Same
-      rw [hrest, hL, waitRead_last]
+      rw [hrest, hL]
       simp [hmap, unId, emit_eq, noticeOf, endStepOf, Leaves]
   · simp only [hd, ↓reduceIte] at hm
     have hti' : (taskIndex B.s.tasks (B.s.tasks.getD (Case.index s r) default).id).1 = Case.index s r := by
@@ -8462,7 +8448,7 @@ def StaysAttestWith (S : Stepping → State × List Effect → Prop) (s : State)
     (out : State × List Effect) (notices : State → List Effect) : Prop :=
   ∃ pre : Stepping, S pre out ∧ AttestTakenR s t r pre.s ∧
     pre.s.movedAt = t ∧ pre.s.runs = s.runs ∧ pre.s.owed = owedLeft s r ∧ NoTaskMoves s.tasks pre.s.tasks ∧
-    Same pre.effects (closes s r ++ notices pre.s ++ waitRead s r pre.s) ∧
+    Same pre.effects (closes s r ++ notices pre.s ++ waitRead s t r) ∧
     ((s.tasks.map (·.id)).Nodup → SettleFacts pre out)
 
 /-- `StaysAttestWith` with the copy's settle (`Settles`). -/
@@ -8482,7 +8468,7 @@ def StaysToldAttestWith (S : Stepping → State × List Effect → Prop) (s : St
     (out : State × List Effect) : Prop :=
   ∃ pre : Stepping, S pre out ∧ AttestTakenTold s t r pre.s ∧
     pre.s.movedAt = t ∧ pre.s.runs = s.runs ∧ pre.s.owed = owedLeft s r ∧ NoTaskMoves s.tasks pre.s.tasks ∧
-    (∃ l, Same pre.effects (closes s r ++ l ++ roundOf s t r pre.s ++ waitRead s r pre.s) ∧ ReviewerTells l) ∧
+    (∃ l, Same pre.effects (closes s r ++ l ++ roundOf s t r pre.s ++ waitRead s t r) ∧ ReviewerTells l) ∧
     ((s.tasks.map (·.id)).Nodup → SettleFacts pre out)
 
 /-- `StaysToldAttestWith` with the copy's settle (`Settles`). -/
@@ -8525,7 +8511,6 @@ theorem stays_attest_from {notices : State → List Effect} {X : Stepping} (hv :
   obtain ⟨l1, e1, m1⟩ := emitAll_app X (notices X.s)
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (emitAll X (notices X.s)) (endsNoRound_off hnv _)
   obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (emitAll X (notices X.s)) (endsNoRound_off hnv _)
-  rw [h1, waitRead_last] at hl2
   have hNT : NoTaskMoves s.tasks (afterTaken s t r).s.tasks := by rw [h, hL, h1]; exact k6
   have hS : Settles (afterTaken s t r) (report s t r) := by rw [report_afterTaken hv.1]; rfl
   refine ⟨afterTaken s t r, hS, ?_, ?_, ?_, ?_, hNT, ?_, fun hN => settleFacts_of hS (nodup_of_noTaskMoves hNT hN)⟩
@@ -8535,7 +8520,7 @@ theorem stays_attest_from {notices : State → List Effect} {X : Stepping} (hv :
   · rw [h, hL, h1]; exact k2
   · have hs' : (afterTaken s t r).s = { { X.s with lastEffect := L1 } with lastEffect := L } := by rw [h, hL, h1]
     unfold Same
-    rw [hs', hn, hn, waitRead_last, waitRead_last, h, hl1, e1, k5, List.map_append, List.map_append, m1, hl2,
+    rw [hs', hn, hn, h, hl1, e1, k5, List.map_append, List.map_append, m1, hl2,
       rated_nil (t := t) hret]
     simp only [List.map_append, List.nil_append, List.append_assoc]
 
@@ -8596,8 +8581,6 @@ theorem stays_attest_round {Y : Stepping} (hv : Valid s r) (ha : s.attests = tru
     show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
       { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
     rw [roundOf_round, h1, roundOf_last]
-  have hwr : waitRead s r (afterTaken s t r).s = waitRead s r (withRound Z (Case.index s r) k).s := by
-    rw [h, hL, waitRead_last]
   refine ⟨afterTaken s t r, hS, ⟨⟨L, Y.s.evidence, ?_⟩, ?_⟩, ?_, ?_, ?_, hNT, ?_,
     fun hN' => settleFacts_of hS (nodup_of_noTaskMoves hNT hN')⟩
   · rw [hpre, h1, hYs, reviewBase_s, hx]
@@ -8612,7 +8595,7 @@ theorem stays_attest_round {Y : Stepping} (hv : Valid s r) (ha : s.attests = tru
   · rw [hpre, h1, hYs, reviewBase_s]; exact k1
   · rw [hpre, h1, hYs, reviewBase_s]; exact k2
   · unfold Same
-    rw [hro, hwr, h, hl1]
+    rw [hro, h, hl1]
     show (Z.effects ++ l).map unId = _
     rw [e1, hYe, reviewBase_effects, k5]
     simp only [List.map_append, m1, hl2, rated_nil (t := t) (by rw [stands_beq hV]; decide), List.nil_append,
@@ -8666,8 +8649,6 @@ theorem stays_told_attest_round {X : Stepping} (hv : Valid s r) (ha : s.attests 
     show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
       { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
     rw [roundOf_round, h1, roundOf_last]
-  have hwr : waitRead s r (afterTaken s t r).s = waitRead s r (withRound Z (Case.index s r) k).s := by
-    rw [h, hL, waitRead_last]
   refine ⟨afterTaken s t r, hS, ⟨⟨L, ev, told, ?_⟩, ?_⟩, ?_, ?_, ?_, hNT, ⟨msgs, ?_, hm⟩,
     fun hN' => settleFacts_of hS (nodup_of_noTaskMoves hNT hN')⟩
   · rw [hpre, h1, hXs, reviewBase_s, hx]
@@ -8682,7 +8663,7 @@ theorem stays_told_attest_round {X : Stepping} (hv : Valid s r) (ha : s.attests 
   · rw [hpre, h1, hXs, reviewBase_s]; exact k1
   · rw [hpre, h1, hXs, reviewBase_s]; exact k2
   · unfold Same
-    rw [hro, hwr, h, hl1]
+    rw [hro, h, hl1]
     show (Z.effects ++ l).map unId = _
     rw [e1, hXe, reviewBase_effects, k5]
     simp only [List.map_append, m1, hl2, rated_nil (t := t) (by rw [stands_beq hV]; decide), List.nil_append,
@@ -8797,8 +8778,8 @@ attestations settle, then they settle. The stepping before the settle is rule 17
 (`AttestTaken`) but for the decisions the stuck round marks (doc.go:744-755, `RowsMarked`, `LinkedMarked`), the last
 effect id and its task's round, which the completion cleared and the round it asks writes (`RoundOn`, INFRA-6532 spec
 R7 revised 2026-12-19): every other field is as it was, MergerOwed, Receipts and the agent waits among them
-(doc.go:112-113). After the stuck tells come the round and the round's wait on GitHub, read in the stepping the step
-leaves (`roundOf`, `waitRead`, R3). -/
+(doc.go:112-113). After the stuck tells come the round, read in the stepping the step leaves (`roundOf`), and the
+deferred technical read's read of GitHub's merge state (`waitRead`, R3). -/
 def StuckAttestWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
   ∃ pre : Stepping, S pre out ∧
@@ -8807,7 +8788,7 @@ def StuckAttestWith (S : Stepping → State × List Effect → Prop) (s : State)
         { TakenState s t r L with evidence := ev, tasks := joinedTasks s r, rows := rows, linked := linked } ∧
       RowsMarked s t r rows ∧ LinkedMarked s.linked linked) ∧ RoundOn s t r (joinedTasks s r) pre.s) ∧
     pre.s.movedAt = t ∧ pre.s.runs = s.runs ∧ pre.s.owed = owedLeft s r ∧ NoTaskMoves s.tasks pre.s.tasks ∧
-    (∃ l, Same pre.effects (closes s r ++ l ++ roundOf s t r pre.s ++ waitRead s r pre.s) ∧
+    (∃ l, Same pre.effects (closes s r ++ l ++ roundOf s t r pre.s ++ waitRead s t r) ∧
       (∀ f ∈ l, StuckTell (takenSt s t r).s (reviewTask s t r) f) ∧
       (AttestingStuckToldBefore s t r → l = []) ∧
       (AttestingStuckTells s t r → ∃ f ∈ l, IsStuckNotice (takenSt s t r).s (reviewTask s t r) f)) ∧
@@ -8931,8 +8912,6 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
       { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
     rw [roundOf_round, h1, roundOf_last]
-  have hwr : waitRead s r (afterTaken s t r).s = waitRead s r (withRound Z (Case.index s r) k).s := by
-    rw [hm, hL, waitRead_last]
   refine ⟨afterTaken s t r, hS', ⟨⟨L, ev, rows, linked, ?_, hrows, hlinked⟩, ?_⟩, ?_, ?_, ?_, hNT,
     ⟨l, ?_, fun f hf => ?_, hsilence, fun hT => ?_⟩, fun hN' => settleFacts_of hS' (nodup_of_noTaskMoves hNT hN')⟩
   · rw [hpre, h1, hYs, reviewBase_s, hE]
@@ -8947,7 +8926,7 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
   · rw [hpre, h1, hYs, reviewBase_s]; exact k1
   · rw [hpre, h1, hYs, reviewBase_s]; exact k2
   · unfold Same
-    rw [hro, hwr, hm, e2]
+    rw [hro, hm, e2]
     show (Z.effects ++ l2).map unId = _
     rw [e1, hl1, reviewBase_effects, k5]
     simp only [List.map_append, m1, m2, rated_nil (t := t) (by rw [stands_beq hR]; decide), List.nil_append,
@@ -8970,7 +8949,7 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (DeferredRoundAtte
   unfold DeferredRoundAttest; infer_instance
 
 /-- Group 3 on an attesting plan: a deferred technical read moves no task, opens the round (LEGION 2026-12-17
-23:07Z) and tells nothing else but the round's wait on GitHub (`waitRead`, R3). -/
+23:07Z) and tells nothing else but the deferred technical read's read of GitHub's merge state (`waitRead`, R3). -/
 theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hd : DeferredRoundAttest s t r) : StaysAttest s t r (report s t r) (roundOf s t r) := by
   obtain ⟨hdr, hround, hcause, hother⟩ := hd
@@ -9107,12 +9086,12 @@ end
 
 /-- The return of a valid fail from the stepping `B` (doc.go "To return"): `T` returns to its place (`targetOf`), its
 pass count raised, and the place entered moved back, from `B` once `T` left its place for another (`LeavesFor`); after
-the run's end, at a review, the round's wait on GitHub in the state the return leaves (`waitRead`, R3). -/
+the run's end, the deferred technical read's read of GitHub's merge state (`waitRead`, R3). -/
 def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (reason : String) (s : State) (t : Core.Time)
     (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let n := targetOf T rt
-  let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s r s'
+  let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ waitRead s t r
   EntersFrom (LeavesFor B T n) s t r s' effs { T with wait := "", state := TaskRunning, «at» := n, pass := T.pass + 1 }
     true reason tail
 
@@ -9209,7 +9188,7 @@ def ReturnsInputsWith (S : Stepping → State × List Effect → Prop) (s : Stat
       ∃ l, pre.effects = R.effects ++
           (if T.wait == WaitAttestation then []
            else [{ endStepOf { worked s t r with result := ResultFailed } with id := R.s.lastEffect + 1 }]) ++ l ∧
-        Same l (rated s t r ++ waitRead s r pre.s)
+        Same l (rated s t r ++ waitRead s t r)
 
 /-- `ReturnsInputsWith` with the copy's settle (`Settles`). -/
 abbrev ReturnsInputs := ReturnsInputsWith Settles
@@ -9761,7 +9740,8 @@ def GateHoldsAny (s : State) (t : Core.Time) (r : Report) : Prop := ¬ GateLets 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHoldsAny s t r) := by
   unfold GateHoldsAny; infer_instance
 
-/-- A pass the gate holds before settling, including the retro rating and the round's wait on GitHub (`waitRead`, R3).
+/-- A pass the gate holds before settling, including the retro rating and the deferred technical read's read (`waitRead`,
+R3).
 The stepping before the settle is rule 17's taken state but for what the held pass moves (`HeldTaken`); its attestation
 wait withdraws the starts still owed at the task's place (`WithdrawsAt`, LEGION 2026-12-16 17:05Z), whose moots follow
 the gate's effects. -/
@@ -9771,7 +9751,7 @@ def HeldAnyOutcomeWith (S : Stepping → State × List Effect → Prop) (s : Sta
     HeldTaken s t r pre.s ∧ pre.s.movedAt = t ∧
     pre.s.runs = s.runs ∧ pre.s.tasks.map (·.«at») = s.tasks.map (·.«at») ∧
     (pre.s.tasks.getD (Case.index s r) default).wait = WaitAttestation ∧
-    (∃ l moots, Same pre.effects (closes s r ++ l ++ moots ++ heldPassEnd s t r ++ rated s t r ++ waitRead s r pre.s) ∧
+    (∃ l moots, Same pre.effects (closes s r ++ l ++ moots ++ heldPassEnd s t r ++ rated s t r ++ waitRead s t r) ∧
       (∀ f ∈ l, f.kind = EffectTell ∨ f.kind = EffectReadInputs) ∧
       WithdrawsAt (Case.task s r) (owedLeft s r) pre.s.owed moots) ∧
     ∃ m, out.2 = pre.effects ++ m ∧ (m ≠ [] ∨ Kept (out.1.tasks.getD (Case.index s r) default))
@@ -9867,7 +9847,7 @@ theorem clause_heldAny (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
   · rw [hm', hL, hheldS]; exact hqS.2.1
   · rw [hm', hL, hheldS]; exact hqS.2.2.1
   · unfold Same at hheldE ⊢
-    rw [hm', he, hL, waitRead_last]
+    rw [hm', he, hL]
     simp only [List.map_append, hmap, hheldE, List.append_assoc]
   · rw [hm', hL, hheldS]; exact hqS.2.2.2
 end
@@ -10043,7 +10023,7 @@ def MovesOnMainAttestWith (S : Stepping → State × List Effect → Prop) (s : 
       (∃ L, pre.s = { (passAttested X (Case.index s r)).2.s with lastEffect := L }) ∧
       (pre.s.tasks.getD (Case.index s r) default).wait = WaitAttestation ∧
       ∃ msgs l moots, ReviewerTells msgs ∧
-        Same pre.effects (closes s r ++ msgs ++ l ++ moots ++ heldPassEnd s t r ++ rated s t r ++ waitRead s r pre.s) ∧
+        Same pre.effects (closes s r ++ msgs ++ l ++ moots ++ heldPassEnd s t r ++ rated s t r ++ waitRead s t r) ∧
         (∀ f ∈ l, f.kind = EffectTell ∨ f.kind = EffectReadInputs) ∧
         WithdrawsAt (Case.task s r) (owedLeft s r) pre.s.owed moots)
 
@@ -10143,7 +10123,7 @@ theorem clause_mergedRejected_attest (hv : Valid s r) (ha : s.attests = true) (h
     · rw [hm', hL, hheldS]
     · rw [hm', hL, hheldS]; exact hW
     · unfold Same at hheldE ⊢
-      rw [hm', he2, hL, waitRead_last]
+      rw [hm', he2, hL]
       simp only [List.map_append, hmap, hheldE, List.append_assoc]
     · rw [hm', hL, hheldS]
       show WithdrawsAt (Case.task s r) (owedLeft s r) q.s.owed moots
@@ -10460,35 +10440,26 @@ theorem rerunPassed_passes {B Y : Stepping} {i : Nat} {p : Int64} {w : StepRecor
     simp only [hc, ↓reduceIte] at ht he
     exact ⟨ht, he⟩
 
-theorem waitOnGitHub_prefix (st : Stepping) (ti : Nat) : st.effects <+: (waitOnGitHub st ti).effects := by
-  have he : st.effects <+: (endRound st ti).effects := by
-    unfold endRound
-    dsimp only
-    split
-    · exact Rows.ext_emit _ _ (List.prefix_refl _)
-    · exact List.prefix_refl _
-  unfold waitOnGitHub
+theorem endRound_prefix (st : Stepping) (ti : Nat) : st.effects <+: (endRound st ti).effects := by
+  unfold endRound
   dsimp only
   split
-  · exact Rows.ext_emit _ _ he
-  · exact he
+  · exact Rows.ext_emit _ _ (List.prefix_refl _)
+  · exact List.prefix_refl _
 
-/-- Where its task holds no round, the round's wait on GitHub ends none: it writes no task. -/
-theorem waitOnGitHub_tasks_zero {X : Stepping} {ti : Nat} (h : (X.s.tasks.getD ti default).round = 0) :
-    (waitOnGitHub X ti).s.tasks = X.s.tasks := by
+/-- Where its task holds no round, the end of the round obligation ends none: it writes no task. -/
+theorem endRound_tasks_zero {X : Stepping} {ti : Nat} (h : (X.s.tasks.getD ti default).round = 0) :
+    (endRound X ti).s.tasks = X.s.tasks := by
   have he : endRound X ti = X := by
     unfold endRound
     dsimp only
     rw [if_neg (by rw [h]; simp)]
-  unfold waitOnGitHub
-  dsimp only
   rw [he]
-  split <;> rfl
 
-/-- The round's wait on GitHub keeps the reruns of its task: it writes at most its round. -/
-theorem waitOnGitHub_reruns (X : Stepping) (ti : Nat) :
-    ((waitOnGitHub X ti).s.tasks.getD ti default).reruns = (X.s.tasks.getD ti default).reruns := by
-  obtain ⟨y, hy⟩ := (C5Reach.waitOnGitHub_tasks X ti).getD ti
+/-- The end of the round obligation keeps the reruns of its task: it writes at most its round. -/
+theorem endRound_reruns (X : Stepping) (ti : Nat) :
+    ((endRound X ti).s.tasks.getD ti default).reruns = (X.s.tasks.getD ti default).reruns := by
+  obtain ⟨y, hy⟩ := (endRound_tasks X ti).getD ti
   rw [hy]
 
 /-- A stale step's pass keeps the round of its task, the take of a merge already made included. -/
@@ -10648,14 +10619,14 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
           simp [hsm, hrr]
         exact (congrArg Round.outcome hrd0).trans rfl
       exact hBR.trans (RoundSet.trans (settleRound_roundSet (by rw [hrd]; decide) (by rw [hrd]; decide))
-        (C5Reach.waitOnGitHub_tasks _ _))
+        (endRound_tasks _ _))
     · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
         rw [hBT, reviewRerun_round]; exact hrr
       have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
           (completedRow s t r) t).outcome = .roundApproved := by
         rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact ho
       rw [settleRound_rerunApproved hrr' ho', hBT, rolePlace_round]
-      exact rerunPassed_passes (waitOnGitHub_tasks_zero (hX0 _ rfl _)) (waitOnGitHub_prefix _ _)
+      exact rerunPassed_passes (endRound_tasks_zero (hX0 _ rfl _)) (endRound_prefix _ _)
     · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
         rw [hBT, reviewRerun_round]; exact hrr
       have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
@@ -10665,7 +10636,7 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
         rw [hBT, onMain_round]; exact hm
       rw [settleRound_rerunMergedRejected hm' hrr' ho', hBT, rolePlace_round]
       exact ⟨_, tellRejection_shape _ _ _ _, rerunPassed_passes
-        (waitOnGitHub_tasks_zero (hX0 _ (tellRejection_tasks _ _ _ _ _) _)) (waitOnGitHub_prefix _ _)⟩
+        (endRound_tasks_zero (hX0 _ (tellRejection_tasks _ _ _ _ _) _)) (endRound_prefix _ _)⟩
     · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
         rw [hBT, reviewRerun_round]; exact hrr
       have ho' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
@@ -10678,7 +10649,7 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
       rw [settleRound_rerunRejected hm' hrr' ho']
       simp only [hj', ↓reduceIte]
       unfold RerunReturns
-      rw [waitOnGitHub_reruns]
+      rw [endRound_reruns]
       exact MergeKept.returnWork_cleared _ _ _ _ _ _ _ (by rw [hrt]; exact hNB hN) (by rw [hrt]; exact hBlen)
     · have hrr' : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = true := by
         rw [hBT, reviewRerun_round]; exact hrr
@@ -10692,14 +10663,14 @@ theorem clause_rerun (hv : Valid s r) (hnl : ¬ LateReviewed s r) (hr : Case.rer
       rw [settleRound_rerunRejected hm' hrr' ho']
       simp only [hj', Bool.false_eq_true, ↓reduceIte]
       exact hBR.trans ((roundSet_roundOpens ((tellRejection_tasks _ _ _ _ _).trans hrt) _ _).trans
-        (C5Reach.waitOnGitHub_tasks _ _))
+        (endRound_tasks _ _))
     · have h1' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
           (completedRow s t r) t).outcome ≠ .roundApproved := by
         rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact h1
       have h2' : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
           (completedRow s t r) t).outcome ≠ .roundRejected := by
         rw [hBT, reviewRound_reviewBase, reviewRound_round]; exact h2
-      exact hBR.trans (RoundSet.trans (settleRound_roundSet h1' h2') (C5Reach.waitOnGitHub_tasks _ _))
+      exact hBR.trans (RoundSet.trans (settleRound_roundSet h1' h2') (endRound_tasks _ _))
 end
 
 

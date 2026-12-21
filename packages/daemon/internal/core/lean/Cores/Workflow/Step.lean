@@ -1273,36 +1273,20 @@ report it takes (`Daemon.answerRound`: the episode the core's step cleared), so 
 def clearRound (st : Stepping) (ti : Nat) : Stepping :=
   { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } }
 
-/-- The round's wait on GitHub (INFRA-3570 spec v109, R27, "A report at a conflicting head" and "The wait on GitHub";
-N1 and N11): the round obligation of the task at `ti` ends first where the round no longer runs unanswered
-(`endRound`); then, where its round waits on GitHub's merge state (`roundWaits`), the core asks the read of its pull
-request's merge state (`read_merge_state`, which the daemon's ladder carries). A round waiting on GitHub holds no
-obligation (the owner's ask d5dc55fd; spec R7 revised 2026-12-19): its next move is GitHub's answer. -/
-def waitOnGitHub (st : Stepping) (ti : Nat) : Stepping :=
-  let st := endRound st ti
-  if roundWaits st.s (st.s.tasks.getD ti default) then
-    (emit st { (default : Effect) with
-      kind := EffectReadMergeState
-      read := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }).2
-  else st
-
 /-- After a pull-request event, the round of the task at `ti` settles where it stands (INFRA-3570 spec v109, R27; the
-engine's re-ask of the round at each fact), with `by_` the fact's summary, and its wait on GitHub follows (N1). A read
-of GitHub's merge state ends a deferred technical read first where the read itself answers it (R27, "A report at a
-conflicting head": "A read that GitHub would merge from, or one that confirms the conflict once the head's checks
-concluded, ends that wait"), so the round tells its undecided notice once: the read answers `MERGEABLE`, or it answers
-`CONFLICTING` at the head the record holds conflicting (`conflictRound`) with the head's checks concluded. At a read of
-the merge state the event's pull request is the read's (`changeOn` put it in place), so its `mergeability` is this
-read's answer; the conflict the record already held is not enough, since a read that answers `UNKNOWN` keeps that mark
-and confirms nothing (the engine's `decide`, `workflow/review.go:310-329, 424`).
+engine's re-ask of the round at each fact), with `by_` the fact's summary, and then its obligation ends where the round
+may no longer hold one (`endRound`: a round that waits on GitHub holds none). A read of GitHub's merge state ends a
+deferred technical read first where the read itself answers it (R27, "A report at a conflicting head": "A read that
+GitHub would merge from, or one that confirms the conflict once the head's checks concluded, ends that wait"), so the
+round tells its undecided notice once: the read answers `MERGEABLE`, or it answers `CONFLICTING` at the head the record
+holds conflicting (`conflictRound`) with the head's checks concluded. At a read of the merge state the event's pull
+request is the read's (`changeOn` put it in place), so its `mergeability` is this read's answer; the conflict the record
+already held is not enough, since a read that answers `UNKNOWN` keeps that mark and confirms nothing (the engine's
+`decide`, `workflow/review.go:310-329, 424`).
 
-GitHub's own answer asks no read (CoreDeletions, gap 9; the deleted engine's `askMergeState`, 3e5132c7
-`workflow/review.go:1926-1929`, which has no case for the read's own fact): at a read of the merge state the round's wait
-on GitHub still ends its obligation (`endRound`), and asks no `read_merge_state`. What a read answers is the daemon's
-ladder's to follow: it reads again on its own pacing while GitHub answers `unknown`, or `blocked` with part of the answer
-missing (`daemon/merge_state_reads.go:287-331` and `:345-353`, `classify.MergeAnswerIncomplete`), and the next fact of
-the issue asks again. An ask at each answer would restart the ladder at once (`mergeStateEnds`,
-`daemon/merge_state_reads.go:242-251`), so a round waiting on a `blocked` or `behind` head would read it without end. -/
+The core asks no read of the merge state here, at any fact (CoreDeletions-2's 4acf7572; Go `approval.go:676-701` at
+ee7c1f79): the engine's `askMergeState` asks each read a fact owes until S3b moves the read request to the core
+(`read_merge_state`), and two askers would read GitHub twice. -/
 def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
@@ -1322,7 +1306,7 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     st := settleRound st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
+  return endRound st ti
 
 /-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:714-749` at 1d26d7c0). A change
 only the review round reads (`roundOnly`) changes nothing where the round neither stands nor is held from its place. At
@@ -1562,13 +1546,19 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if phase == Reviewing then
     st := clearRound st ti
     st := settleRound st ti row byCompletion «at» carried ended worked
-    st := waitOnGitHub st ti
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
+  -- The deferred technical read is the one read of GitHub's merge state the core asks (4acf7572; Go `step.go:295-299` at
+  -- ee7c1f79); every other read stays the engine's (`askMergeState`) until S3b moves the read request.
+  if deferred then
+    st := (emit st { (default : Effect) with
+      kind := EffectReadMergeState
+      read := { repo := pr.repo, number := pr.number } }).2
   return settleStep st
 where
   settleStep (st : Stepping) : State × List Effect :=

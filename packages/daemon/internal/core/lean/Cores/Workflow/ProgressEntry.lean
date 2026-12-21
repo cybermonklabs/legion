@@ -773,20 +773,79 @@ theorem Contract0.waitsOne {s : State} (h : Contract0 s) : WaitsOnePerTask s := 
 /-- `Contract0`'s reruns at the merge (`RerunsAtMerge`, E). -/
 theorem Contract0.rerunsAtMerge {s : State} (h : Contract0 s) : RerunsAtMerge s := by
   unfold Contract0 Contract at h
-  exact h.2.2.2.2.1.2.2.2.2
+  exact h.2.2.2.2.1.2.2.2.2.1
 
-/-- A task that stands at no merge owes no rerun (`RerunsAtMerge`): the form a write of a task off its merge reads. -/
+/-- `Contract0`'s passed tasks, which merge nothing (`PassedMergesNothing`). -/
+theorem Contract0.passedMergesNothing {s : State} (h : Contract0 s) : PassedMergesNothing s := by
+  unfold Contract0 Contract at h
+  exact h.2.2.2.2.1.2.2.2.2.2
+
+/-- A task stands at no merge where it owes none (`RerunsAtMerge`): the form a write of a task off its merge reads. -/
 theorem Contract0.reruns_nil {s : State} (h : Contract0 s) {t : Task} (ht : t ∈ s.tasks)
     (hs : standing t ≠ Merging) : t.reruns = [] :=
   Classical.byContradiction fun hr => hs (h.rerunsAtMerge t ht hr)
 
+/-- No step of a line that merges nothing is a merge. -/
+theorem phase_ne_of_merges {t : Task} (h : merges t = false) (p : Int64) : (stepAt t p).1.phase ≠ Merging := by
+  have hall : ∀ x ∈ t.line, x.phase ≠ Merging := by
+    intro x hx hm
+    have hany : t.line.any (fun step => step.phase == Merging) = true :=
+      List.any_eq_true.mpr ⟨x, hx, by simp [hm]⟩
+    unfold merges at h
+    rw [h] at hany
+    exact Bool.false_ne_true hany
+  unfold stepAt
+  split
+  · first | decide | simp [Merging]
+  · dsimp only
+    rw [List.getD_eq_getElem?_getD]
+    cases hk : t.line[(p - 1).toNatClampNeg]? with
+    | none => first | decide | simp [Merging]
+    | some x =>
+      exact hall x (by first | exact List.mem_of_getElem? hk | exact List.mem_iff_getElem?.mpr ⟨_, hk⟩)
+
+/-- A task whose line merges nothing stands at no merge. -/
+theorem standing_ne_of_merges {t : Task} (h : merges t = false) : standing t ≠ Merging := by
+  intro hs
+  have hp := phase_ne_of_merges h t.«at»
+  unfold standing at hs
+  rcases hq : stepAt t t.«at» with ⟨step, ok⟩
+  rw [hq] at hs hp
+  dsimp only at hs hp
+  split at hs
+  · cases ok
+    · simp [Admitted, Merging] at hs
+    · exact hp (by simpa using hs)
+  · repeat' (first | (split at hs) | (simp [Held, AwaitingChildren, Verifying, Done, Merging] at hs))
+
+/-- A passed task merges nothing (`PassedMergesNothing`, read the other way round). -/
+theorem merges_of_passed {s : State} (h : PassedMergesNothing s) {t : Task} (ht : t ∈ s.tasks)
+    (hp : t.state = TaskPassed) : merges t = false := by
+  cases hm : merges t
+  · rfl
+  · exact absurd hp (h t ht hm)
+
+/-- A passed task owes no rerun: it merges nothing (`PassedMergesNothing`), so it stands at no merge (`RerunsAtMerge`).
+The form the write that makes it done (`finishAttested`) reads. -/
+theorem Contract0.passed_reruns_nil {s : State} (h : Contract0 s) {t : Task} (ht : t ∈ s.tasks)
+    (hp : t.state = TaskPassed) : t.reruns = [] :=
+  h.reruns_nil ht (standing_ne_of_merges (merges_of_passed h.passedMergesNothing ht hp))
+
+/-- `doneState` passes only a task that merges nothing. -/
+theorem merges_of_doneState {s : State} {t : Task} (h : doneState s t = TaskPassed) : merges t = false := by
+  unfold doneState at h
+  cases hm : merges t
+  · rfl
+  · rw [hm] at h
+    simp [TaskDone, TaskPassed] at h
+
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
     (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
     (h11 : NoMergeWaits s) (h12 : RerunPlaces s) (h13 : OwesFresh s) (h14 : WaitsOnePerTask s)
-    (h15 : RerunsAtMerge s) : Contract0 s := by
+    (h15 : RerunsAtMerge s) (h16 : PassedMergesNothing s) : Contract0 s := by
   unfold Contract0 Contract
   obtain ⟨h1, h4, h5, h10⟩ := h1
-  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12, h13, h14, h15⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
+  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12, h13, h14, h15, h16⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
 
 theorem Contract0.nodup {s : State} (h : Contract0 s) : (s.tasks.map (·.id)).Nodup := h.parts.1.1.1
 theorem Contract0.episodes {s : State} (h : Contract0 s) : ∀ w ∈ s.agentWaiters, w.episode ≠ 0 := h.parts.2.2.1
@@ -822,6 +881,15 @@ theorem rerunsAtMerge_view {a b : State} (ht : b.tasks.map view = a.tasks.map vi
   obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
   rw [standing_view hv.symm]
   exact h t htm (by rw [(view_eq hv).2.2.2.2.2.2.2.2.2.2]; exact hr)
+
+/-- A passed task merges nothing, read only of the tasks' views (each task's state and line). -/
+theorem passedMergesNothing_view {a b : State} (ht : b.tasks.map view = a.tasks.map view)
+    (h : PassedMergesNothing a) : PassedMergesNothing b := by
+  intro u hu hmu hp
+  obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
+  obtain ⟨-, hl, -, -, hst, -⟩ := view_eq hv
+  have hm : merges u = merges t := by unfold merges; rw [hl]
+  exact h t htm (hm.symm.trans hmu) (hst.trans hp)
 
 /-- The fresh owes read only the owed starts and the runs. -/
 theorem owesFresh_of {a b : State} (h : OwesFresh a) (ho : b.owed = a.owed) (hr : b.runs = a.runs) :
@@ -906,17 +974,17 @@ contract's other parts are given. -/
 theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
     (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h12 : RerunPlaces b)
-    (h13 : OwesFresh b) (h14 : WaitsOnePerTask b) (h15 : RerunsAtMerge b) :
+    (h13 : OwesFresh b) (h14 : WaitsOnePerTask b) (h15 : RerunsAtMerge b) (h16 : PassedMergesNothing b) :
     Contract0 b := by
   obtain ⟨h1, h2, -⟩ := h.parts
-  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11 h12 h13 h14 h15
+  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11 h12 h13 h14 h15 h16
 
 theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
     (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h13 : OwesFresh b)
     (h14 : WaitsOnePerTask b) : Contract0 b :=
   contract0_key h (key_of_view ht) hk h6 h7 h8 h9 h11 (rerunPlaces_view ht h.rerunPlaces) h13 h14
-    (rerunsAtMerge_view ht h.rerunsAtMerge)
+    (rerunsAtMerge_view ht h.rerunsAtMerge) (passedMergesNothing_view ht h.passedMergesNothing)
 
 /-- `Contract0` reads the tasks' views, the running steps' flag, the waits, the owed starts, the open runs, the
 generation, the runs and the entries. -/
@@ -1740,7 +1808,8 @@ theorem mem_set_other {l : List Task} {i : Nat} {x t : Task} (ht : t ∈ l)
 /-- A write of the task at index `i` alone: its id, line and needs kept, no hold, an occupant of its id only where it
 runs waiting for nothing or a join, and it carries what it must or its start is exempt in `Q` and it keeps its held
 start; every other task keeps its exemption from `P` in `Q`. The written task keeps its reruns, state and place, or,
-where it has reruns, stands at its merge (`hE`, `RerunsAtMerge`). -/
+where it has reruns, stands at its merge (`hE`, `RerunsAtMerge`); and it keeps its state, or merges nothing where it is
+passed (`hpm`, `PassedMergesNothing`). -/
 theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i : Nat} {u : Task}
     (hi : i < a.tasks.length) (ht : b.tasks = a.tasks.set i u) (hS : Same a { b with tasks := a.tasks })
     (hid : u.id = (a.tasks.getD i default).id) (hl : u.line = (a.tasks.getD i default).line)
@@ -1760,7 +1829,12 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       first
         | exact Or.inl ⟨rfl, rfl, rfl⟩
         | exact Or.inr fun h => (h rfl).elim
-        | (left; exact ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩)) : Core Q b := by
+        | (left; exact ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩))
+    (hpm : u.state = (a.tasks.getD i default).state ∨ (u.state = TaskPassed → merges u = false) := by
+      first
+        | exact Or.inl rfl
+        | exact Or.inr fun h => absurd h (by first | decide | (dsimp only; decide))
+        | exact Or.inl (by subst_vars; rfl)) : Core Q b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
   have hkey : b.tasks.map key3 = a.tasks.map key3 := by
@@ -1817,9 +1891,23 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
         exact h.contract.rerunsAtMerge _ (getD_mem hi) (by rw [← e1]; exact hr)
       · exact hE hr
     · exact h.contract.rerunsAtMerge v hva hr
+  -- the written task merges nothing where it is passed: as it stood (same line), or as `hpm` gives
+  have hPMb : PassedMergesNothing b := by
+    intro v hv hmv hp
+    have hf : merges v = false := by
+      rcases hcases v hv with hvu | ⟨hva, -⟩
+      · rw [hvu] at hp ⊢
+        rcases hpm with e | hpm
+        · have hmu : merges u = merges (a.tasks.getD i default) := by unfold merges; rw [hl]
+          rw [hmu]
+          exact merges_of_passed h.contract.passedMergesNothing (getD_mem hi) (e.symm.trans hp)
+        · exact hpm hp
+      · exact merges_of_passed h.contract.passedMergesNothing hva hp
+    rw [hf] at hmv
+    exact Bool.false_ne_true hmv
   refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_ (noMergeWaits_sub h11 fun w hm => ew ▸ hm) hrpb
       (owesFresh_of h.contract.owesFresh (show b.owed = a.owed from hS.owed) (show b.runs = a.runs from hS.runs))
-      (waitsOne_of h.contract.waitsOne ew eg) hEb,
+      (waitsOne_of h.contract.waitsOne ew eg) hEb hPMb,
     ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [show b.owed = a.owed from hS.owed, show b.openRuns = a.openRuns from hS.openRuns, eg]; exact this
@@ -1883,8 +1971,10 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
 
 /-- A write of the task at index `i` (`putTask`) keeps the invariant, the new start of the task exempt in `Q` (the task
 not waiting for its agent) or carried: its id, line and needs kept, no hold, an occupant of its id only where it runs
-waiting for nothing or a join, and its reruns, state and place kept or, with reruns, it stands at its merge (`hE`; a
-write off the merge reads `Contract0.reruns_nil`). The hypotheses that read the invariant take it. -/
+waiting for nothing or a join, its reruns, state and place kept or, with reruns, it stands at its merge (`hE`; a write
+off the merge reads `Contract0.reruns_nil`, the done write of a passed task `Contract0.passed_reruns_nil`), and its
+state kept or, passed, it merges nothing (`hpm`; `doneState` gives it, `merges_of_doneState`). The hypotheses that
+read the invariant take it. -/
 theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) (u : Task) (hid : u.id = (st.s.tasks.getD i default).id)
     (hl : u.line = (st.s.tasks.getD i default).line) (hn : u.needs = (st.s.tasks.getD i default).needs)
@@ -1907,11 +1997,17 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
       first
         | exact fun _ => Or.inl ⟨rfl, rfl, rfl⟩
         | exact fun _ => Or.inr fun h => (h rfl).elim
-        | exact fun _ => Or.inl ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩) :
+        | exact fun _ => Or.inl ⟨by subst_vars; rfl, by subst_vars; rfl, by subst_vars; rfl⟩)
+    (hpm : InvAt P st.s → u.state = (st.s.tasks.getD i default).state ∨
+        (u.state = TaskPassed → merges u = false) := by
+      first
+        | exact fun _ => Or.inl rfl
+        | exact fun _ => Or.inr fun h => absurd h (by first | decide | (dsimp only; decide))
+        | exact fun _ => Or.inl (by subst_vars; rfl)) :
     Keeps Q { st with s.tasks := putTask st.s.tasks i u } := by
   refine h.step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
   exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn (hh hI) hal (ho hI) hPQ
-    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp (hE hI)
+    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp (hE hI) (hpm hI)
 
 theorem grows_putTask (st : Stepping) (i : Nat) (u : Task) :
     Grows st { st with s.tasks := putTask st.s.tasks i u } := grows_of_eq rfl rfl
@@ -2464,7 +2560,7 @@ theorem keeps_takeStep {P Q : List (String × Int64)} {E : Stepping} (h : Keeps 
     (fun _ => ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
       (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩)
     (always_of_ne (by dsimp only; decide)) (fun _ o hm he => absurd he (hocc hI o hm)) hPQ
-    (Or.inr fun _ => carried_finished (Or.inl rfl) hw) (hE := Or.inr fun h => absurd hrr h)
+    (Or.inr fun _ => carried_finished (Or.inl rfl) hw) (hE := fun _ => Or.inr fun h => absurd hrr h)
 
 theorem grows_tellEnded (st : Stepping) (n : Notice) : Grows st (tellEnded st n) := (fr_tellEnded st n).2
 
@@ -2764,6 +2860,7 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, (hc.noHolds.2.2.2.2.1 t htm).2.2.2⟩
     (fun hp => absurd (hrun ▸ hp) (by decide)) (fun o hm he => absurd he (hocc hI o hm))
     (fun x hx hne => hPQ x hx hne) (Or.inr ?_) (hE := Or.inl ⟨by rw [ht], by rw [ht], by rw [ht]⟩)
+    (hpm := Or.inl (by rw [ht]))
   · exact core_same (by same_rfl) h3
   refine ⟨Or.inl hrun, Or.inr ⟨hrun, Or.inl rfl⟩, fun _ => Or.inl hstep, fun h => ?_, fun h => ?_, fun h => ?_,
     fun h => ?_, fun h => ?_, fun _ _ => ?_, fun _ h => absurd h.1.2 (by dsimp only; decide)⟩
