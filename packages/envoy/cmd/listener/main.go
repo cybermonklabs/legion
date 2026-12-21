@@ -921,6 +921,10 @@ type healthAnswer struct {
 // answers cannot turn a due not_ready into starting. Once deps is set, listenerHealth answers.
 func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if laterWaiting.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if d := deps.Load(); d != nil {
 			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
@@ -2538,6 +2542,9 @@ func main() {
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	if cfg.MachineID == "dispatch-listener" {
+		waitForLaterAfterReadiness(client, logger.Slog())
+	}
 
 	// During a rolling deploy the old task still holds the durable's push binding, and nats.Bind
 	// rejects a second one ("consumer is already bound"), so the bind is polled until the old task's
