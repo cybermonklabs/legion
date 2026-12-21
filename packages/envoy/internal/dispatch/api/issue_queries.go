@@ -1958,7 +1958,12 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Tasks)
 	w.out = append(w.out, `,"children":`...)
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
-	w.out = append(w.out, "}}"...)
+	w.out = append(w.out, '}')
+	if issue.AncestorInBacklog != nil {
+		w.out = append(w.out, `,"ancestor_in_backlog":`...)
+		w.out = strconv.AppendBool(w.out, *issue.AncestorInBacklog)
+	}
+	w.out = append(w.out, '}')
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
