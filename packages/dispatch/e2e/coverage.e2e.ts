@@ -4,6 +4,8 @@
 // last in the block's header, and its Referenced by toggle, after its words
 // (web/src/features/doc/requirement-marks.tsx). Each row opens the issue's own address in a new
 // context of alice, so no page choice is stored and the page is the one a reader lands on.
+import { setTimeout as sleep } from "node:timers/promises";
+
 import type { Locator, Page } from "@playwright/test";
 
 import {
@@ -316,6 +318,103 @@ test("a coverage read that fails is said once on the Spec tab, and each requirem
       await expect(page.getByText(words, { exact: true }), words).toHaveCount(1);
     }
     await expect(page.getByText("has no check")).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** A spec that marks no requirement, long enough at 390 px that its drawn document reaches past
+ *  the viewport, so a line the panel drew under it before it drew is pushed out of view. */
+const SPEC_WITHOUT_REQUIREMENTS = Array.from(
+  { length: 12 },
+  (_, index) => `Paragraph ${index + 1} of a spec that marks no requirement, drawn at phone width.`
+).join("\n\n");
+
+/** One layout shift of the load, and for each node it moved, whether that node is the Spec panel
+ *  or inside it. */
+interface LoadShift {
+  readonly at: number;
+  readonly sources: readonly { readonly inSpecPanel: boolean; readonly node: string }[];
+  readonly value: number;
+}
+
+interface LoadShiftWindow extends Window {
+  __loadShifts?: LoadShift[];
+}
+
+// SLOW(>=2s): one sign-in, one spec seeded, one load of the Spec tab with the document's text read
+// held 300 ms, and the load's layout shifts read once the document has drawn.
+test("on a phone, the Spec panel's no-requirement line does not move when the spec draws after the coverage read @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "COV", name: "Coverage" });
+  const issue = await createIssue({
+    project: "COV",
+    spec: SPEC_WITHOUT_REQUIREMENTS,
+    title: "A spec without requirements",
+  });
+  const coverage = await getIssueCoverage(issue.key);
+  expect(coverage.requirements ?? []).toEqual([]);
+  const alice = await asUser(browser, "alice", { viewport: { height: 844, width: 390 } });
+  try {
+    const page = await alice.newPage();
+    await page.addInitScript(() => {
+      const shifts: LoadShift[] = [];
+      (window as LoadShiftWindow).__loadShifts = shifts;
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const shift = entry as PerformanceEntry & {
+            hadRecentInput?: boolean;
+            sources?: readonly { node?: Node | null }[];
+            value?: number;
+          };
+          if (shift.hadRecentInput || typeof shift.value !== "number") continue;
+          shifts.push({
+            at: Math.round(shift.startTime),
+            sources: (shift.sources ?? []).map(({ node }) => {
+              const element = node instanceof Element ? node : (node?.parentElement ?? null);
+              return {
+                inSpecPanel: element?.closest("#issue-spec-panel") != null,
+                node: `${element?.tagName.toLowerCase() ?? "none"}${element?.id ? `#${element.id}` : ""} "${(node?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60)}"`,
+              };
+            }),
+            value: shift.value,
+          });
+        }
+      }).observe({ buffered: true, type: "layout-shift" });
+    });
+    // The coverage read answers while the document's text read, which the editor waits for
+    // before it connects and draws, is held.
+    let heldTextReads = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/artifacts/${coverage.spec_artifact_id}/text`,
+      async (route) => {
+        heldTextReads += 1;
+        // Long enough that the coverage read answers first, which is the order the race needs.
+        await sleep(300);
+        await route.continue();
+      }
+    );
+    await page.goto(`/issues/${issue.key}`);
+    await expect(liveSpec(page)).toHaveAttribute(DOCUMENT_DRAWN, "true");
+    await expect(page.getByText("This spec marks no requirements.", { exact: true })).toHaveCount(
+      1
+    );
+    expect(heldTextReads).toBeGreaterThan(0);
+    // Layout shifts reach the observer on a later frame than the one that drew them.
+    await page.evaluate(async () => {
+      const frames = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+      await frames.promise;
+    });
+
+    const shifts = await page.evaluate(() => (window as LoadShiftWindow).__loadShifts ?? []);
+    const cls = shifts.reduce((sum, shift) => sum + shift.value, 0);
+    console.log(JSON.stringify({ check: "spec-panel-shift", cls, shifts, width: 390 }));
+    expect(shifts.filter((shift) => shift.sources.some((source) => source.inSpecPanel))).toEqual(
+      []
+    );
+    expect(cls).toBeLessThanOrEqual(0.1);
   } finally {
     await alice.close();
   }
