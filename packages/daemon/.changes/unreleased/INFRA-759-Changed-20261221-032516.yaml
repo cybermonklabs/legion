@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The repository cache's `lattice.objects.v1` service answers a call on an id it holds as another
+  kind than the call asks for with `FAILED_PRECONDITION`, naming the id, the kind found and the
+  kind asked for: a tree or a blob to `CommitTree` or `Manifest`, a commit or a blob to `Tree`, a
+  tag to `Read`. Before, the first three were `INVALID_ARGUMENT` and a tag to `Read` was
+  `NOT_FOUND`. `INVALID_ARGUMENT` is now a malformed request alone (an id that is not 20 bytes, or a
+  repository name that is not `owner/name`), and `NOT_FOUND` an id the cache does not hold.
+time: 2026-12-21T03:25:16Z
+custom:
+  Issue: INFRA-759

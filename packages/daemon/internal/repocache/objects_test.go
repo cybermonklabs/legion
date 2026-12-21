@@ -834,6 +834,178 @@ func TestObjectsRefuseOtherRepo(t *testing.T) {
 	}
 }
 
+// askObject makes one call of the Objects service on one id, as a client makes it, and reads the
+// answer whole: what ended the call, or nil where it was answered. Has answers an absent id with
+// no error, so only a malformed request ends it.
+func askObject(ctx context.Context, client objectsv1.ObjectsClient, call, repo string, id []byte) error {
+	switch call {
+	case "CommitTree":
+		_, err := client.CommitTree(ctx, &objectsv1.CommitTreeRequest{Repo: repo, CommitId: id})
+		return err
+	case "Has":
+		_, err := client.Has(ctx, &objectsv1.HasRequest{Repo: repo, Ids: [][]byte{id}})
+		return err
+	case "Tree":
+		stream, err := client.Tree(ctx, &objectsv1.TreeRequest{Repo: repo, TreeId: id})
+		if err != nil {
+			return err
+		}
+		return drain(stream.Recv)
+	case "Manifest":
+		stream, err := client.Manifest(ctx, &objectsv1.ManifestRequest{Repo: repo, CommitId: id})
+		if err != nil {
+			return err
+		}
+		return drain(stream.Recv)
+	case "Read":
+		stream, err := client.Read(ctx, &objectsv1.ReadRequest{Repo: repo, Ids: [][]byte{id}})
+		if err != nil {
+			return err
+		}
+		return drain(stream.Recv)
+	}
+	return fmt.Errorf("the Objects service has no call %q", call)
+}
+
+// drain receives with recv until the stream ends, and returns what ended it: nil at its end.
+func drain[T any](recv func() (T, error)) error {
+	for {
+		if _, err := recv(); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+}
+
+// kindCache is a ready cache whose clone holds a commit of layeredTree, and the ids of an object of
+// each kind in it: the commit, its tree, a blob of it, and a tag of the commit.
+type kindCache struct {
+	c                       *running
+	client                  objectsv1.ObjectsClient
+	commit, tree, blob, tag string
+}
+
+// newKindCache starts a kindCache. The cache fetches with --no-tags, so the tag is written into its
+// clone. Control: git holds each id as the kind the field names.
+func newKindCache(t *testing.T) kindCache {
+	t.Helper()
+	remote := newRemote(t)
+	head := pushTree(t, remote, "layered", layeredTree(t))
+	c := start(t, testOptions(t, newTestRunner(t, remote)))
+	c.ready(t)
+	k := kindCache{
+		c: c, client: c.objects(t, c.bearer(t)), commit: head,
+		tree: git(t, remote, "rev-parse", head+"^{tree}"), blob: git(t, remote, "rev-parse", head+":README.md"),
+	}
+	k.tag = gitStdin(t, c.dir(), "object "+head+"\ntype commit\ntag v1\ntagger A U Thor <author@example.com> 0 +0000\n\nv1\n", "hash-object", "-t", "tag", "-w", "--stdin")
+	for id, kind := range map[string]string{k.commit: "commit", k.tree: "tree", k.blob: "blob", k.tag: "tag"} {
+		if got := git(t, c.dir(), "cat-file", "-t", id); got != kind {
+			t.Fatalf("control: the clone holds %s as a %s, want a %s", id, got, kind)
+		}
+	}
+	return k
+}
+
+// A call on an id the repository holds as another kind than the call asks for is
+// FAILED_PRECONDITION naming the id, the kind found and the kind asked for: CommitTree and Manifest
+// ask for a commit, Tree for a tree, and Read for a commit, a tree or a blob, so a tag. Control:
+// git holds each id as the kind named (newKindCache), and each call on an id of the kind it asks for
+// is answered.
+func TestObjectsKindMismatchIsFailedPrecondition(t *testing.T) {
+	k := newKindCache(t)
+	ctx := testwait.Context(t)
+	for _, c := range []struct{ call, id, found, asked string }{
+		{"CommitTree", k.tree, "tree", "commit"},
+		{"CommitTree", k.blob, "blob", "commit"},
+		{"Manifest", k.tree, "tree", "commit"},
+		{"Manifest", k.blob, "blob", "commit"},
+		{"Tree", k.commit, "commit", "tree"},
+		{"Tree", k.blob, "blob", "tree"},
+		{"Read", k.tag, "tag", "commit, tree or blob"},
+	} {
+		err := askObject(ctx, k.client, c.call, "acme/widgets", rawID(t, c.id))
+		if want := c.id + " is a " + c.found + ", not the " + c.asked + " asked for"; status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s of the %s %s answered %v, want FAILED_PRECONDITION saying %q", c.call, c.found, c.id, err, want)
+		}
+	}
+	for call, id := range map[string]string{"CommitTree": k.commit, "Manifest": k.commit, "Tree": k.tree, "Read": k.blob} {
+		if err := askObject(ctx, k.client, call, "acme/widgets", rawID(t, id)); err != nil {
+			t.Errorf("control: %s of %s, an id of the kind it asks for, answered %v", call, id, err)
+		}
+	}
+}
+
+// A malformed request is INVALID_ARGUMENT on every call: an id that is not 20 bytes, or a
+// repository name that is not owner/name. A well-formed request is never INVALID_ARGUMENT, whatever
+// the kind of the object it names. Control: each call with the repository's name and a 20-byte id of
+// the kind it asks for is answered.
+func TestObjectsMalformedRequestIsInvalidArgument(t *testing.T) {
+	k := newKindCache(t)
+	ctx := testwait.Context(t)
+	for call, id := range map[string]string{"CommitTree": k.commit, "Manifest": k.commit, "Tree": k.tree, "Read": k.blob, "Has": k.blob} {
+		raw := rawID(t, id)
+		for _, bad := range []struct {
+			what, repo string
+			id         []byte
+		}{
+			{"an empty id", "acme/widgets", nil},
+			{"a 19-byte id", "acme/widgets", raw[:19]},
+			{"a 21-byte id", "acme/widgets", append(slices.Clone(raw), 0)},
+			{"the repository name acme/-widgets", "acme/-widgets", raw},
+		} {
+			if err := askObject(ctx, k.client, call, bad.repo, bad.id); status.Code(err) != codes.InvalidArgument {
+				t.Errorf("%s with %s answered %v, want INVALID_ARGUMENT", call, bad.what, err)
+			}
+		}
+		if err := askObject(ctx, k.client, call, "acme/widgets", raw); err != nil {
+			t.Errorf("control: %s of %s, well formed and of the kind it asks for, answered %v", call, id, err)
+		}
+	}
+	for call, id := range map[string]string{"CommitTree": k.tree, "Manifest": k.blob, "Tree": k.blob, "Read": k.tag} {
+		if err := askObject(ctx, k.client, call, "acme/widgets", rawID(t, id)); status.Code(err) == codes.InvalidArgument {
+			t.Errorf("%s of %s, a well-formed request for an object of another kind, answered %v", call, id, err)
+		}
+	}
+}
+
+// An id the repository does not hold is NOT_FOUND naming it on every call that reads an object, and
+// Has answers it absent; a tree entry that names an object the repository lacks is NOT_FOUND naming
+// that object; and an id the repository holds is never NOT_FOUND, whatever its kind. Control: git
+// finds neither missing id in the clone, finds each held one, and Has answers a held blob present.
+func TestObjectsAbsentIDIsNotFound(t *testing.T) {
+	k := newKindCache(t)
+	ctx := testwait.Context(t)
+	isolated := fixturegit.Isolated(t, t.TempDir())
+	absent, gone := strings.Repeat("fedcba9876", 4), strings.Repeat("0123456789", 4)
+	lacking := gitStdin(t, k.c.dir(), "100644 blob "+gone+"\tgone.txt\n", "mktree", "--missing")
+	for _, id := range []string{absent, gone} {
+		if _, err := isolated.Try(k.c.dir(), "git", "cat-file", "-e", id); err == nil {
+			t.Fatalf("control: the clone holds %s, which the test takes as missing", id)
+		}
+	}
+	for _, call := range []string{"CommitTree", "Manifest", "Tree", "Read"} {
+		if err := askObject(ctx, k.client, call, "acme/widgets", rawID(t, absent)); status.Code(err) != codes.NotFound || !strings.Contains(err.Error(), absent) {
+			t.Errorf("%s of %s, which the repository does not hold, answered %v, want NOT_FOUND naming it", call, absent, err)
+		}
+	}
+	answer, err := k.client.Has(ctx, &objectsv1.HasRequest{Repo: "acme/widgets", Ids: [][]byte{rawID(t, absent), rawID(t, k.blob)}})
+	if err != nil || !slices.Equal(answer.GetPresent(), []bool{false, true}) {
+		t.Errorf("Has of %s and the blob %s answered %v (%v), want [false true]", absent, k.blob, answer.GetPresent(), err)
+	}
+	if err := askObject(ctx, k.client, "Tree", "acme/widgets", rawID(t, lacking)); status.Code(err) != codes.NotFound || !strings.Contains(err.Error(), gone) {
+		t.Errorf("Tree of %s, whose entry names %s, which the repository lacks, answered %v, want NOT_FOUND naming %s", lacking, gone, err, gone)
+	}
+	for call, id := range map[string]string{"CommitTree": k.tree, "Manifest": k.blob, "Tree": k.blob, "Read": k.tag} {
+		if _, err := isolated.Try(k.c.dir(), "git", "cat-file", "-e", id); err != nil {
+			t.Fatalf("control: the clone does not hold %s: %v", id, err)
+		}
+		if err := askObject(ctx, k.client, call, "acme/widgets", rawID(t, id)); status.Code(err) == codes.NotFound {
+			t.Errorf("%s of %s, which the repository holds as another kind, answered %v", call, id, err)
+		}
+	}
+}
+
 // treeRead is what a client took from one Tree stream: the entries, the first chunk's body size,
 // each chunk's entry count and encoded entry bytes, and what ended the stream (nil at its end).
 type treeRead struct {

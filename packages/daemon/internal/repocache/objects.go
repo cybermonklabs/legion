@@ -55,10 +55,12 @@ var objectRead func(id string)
 // objectService is lattice.objects.v1.Objects over the cache's clone (K1): the default branch's
 // commits, trees and blobs, each read from git and hashed as it is read; Read sends an object as
 // K1's chunks, and Tree and CommitTree answer only once the object's bytes give its id (sendChunks,
-// readOne). A repository name that is not owner/name is INVALID_ARGUMENT; another repository, and
-// every object the clone does not hold, is NOT_FOUND; and every call is UNAVAILABLE until the cache
-// has a narrowed clone to serve. Its calls reach it
-// through authorized, as /tar's do, so a call without the cache's token never gets here.
+// readOne). A repository name that is not owner/name, or an id that is not 20 bytes, is
+// INVALID_ARGUMENT; another repository, and every object the clone does not hold, is NOT_FOUND; an
+// object the clone holds as another kind than the call asks for is FAILED_PRECONDITION
+// (kindMismatch); and every call is UNAVAILABLE until the cache has a narrowed clone to serve. Its
+// calls reach it through authorized, as /tar's do, so a call without the cache's token never gets
+// here.
 type objectService struct {
 	objectsv1.UnimplementedObjectsServer
 	c *cache
@@ -142,6 +144,14 @@ func grpcError(err error) error {
 	return status.Error(codes.Internal, err.Error())
 }
 
+// kindMismatch answers a call that asks for an object of kind asked, on an id the clone holds as
+// kind found: FAILED_PRECONDITION naming the id and both kinds. It is neither NOT_FOUND, a missing
+// id, nor INVALID_ARGUMENT, a malformed request: the request was sound and the object is there, as
+// another kind.
+func kindMismatch(id, found, asked string) error {
+	return status.Errorf(codes.FailedPrecondition, "%s is a %s, not the %s asked for", id, found, asked)
+}
+
 // readOne is the object id, of kind want, read whole and checked against its id: a commit or a tree
 // the service parses.
 func (s *objectService) readOne(ctx context.Context, id, want string) ([]byte, error) {
@@ -151,7 +161,7 @@ func (s *objectService) readOne(ctx context.Context, id, want string) ([]byte, e
 			return status.Errorf(codes.NotFound, "%s: %s holds no such object", id, s.c.opts.Repo)
 		}
 		if info.kind != want {
-			return status.Errorf(codes.InvalidArgument, "%s is a %s, not a %s", id, info.kind, want)
+			return kindMismatch(id, info.kind, want)
 		}
 		object, err := io.ReadAll(read)
 		if err != nil {
@@ -273,7 +283,7 @@ func (s *objectService) Manifest(request *objectsv1.ManifestRequest, stream grpc
 	case !infos[0].found:
 		return status.Errorf(codes.NotFound, "%s: %s holds no such commit", id, s.c.opts.Repo)
 	case infos[0].kind != "commit":
-		return status.Errorf(codes.InvalidArgument, "%s is a %s, not a commit", id, infos[0].kind)
+		return kindMismatch(id, infos[0].kind, "commit")
 	}
 	send := func(entry *objectsv1.ManifestEntry) error { return stream.Send(entry) }
 	copied, err := os.Open(filepath.Join(s.c.opts.Root, manifestDir, id+".gz"))
@@ -309,7 +319,7 @@ func (s *objectService) Read(request *objectsv1.ReadRequest, stream grpc.ServerS
 		}
 		served, ok := servedKinds[info.kind]
 		if !ok {
-			return status.Errorf(codes.NotFound, "%s is a %s, which this service does not serve", id, info.kind)
+			return kindMismatch(id, info.kind, "commit, tree or blob")
 		}
 		return sendChunks(stream.Send, id, request.GetIds()[i], info.kind, served, info.size, body)
 	}))
@@ -335,7 +345,8 @@ func (s *objectService) Has(ctx context.Context, request *objectsv1.HasRequest) 
 	return &objectsv1.HasResponse{Present: present}, nil
 }
 
-// servedKinds are the kinds of git object the service answers, as git names them: a tag is none.
+// servedKinds are the kinds of git object the service answers, as git names them: a tag is none, so
+// Read of a tag is FAILED_PRECONDITION and Has answers it absent.
 var servedKinds = map[string]objectsv1.ObjectKind{
 	"commit": objectsv1.ObjectKind_COMMIT, "tree": objectsv1.ObjectKind_TREE, "blob": objectsv1.ObjectKind_BLOB,
 }
