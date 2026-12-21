@@ -211,6 +211,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	body := map[string]any{}
 	var headers http.Header
 	var exchange identifierExchangeHook
+	var rewriteRun *identifierWToBRewriteRun
 	switch {
 	case strings.Contains(pattern, "credential-") || strings.Contains(pattern, "machine-login") || strings.Contains(pattern, "signins/"):
 		path = strings.ReplaceAll(path, "{id}", "actrow-record")
@@ -294,6 +295,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		path = strings.ReplaceAll(path, "{id}", id)
 		if rewrite {
 			exchange = actRowHoldRewrite(t, env, id)
+			rewriteRun = &identifierWToBRewriteRun{Outcome: actRowRewriteOutcome(actRowRewriteReply)}
 		}
 		switch {
 		case strings.HasSuffix(pattern, "/answer") || strings.HasPrefix(entry.Branch, "state:answered"):
@@ -554,6 +556,7 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	if exchange.Read != nil {
 		req.ExchangeHook = exchange
 	}
+	req.RewriteRun = rewriteRun
 	return req
 }
 
@@ -637,6 +640,21 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 		return minted(actRowBroadcastTarget, "pending", "recipients.0.message.id", "message.created")
 	}
 	return nil
+}
+
+// actRowRewriteOutcome is the ask_rewrites state a rewrite run ends in on B when the stand-in
+// answers its model call with reply: the run reads the rewritten question from the reply's body
+// (reviewer.Text, reviewer/record.go:39-50 at da72fb0f), and an empty question breaks a question's
+// bound (validateAskQuestion, api/asks.go:66-70; rewriteTrouble, api/ask_rewrite.go:448), so the
+// run fails (failAskRewrite, :940); a reply with a question is written (:670).
+func actRowRewriteOutcome(reply string) string {
+	var text struct {
+		Body string `json:"body"`
+	}
+	if json.Unmarshal([]byte(reply), &text) != nil || strings.TrimSpace(text.Body) == "" {
+		return "failed"
+	}
+	return "rewritten"
 }
 
 const (
@@ -1012,4 +1030,69 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestIdentifierActRowRewriteRunHoldsWB52ToItsScript drives refusal-build's W-to-B comparison
+// (identifierRefusalBuildFixture with the rewrite case's scripted run, as compareWarningAnswer
+// gives it, then identifierWarningComparison) of a rewrite case's ask_rewrites row. The stand-in's
+// scripted reply holds no question, so the run is predicted failed (actRowRewriteOutcome), and B's
+// failed row, its model aid times null, compares equal under WB-52; a rewritten row, a failed row
+// holding a time, and the same row with no scripted run each fail.
+func TestIdentifierActRowRewriteRunHoldsWB52ToItsScript(t *testing.T) {
+	t.Parallel()
+	if got := actRowRewriteOutcome(actRowRewriteReply); got != "failed" {
+		t.Fatalf("the stand-in's scripted reply holds no question, so its run must be predicted failed, got %s", got)
+	}
+	if got := actRowRewriteOutcome(`{"kind":"ask","body":"Which option should proceed?"}`); got != "rewritten" {
+		t.Fatalf("a reply with a question must be predicted rewritten, got %s", got)
+	}
+	const pattern, path = "/api/v2/asks/{id}/rewrites", "/api/v2/asks/a-1/rewrites"
+	inbox := `{"kind":"person","id":"` + idRefPersonEmail + `","state":"inbox"}`
+	rewriting := wtobTestEvent(7, "ask.rewriting", map[string]any{"id": "a-1"})
+	seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: http.MethodPost, Pattern: pattern, Branch: "person-token"})
+	judge := func(run *identifierWToBRewriteRun, wImage, bImage map[string]any) identifierComparisonResult {
+		t.Helper()
+		req := identifierBuiltRequest{Method: http.MethodPost, Path: path, Body: `{}`, RewriteRun: run}
+		sent := &identifierSentRequest{Method: http.MethodPost, Pattern: pattern, Path: path, ContentType: "application/json", Body: []byte(req.Body)}
+		side := func(i int, image map[string]any, body string) identifierObservedAnswer {
+			a := wtobTestAnswer(i, http.StatusOK, body, nil)
+			a.Method = http.MethodPost
+			a.RequestEffects = wtobTestDelta(i, map[string][]r4TableRow{
+				"events":       {rewriting},
+				"ask_rewrites": {wtobFxRow("ask_id=a-1", "added", nil, image)},
+			}, nil)
+			return a
+		}
+		w := side(0, wImage, `{"id":"x-1","started":true}`+"\n")
+		b := side(1, bImage, `{"id":"x-1","started":true,"write_recipients":{"known":false,"items":[`+inbox+`],"event_ids":[7]}}`+"\n")
+		b.Sent = sent
+		fixture, err := identifierRefusalBuildFixture(compareWToB, b, seeds, identifierWToBFixture{RewriteRun: req.RewriteRun})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identifierWarningComparison(compareWToB, "refusal-build/r02-post-api-v2-asks-id-rewrites-q-session-person-token/ordinary", w, b, req, req, nil, fixture,
+			newIdentifierIDBinder(), nil, identifierEffectConfig{})
+	}
+	scripted := &identifierWToBRewriteRun{Outcome: actRowRewriteOutcome(actRowRewriteReply)}
+	row := func(state string, times ...any) map[string]any {
+		image := map[string]any{"ask_id": "a-1", "state": state}
+		if len(times) == 2 {
+			image["first_text_at"], image["refined_at"] = times[0], times[1]
+		}
+		return image
+	}
+	if res := judge(scripted, row("failed"), row("failed", nil, nil)); !res.Equal {
+		t.Fatalf("the scripted failed run's row must compare equal under WB-52: %v", res.Differences)
+	}
+	failsNaming := func(what, want string, res identifierComparisonResult) {
+		t.Helper()
+		if res.Equal || !strings.Contains(strings.Join(res.Differences, "\n"), want) {
+			t.Errorf("%s: must fail naming %q: equal=%t %v", what, want, res.Equal, res.Differences)
+		}
+	}
+	at := wtobTestWindows[1].Start.Add(time.Second).Format(time.RFC3339Nano)
+	failsNaming("a rewritten row where the stand-in scripts a failed run", "WB-52",
+		judge(scripted, row("rewritten"), row("rewritten", at, nil)))
+	failsNaming("a failed row holding a time", "WB-52", judge(scripted, row("failed"), row("failed", at, nil)))
+	failsNaming("the row with no scripted run", "first_text_at unexpected member on right", judge(nil, row("failed"), row("failed", nil, nil)))
 }

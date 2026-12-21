@@ -63,6 +63,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-50", wtobV3TestWB50)
 	t.Run("WB-51", wtobV3TestWB51)
 	t.Run("WB-52", wtobV3TestWB52)
+	t.Run("WB-52-rewrite", wtobV3TestWB52Rewrite)
 	t.Run("WB-53", wtobV3TestWB53)
 }
 

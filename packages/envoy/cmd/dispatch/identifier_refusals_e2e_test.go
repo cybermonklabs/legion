@@ -205,7 +205,10 @@ type identifierBuiltRequest struct {
 	// events B's answer names and each stored value the selection reads (identifierRecipientSeeds),
 	// from which refusal-build predicts WB-1's value for a route whose class has items. Nil where
 	// the builder fills none.
-	RecipientSeeds    *identifierRecipientSeeds
+	RecipientSeeds *identifierRecipientSeeds
+	// RewriteRun is, on a request that starts an ask's rewrite, the run the case's model stand-in
+	// scripts, which refusal-build gives WB-52's ask_rewrites rule (identifierWToBFixture.RewriteRun).
+	RewriteRun        *identifierWToBRewriteRun
 	AfterWarningWrite func(t *testing.T, stack *identifierRoleStack, ans httpAnswer)
 	// AfterBaseWrite runs on B's answer to a control or answered-by form in refusal-build, as
 	// AfterWarningWrite runs on W's answer in warning-build.
@@ -8722,7 +8725,9 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
-	fixture, err := identifierRefusalBuildFixture(mode, right, req.RecipientSeeds, identifierInboxCountsFixture(t, right, rightStack))
+	base := identifierInboxCountsFixture(t, right, rightStack)
+	base.RewriteRun = req.RewriteRun
+	fixture, err := identifierRefusalBuildFixture(mode, right, req.RecipientSeeds, base)
 	if err != nil {
 		t.Errorf("%s (%s): WB-1's prediction: %v", id, form, err)
 	}
