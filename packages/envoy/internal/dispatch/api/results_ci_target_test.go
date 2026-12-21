@@ -279,9 +279,11 @@ func TestATargetFailureInAnyConfigurationFailsAConfiguredCheck(t *testing.T) {
 }
 
 // TestTheMergeBotGateReadsATargetCheckFromStoredReports holds the gate to the reports CI stored at
-// #70's head for a check that names a Bazel target. The check names #70's branch, so beside its
-// read at the head, which answers a job check from the bot's snapshot, the gate makes its ordinary
-// read, which lists GitHub's check runs for a job check: neither lists a page for the target.
+// #70's head for a check that names a Bazel target, in both forms the gate reads a check. A check
+// that names no branch is answered by the gate's read at the head alone, which answers a job check
+// from the bot's snapshot. A check that names #70's branch also gets the gate's ordinary read,
+// which lists GitHub's check runs for a job check and decides the check. Neither read lists a page
+// for the target.
 func TestTheMergeBotGateReadsATargetCheckFromStoredReports(t *testing.T) {
 	// Not parallel: pmdoc.CreateStagedForTest sets the process-wide permission to create staged elements.
 	restore := pmdoc.CreateStagedForTest()
@@ -304,23 +306,35 @@ func TestTheMergeBotGateReadsATargetCheckFromStoredReports(t *testing.T) {
 			gateSelection(t, r, true)
 		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := newGateRig(t, ciCheckBlock("target", `ci_target="`+targetLabel+`" negative_control="Fail the target." branches="`+branch+`"`))
-			r.head(t, 70, branch, headCommit, nil)
-			row.arrange(t, r)
-			results, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, r.evidence)
-			// This comes before the answer, which a read of check runs would also get wrong, so the
-			// failure names the read.
-			if reads := r.github.allReads(); reads != 0 {
-				t.Fatalf("the gate listed %d pages of check runs for a target check", reads)
+		for _, named := range []bool{false, true} {
+			form := "naming no branch"
+			if named {
+				form = "naming #70's branch"
 			}
-			if err != nil {
-				t.Fatalf("the gate's answer: %v", err)
-			}
-			if failing := slices.Contains(results.Failing, "target"); failing != row.failing || !results.Read {
-				t.Fatalf("the gate answers %+v, want target failing %t", results, row.failing)
-			}
-		})
+			t.Run(row.name+", "+form, func(t *testing.T) {
+				attributes := `ci_target="` + targetLabel + `" negative_control="Fail the target."`
+				if named {
+					attributes += ` branches="` + branch + `"`
+				}
+				r := newGateRig(t, ciCheckBlock("target", attributes))
+				if named {
+					r.head(t, 70, branch, headCommit, nil)
+				}
+				row.arrange(t, r)
+				results, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, r.evidence)
+				// This comes before the answer, which a read of check runs would also get wrong, so
+				// the failure names the read.
+				if reads := r.github.allReads(); reads != 0 {
+					t.Fatalf("the gate listed %d pages of check runs for a target check", reads)
+				}
+				if err != nil {
+					t.Fatalf("the gate's answer: %v", err)
+				}
+				if failing := slices.Contains(results.Failing, "target"); failing != row.failing || !results.Read {
+					t.Fatalf("the gate answers %+v, want target failing %t", results, row.failing)
+				}
+			})
+		}
 	}
 }
 
