@@ -232,6 +232,11 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 				if w.stack != nil {
 					w.readyRead = r4AwaitListenerReady(t, w.stack, label, r4ListenerReadyLead(t, w.stack, label, nested, bound))
 				}
+				if !nested && strings.HasPrefix(s.Role, "H") && s.Creds.PersonCookie != nil && strings.Contains(t.Name(), "delivery-title/resolve-error") && identifierProbeSignInAged.CompareAndSwap(false, true) {
+					_, err := s.Pool.Exec(context.Background(), `UPDATE people SET confirmed_at = now() - interval '1 hour' + interval '10 seconds' WHERE email = $1`, idRefPersonEmail)
+					left, _ := s.signInConfirmationLapse(context.Background())
+					t.Logf("probe-sign-in: role=%s case=%s label=%q set the confirmation to lapse in 10s after the settle's first pass, as a later wait leaves it: lapse=%s err=%v", s.Role, t.Name(), label, left.Round(time.Millisecond), err)
+				}
 			}, func() (time.Duration, bool, error) {
 				if lead <= 0 || s.Creds.PersonCookie == nil {
 					return 0, false, nil
@@ -315,6 +320,9 @@ func identifierSettleUntilSignInStands(lead time.Duration, settle func(), lapse 
 		}
 	}
 }
+
+// identifierProbeSignInAged is the never-merged probe's: whether it has aged H's confirmation once.
+var identifierProbeSignInAged atomic.Bool
 
 // r4AwaitDuePasses first gives every project of s's database its meaning vector partition, as the
 // core's settle does (settlePartitions), which the index build loop's next pass would otherwise
