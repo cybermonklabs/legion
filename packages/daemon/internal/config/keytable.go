@@ -457,7 +457,7 @@ var topLevelKeys = func() []keyDescriptor {
 				"By default, a `blocked_by` link waits for `done`. " +
 				"With this setting on, the wait can also end when a controller read confirms the required merges into the default branch. " +
 				"A daemon of an earlier release refuses the key at load (`unknown key blocker_merge_ends_wait`), so remove it from `legion.yaml` before you pin such a release.",
-			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.BlockerMergeEndsWait = v }),
+			Read: reads(readBool, func(f *fileConfig, v *bool) { f.BlockerMergeEndsWait = v }),
 		},
 		{
 			Name: "controller_turn_bound_minutes", Default: "`90`", RequiredBy: "no",
