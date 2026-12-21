@@ -20,7 +20,7 @@ var errorInterface = types.Universe.Lookup("error").Type().Underlying().(*types.
 
 // readCensus reads what the capability census reads of n: each place its own body builds,
 // converts to, uses or tests an error, names an API code, reads the stored rows or calls an access
-// predicate, and the shape of its signature.
+// predicate, the shape of its signature, and, for an error type's own Is or As, what it matches.
 func (b *builder) readCensus(n *node) {
 	info := b.pass.TypesInfo
 	add := func(at token.Pos, kind CensusKind, name string) {
@@ -54,6 +54,20 @@ func (b *builder) readCensus(n *node) {
 		return true
 	})
 	b.readShape(n)
+	if n.object == nil || !MatchMethod(n.object) {
+		return
+	}
+	sentinels, asserted, read := Matches(info, n.object, n.body)
+	if !read {
+		add(n.at, MatchesUnread, namedName(n.object.Signature().Recv().Type()))
+		return
+	}
+	for _, name := range sentinels {
+		add(n.at, MatchesVar, name)
+	}
+	for _, name := range asserted {
+		add(n.at, MatchesType, name)
+	}
 }
 
 // readCensusCall reads one call: a conversion to an error type, an error tested, an access
@@ -161,6 +175,130 @@ func Rendering(fn *types.Func) bool {
 		return params.Len() == 1 && results.Len() == 1 && types.Identical(results.At(0).Type(), types.Typ[types.Bool])
 	}
 	return false
+}
+
+// MatchMethod reports whether fn is an error type's own Is or As method, as errors.Is and
+// errors.As call it: Is(error) bool or As(any) bool, of a type whose value or pointer is an error.
+func MatchMethod(fn *types.Func) bool {
+	sig := fn.Signature()
+	if (fn.Name() != "Is" && fn.Name() != "As") || !Rendering(fn) || errorTypeName(sig.Recv().Type()) == "" {
+		return false
+	}
+	param := sig.Params().At(0).Type()
+	switch fn.Name() {
+	case "Is":
+		return types.Identical(param, types.Universe.Lookup("error").Type())
+	case "As":
+		iface, ok := param.Underlying().(*types.Interface)
+		return ok && iface.Empty()
+	}
+	return false
+}
+
+// Matches is what fn, a MatchMethod with body, makes errors.Is or errors.As find a value of its
+// type as: the package-level errors an Is compares its target with (sentinels), and the types an
+// As asserts its target to point to (asserted). An Is is read where its body is one return of a
+// condition built with || and && from target == <a package-level error>, a test of target against
+// nil and parts that do not use target; an As where its every use of target asserts it to a
+// pointer. read is false for any other form, whose matches the census cannot tell.
+func Matches(info *types.Info, fn *types.Func, body *ast.BlockStmt) (sentinels, asserted []string, read bool) {
+	target := fn.Signature().Params().At(0)
+	uses := func(root ast.Node) bool {
+		found := false
+		ast.Inspect(root, func(visited ast.Node) bool {
+			if ident, ok := visited.(*ast.Ident); ok && info.Uses[ident] == target {
+				found = true
+			}
+			return !found
+		})
+		return found
+	}
+	if fn.Name() == "As" {
+		asserting := map[*ast.Ident]bool{}
+		read = true
+		ast.Inspect(body, func(visited ast.Node) bool {
+			assertion, ok := visited.(*ast.TypeAssertExpr)
+			if !ok || assertion.Type == nil {
+				return true
+			}
+			ident, isIdent := ast.Unparen(assertion.X).(*ast.Ident)
+			pointer, isPointer := assertion.Type.(*ast.StarExpr)
+			if !isIdent || info.Uses[ident] != target {
+				return true
+			}
+			name := ""
+			if isPointer {
+				name = namedName(info.TypeOf(pointer.X))
+			}
+			if name == "" {
+				read = false
+				return true
+			}
+			asserting[ident] = true
+			asserted = append(asserted, name)
+			return true
+		})
+		ast.Inspect(body, func(visited ast.Node) bool {
+			if ident, ok := visited.(*ast.Ident); ok && info.Uses[ident] == target && !asserting[ident] {
+				read = false
+			}
+			return read
+		})
+		return nil, asserted, read
+	}
+	var match func(expression ast.Expr) bool
+	match = func(expression ast.Expr) bool {
+		expression = ast.Unparen(expression)
+		if !uses(expression) {
+			return true
+		}
+		binary, ok := expression.(*ast.BinaryExpr)
+		if !ok {
+			return false
+		}
+		switch binary.Op {
+		case token.LOR, token.LAND:
+			return match(binary.X) && match(binary.Y)
+		case token.EQL, token.NEQ:
+		default:
+			return false
+		}
+		other := binary.Y
+		if ident, ok := ast.Unparen(binary.Y).(*ast.Ident); ok && info.Uses[ident] == target {
+			other = binary.X
+		} else if ident, ok := ast.Unparen(binary.X).(*ast.Ident); !ok || info.Uses[ident] != target {
+			return false
+		}
+		if _, isNil := info.Uses[identOf(other)].(*types.Nil); isNil {
+			return true
+		}
+		variable, _ := info.Uses[identOf(other)].(*types.Var)
+		if binary.Op != token.EQL || !packageLevel(variable) || !types.Implements(variable.Type(), errorInterface) {
+			return false
+		}
+		sentinels = append(sentinels, objectName(variable))
+		return true
+	}
+	if len(body.List) != 1 {
+		return nil, nil, false
+	}
+	ret, ok := body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 || !match(ret.Results[0]) {
+		return nil, nil, false
+	}
+	return sentinels, nil, true
+}
+
+// identOf is the identifier expression is, or the name a qualified identifier selects; nil for
+// any other expression.
+func identOf(expression ast.Expr) *ast.Ident {
+	switch e := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		return e
+	case *ast.SelectorExpr:
+		return e.Sel
+	}
+	return nil
 }
 
 // comparedIdents is each identifier of body, outside its literals, that an error comparison or test

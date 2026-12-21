@@ -368,6 +368,7 @@ func (r *run) heldBy(stop heldStop) map[string]int {
 		return items
 	}
 	w := r.walkFrom(stop.route)
+	w.pinning = true
 	maps.Copy(w.converted, r.routeTypes)
 	for _, n := range stop.nodes {
 		if !w.visited[n] {
@@ -494,7 +495,8 @@ type heldRefusal struct {
 // refusalsOf is each code of each refusal n's own body makes, once per place and code, as the
 // inventory counts a rule's: w.made for a function of package api, and for one of another package
 // its refusals less the site stops. A constructor's or a writer's are its caller's, so they count
-// only where n is the stopped function itself.
+// only where n is the stopped function itself, or the walk reached it through a call that does not
+// name it (dispatchedTo).
 func (w *walk) refusalsOf(n *node, stopped bool) []heldRefusal {
 	type place struct {
 		at   token.Pos
@@ -521,7 +523,7 @@ func (w *walk) refusalsOf(n *node, stopped bool) []heldRefusal {
 		}
 		return refusals
 	}
-	if n.inherits && !stopped {
+	if n.inherits && !stopped && !w.dispatchedTo(n) {
 		return nil
 	}
 	for _, refusal := range w.made(n) {

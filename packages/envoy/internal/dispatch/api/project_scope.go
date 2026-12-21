@@ -175,27 +175,42 @@ type projectResolver func(ctx context.Context, q queryer, path pathValues) (proj
 // resolverOf is the resolver of the object a route's path names (routeRow.ProjectOf), and whether
 // it names one at all. Every row the table classes scopeProject names one; undecidableWrites
 // holds the table to that and register refuses to mount a table that breaks it, so a mounted
-// scopeProject row always resolves.
+// scopeProject row always resolves. The resolver is a literal that calls projectOf, rather than a
+// method value, so a judge's walk of the capability census can name what it runs.
 func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	switch of {
-	case projectPathIssue:
-		return s.projectOfIssue, true
-	case projectPathProject:
-		return s.projectOfProject, true
-	case projectPathArtifact:
-		return s.projectOfArtifact, true
-	case projectPathAsk:
-		return s.projectOfAsk, true
-	case projectPathComment:
-		return s.projectOfComment, true
-	case projectPathMessage:
-		return s.projectOfMessage, true
-	case projectPathResult:
-		return s.projectOfCheckResult, true
-	case projectPathMarkedDocument:
-		return s.projectOfMarkedDocument, true
+	case projectPathIssue, projectPathProject, projectPathArtifact, projectPathAsk, projectPathComment, projectPathMessage,
+		projectPathResult, projectPathMarkedDocument:
+		return func(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+			return s.projectOf(ctx, q, of, path)
+		}, true
 	}
 	return nil, false
+}
+
+// projectOf is the project of the object of the kind of that path addresses, and whether that
+// project is private (projectResolver), read by the kind's own resolver; no project for a kind
+// that names no object (resolverOf).
+func (s *server) projectOf(ctx context.Context, q queryer, of projectPath, path pathValues) (string, bool, error) {
+	switch of {
+	case projectPathIssue:
+		return s.projectOfIssue(ctx, q, path)
+	case projectPathProject:
+		return s.projectOfProject(ctx, q, path)
+	case projectPathArtifact:
+		return s.projectOfArtifact(ctx, q, path)
+	case projectPathAsk:
+		return s.projectOfAsk(ctx, q, path)
+	case projectPathComment:
+		return s.projectOfComment(ctx, q, path)
+	case projectPathMessage:
+		return s.projectOfMessage(ctx, q, path)
+	case projectPathResult:
+		return s.projectOfCheckResult(ctx, q, path)
+	case projectPathMarkedDocument:
+		return s.projectOfMarkedDocument(ctx, q, path)
+	}
+	return "", false, nil
 }
 
 // projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
@@ -245,10 +260,13 @@ func pathObjectOf(collection, wildcard string) projectPath {
 // (projectOfRetractedCheck). Asking it here, before the keyed layer and the handler, gives a check
 // of a private project the answer of a result that does not exist, header and stored key alike.
 // A result is read through that project: the project check and the hidden-row check hold a caller
-// to it (requireReadResultV2), and so does a capability check (readStepTargets).
+// to it (requireReadResultV2), and so does a capability check (readStepTargets). The resolver is a
+// literal for the reason resolverOf's is.
 func (s *server) secondProjectResolverFor(route apiRoute) projectResolver {
 	if route.ProjectOf == projectPathResult {
-		return projectOfRetractedCheck
+		return func(ctx context.Context, q queryer, path pathValues) (string, bool, error) {
+			return projectOfRetractedCheck(ctx, q, path)
+		}
 	}
 	return nil
 }
@@ -524,12 +542,11 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 		// The document check behind reads the projects this reads (withRequestViewer), on the
 		// request the handler is then given.
 		viewed := r
-		viewer := func(context.Context) (model.Viewer, error) {
+		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resolvedCredential(r.Context()), func(context.Context) (model.Viewer, error) {
 			caller, _ := s.brokerCredentialActor(viewed)
 			viewed = requestWithViewer(viewed, caller)
 			return s.requestViewer(viewed.Context())
-		}
-		if err := s.projectScopeRefusal(r.Context(), s.deps.Store.Pool, covers, resolvedCredential(r.Context()), viewer, &mounted, r); err != nil {
+		}, &mounted, r); err != nil {
 			s.writeHandlerError(w, viewed, err)
 			return
 		}

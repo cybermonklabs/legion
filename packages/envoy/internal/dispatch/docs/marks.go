@@ -249,20 +249,16 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	}
 }
 
-// wallMarkTimer is the timer VerifyMark arms for a browser's update (Service.markTimer): a wall
-// timer of d, and the function that stops it.
-func wallMarkTimer(d time.Duration) (<-chan time.Time, func() bool) {
-	timer := time.NewTimer(d)
-	return timer.C, timer.Stop
-}
-
 // markTimerOn is the timer VerifyMark arms for a browser's update on a service whose Deps.Clock is
-// c (Service.markTimer): wallMarkTimer where c is nil, as in production, and where a test hands a
-// clock, a timer of d on c, and the function that stops it, so the test fires the wait by moving
-// c past d.
+// c (Service.markTimer), and the function that stops it: a wall timer of d where c is nil, as in
+// production, and where a test hands a clock, a timer of d on c, so the test fires the wait by
+// moving c past d.
 func markTimerOn(c clock.Clock) func(time.Duration) (<-chan time.Time, func() bool) {
 	if c == nil {
-		return wallMarkTimer
+		return func(d time.Duration) (<-chan time.Time, func() bool) {
+			timer := time.NewTimer(d)
+			return timer.C, timer.Stop
+		}
 	}
 	return func(d time.Duration) (<-chan time.Time, func() bool) {
 		timer := c.NewTimer(d)

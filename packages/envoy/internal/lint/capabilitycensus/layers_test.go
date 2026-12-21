@@ -22,10 +22,11 @@ const (
 // a row's wrap makes that no judge reaches is reported once, as a rule from routeLayers
 // (wrapUnjudged). A function that assigns the next layer its callers pass it a value read from a
 // map is reported (relay, which wrapRelay hands its own next layer); one that assigns it a
-// declared function is not (wrapNamedNext); and neither is one whose calls the census cannot all
-// list, taken as a value besides its row (wrapTaken) or called with another handler than
-// routeLayers' (wrapDirect). A next layer a wrap hands to a function that a mount beside
-// routeLayers also calls runs no handler of the mount's (wrapShared, mountShared's socketOnly).
+// declared function is not (wrapNamedNext). One whose calls the census cannot all list, taken as a
+// value besides its row (wrapTaken) or called with another handler than routeLayers' (wrapDirect),
+// is no next layer, and its call of the value it reads from a map is one the walk cannot follow
+// (unread). A next layer a wrap hands to a function that a mount beside routeLayers also calls
+// runs no handler of the mount's (wrapShared, mountShared's socketOnly).
 func TestTheLayerTableIsReadRowByRow(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layertable"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layertable")), linttest.Unmatched, apiTree),
@@ -33,10 +34,12 @@ func TestTheLayerTableIsReadRowByRow(t *testing.T) {
 		reported(layerTableFile, 18, "layers", layerTableName, "this row of routeLayerTable is not keyed"),
 		reported(layerTableFile, 19, "layers", layerTableName, "this row of routeLayerTable names no judge"),
 		reported(layerTableFile, 20, "layers", layerTableName, "this row's judge names no function the census can read"),
+		reported(layerRowsFile, 103, checkUnread, "api.server.wrapDirect", "it calls next, a func value the census cannot follow"),
 		reported(layerRowsFile, 114, "rule", "api.server.wrapUnjudged", "each covered route: the function literal at internal/dispatch/api/rows.go:114 in api.server.wrapUnjudged 409 PARENT_CONTENDED, from routeLayers, is not reached from judgeStep"),
 		reported(layerRowsFile, 124, "layers", layerTableName, "routeLayerTable is used here, outside the loops of routeLayers and judgeStep"),
 		reported(layerRowsFile, 128, "layers", layerTableName, "a row's wrap is read here but to call it"),
 		reported(layerRowsFile, 81, "layers", "api.server.relay", "it calls next, the parameter each of its callers passes the next layer in, which it assigns at internal/dispatch/api/rows.go:79"),
+		reported(layerRowsFile, 93, checkUnread, "api.server.wrapTaken", "it calls next, a func value the census cannot follow"),
 	)
 }
 

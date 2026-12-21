@@ -120,7 +120,7 @@ func (s *server) judgeGenericCollect(input string) (*ruleAtCall, error) { return
 
 // stepRow is a row of stepTable, whose step handleTableStep runs through a range over the table,
 // the form judgeStep runs routeLayerTable's judges in. Its second row's step does nothing, so no
-// summary keeps it and the census cannot read what the table's steps can be.
+// summary keeps it, and the census follows it as calling nothing.
 type stepRow struct{ step func(context.Context) error }
 
 var stepTable = []stepRow{{step: indexer.TableStep}, {step: idleStep}}

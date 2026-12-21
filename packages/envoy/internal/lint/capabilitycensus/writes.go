@@ -465,7 +465,7 @@ func (w *writesWalk) siteAt(x *ast.CallExpr, sites map[report.Site][]*program.Ca
 	}
 	name := ""
 	if fn := w.c.calledFunc(x); fn != nil {
-		name = funcName(fn)
+		name = w.c.siteName(fn)
 	}
 	for _, held := range sites[at] {
 		if held.Name == name && held.Call.Arity == len(x.Args) {

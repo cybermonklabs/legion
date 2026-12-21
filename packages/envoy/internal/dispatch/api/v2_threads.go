@@ -411,11 +411,11 @@ func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, miss
 }
 
 // callerReadsRow answers whether caller may read the row of the kind of that r's {id} names: one
-// of a project where the caller reads the project that decides who reads it (rowProjectResolver),
+// of a project where the caller reads the project that decides who reads it (rowProjectOf),
 // and one of no project where access's own rule of a conversation admits the caller
 // (rowOfNoProjectReadable). The caller is read as hiddenRowViewer reads it.
 func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectPath) (bool, error) {
-	project, _, err := s.rowProjectResolver(of)(r.Context(), s.deps.Store.Pool, r)
+	project, _, err := s.rowProjectOf(r.Context(), s.deps.Store.Pool, of, r)
 	if err != nil {
 		return false, err
 	}
@@ -436,14 +436,14 @@ func viewerReadsRow(ctx context.Context, q queryer, of projectPath, id, project 
 	return rowOfNoProjectReadable(ctx, q, of, id, viewer)
 }
 
-// rowProjectResolver is the resolver of the project that decides who reads a row of the kind of: a
-// result's is its check's issue's (requireReadResultV2), every other row's its own (resolverOf).
-func (s *server) rowProjectResolver(of projectPath) projectResolver {
+// rowProjectOf is the project that decides who reads the row of the kind of that path addresses,
+// and whether it is private: a result's is its check's issue's (requireReadResultV2), every other
+// row's its own (projectOf).
+func (s *server) rowProjectOf(ctx context.Context, q queryer, of projectPath, path pathValues) (string, bool, error) {
 	if of == projectPathResult {
-		return projectOfRetractedCheck
+		return projectOfRetractedCheck(ctx, q, path)
 	}
-	resolve, _ := s.resolverOf(of)
-	return resolve
+	return s.projectOf(ctx, q, of, path)
 }
 
 // The reads of whether a viewer may read a row of no project, one for each kind of row that can

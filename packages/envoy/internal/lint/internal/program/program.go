@@ -18,8 +18,8 @@
 // facts of its imports carry. A package fact reaches only the direct importers of its package, so
 // each package carries its whole closure forward. A summary keeps a function only where it holds
 // an effect a rule reads, calls a function a summary keeps, calls an interface method or a
-// function value, serves a route, or holds a literal it keeps that runs where the function does
-// (one of no go statement), so it grows with what the rules read rather than with the package; it
+// function value, serves a route, or holds a literal it keeps (one a go statement runs among
+// them), so it grows with what the rules read rather than with the package; it
 // keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so a rule can
 // tell one gone, and the functions whose bodies hold a literal it keeps, which name the literal.
 // A file whose name ends _test.go adds nothing to a
@@ -420,6 +420,15 @@ const (
 	// WritesStatus is a call that writes the answer's status (StatusSite), and how it reads that
 	// status (Status).
 	WritesStatus
+	// MatchesVar is a package-level error an error type's own Is method compares its target with
+	// (Matches), by the variable: errors.Is matches a value of the type with that error.
+	MatchesVar
+	// MatchesType is a type an error type's own As method asserts its target to point to
+	// (Matches), by the type: errors.As finds a value of the type as one of that type.
+	MatchesType
+	// MatchesUnread is an error type's own Is or As method whose form Matches cannot read, by the
+	// receiver's type.
+	MatchesUnread
 )
 
 // Shape marks what the capability census reads of a function's signature.
@@ -706,21 +715,34 @@ type Interface struct {
 
 // Store is one variable or field of a func type, or of a slice, an array or a map of them,
 // Strings[Var] its key, and what the package's non-test files write in it: Values each function a
-// write names, Params each parameter a write stores, which its function never assigns, and Open
-// whether a write stores anything else or takes its address. Strings[Elem-1] is the func type of a
-// slice's, an array's or a map's elements, whose writes through any other slice OpenElements holds;
-// 0 for a func.
+// write names, Params each parameter a write stores, which its function never assigns, Results
+// each result of a call a write stores, one value of a multi-value assignment among them, Copies
+// each variable or field whose value a write copies there (Strings[Copies[i]], its key), as a
+// local the write stores is read back to where its value comes from, Inert whether a write stores
+// a value that runs nothing a rule reads (a literal the summary keeps none of, or the result of a
+// call of a function outside the module, as ReadInert says), and Open whether a write stores
+// anything else or takes its address. Strings[Elem-1] is the func type of a slice's, an array's or
+// a map's elements, whose writes through any other slice OpenElements holds; 0 for a func.
 type Store struct {
-	Var    int
-	Values []Value
-	Params []StoredParam
-	Open   bool
-	Elem   int
+	Var     int
+	Values  []Value
+	Params  []StoredParam
+	Results []StoredResult
+	Copies  []int
+	Inert   bool
+	Open    bool
+	Elem    int
 }
 
 // StoredParam is parameter Param of Functions[Func-1], which a write stores in a Store.
 type StoredParam struct {
 	Func, Param int
+}
+
+// StoredResult is result Result of the call Calls[Call-1] of Functions[Func-1], which a write
+// stores in a Store: what the call runs returns there (Function.FuncReturns).
+type StoredResult struct {
+	Func, Call, Result int
 }
 
 // Conversion is one conversion to the interface Strings[Interface], a named interface of the

@@ -29,7 +29,10 @@ type Program struct {
 	nodes           map[*Package][]*Func
 	stored          map[string][]*Func
 	storedParams    map[string][]StoredParamOf
+	storedResults   map[string][]StoredResultOf
 	storedOpen      map[string]bool
+	storedInert     map[string]bool
+	storedCopies    map[string][]string
 	openElements    map[string]bool
 	types           []*concrete
 	implementations map[string][]*Func
@@ -176,7 +179,10 @@ func newProgram(packages []*Package) *Program {
 		nodes:           map[*Package][]*Func{},
 		stored:          map[string][]*Func{},
 		storedParams:    map[string][]StoredParamOf{},
+		storedResults:   map[string][]StoredResultOf{},
 		storedOpen:      map[string]bool{},
+		storedInert:     map[string]bool{},
+		storedCopies:    map[string][]string{},
 		openElements:    map[string]bool{},
 		implementations: map[string][]*Func{},
 		implementers:    map[string]map[*Func][]string{},
@@ -220,14 +226,16 @@ func newProgram(packages []*Package) *Program {
 	for _, pkg := range packages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
-			unheld := false
+			p.storedInert[key] = p.storedInert[key] || store.Inert
+			for _, copied := range store.Copies {
+				if !slices.Contains(p.storedCopies[key], pkg.Strings[copied]) {
+					p.storedCopies[key] = append(p.storedCopies[key], pkg.Strings[copied])
+				}
+			}
 			for _, value := range store.Values {
 				funcs := p.resolve(pkg, value)
 				p.stored[key] = appendNew(p.stored[key], funcs...)
-				unheld = unheld || len(funcs) == 0 && value.Func != 0
-			}
-			if unheld {
-				p.storedOpen[key] = true
+				p.storedInert[key] = p.storedInert[key] || len(funcs) == 0 && value.Func != 0
 			}
 			for _, param := range store.Params {
 				if fn := p.function(pkg, param.Func); fn != nil {
@@ -235,6 +243,14 @@ func newProgram(packages []*Package) *Program {
 				} else {
 					p.storedOpen[key] = true
 				}
+			}
+			for _, result := range store.Results {
+				fn := p.function(pkg, result.Func)
+				if fn == nil || result.Call < 1 || result.Call > len(fn.Function.Calls) {
+					p.storedOpen[key] = true
+					continue
+				}
+				p.storedResults[key] = append(p.storedResults[key], StoredResultOf{Func: fn, Call: result.Call - 1, Result: result.Result})
 			}
 			p.storedOpen[key] = p.storedOpen[key] || store.Open || store.Elem > 0 && p.openElements[pkg.Strings[store.Elem-1]]
 		}
@@ -281,12 +297,38 @@ type StoredParamOf struct {
 }
 
 // StoredIn is what the closure writes in the variable or field key (Store): the functions its
-// writes name, the parameters they store, and whether a write stores anything else, takes its
-// address, or writes an element of its func type through another slice or map. written is false
-// where no package of the closure writes it.
+// writes name that the closure keeps, the parameters they store, and whether a write stores
+// anything else, takes its address, or writes an element of its func type through another slice
+// or map. written is false where no package of the closure writes it.
 func (p *Program) StoredIn(key string) (funcs []*Func, params []StoredParamOf, open, written bool) {
 	open, written = p.storedOpen[key]
 	return p.stored[key], p.storedParams[key], open, written
+}
+
+// StoredInert reports whether a write of the closure stores in the variable or field key a value
+// that runs nothing a rule reads (Store.Inert), or names a function the closure keeps none of: one
+// of the module the summary keeps none of, or one outside the module, as ReadInert says.
+func (p *Program) StoredInert(key string) bool {
+	return p.storedInert[key]
+}
+
+// StoredCopies is each variable or field whose value the closure copies into the variable or
+// field key (Store.Copies), by its key: key holds what each of them holds.
+func (p *Program) StoredCopies(key string) []string {
+	return p.storedCopies[key]
+}
+
+// StoredResultOf is result Result of the call Func.Calls[Call], which a write stores in a variable
+// or a field (Store).
+type StoredResultOf struct {
+	Func         *Func
+	Call, Result int
+}
+
+// StoredResults is each result of a call that the closure writes in the variable or field key
+// (Store): its value is what the call runs returns there.
+func (p *Program) StoredResults(key string) []StoredResultOf {
+	return p.storedResults[key]
 }
 
 // Function is the function a Read's or a StoredParam's Func names in pkg (a Value's Func), or nil
@@ -500,7 +542,8 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 // <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>" and
 // "unfollowed" are its parameters (Function.Assigned, Function.Uses); "renders", "takes writer",
 // "takes code" and "unwraps <type>" its shape, and each census site "refusal literal", "refusal
-// conversion", "refusal var", "tests type", "tests var", "code", "reads" or "access" with what it
+// conversion", "refusal var", "tests type", "tests var", "code", "reads", "access", "matches var",
+// "matches type" or "matches unread" with what it
 // names, less the module's path, "leaves <how> <type> <target>" (Package.Leaving), or "status
 // <what it calls> <reads>" (Package.Writing), and "returns <result> <origins>" where a result that
 // is an error or a code comes from (Package.ReturnedText). A call is
@@ -536,6 +579,17 @@ func (p *Program) String() string {
 				if fn := p.function(pkg, param.Func); fn != nil {
 					values = append(values, fmt.Sprintf("param %d of %s", param.Param, short(fn)))
 				}
+			}
+			for _, result := range store.Results {
+				if fn := p.function(pkg, result.Func); fn != nil {
+					values = append(values, fmt.Sprintf("result %d of call %d of %s", result.Result, result.Call-1, short(fn)))
+				}
+			}
+			for _, copied := range store.Copies {
+				values = append(values, "copy "+strings.TrimPrefix(pkg.Strings[copied], report.ModulePath+"/"))
+			}
+			if store.Inert {
+				values = append(values, "inert")
 			}
 			if store.Open {
 				values = append(values, "open")
@@ -689,7 +743,8 @@ func (p *Program) render(fn *Func) string {
 	}
 	kinds := map[CensusKind]string{
 		ErrorLiteral: "refusal literal", ErrorConversion: "refusal conversion", ErrorVar: "refusal var", TestsType: "tests type",
-		TestsVar: "tests var", NamesCode: "code", ReadsRows: "reads", CallsAccess: "access",
+		TestsVar: "tests var", NamesCode: "code", ReadsRows: "reads", CallsAccess: "access", MatchesVar: "matches var", MatchesType: "matches type",
+		MatchesUnread: "matches unread",
 	}
 	for _, site := range f.Census {
 		switch site.Kind {

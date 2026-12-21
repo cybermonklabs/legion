@@ -248,8 +248,7 @@ func (s *server) refuseUploadToAClosedIssue(route apiRoute, handler http.Handler
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-		viewer := func(ctx context.Context) (model.Viewer, error) { return s.viewerOf(ctx, actor) }
-		readable, refusal := s.closedOwnerRefusal(r.Context(), s.deps.Store.Pool, viewer, &mounted, r)
+		readable, refusal := s.closedOwnerRefusal(r.Context(), s.deps.Store.Pool, func(ctx context.Context) (model.Viewer, error) { return s.viewerOf(ctx, actor) }, &mounted, r)
 		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
 		}

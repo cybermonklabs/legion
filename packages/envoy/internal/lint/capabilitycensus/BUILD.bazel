@@ -17,6 +17,7 @@ go_library(
         "served.go",
         "sink.go",
         "stops.go",
+        "unread.go",
         "walk.go",
         "writes.go",
     ],
@@ -25,7 +26,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
-        "//packages/envoy/internal/lint/copylockorder",
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/program",
         "//packages/envoy/internal/lint/internal/report",

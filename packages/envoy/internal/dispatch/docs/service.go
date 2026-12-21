@@ -583,9 +583,8 @@ type Service struct {
 	// the mutation outside the document's lock and takes the lock for each transaction alone.
 	inServiceTransaction func(txn *crdt.Transaction)
 	// markTimer arms the wait VerifyMark gives a browser's update, markWait long, set in New
-	// (markTimerOn): a wall timer (wallMarkTimer) where Deps.Clock is nil, else a timer on that
-	// clock. Tests replace it, as they replace now, to read the duration it was armed with and to
-	// fire it themselves.
+	// (markTimerOn): a wall timer where Deps.Clock is nil, else a timer on that clock. Tests replace
+	// it, as they replace now, to read the duration it was armed with and to fire it themselves.
 	markTimer func(time.Duration) (<-chan time.Time, func() bool)
 	// now is the clock the unrecorded-mark sweep ages marks by (sweepUnrecordedMarks), and the
 	// block-index tick times its object pass by (objectPassInterval).
