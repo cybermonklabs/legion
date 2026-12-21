@@ -64,7 +64,7 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
-	for _, setting := range []string{"enable_seqscan", "enable_bitmapscan"} {
+	for _, setting := range []string{"enable_seqscan", "enable_bitmapscan", "enable_mergejoin"} {
 		if _, err := tx.Exec(t.Context(), `set local `+setting+` = off`); err != nil {
 			t.Fatalf("turn %s off: %v", setting, err)
 		}
