@@ -1,5 +1,6 @@
 /** @stack real the server stores fixture versions, counts their tasks, resolves box quotes and
  *  publishes Markdown writes; Chromium reads the real editor's paste, setMarkdown and version drawing */
+import { readFileSync } from "node:fs";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import {
   createAsk,
@@ -538,12 +539,18 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
 
   await createProject({ key: "FORM", name: "Task forms" });
   const title = "Preserve the task's pull request";
-  const entry = fixture("plan-with-pull-request");
+  const markdown = readFileSync(
+    new URL(
+      "../../envoy/internal/dispatch/pmdoc/testdata/plan-with-pull-request.md",
+      import.meta.url
+    ),
+    "utf8"
+  );
   const issue = await (async () => {
     await setTaskPullRequestCreatableSince(20);
     try {
       await expect.poll(pullRequestAttribute).toMatchObject({ ...staged, creatable_since: 20 });
-      return await createIssue({ project: "FORM", title, spec: entry.markdown });
+      return await createIssue({ project: "FORM", title, spec: markdown });
     } finally {
       await setTaskPullRequestCreatableSince(staged.creatable_since);
       await expect.poll(pullRequestAttribute).toMatchObject(staged);
@@ -575,7 +582,7 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
   const onError = (error: Error) => errors.push(error.message);
   page.on("pageerror", onError);
   try {
-    await paste(page, { html: "", text: entry.markdown.replace("#imported", "#pasted") });
+    await paste(page, { html: "", text: markdown.replace("#imported", "#pasted") });
     await expect
       .poll(() => errors)
       .toContain(

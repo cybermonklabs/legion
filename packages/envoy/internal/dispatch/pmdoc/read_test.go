@@ -10,7 +10,7 @@ import (
 
 func TestReadMatchesProseMirrorJSON(t *testing.T) {
 	t.Parallel()
-	for _, fx := range loadFixtures(t) {
+	for _, fx := range append(loadFixtures(t), loadFixtureFile(t, "plan-with-pull-request.json")...) {
 		t.Run(fx.Name, func(t *testing.T) {
 			doc := crdt.New()
 			if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
@@ -36,7 +36,7 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 // a pull request. This also catches writers that put absent attributes into Yjs as null keys.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at each version.
-	fixtures := loadFixtures(t)
+	fixtures := append(loadFixtures(t), loadFixtureFile(t, "plan-with-pull-request.json")...)
 	trees := make([]*Node, len(fixtures))
 	for i, fx := range fixtures {
 		tree, err := FromJSON(fx.PMJSON)

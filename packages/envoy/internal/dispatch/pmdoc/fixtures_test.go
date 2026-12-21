@@ -36,7 +36,12 @@ type spliceFixtureFile struct {
 
 func loadFixtures(t *testing.T) []fixture {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", "fixtures.json"))
+	return loadFixtureFile(t, "fixtures.json")
+}
+
+func loadFixtureFile(t *testing.T, name string) []fixture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatalf("read fixtures: %v (run `bun run gen` in pmdoc/gen)", err)
 	}
@@ -44,6 +49,9 @@ func loadFixtures(t *testing.T) []fixture {
 	var fixtures []fixture
 	if err := json.Unmarshal(raw, &fixtures); err != nil {
 		t.Fatalf("decode fixtures: %v", err)
+	}
+	if len(fixtures) == 0 {
+		t.Fatalf("%s holds no fixtures", name)
 	}
 	for i := range fixtures {
 		b, err := base64.StdEncoding.DecodeString(fixtures[i].YjsUpdateV1B64)
@@ -184,7 +192,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"nested-empty-items", "nested-marks", "nul-characters", "nul-in-a-directive-attribute",
 		"nul-in-a-fence-info-string", "nul-in-a-link-destination", "nul-in-an-image",
 		"ordered-list-prefixes", "ordered-sublists-starting-at-1-under-words",
-		"outer-fence-closing-unclosed-inner-blocks", "overlapping-marks", "paragraphs", "plan-with-pull-request", "quote-with-lazy-lines",
+		"outer-fence-closing-unclosed-inner-blocks", "overlapping-marks", "paragraphs", "quote-with-lazy-lines",
 		"quoted-callouts-holding-an-unclosed-fence", "quoted-definition-fences-over-two-blank-lines",
 		"quoted-definition-first-items", "quoted-definition-items", "quoted-definitions-ending-in-lists",
 		"quoted-item-callout-holding-an-unclosed-fence-at-the-document-end",
