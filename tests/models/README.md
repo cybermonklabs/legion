@@ -104,8 +104,9 @@ Each checker takes the bound the runner gives it: the depth's `simulate.timeout`
 These are 30 minutes for `lake build` of the model's tree, 10 minutes for `lake build` of a fault's copy of the built tree, 2 minutes for `go list` and `go env GOCACHE`, and 10 minutes for every other command, such as `typecheck`, `quint test`, the axioms script, `go test -list` and `go test`.
 The two shorter bounds come from airlock's `ci` run on a loaded 4-CPU pod: a fault's `lake build` of the built tree took 29 to 56 s, and `go list` at most 3 s, 5.7 s with an empty module and build cache, so each bound is at least ten times the slowest reading.
 They live once, as `WarmLeanBuildBound` and `GoMetadataBound` in `tools/models/internal/manifest/fit.go`, which the runner and the fit rule both read.
-`W(J)` is the end of that one schedule, not a proven maximum: a check that ends early can reorder later grants and lengthen the run.
-The Job deadline (see [Build Jobs](#build-jobs)) is the same schedule's end for the stage the Job runs, at the `--jobs 1` it runs with.
+The stages that start together once `typecheck` ends (`test`, `inductive`, `simulate`, `exhaustive` and `go-tests`) ask for their first slots in an order that their goroutines race for, so the rule runs the schedule once for each order, and `W(J)` and `H(J)` are the latest end and the largest peak of those runs.
+`W(J)` is not a proven maximum: a check that ends early can reorder later grants and lengthen the run.
+The Job deadline (see [Build Jobs](#build-jobs)) is the same latest end for the stage the Job runs, at the `--jobs 1` it runs with.
 
 ## Commands
 

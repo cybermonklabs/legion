@@ -51,13 +51,13 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 }
 
 // The serial sum of A13.5's deep bounds is 514 minutes, which the 350-minute cap refused; the
-// runner's schedule ends them within 222 minutes on the hosted runner's 4 CPUs.
+// runner's schedule ends them within 223 minutes on the hosted runner's 4 CPUs.
 func TestFitReplacesSerialCap(t *testing.T) {
 	m := agentsessionDeep(t, nil)
 	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 514 {
 		t.Fatalf("W(1), the serial sum = %v minutes, want 514", serial.WorstMinutes)
 	}
-	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 222, HeapGiB: 10.5, Fits: true}); got != want {
+	if got, want := Fit(m, "deep", "", HostedRunner), (FitResult{Jobs: 4, WorstMinutes: 223, HeapGiB: 10.5, Fits: true}); got != want {
 		t.Fatalf("Fit = %+v, want %+v", got, want)
 	}
 	// Without simulation TLC runs the hold, the witness and the fault: 120 minutes each, 360 in
@@ -71,15 +71,15 @@ func TestFitReplacesSerialCap(t *testing.T) {
 	}
 }
 
-// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 282 and 282 + 15 > 288.
+// At the re-reviewed bounds, simulate.timeout 30m, W(4) is 284 and 284 + 15 > 288.
 func TestFitRefusesOversizedLeg(t *testing.T) {
 	m := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "simulate")["timeout"] = "30m" })
-	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 282 || at.Fits {
-		t.Fatalf("FitAt(4) = %+v, want W 282 and no fit", at)
+	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 284 || at.Fits {
+		t.Fatalf("FitAt(4) = %+v, want W 284 and no fit", at)
 	}
 	got := Fit(m, "deep", "", HostedRunner)
-	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 297 of 288 minutes") {
-		t.Fatalf("Fit = %+v, want no fit, naming the time term and 297 of 288 minutes", got)
+	if got.Fits || got.Jobs != 0 || !strings.Contains(got.Reason, "at --jobs 4, the time term: 299 of 288 minutes") {
+		t.Fatalf("Fit = %+v, want no fit, naming the time term and 299 of 288 minutes", got)
 	}
 	for _, jobs := range []int{3, 2, 1} {
 		if at := FitAt(m, "deep", "", HostedRunner, jobs); at.Fits || !strings.Contains(at.Reason, "the time term") {
@@ -104,7 +104,7 @@ func TestFitMemoryFromTheSchedule(t *testing.T) {
 			t.Errorf("H(%d) = %v GiB, want %v", jobs, got, want)
 		}
 		// Two TLC runs and the transpile server at J = 4; one TLC run and the server at every J.
-		if got := scheduleOf(m, "deep", "", jobs, 4).peakHeap; got != want+2 {
+		if got := legSpan(m, "deep", "", jobs, 4).peakHeap; got != want+2 {
 			t.Errorf("H(%d) with the transpile server at 4G = %v GiB, want %v", jobs, got, want+2)
 		}
 	}
@@ -125,7 +125,7 @@ func TestFitExistingModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]FitResult{
-		"fixture": {Jobs: 4, WorstMinutes: 147, HeapGiB: 10.5, Fits: true},
+		"fixture": {Jobs: 4, WorstMinutes: 152, HeapGiB: 10.5, Fits: true},
 		"airlock": {Jobs: 4, WorstMinutes: 208, HeapGiB: 0, Fits: true},
 	}
 	for _, m := range catalog.Models() {
