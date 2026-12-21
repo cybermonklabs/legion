@@ -537,6 +537,8 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
     let mut head := row.commit
     if step.phase == Reviewing && row.decision.state == DecisionApproved then
       head := row.decision.head
+    if step.phase == Testing && row.serialKnown && row.testedHead != "" then
+      head := row.testedHead
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
@@ -577,6 +579,8 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
     let mut head := row.commit
     if step.phase == Reviewing && row.decision.state == DecisionApproved then
       head := row.decision.head
+    if step.phase == Testing && row.serialKnown && row.testedHead != "" then
+      head := row.testedHead
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
@@ -590,7 +594,7 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
   unfold recordThen passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 theorem passAttested_eq (st : Stepping) (ti : Nat) :
@@ -603,7 +607,7 @@ theorem passRecorded_id (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 theorem passRecorded_state (st : Stepping) (ti : Nat) :
@@ -611,7 +615,7 @@ theorem passRecorded_state (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool) :
