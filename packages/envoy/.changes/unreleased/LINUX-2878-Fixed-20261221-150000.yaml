@@ -8,10 +8,12 @@ body: |-
   transaction's own bound, 250 ms past the statement's, ended the connection first. Each long
   statement of a search transaction now ends at the end of its transaction's bound, as Postgres's
   clock reads it, set right before the statement in the same round trip; a search at a past time
-  sends its transaction's settings in one round trip where it sent one each.
-  A search at a past time of kinds that leave out documents, whose exact statement ran out, failed
-  with an internal error rather than answer the capped read's hits: the capped read bound the
-  documents' argument to a page statement that did not name it.
+  sends its transaction's settings in one round trip where it sent one each, and its capped read
+  starts a window step only where the step and then its page statement fit in what is left of its
+  bound, where before a step begun near the end of the bound left the page statement's round trips
+  past it. A search at a past time of kinds that leave out documents, whose exact statement ran
+  out, failed with an internal error rather than answer the capped read's hits: the capped read
+  bound the documents' argument to a page statement that did not name it.
 time: 2026-12-21T15:00:00Z
 custom:
     Issue: LINUX-2878
