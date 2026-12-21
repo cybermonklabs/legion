@@ -10,6 +10,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A settlement's spelling repair is counted on the room's own state and written in one transaction
@@ -37,7 +38,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 			t.Fatal("document room is not resident")
 		}
 		log := room.OpenUpdateLog()
-		t.Cleanup(log.Close)
+		testcleanup.Add(t, log.Close)
 		return room, log
 	}
 	// afterCount applies update to room, as a peer's, once the first count of a settlement of
@@ -53,7 +54,7 @@ func TestASettlementRepairIsCheckedOnTheUpdateItApplies(t *testing.T) {
 				t.Errorf("apply the peer's update: %v", err)
 			}
 		}
-		t.Cleanup(func() { service.afterSettleRepairCounted = nil })
+		testcleanup.Add(t, func() { service.afterSettleRepairCounted = nil })
 	}
 	// settled runs a settlement of artifactID and fails unless it ran rounds spelling rounds, of
 	// which counts opened the room's update log and counted the repair.

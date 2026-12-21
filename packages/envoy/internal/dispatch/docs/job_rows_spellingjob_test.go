@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The rows of c-round-trip that run in a build Job with production's CPU and memory limits, and in
@@ -192,7 +193,7 @@ func recordJob(t *testing.T) *jobRecord {
 		record.spellings = append(record.spellings, jobSpelling{artifactID, path, spelling, time.Now()})
 		record.mu.Unlock()
 	})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		restoreSpellings()
 		restoreHolds()
 	})

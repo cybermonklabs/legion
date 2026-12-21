@@ -234,7 +234,7 @@ func TestAnInsertSpelledUnderItsLockPastTheHoldBoundIsStored(t *testing.T) {
 	seedRoom(t, service, artifactID, "Start.\n", pmdoctest.CraftedDocument())
 	forgotten := service.ForgetSpellingsForTest(maxSpellingTries)
 	restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(200 * time.Millisecond))
-	t.Cleanup(restore)
+	testcleanup.Add(t, restore)
 
 	tries := editRequest(t, service, artifactID, insertOneBlock, nil)
 	restore()
@@ -570,7 +570,7 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		service, artifactID, logs, registry := pastHold(t)
 		seedRoom(t, service, artifactID, "Start.\n", nil)
 		restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
-		t.Cleanup(restore)
+		testcleanup.Add(t, restore)
 
 		answer := uploadRequest(t, service, artifactID, craftedDocument)
 		restore()
@@ -599,7 +599,7 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		written := liveTree(t, service, artifactID)
 		number := latestVersionNumber(t, service, artifactID)
 		restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
-		t.Cleanup(restore)
+		testcleanup.Add(t, restore)
 
 		settleBrowserWrite(t, service, artifactID)
 		restore()
@@ -651,7 +651,7 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 				t.Fatal(err)
 			}
 			restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
-			t.Cleanup(restore)
+			testcleanup.Add(t, restore)
 
 			settleBrowserWrite(t, service, artifactID)
 			restore()

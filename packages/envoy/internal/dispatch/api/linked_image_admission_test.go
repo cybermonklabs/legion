@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -59,7 +60,7 @@ func TestAnEditorBuiltBeforeLinkedImagesCannotRemoveALink(t *testing.T) {
 				t.Fatalf("GET /text of the written document = %q, want %q", got, spec)
 			}
 			server := httptest.NewServer(http.HandlerFunc(documentService.ServeHTTP))
-			t.Cleanup(server.Close)
+			testcleanup.Add(t, server.Close)
 			peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+artifactID+"?"+c.query,
 				http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New())
 			testwait.Receive(t, "the room's answer to the page's sync step 1", peer.Answers)
