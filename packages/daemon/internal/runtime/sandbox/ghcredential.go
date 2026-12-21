@@ -62,9 +62,12 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
 // A pod waiting to be scheduled starts its launchers from the Secret as it is then.
 // The walk logs a missing default, a failed render, or a render missing the default directory.
-// A Secret with an empty default belongs to a controller whose project had no GitHub owner at
-// launch. It has nothing to refresh until its next pod. A conflicting write retries once on a
-// fresh read.
+// A Secret with an empty default belongs to a controller launched while its App reached no owner,
+// or, under the narrowed-github-credentials window, while its project's live repositories were of
+// none. Its gh volume is empty for the pod's life, so there is nothing to write, but its refresh
+// still mints the controller's bundle (writeSlotCredential), so the owners a mint reaches are
+// recorded and the pod's next launch replaces it (movedGhDirs). A conflicting write retries once
+// on a fresh read.
 // A refresh leaves the launcher token, annotations, default, and any keys no longer in the
 // render unchanged. It never deletes a key the running pod's fixed projection may still name.
 // Every live issue pod's provisioning
@@ -545,7 +548,20 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		owner := string(recorded)
 		if owner == "" {
-			return slotCredential{}, role, nil
+			if launcher != claim.RoleController || write.launched != nil {
+				return slotCredential{}, role, nil
+			}
+			// The controller's gh volume is empty and has nothing to refresh, but a bundle with no
+			// default records the owners its App reaches once its mint succeeds
+			// (appauth.ControllerCredential), and the drift read then finds the pod lacking them.
+			// An App installed on no owner is no failure: a later refresh asks again.
+			minting, cancel := call(ctx)
+			_, err = r.controllerCredential(minting, "")
+			cancel()
+			if errors.Is(err, runtime.ErrNoGitHubOwner) {
+				err = nil
+			}
+			return slotCredential{}, role, err
 		}
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
@@ -563,14 +579,8 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		// A controller's launch replaces a pod whose default the bundle lacks before it gets here
 		// (controllerDefaultUnserved): only a bundle that changed between the two reads is refused
 		// here, and the next launch replaces the pod.
-		if !ok && (launcher != claim.RoleController || write.launched != nil || len(served) == 0) {
-			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
-		}
 		if !ok {
-			// The controller's default owner has no live repository left: the bundle is the
-			// owners the project's are still of (appauth.ControllerCredential), which are
-			// written, and the default's directory keeps what it holds.
-			written = served[bundle.Default]
+			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
 		}
 		wrote := slotCredential{owner: owner, app: written.App}
 		if write.launched != nil {
@@ -673,12 +683,12 @@ func (r *Runtime) writeLaunchCredential(ctx context.Context, pod *corev1.Pod, l 
 // read). writeSlotCredential refuses a launch's start on such a default, since GH_CONFIG_DIR would
 // name a directory nothing refreshes, and only writeLauncherSecrets writes the default, before a
 // pod a launch makes. So a kept pod on such a default would refuse every launch until the launch
-// budget ran out: the default's last live repository closed or the review App left its owner while
-// the pod lived, as when Agent Sandbox makes the pod again from the same Secret after an eviction.
-// An owner the review App is no longer installed on (appauth.ErrDefaultOwnerNotInstalled) and a
-// project left with no owner at all (runtime.ErrNoGitHubOwner) are such a default too. Any other
-// failure to read the bundle is returned, as the launch's own write would return it. A pod that is
-// no controller's, or whose Secret records no default, is never replaced for this.
+// budget ran out: the review App left the default's owner, or every owner, while the pod lived, as
+// when Agent Sandbox makes the pod again from the same Secret after an eviction. A bundle refused
+// for such a default (appauth.ErrDefaultOwnerNotInstalled, or runtime.ErrNoGitHubOwner for an App
+// installed on no owner) is read the same way. Any other failure to read the bundle is returned,
+// as the launch's own write would return it. A pod that is no controller's, or whose Secret
+// records no default, is never replaced for this.
 //
 // The bundle is asked for again by the launch's write, under the slot's fence: the leases are the
 // token source's cached ones (appauth.Manager), so the second ask costs only its read of the

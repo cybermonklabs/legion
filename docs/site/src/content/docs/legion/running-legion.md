@@ -153,12 +153,8 @@ that the App is installed.
 
 Legion uses three GitHub Apps, each installed on the owner of every repository Legion works: an
 implement App, a review App and an Envoy App. With App keys, the daemon mints each agent's token
-on one owner's installation, narrowed to its role's set and to the repositories of the task it
-serves: a role's names its claim's repositories of that owner, which are the issue's repository and
-those of its pull requests, and for an architect those of every live issue of its tree. GitHub
-refuses the token a write to any other repository and a read of another private one, and the
-installation itself holds only the repositories the account chose when it installed the App. The
-role token sets are:
+on an owner's installation at its role's permission set. The token reaches every repository the
+account selected when it installed the App. The role token sets are:
 
 | App for role | Write | Read |
 | --- | --- | --- |
@@ -338,12 +334,8 @@ stretch of starts shows that the start read recovers nothing only where both `re
 `failed` stay 0.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub
-lists for each App the daemon holds a key for (`GET /app/installations`) on an owner one of the
-project's repositories is on. An installation on any other owner gets an INFO line instead
-(`github rate reading: the project names no repository of the installation's owner, so this daemon
-does not read it`): the reading's token names one of the project's repositories on the owner, so
-this daemon mints none there, and a daemon of a project with repositories there reads it. Two
-roles of one App read it once, using whichever role holds a key. A pass runs
+lists for each App the daemon holds a key for (`GET /app/installations`). Two roles of one App
+read it once, using whichever role holds a key. A pass runs
 as the workflow runtime starts, and each next one ten minutes after the last, or earlier, 45
 seconds before the earliest counter reset the reading knows of that no pass has read in its last
 minute. A reset already in its last minute when a pass ends, because the pass began outside it,
@@ -764,6 +756,15 @@ What each part is for:
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
+- **`projects.<KEY>.review_on_github`** (optional) is the review the project's reviewer submits on
+  GitHub: `approve`, the default, or `comment`. With `approve`, the reviewer's own `APPROVE` or
+  `REQUEST_CHANGES` decides its review round, and the merger asks the reviewer to approve a base
+  merge where a repository rule requires a fresh approval. With `comment`, the reviewer submits a
+  `COMMENT` review, which decides nothing, and sends its verdict, `approve` or `changes`, when it
+  completes; the merger asks it for no approval, and no review of the review App decides a round.
+  A review from an account with write access to the repository decides as it does under
+  `approve`. This release refuses `comment`, naming the key, because its reviewer cannot yet send
+  its verdict when it completes, so no review would decide a round.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
@@ -1238,6 +1239,17 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+  `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
+  and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
+  `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
+  empty string or any other value is refused. Set `fresh` once the operator's
+  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
+  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
+  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
+  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
+  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
@@ -1258,9 +1270,8 @@ What each part is for:
 - **`runtime.kubernetes.setup`** (optional) is a command, as an argv, that every role, in its own
   namespaces, runs before each start of its Oh My Pi. It runs in the role's working directory with
   the role's environment, and its `git` answers `https://github.com` from the role's gh bundle:
-  the role's own App token on each owner of a repository of its claim that App is installed on,
-  with the role's own permissions, each naming the claim's repositories of that owner, and the
-  controller's read-only. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
+  the role's own App token on each owner that App is installed on, at the role's permissions,
+  and the controller's read-only token. Oh My Pi starts only once it exits 0; a failure is a failed launch, and
   its output is in the role's log. It may install an Oh My Pi plugin marketplace from GitHub. Such
   an install renames a directory in the role's home overlay, which stopped the pod's gVisor
   sandbox until legion-v19.18.1 mounted that overlay with `userxattr` (gVisor could not write its

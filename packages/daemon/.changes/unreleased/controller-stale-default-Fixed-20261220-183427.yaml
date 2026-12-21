@@ -1,13 +1,13 @@
 kind: Fixed
 body: |-
     A project controller whose pod Agent Sandbox made again outside a launch starts again when the
-    controller's GitHub bundle no longer holds the default owner its role Secret records: that
-    owner's last live repository closed, the review App left that owner, or the project has no owner
-    left. The next launch replaces the pod, keeps the controller's Sandbox and its volume, writes a
-    fresh Secret whose default is an owner the bundle holds (empty where the project has no owner
-    left), and resumes the controller's session. Before, the launch kept the pod and every launch
-    was refused with "the credential holds no directory for the Secret's default owner", until the
-    launch failure budget ran out and nothing relaunched the controller.
+    controller's GitHub bundle no longer holds the default owner its role Secret records: the
+    review App left that owner, or is installed on no owner. The next launch replaces the pod, keeps
+    the controller's Sandbox and its volume, writes a fresh Secret whose default is an owner the
+    bundle holds (empty where the review App is installed on no owner), and resumes the controller's
+    session. Before, the launch kept the pod and every launch was refused with "the credential holds
+    no directory for the Secret's default owner", until the launch failure budget ran out and
+    nothing relaunched the controller.
 time: 2026-12-20T18:34:27Z
 custom:
     Issue: controller-stale-default

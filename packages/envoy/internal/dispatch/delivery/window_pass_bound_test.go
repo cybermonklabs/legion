@@ -410,16 +410,49 @@ func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 	}
 }
 
+// Choosing the pull requests whose files a pass reads takes time on the real clock (ReadWindow and
+// the failures of legion's ~970 open pull requests), and it must not come out of the file reads'
+// least time: their end is set once the choosing is done, so the first read still meets its own
+// bound before it. The repository's read takes 238 s, 119 s for each of two pull requests' checks;
+// choosing takes 10 s; #7 lists 30 pages of 1.7 s, 51 s, and #8 lists at once. Fails where the end
+// is set before choosing, as Review11175Deep found at d21f9d73: 35 s are left, the end of the file
+// reads cuts #7 before its own 40 s bound, records nothing, and #8 is never read.
+func TestChoosingTheFileReadsLeavesThemTheirLeastTime(t *testing.T) {
+	t.Parallel()
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 8, 0, 7)
+	clock := r.clock.(*clocktest.Fake)
+	r.ci = windowPerHeadCI{clock: clock, per: 119 * time.Second}
+	r.filesChosen = func() { clock.Advance(10 * time.Second) }
+	g.mu.Lock()
+	g.slowFiles = func(number int) {
+		if number == 7 {
+			clock.Advance(1700 * time.Millisecond)
+		}
+	}
+	g.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the pass failed: %v", err)
+	}
+	requireSlowFilesRead(t, r, "the pass whose choosing took 10 s", "acme/widgets", []int{8}, []int{7})
+	var failed []int
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_failures where repo = 'acme/widgets'`).Scan(&failed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(failed, []int{7}) {
+		t.Fatalf("the failed reads recorded are %v; want #7's, cut by its own bound", failed)
+	}
+}
+
 // The order TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead rests on: one file read's own bound
 // is below the file reads' least time, so the first read of every pass meets its own bound before
-// their end, and the file reads still end before the next pass is due.
+// their end, and the choosing and the file reads still end before the next pass is due.
 func TestAFileReadsBoundIsBelowTheFileReadsLeastTime(t *testing.T) {
 	t.Parallel()
-	if windowFileReadTimeout >= windowFileReadsTimeout {
-		t.Fatalf("windowFileReadTimeout %s is not below windowFileReadsTimeout %s: a list that never fits would hold the front of every pass", windowFileReadTimeout, windowFileReadsTimeout)
+	if windowFileReadTimeout >= windowFileReadsLeast {
+		t.Fatalf("windowFileReadTimeout %s is not below windowFileReadsLeast %s: a list that never fits would hold the front of every pass", windowFileReadTimeout, windowFileReadsLeast)
 	}
-	if windowPassTimeout+windowFileReadsTimeout >= WindowReconcileInterval {
-		t.Fatalf("a pass and its file reads, %s, reach the next pass, due %s after the last", windowPassTimeout+windowFileReadsTimeout, WindowReconcileInterval)
+	if longest := windowPassTimeout + windowFileChooseTimeout + windowFileReadsLeast; longest >= WindowReconcileInterval {
+		t.Fatalf("a pass, its choosing and its file reads, %s, reach the next pass, due %s after the last", longest, WindowReconcileInterval)
 	}
 }
 
