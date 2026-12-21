@@ -5,7 +5,7 @@ on:
       mode:
         description: Verify affected graph or measure the cold proof gate.
         type: choice
-        options: [graph, cold, cold-preview]
+        options: [graph, cold, cold-preview, integration]
         required: true
       source-sha:
         description: Exact task-branch commit to check out and verify.
@@ -31,6 +31,7 @@ jobs:
           case "$MODE" in
             graph) driver=graph ;;
             cold|cold-preview) driver=cold ;;
+            integration) driver=integration ;;
             *) exit 2 ;;
           esac
           cp ".github/scripts/goose-receipt-$driver.sh" "$RUNNER_TEMP/goose-receipt.sh"
