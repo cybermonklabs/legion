@@ -1216,63 +1216,12 @@ type wtobFxRefusedWrite struct {
 // of which holds a carriage return, a person's notifying copy, an ask follower's copy and an answer
 // party's as gaps (errWtobGap): the entry then gives no rule.
 func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
-	method := strings.ToUpper(c.Request.Method)
-	if c.Shape != wtobShapeRefusedWrite || !slices.Contains(wtobFxRefusedWriteRoutes[method], c.Request.Pattern) {
-		return nil
-	}
-	switch c.Request.Credential {
-	case credSharedAgent, credPersonalRead:
-		if identifierWToBBodyActorKind(c.Request.Body) != "session" {
-			return nil
-		}
-	case credPersonalPerson:
-	default:
-		return nil
-	}
-	kind := wtobFxWriteKindOf(method, c.Request.Pattern)
-	if c.Request.Prefer && wtobFxSucceeded(c.B) && (kind == wtobFxRemoval || kind == wtobFxDelete) {
-		return nil
-	}
-	w, b, ok := wtobFxObserved(c)
-	if !ok {
-		return nil
-	}
-	var rules identifierWToBRules
-	walk := &wtobFxRefusedWrite{c: c, b: b, kind: kind, xids: map[string]bool{}, out: &rules}
-	refused := c.B.Status >= http.StatusBadRequest
-	if !refused && !wtobFxSucceeded(c.B) {
-		return nil
-	}
-	if n := len(wtobFxAdded(w, "events")); n > 0 {
-		return fmt.Errorf("W's window holds %d events rows of a write W refused", n)
-	}
-	if err := walk.item(); err != nil {
+	walk, err := wtobFxRefusedWriteOf(c)
+	if walk == nil || err != nil {
 		return err
 	}
-	// unsubscribeSession reads the path session's interest before it can answer 404
-	// SUBSCRIBER_NOT_FOUND (api/subscribers.go:638-649 at B); every other refusal comes before any
-	// listener call.
-	walk.readsInterest = kind == wtobFxRemoval && (!refused || c.B.Status == http.StatusNotFound && identifierWToBAnswerCode(c.B) == "SUBSCRIBER_NOT_FOUND")
-	if refused {
-		walk.session, _ = wtobFxParam(c.Request, "session_id")
-		for _, row := range wtobFxAdded(b, "events") {
-			if walk.names(wtobFxImage(row, "after")) {
-				return fmt.Errorf("B appended an event for a write it refused")
-			}
-		}
-	} else {
-		err := walk.resolveActor()
-		if errors.Is(err, errWtobGap) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		walk.collectEvents()
-		if len(walk.events) == 0 {
-			return fmt.Errorf("B appended no event that names the write's item and its actor")
-		}
-	}
+	var rules identifierWToBRules
+	walk.out = &rules
 	for _, step := range []func() error{walk.gaps, walk.ownTransactions, walk.rows, walk.deletionMarks, walk.requestKey, walk.copies, walk.listener} {
 		err := step()
 		if errors.Is(err, errWtobGap) {
@@ -1286,6 +1235,69 @@ func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	out.Paths = append(out.Paths, rules.Paths...)
 	out.TakeOuts = append(out.TakeOuts, rules.TakeOuts...)
 	return nil
+}
+
+// wtobFxRefusedWriteOf is WB-11b's walk of c with its item, its actor and its events read, nil
+// where c is no write WB-11b holds: another shape, route or credential, a gap list v2 marks, or
+// neither B's refusal nor its success.
+func wtobFxRefusedWriteOf(c *identifierWToBCase) (*wtobFxRefusedWrite, error) {
+	method := strings.ToUpper(c.Request.Method)
+	if c.Shape != wtobShapeRefusedWrite || !slices.Contains(wtobFxRefusedWriteRoutes[method], c.Request.Pattern) {
+		return nil, nil
+	}
+	switch c.Request.Credential {
+	case credSharedAgent, credPersonalRead:
+		if identifierWToBBodyActorKind(c.Request.Body) != "session" {
+			return nil, nil
+		}
+	case credPersonalPerson:
+	default:
+		return nil, nil
+	}
+	kind := wtobFxWriteKindOf(method, c.Request.Pattern)
+	if c.Request.Prefer && wtobFxSucceeded(c.B) && (kind == wtobFxRemoval || kind == wtobFxDelete) {
+		return nil, nil
+	}
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return nil, nil
+	}
+	walk := &wtobFxRefusedWrite{c: c, b: b, kind: kind, xids: map[string]bool{}}
+	refused := c.B.Status >= http.StatusBadRequest
+	if !refused && !wtobFxSucceeded(c.B) {
+		return nil, nil
+	}
+	if n := len(wtobFxAdded(w, "events")); n > 0 {
+		return nil, fmt.Errorf("W's window holds %d events rows of a write W refused", n)
+	}
+	if err := walk.item(); err != nil {
+		return nil, err
+	}
+	// unsubscribeSession reads the path session's interest before it can answer 404
+	// SUBSCRIBER_NOT_FOUND (api/subscribers.go:638-649 at B); every other refusal comes before any
+	// listener call.
+	walk.readsInterest = kind == wtobFxRemoval && (!refused || c.B.Status == http.StatusNotFound && identifierWToBAnswerCode(c.B) == "SUBSCRIBER_NOT_FOUND")
+	if refused {
+		walk.session, _ = wtobFxParam(c.Request, "session_id")
+		for _, row := range wtobFxAdded(b, "events") {
+			if walk.names(wtobFxImage(row, "after")) {
+				return nil, fmt.Errorf("B appended an event for a write it refused")
+			}
+		}
+		return walk, nil
+	}
+	err := walk.resolveActor()
+	if errors.Is(err, errWtobGap) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	walk.collectEvents()
+	if len(walk.events) == 0 {
+		return nil, fmt.Errorf("B appended no event that names the write's item and its actor")
+	}
+	return walk, nil
 }
 
 func (r *wtobFxRefusedWrite) item() error {
@@ -3942,13 +3954,15 @@ func wtobFxImages(tables map[string][]r4TableRow, table string) []map[string]any
 }
 
 // wtobFxBOnlyFacts is what WB-18's rows bind to on B's side: its own build, its window and its
-// tables, and each side's rows after the window (identifierWToBCase.LeftAfter and RightAfter), nil
-// where a side kept none.
+// tables, each side's rows after the window (identifierWToBCase.LeftAfter and RightAfter), nil
+// where a side kept none, and where the window is a write W refused and B accepted, WB-11b's walk
+// of it with the write's own transactions read (refused), nil otherwise.
 type wtobFxBOnlyFacts struct {
 	own           string
 	window        identifierTimeWindow
 	tables        map[string][]r4TableRow
 	wAfter, after map[string]identifierSnapshotTable
+	refused       *wtobFxRefusedWrite
 }
 
 // wtobFxBOnly takes out each table of WB-18 that B holds and W's schema lacks, every row held to
@@ -4029,7 +4043,9 @@ func wtobFxRankLockOrders(rows []r4TableRow, tables map[string][]r4TableRow) err
 //     document's artifact_versions rows the window added;
 //   - a row changed for a document the window added versions to, with version_count alone moved,
 //     by exactly those versions, to the number of the document's versions in B's rows after the
-//     window, where W's window added as many versions to the document of the same issue and slug.
+//     window, where W's window added as many versions to the document of the same issue and slug;
+//     or, where the window is a write W refused and B accepted, by the versions that write's own
+//     transaction added (wtobFxRefusedWriteCount).
 //
 // A count of any other document, another column, or a deleted count is a gap.
 func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTables map[string][]r4TableRow) error {
@@ -4074,11 +4090,18 @@ func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTab
 		case "changed":
 			before := wtobFxImage(row, "before")
 			prior, _ := wtobFxInt(before["version_count"])
+			if len(after) != 2 || len(before) != 2 || wtobFxText(before["artifact_id"]) != artifact {
+				return fmt.Errorf("a changed count changes a column other than version_count")
+			}
+			if facts.refused != nil {
+				if err := wtobFxRefusedWriteCount(row, artifact, prior, count, facts, stored, wVersions); err != nil {
+					return err
+				}
+				continue
+			}
 			place, placed := places[artifact]
 			wDocument, paired := wDocuments[place]
 			switch {
-			case len(after) != 2 || len(before) != 2 || wtobFxText(before["artifact_id"]) != artifact:
-				return fmt.Errorf("a changed count changes a column other than version_count")
 			case versions[artifact] == 0:
 				return fmt.Errorf("a count changed in a window that added no version to its document")
 			case count != prior+versions[artifact]:
@@ -4095,6 +4118,36 @@ func wtobFxArtifactVersionCounts(rows []r4TableRow, facts wtobFxBOnlyFacts, wTab
 		default:
 			return fmt.Errorf("a row was %s, where the entry permits a count added for a created document or moved by the versions the window added", op)
 		}
+	}
+	return nil
+}
+
+// wtobFxRefusedWriteCount holds a count that a write W refused and B accepted changed
+// (facts.refused, WB-11b) to that write: the change is in the write's own transaction
+// (wtobFxRefusedWrite.ownTransactions), as the insert trigger that moves it runs in the statement
+// that adds the version; the count moved by exactly the versions of its document that transaction
+// added, to the number of the document's versions in B's rows after the window; and W's window,
+// which holds nothing of a write W refused, added no version.
+func wtobFxRefusedWriteCount(row r4TableRow, artifact string, prior, count int64, facts wtobFxBOnlyFacts, stored, wVersions map[string]int64) error {
+	r := facts.refused
+	own := int64(len(r.ownVersions(artifact)))
+	var wAdded int64
+	for _, n := range wVersions {
+		wAdded += n
+	}
+	switch {
+	case wAdded > 0:
+		return fmt.Errorf("W's window added %d versions, where a write W refused adds none", wAdded)
+	case !r.xids[r.xmin("artifact_version_counts", row.Key)]:
+		return fmt.Errorf("a count's change is not in the transaction of the write W refused and B accepted")
+	case own == 0:
+		return fmt.Errorf("a count changed in a window whose write added no version to its document")
+	case count != prior+own:
+		return fmt.Errorf("a count moved from %d to %d, where the write added %d versions to its document", prior, count, own)
+	case facts.after["artifact_versions"].Rows == nil:
+		return fmt.Errorf("B's rows after the window hold no artifact_versions, so nothing shows a count is its document's")
+	case count != stored[artifact]:
+		return fmt.Errorf("a count of %d is not the %d versions of its document in B's rows after the window", count, stored[artifact])
 	}
 	return nil
 }
@@ -4337,7 +4390,10 @@ func wtobFxOwnerRepairs(rows []r4TableRow, facts wtobFxBOnlyFacts) error {
 	return nil
 }
 
-// wtobWB18Answer takes out each of the six tables B's schema adds that a window's delta holds.
+// wtobWB18Answer takes out each of the six tables B's schema adds that a window's delta holds. Where
+// the window is a write W refused and B accepted, WB-11b's walk of it, with the write's own
+// transactions read, binds the counts it changed (wtobFxRefusedWriteCount); a walk WB-11b refuses or
+// marks a gap binds none, and WB-11b's own rule names why.
 func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -4347,7 +4403,11 @@ func wtobWB18Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if own == "" {
 		own = b.BuildCommit
 	}
-	return wtobFxBOnly(w.Tables, wtobFxBOnlyFacts{own: own, window: b.Window, tables: b.Tables, wAfter: c.LeftAfter, after: c.RightAfter}, out)
+	facts := wtobFxBOnlyFacts{own: own, window: b.Window, tables: b.Tables, wAfter: c.LeftAfter, after: c.RightAfter}
+	if walk, err := wtobFxRefusedWriteOf(c); err == nil && walk != nil && wtobFxSucceeded(c.B) && walk.gaps() == nil && walk.ownTransactions() == nil {
+		facts.refused = walk
+	}
+	return wtobFxBOnly(w.Tables, facts, out)
 }
 
 func wtobWB18Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
