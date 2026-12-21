@@ -1,14 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import {
-  lazy,
-  type ReactNode,
-  Suspense,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { issueCollaboratorsQuery } from "../../../api/queries";
@@ -26,6 +17,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { IssueCollaboratorList } from "../../issue-page/IssueCollaboratorList";
 import { useFollowing } from "../../issue-page/slots/following";
 import { buildIssuePath } from "../../refs/page-routes";
 import { AssigneeControl } from "../AssigneeControl";
@@ -33,12 +25,6 @@ import { IssueRouteDetails } from "../IssueHeaderForms";
 import { EmptyValue, SidebarGroup, SidebarRow } from "../IssueSidebar";
 import { SHARED_PROPERTY_LABELS } from "../shared-page-words";
 import type { IssueDrafts } from "../useIssueDrafts";
-
-const IssueCollaboratorList = lazy(() =>
-  import("../../issue-page/IssueCollaboratorList").then(({ IssueCollaboratorList }) => ({
-    default: IssueCollaboratorList,
-  }))
-);
 
 /** The claim on the issue, as the sidebar acts on it: whether its release is out, and the
  *  release itself, which each page makes as its own write. */
@@ -166,9 +152,7 @@ function CollaboratorsValue({
       ))}
       {counted && open ? (
         <div className="basis-full" id={listId}>
-          <Suspense fallback={<EmptyValue>Loading…</EmptyValue>}>
-            <IssueCollaboratorList issueKey={issueKey} owner={countControl} />
-          </Suspense>
+          <IssueCollaboratorList issueKey={issueKey} owner={countControl} />
         </div>
       ) : null}
     </>

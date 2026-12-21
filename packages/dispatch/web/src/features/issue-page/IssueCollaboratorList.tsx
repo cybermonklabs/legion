@@ -13,7 +13,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { collaboratorSections } from "../issue/CollaboratorsTab";
+import { collaboratorSections } from "../issue/collaborator-sections";
 import {
   SHARED_ANSWER_LINES as ANSWER_LINES,
   SHARED_CONTROL_LABELS as CONTROL_LABELS,

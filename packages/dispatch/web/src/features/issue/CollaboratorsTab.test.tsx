@@ -7,7 +7,8 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
-import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
+import { collaboratorSections } from "./collaborator-sections";
+import { CollaboratorsTab } from "./CollaboratorsTab";
 
 function legionAgent(
   sessionId: string,
