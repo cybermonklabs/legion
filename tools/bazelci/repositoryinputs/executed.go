@@ -28,6 +28,8 @@ var (
 	inlineComment = regexp.MustCompile(`\s#\s.*$`)
 	bazelRun      = regexp.MustCompile(`(?:^|[^\w/.-])(?:bazel|\$\{?BAZEL\}?)(?:\s+[^\s;|&]+)*?\s+run\s+([^;|&\n]*)`)
 	bazelLabel    = regexp.MustCompile(`//(?:[\w./+~-]+(?::[\w.+~/-]+)?|:[\w.+~/-]+)`)
+	ciToolMap     = regexp.MustCompile(`(?ms)^[ \t]*local -A ci_bazel_tools=\([ \t]*\n(.*?)^[ \t]*\)[ \t]*$`)
+	ciToolRow     = regexp.MustCompile(`(?m)^[ \t]*\[[\w-]+\]=(` + bazelLabel.String() + `)[ \t]*$`)
 )
 
 // ExecutedByCI identifies code and inputs that CI executes outside the test graph.
@@ -121,6 +123,13 @@ func ExecutedByCI(root string) (Execution, error) {
 		for _, match := range bazelRun.FindAllStringSubmatch(joined, -1) {
 			if label := bazelLabel.FindString(match[1]); label != "" {
 				tools[label] = true
+			}
+		}
+		// The host leg builds these tools as a batch and runs the installed
+		// executables directly, so there is no bazel run to read.
+		for _, table := range ciToolMap.FindAllStringSubmatch(joined, -1) {
+			for _, row := range ciToolRow.FindAllStringSubmatch(table[1], -1) {
+				tools[row[1]] = true
 			}
 		}
 	}

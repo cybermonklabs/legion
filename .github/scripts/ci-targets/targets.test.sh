@@ -147,13 +147,17 @@ FAKE_BAZEL = textwrap.dedent(r'''
         if unknown:
             sys.exit(f"ERROR: no such target {unknown[0]}")
         return [label for label in labels if is_test(label)]
-    match = re.fullmatch(r'let t = tests\((.*)\) in \$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)', text, re.S)
+    ordinary = r'\$t except attr\(tags, "\\bci-inner\\b", \$t\) except attr\(tags, "\\bci-service-inner\\b", \$t\) except attr\(tags, "\\bci-step\\b", \$t\) except labels\(binaries, kind\("\^rig_binaries rule\$", //\.\.\.\)\)'
+    match = re.fullmatch(r'let t = tests\((.*)\) in (?:' + ordinary + r'|\(' + ordinary
+                         + r'\) (union attr\(tags, "\\bci-step\\b", \$t\)))', text, re.S)
     steps = re.fullmatch(r'attr\(tags, "\\bci-step\\b", tests\((.*)\)\)', text, re.S)
     if match:
-        labels = universe_tests(match.group(1))
-        labels = [label for label in labels if not ({"ci-inner", "ci-service-inner", "ci-step"} & set(graph[label].get("tags", [])))]
+        tests = universe_tests(match.group(1))
         rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
-        labels = [label for label in labels if label not in rig]
+        labels = [label for label in tests if label not in rig
+                  and not ({"ci-inner", "ci-service-inner", "ci-step"} & set(graph[label].get("tags", [])))]
+        if match.group(2):
+            labels.extend(label for label in tests if "ci-step" in graph[label].get("tags", []))
     elif steps:
         labels = [label for label in universe_tests(steps.group(1)) if "ci-step" in graph[label].get("tags", [])]
     elif text.startswith("set("):
@@ -2502,9 +2506,9 @@ class BuildLegs(unittest.TestCase):
 
 class SelectionSnapshot(unittest.TestCase):
     """selection-snapshot.json, the snapshot ci.yaml's selection-report job sends Dispatch: on a pull
-    request's run that selected a test, every test of the whole graph, those the run runs, and the
-    rest as not selected, including any group-only test the change reaches. No other route,
-    empty selection, or job that cannot name its own check run writes a snapshot."""
+    request's run that evaluated selection, every test of the whole graph, those the run runs,
+    and the rest as not selected, including any group-only test the change reaches. No other
+    route, or job that cannot name its own check run, writes a snapshot."""
 
     PRODUCER = {"GITHUB_JOB": "targets", "CHECK_RUN_ID": "97"}
 
@@ -2540,6 +2544,20 @@ class SelectionSnapshot(unittest.TestCase):
                           snapshot["configuration"]), ("", SHA, graph.base, "", ""))
         self.assertEqual(snapshot["producer"], {"job": "targets", "check_run_id": 97, "run_id": 46000000001, "run_attempt": 2})
 
+    def test_the_snapshot_reads_its_whole_graph_in_one_query(self):
+        graph = Graph(graph={**GRAPH, CANARY: {"kind": "go_test", "tags": CANARY_TAGS},
+                             "//a:rig": {"kind": "rig_binaries", "binaries": ["//a:rig_test"]},
+                             "//a:rig_test": {"kind": "go_test"},
+                             "//a:inner": {"kind": "go_test", "tags": ["ci-service-inner"]}})
+        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"], extra=self.PRODUCER)
+                         .returncode, 0, graph.stderr)
+        whole_test_queries = [query for query in graph.queries() if "tests(//...)" in query]
+        self.assertEqual(len(whole_test_queries), 1, whole_test_queries)
+        universe = {entry["label"] for entry in self.snapshot(graph)[0]["universe"]}
+        self.assertIn(CANARY, universe)
+        self.assertNotIn("//a:rig_test", universe)
+        self.assertNotIn("//a:inner", universe)
+
     def test_a_pull_request_that_selected_every_test_still_has_one_run_snapshot(self):
         graph = Graph(graph={"//a:arm_test": {"kind": "go_test"}})
         self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"], extra=self.PRODUCER).returncode,
@@ -2565,11 +2583,25 @@ class SelectionSnapshot(unittest.TestCase):
         self.assertEqual(sorted(set(snapshot["not_selected"]) & {"//a:external_test", *IMAGE}),
                          sorted(["//a:external_test", *IMAGE]))
 
-    def test_no_snapshot_off_a_pull_request_or_with_nothing_selected_or_no_check_run(self):
+    def test_a_pull_request_that_selected_nothing_still_has_one_run_snapshot(self):
+        graph = Graph(graph={"//a:arm_test": {"kind": "go_test"},
+                             "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]}})
+        self.assertEqual(graph.select("pull_request", impacted=[], extra=self.PRODUCER).returncode,
+                         0, graph.stderr)
+        self.assertEqual([label for job in JOBS for label in graph.labels(job)], [])
+        snapshots = self.snapshot(graph)
+        self.assertIsNotNone(snapshots, "the completed empty selection has no snapshot")
+        self.assertEqual(len(snapshots), 1, snapshots)
+        snapshot = snapshots[0]
+        self.assertEqual(snapshot["reached"], [])
+        self.assertEqual(snapshot["not_selected"], ["//a:arm_test", "//x:x86_test"])
+        self.assertEqual(snapshot["tested_tree"], SHA)
+        self.assertEqual(snapshot["producer"], {"job": "targets", "check_run_id": 97, "run_id": 46000000001, "run_attempt": 2})
+
+    def test_no_snapshot_off_a_pull_request_or_without_a_check_run(self):
         for name, kwargs in (
                 ("group", {"route": "group", "event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
                 ("full", {"route": "full", "event": "schedule", "ref": "refs/heads/main"}),
-                ("nothing selected", {"route": "pull_request", "impacted": []}),
         ):
             with self.subTest(name):
                 graph = Graph()

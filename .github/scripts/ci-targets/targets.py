@@ -458,19 +458,21 @@ def one_line(text, limit=200):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def population(universe):
-    """The tests of universe (a list of labels, or None for //...), without generated inners,
-    without a test tagged ci-step, which a leg runs as a step of its own rather than in its
-    selection (step_tests reads those), and without the rig's test executables (a rig_binaries
-    collector's binaries), which the skill-scenario rig runs with its own selection, so no leg
-    runs them whole."""
+def population(universe, *, include_steps=False):
+    """Select tests other than generated inners, rig test executables and ci-step tests.
+
+    A snapshot also includes the ci-step tests, which the workflow runs in their own steps.
+    Reuse the same tests() result for both halves of that query.
+    """
     if universe is not None and not universe:
         return {}
     pattern = "//..." if universe is None else quoted_set(universe)
     held = "".join(f'except attr(tags, "\\b{tag}\\b", $t) ' for tag in HELD_TAGS)
-    return query_xml(f'let t = tests({pattern}) in $t {held}'
-                     'except attr(tags, "\\bci-step\\b", $t) '
-                     f'except labels(binaries, kind("^{RIG_RULE} rule$", //...))')
+    ci_steps = 'attr(tags, "\\bci-step\\b", $t)'
+    ordinary = f'$t {held}except {ci_steps} except labels(binaries, kind("^{RIG_RULE} rule$", //...))'
+    if include_steps:
+        ordinary = f'({ordinary}) union {ci_steps}'
+    return query_xml(f'let t = tests({pattern}) in {ordinary}')
 
 
 def left_out(tags, route, job="", event=None):
@@ -1319,7 +1321,7 @@ def select(args):
 
 
 def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped):
-    """selection-snapshot.json: the one snapshot for a pull request's run that selected a test.
+    """selection-snapshot.json: one snapshot for a pull request whose selection ran.
     Dispatch must distinguish a target the pull request did not select, which the merge group
     must prove, from a selected target that sent no result. The base identifies the comparison
     used for selection; its test results do not prove the pull request's checks.
@@ -1327,8 +1329,8 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     It is a JSON array of one snapshot, of the declared configuration set every leg runs with
     (`configuration` "", ci-leg.sh's `configs`, --config=ci alone): `tested_tree` the merge commit
     the run checked out (GITHUB_SHA), `base` the run's base (--base, its first parent), `universe`
-    every test of the whole graph a route can run, with its tags (population and step_tests over
-    //...), `reached` the tests this run's legs run and the ci-step tests it keeps, and
+    every test of the whole graph a route can run, with its tags, `reached` the tests this
+    run's legs run and the ci-step tests it keeps, and
     `not_selected` the rest: the tests the change does not reach, and those it reaches that only a
     group runs (left_out). Both lists are explicit, so a missing report is never read as a
     nonselection. `producer` is the job that writes it, this one, by its own check run
@@ -1336,14 +1338,12 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     job and stores the snapshot only from this job of the relay's own run and attempt. `commit` is
     left empty: ci-report sets it to the check run's head.
 
-    Other routes do not report this pull-request partition, and no test selected means no
-    snapshot. A run that cannot name its own check run writes none and warns."""
+    An empty reached list still proves nonselection. Other routes and runs that
+    cannot name their selection job's check run write no pull-request snapshot."""
     if args.route != "pull_request":
         return
     reached = sorted({label for labels in chosen.values() for label in labels}
                      | {label for labels in stepped.values() for label in labels})
-    if not reached:
-        return
     producer = {"job": os.environ.get("GITHUB_JOB", "")}
     for key, name in (("check_run_id", "CHECK_RUN_ID"), ("run_id", "GITHUB_RUN_ID"), ("run_attempt", "GITHUB_RUN_ATTEMPT")):
         value = os.environ.get(name, "")
@@ -1355,7 +1355,7 @@ def write_selection_snapshot(out, args, universe, tests, steps, chosen, stepped)
     if not producer["job"]:
         print("::warning::no selection snapshot: GITHUB_JOB names no job that writes it", file=sys.stderr)
         return
-    every = {**tests, **steps} if universe is None else {**population(None), **step_tests(None)}
+    every = {**tests, **steps} if universe is None else population(None, include_steps=True)
     missing = sorted(set(reached) - set(every))
     if missing:
         raise Refusal(f"the selection reaches {', '.join(missing[:5])}, which no test of the whole graph holds")

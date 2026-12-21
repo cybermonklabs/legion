@@ -148,7 +148,9 @@ RULE = re.compile(r"(?:^|[^=])={80}\s*$")
 # of the ordinary run's BEP.
 STEP = re.compile(r"^##\[group\]Run (?:bash )?\.github/scripts/ci-leg\.sh (\w+) ")
 OTHER_STEP = re.compile(r"^##\[group\]Run ")
-BAZEL_TEST_STEP = re.compile(r"^##\[group\]Run bazel(?:isk)?(?: --\S+)* test\b")   # the step's script runs it first
+# These steps owe a summary even if Bazel stops before its first progress line.
+BAZEL_TEST_STEP = re.compile(r"^##\[group\]Run (?:bazel(?:isk)?(?: --\S+)* test\b|"
+                            r"(?:bash )?\.github/scripts/ci-leg\.sh docker-canary )")
 LEG_RUNS = re.compile(r"^ci-leg: (\S+) leg (\S+) runs (\d+) target\(s\):")
 LEG_EMPTY = re.compile(r"^ci-leg: (\S+) leg (\S+): a validated empty part[ ,]")
 LEG_IMAGE = re.compile(r"^ci-leg: \S+ leg \S+: building the image ")

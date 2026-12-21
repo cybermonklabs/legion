@@ -135,6 +135,9 @@ PRIVATE_NAMES_IF = ("    if: ((github.event_name == 'merge_group' || github.even
 # them out.
 DECIDED = "(github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && "
 BUILD_DECIDED = "github.event_name == 'pull_request' && needs.gate.outputs.decision == 'check' }}"
+SELECTION_DECIDED = "needs.gate.outputs.decision == 'check' && "
+SELECTION_EVENT = "github.event_name == 'pull_request'"
+SELECTION_TAIL = SELECTION_DECIDED + SELECTION_EVENT + " }}"
 
 
 def job_head(job):
@@ -697,7 +700,7 @@ class Routes(unittest.TestCase):
         broken = mutate((BUILD_DECIDED, "github.event_name == 'pull_request' }}"))
         self.assertEqual(started(broken, held, False)["build"], "success")
         self.assertEqual(self.graph_check_invocations(broken, held, tiny), [("build", 1, GRAPH_COMMAND)])
-        ungated = mutate((job_head("selection-report"), job_head("selection-report").replace(DECIDED, "")))
+        ungated = mutate((SELECTION_TAIL, SELECTION_TAIL.removeprefix(SELECTION_DECIDED)))
         self.assertEqual(started(ungated, held, False)["selection-report"], "success")
         broken = mutate((job_head("test-arm64"), job_head("test-arm64").replace("'check'", "'test'")),
                         (BUILD_DECIDED, BUILD_DECIDED.replace("'check'", "'test'")))
@@ -821,11 +824,10 @@ class Routes(unittest.TestCase):
             ("test-x86_64 on the gate's earlier decision",
              [(job_head("test-x86_64"), job_head("test-x86_64").replace("'check'", "'test'"))], "pull request opened"),
             ("selection-report on a merge group",
-             [("needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request') }}",
-               "needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}")],
+             [(SELECTION_TAIL, f"({SELECTION_DECIDED}{SELECTION_EVENT}) || github.event_name == 'merge_group' }}}}")],
              "merge group"),
             ("selection-report on a held head",
-             [(job_head("selection-report"), job_head("selection-report").replace(DECIDED, ""))],
+             [(SELECTION_TAIL, SELECTION_TAIL.removeprefix(SELECTION_DECIDED))],
              f"pull request labeled {HELD}"),
         ):
             with self.subTest(label=label):
@@ -1341,6 +1343,7 @@ class Shape(unittest.TestCase):
                 self.assertEqual(started(broken, case, False)["test-x86_64"], "skipped")
 
     BUILD_IF = "!cancelled() && needs.targets.result == 'success' && " + BUILD_DECIDED
+    SELECTION_GATE = "!cancelled() && needs.targets.result == 'success' && " + SELECTION_DECIDED
 
     def condition_faults(self, document):
         """Each `if:` of the document that reads a job output it may not, by where it is: a gated
@@ -1350,10 +1353,15 @@ class Shape(unittest.TestCase):
         for where, condition, is_job in self.conditions(document):
             text = str(condition or "")
             job = where.split()[2]
-            if is_job and job in GATED_JOBS:
+            if is_job and job in TEST_JOBS:
                 if not (text.startswith("${{ " + self.GATE) and text.endswith(") }}")):
                     faults.append(f"{where} does not open with the gate's decision")
                 text = text.replace(self.GATE, "(", 1)
+            if is_job and job == "selection-report":
+                if text.startswith("${{ " + self.SELECTION_GATE):
+                    text = text.replace(self.SELECTION_GATE, "", 1)
+                else:
+                    faults.append(f"{where} does not open with the gate's decision")
             if is_job and job == "build":
                 if text != "${{ " + self.BUILD_IF:
                     faults.append(f"{where} is not a checked pull request's alone")
@@ -1375,13 +1383,11 @@ class Shape(unittest.TestCase):
         self.assertEqual(self.condition_faults(document), [])
         # The controls: selection-report that reads targets' legs, selection-report without its
         # gate's decision first, and pr-title that reads the gate's decision, are each named.
-        selection = job_head("selection-report") + "github.event_name == 'pull_request') }}"
+        selection = "${{ " + self.SELECTION_GATE + SELECTION_EVENT + " }}"
         for replacement, fault in (
-                (selection.replace("(github.event_name == 'pull_request')",
-                                   "(github.event_name == 'pull_request' && needs.targets.outputs.legs != '{}')"),
+                (selection.replace(" }}", " && needs.targets.outputs.legs != '{}' }}"),
                  ["ci.yaml job selection-report reads a job output"]),
-                (selection.replace("!cancelled() && needs.targets.result == 'success' && " + DECIDED + "(",
-                                   "(" + DECIDED + "!cancelled() && needs.targets.result == 'success') && ("),
+                (selection.replace(self.SELECTION_GATE, SELECTION_DECIDED + self.SELECTION_GATE.removesuffix(SELECTION_DECIDED)),
                  ["ci.yaml job selection-report does not open with the gate's decision",
                   "ci.yaml job selection-report reads a job output"])):
             with self.subTest(replacement=replacement):
@@ -1709,7 +1715,7 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
-        "selection-report": "INFRA-6586 R4: a report never blocks a merge, and a failure of the job's "
+        "selection-report": "a report never blocks a merge, and a failure of the job's "
                             "own checkout, setup-go or time limit, outside the write, would fail ci-ok",
     }
 
@@ -1773,6 +1779,8 @@ def leg_own(step):
     the queue still holds the run's group, and its results step, which finds no spec report and
     writes nothing."""
     action = str(step.get("uses", "")).split("@")[0]
+    if step.get("id") == "docker-canary":
+        return False
     run = str(step.get("run", ""))
     return "ci-leg.sh" in run or "group-held.sh" in run or run == ".github/scripts/fetch-main-history.sh" or action in (
         "actions/checkout", "actions/download-artifact", "actions/upload-artifact", "./.github/actions/dispatch-results")
@@ -1796,6 +1804,51 @@ class EmptyLegs(unittest.TestCase):
 
     CANARY = "Check the test Docker's contract"
     CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
+
+    def test_results_offer_only_invocations_that_started_even_after_setup_fails(self):
+        document = load(CI_TEXT)
+        for job, outputs, expected in (
+                ("test-arm64", {"docker-canary": {"invoked": "true"}}, ["docker-canary"]),
+                ("test-arm64", {"prepare": {"smoke-image": "true", "held-port-image": "true"}}, []),
+                ("test-x86_64", {"docker-canary": {"invoked": "true"}, "prepare": {"smoke-image": "true"}},
+                 ["docker-canary", "smoke-image"]),
+                ("test-x86_64", {"prepare": {"smoke-image": "true", "held-port-image": "true"}},
+                 ["smoke-image", "held-port-image"]),
+                ("test-browser", {"ordinary": {"invoked": "true"}, "daily": {"invoked": "true"}},
+                 ["ordinary", "fresh"]),
+                *((job, {}, []) for job in TEST_JOBS)):
+            with self.subTest(job=job, outputs=outputs):
+                step = next(step for step in document["jobs"][job]["steps"]
+                            if step.get("uses") == "./.github/actions/dispatch-results")
+                defaults = {name: {"invoked": ""} for name in ("ordinary", "daily", "docker-canary")}
+                defaults["prepare"] = {"smoke-image": "", "held-port-image": ""}
+                evaluator = Evaluator({"github": {"job": job}, "runner": {"temp": "/test/runner"},
+                                       "steps": {name: {"outputs": {**values, **outputs.get(name, {})}}
+                                                 for name, values in defaults.items()}},
+                                      failure=True)
+                self.assertTrue(runs(step, evaluator, job))
+                self.assertEqual(interpolate(step["with"]["bazel-results"], evaluator).split(),
+                                 ["/test/runner/leg/" + run for run in expected])
+                self.assertEqual(step["with"].get("use-bazel-build"), None if job == "test-browser" else "true")
+
+    def test_the_host_leg_builds_its_tools_before_the_canary_and_checks_postgres_before_testing(self):
+        document = load(CI_TEXT)
+        for job in TEST_JOBS:
+            with self.subTest(job=job):
+                ran = self.ran(document, job, 1, "false", "true")
+                commands = [step.get("run", "") for step in ran]
+                setup = next(i for i, step in enumerate(ran) if step.get("name") == "Set up Bazel")
+                enabled = interpolate(ran[setup]["with"].get("prepare-leg-tools", False),
+                                      Evaluator({"github": {"job": job}}))
+                postgres = [i for i, cmd in enumerate(commands) if "pg-connection-ceiling.sh" in cmd]
+                if job == "test-browser":
+                    self.assertEqual((enabled, postgres), (False, []))
+                    continue
+                self.assertEqual((enabled, len(postgres)), (True, 1))
+                canary = next(i for i, cmd in enumerate(commands) if "ci-leg.sh docker-canary" in cmd)
+                ordinary = next(i for i, cmd in enumerate(commands) if "ci-leg.sh ordinary" in cmd)
+                self.assertLess(setup, canary)
+                self.assertLess(postgres[0], ordinary)
 
     def ran(self, document, job, leg, empty, docker="false", case_name="pull request", **tools):
         """The steps of a leg of job that run on the case (a pull request unless named), where

@@ -66,6 +66,9 @@
 #             (Claude Code and Codex are declared tools of the tests that run them,
 #             bazel/tools/defs.bzl, which no leg installs). A leg number the manifest does not hold
 #             fails here, first, as validate says. It runs no Bazel command.
+#   docker-canary  Runs the test Docker's Go canary before validate, even on an empty part
+#                  that needs Docker. Keeps the results under leg/docker-canary and exits
+#                  with Bazel's status. The job's step decides whether the canary runs.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -86,10 +89,10 @@
 #             by name, since the leg's step "Fetch HEAD's and main's history, without their
 #             files" put that history there before any of this. An entry with no label is a
 #             validated empty part: it writes leg/empty-part, the manifest's SHA-256, and the leg
-#             runs no test.
+#             runs none of the part's tests.
 #             bazel-cache verdict refuses an empty requested set as INCOMPLETE, so the proof that an
 #             empty leg is legitimate is the selection's, never that reader's.
-#   prepare   Prepares the part's tests, before any test runs: first, where the part holds
+#   prepare   Prepares the part's tests before its ordinary run: first, where the part holds
 #             //.github/scripts:gh_read_test, that harness's real Runner.Worker case
 #             (gh-read.test.sh --runner-worker) on this step's shell, which under Bazel has no
 #             Runner.Worker among its parents, failing the leg by name when it fails; the
@@ -110,6 +113,8 @@
 #             carry ci-shared-image, which every route leaves out of the selection, so a part that
 #             holds one, whose ordinary run would build it again, fails the leg by name. The
 #             tags are legion-envoy-smoke:<GITHUB_SHA> and legion-envoy-smoke-heldport:<GITHUB_SHA>.
+#             Each Bazel test of an image has its own evidence in leg/smoke-image or
+#             leg/held-port-image, kept even if that test fails.
 #             A failed build fails the leg by name, and so does a build after which Docker holds
 #             no image of the tag, or one whose platform is not linux/amd64, the platform the
 #             readers run (`docker image inspect`, its ID and platform). The images are recorded
@@ -242,10 +247,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|docker-canary|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
+  restores:3 | docker-canary:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | failed-targets:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -287,9 +292,8 @@ HELD_PORT_IMAGE_TARGET=//packages/envoy/infra/host/heldportwrapper:heldport_imag
 # executes, and no convenience symlinks, so bazel-testlogs stays the ordinary run's.
 fresh_base=$RUNNER_TEMP/bazel-from-nothing
 FROM_NOTHING=(--remote_cache= --noremote_accept_cached --noremote_upload_local_results --nocache_test_results --experimental_convenience_symlinks=ignore)
-# The --config names each bazel test run of the leg declares, the ordinary run's and the run from
-# nothing's: invoked writes them beside the run's BEP, so each target report carries the set its
-# own invocation ran with (INFRA-8642 R2), never one read back from Bazel's configuration checksum.
+# The --config names each bazel test declares. Keep the names beside its build events,
+# not the configuration checksum Bazel assigned to an individual target.
 configs=(ci)
 
 fail() {
@@ -502,11 +506,11 @@ cmd_prepare() {
   held_port=$(inheritors ENVOY_SMOKE_HELD_PORT_IMAGE)
   if [ -n "$smoke$held_port" ]; then
     readers=$(printf '%s\n' "$smoke" "$held_port" | sed '/^$/d' | sort -u)
-    build_image ENVOY_SMOKE_IMAGE "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
+    build_image ENVOY_SMOKE_IMAGE smoke-image "legion-envoy-smoke:$GITHUB_SHA" "$readers" \
       --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE "$SMOKE_IMAGE_TARGET"
   fi
   if [ -n "$held_port" ]; then
-    build_image ENVOY_SMOKE_HELD_PORT_IMAGE "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
+    build_image ENVOY_SMOKE_HELD_PORT_IMAGE held-port-image "legion-envoy-smoke-heldport:$GITHUB_SHA" "$held_port" \
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       "$HELD_PORT_IMAGE_TARGET"
   fi
@@ -549,20 +553,18 @@ cmd_prepare() {
   esac
 }
 
-# prepare_test2json: the Go SDK's test2json, //bazel/go:test2json (bazel/go/sdk_command.bzl), which
-# the remote cache serves, copied out of Bazel's output tree to $RUNNER_TEMP/test2json, and that
-# path recorded in leg/test2json, from which leg-evidence.sh runs it. The runner's
-# `go tool test2json` would build it into the job's Go build cache first: the SDK ships none. The
-# binary is bazel-bin/bazel/go/test2json, the file the rule declares under its own name; no cquery
-# reads it, since cquery takes test:ci's options and its run would discard the build's analysis.
-# A failure here is a warning and leaves no leg/test2json: the tests still run, and the evidence
-# step fails, naming leg/test2json, once it has a Go result to convert, as a failed conversion
-# failed it before. The copy replaces an earlier one (Bazel leaves its outputs read-only), so a
-# second prepare in one RUNNER_TEMP passes.
+# A missing converter must not stop the tests. Leave no record so evidence
+# names the missing converter if it needs to read a Go result.
 prepare_test2json() {
   local bin why=
   rm -f -- "$legdir/test2json"
-  if ! bazel build --config=ci //bazel/go:test2json; then
+  if [ -n "${CI_LEG_TOOLS:-}" ]; then
+    if [ -x "$CI_LEG_TOOLS/test2json" ]; then
+      printf '%s\n' "$CI_LEG_TOOLS/test2json" > "$legdir/test2json"
+      return
+    fi
+    why="building //bazel/go:test2json failed"
+  elif ! bazel build --config=ci //bazel/go:test2json; then
     why="building //bazel/go:test2json failed"
   elif ! bin=$(bazel info --config=ci bazel-bin); then
     why="reading bazel-bin for //bazel/go:test2json failed"
@@ -646,21 +648,21 @@ stamp_leg() {
   printf '%s\n' "$stamped" > "$legdir/stamp"
 }
 
-# build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
+# build_image <variable> <run> <tag> <labels, one a line> <bazel test argument>...: builds the image the
 # labels read through the variable, by a run of its image target (the last argument), and fails
 # the leg by name when the build fails, or when Docker then holds no image of the tag, or one of a
 # platform other than linux/amd64, which every reader runs. It exports the variable to the builds
 # after it, and records it with the labels in leg/images, from which each later subcommand exports
 # it (export_prepared).
 build_image() {
-  local variable=$1 tag=$2 readers=$3
-  shift 3
+  local variable=$1 run=$2 tag=$3 readers=$4
+  shift 4
   local target=${!#} named identity
   named=$(paste -sd ' ' - <<<"$readers")
   echo "ci-leg: $job leg $leg: building the image $variable=$tag ($target), for:"
   sed 's/^/  /' <<<"$readers"
   export "$variable=$tag"
-  bazel test --config=ci "$@" ||
+  capture_setup_test "$run" "$run" "$@" ||
     fail "building the image $variable=$tag ($target) failed, so the tests that read it cannot run: $named"
   identity=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag") ||
     fail "$target built, but Docker holds no image $tag, so the tests that read $variable cannot run: $named"
@@ -885,14 +887,52 @@ go_ledger() {
   bash "$script_dir/leg-evidence.sh" ledger "$job" "$leg" "$1" "$2"
 }
 
-# invoked <run>: just before the run's bazel test starts, its declared --config set as
-# leg/<run>/configs.json, and the step output invoked=true, from which the leg's results step
-# reports the run's targets (.github/actions/dispatch-results, bazel-results). A run that never
-# started Bazel ran no target and reports none; one that started and left no BEP is reported as
-# UNKNOWN.
-invoked() {
+# Invocations name their declared --config set and tell the results step Bazel
+# started. A marked invocation without readable evidence is reported as unknown.
+write_configs() {
   jq -n '$ARGS.positional' --args "${configs[@]}" > "$legdir/$1/configs.json"
-  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'invoked=true\n' >> "$GITHUB_OUTPUT"
+}
+
+mark_invoked() {
+  [ -z "${GITHUB_OUTPUT:-}" ] || printf '%s=true\n' "$1" >> "$GITHUB_OUTPUT"
+}
+
+invoked() {
+  write_configs "$1"
+  mark_invoked invoked
+}
+
+# Keep the evidence before the next Bazel command can overwrite these testlogs
+# or failed action logs. Evidence collection does not decide the setup step's status.
+capture_setup_test() {
+  local run=$1 output=$2 status=0
+  shift 2
+  local dir="$legdir/$run" evidence=()
+  if rm -rf -- "$dir" && mkdir -p "$dir"; then
+    evidence=(--build_event_json_file="$dir/bep.json" --nobuild_event_json_file_path_conversion
+      --nozip_undeclared_test_outputs)
+    write_configs "$run" || echo "::warning::ci-leg: could not record the configs for $run" >&2
+    if [ "$run" = docker-canary ]; then
+      printf '%s\n' "${!#}" > "$dir/go-tests" ||
+        echo "::warning::ci-leg: could not record the Go target for $run" >&2
+    fi
+  else
+    echo "::warning::ci-leg: could not create a fresh evidence directory for $run: $dir" >&2
+  fi
+  mark_invoked "$output" || echo "::warning::ci-leg: could not mark $run as invoked" >&2
+  bazel test "${configs[@]/#/--config=}" "${evidence[@]}" "$@" || status=$?
+  if [ "${#evidence[@]}" -gt 0 ] && ! bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$run"; then
+    rm -f -- "$dir/test-results.jsonl" || true
+    echo "::warning::ci-leg: keeping evidence for $run failed" >&2
+  fi
+  return "$status"
+}
+
+cmd_docker_canary() {
+  if ! mkdir -p "$legdir" || ! prepare_test2json; then
+    echo "::warning::ci-leg: could not prepare test2json for the Docker canary" >&2
+  fi
+  capture_setup_test docker-canary invoked //packages/envoy/internal/dockercanary:dockercanary_test
 }
 
 # cmd_evidence <run>: leg-evidence.sh, which keeps the run's evidence and the rest of its Go
@@ -1035,6 +1075,14 @@ cmd_ordinary() {
   esac
 }
 
+bazel_cache() {
+  if [ -n "${CI_LEG_TOOLS:-}" ]; then
+    "$CI_LEG_TOOLS/bazel-cache" "$@"
+  else
+    bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- "$@"
+  fi
+}
+
 cmd_daily() {
   mkdir -p "$legdir/daily"
   frozen_rc
@@ -1064,7 +1112,7 @@ cmd_daily() {
     targets+=(--target "$label")
   done
   status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
+  bazel_cache daily \
     --cached-bep "$legdir/ordinary/bep.json" --fresh-bep "$legdir/fresh/bep.json" \
     --suite "$job-$leg" "${targets[@]}" --artifacts "$legdir/daily" > "$legdir/daily/comparison.txt" || status=$?
   printf '%s\n' "$status" > "$legdir/daily/status"
@@ -1105,7 +1153,7 @@ judge() {
     return 0
   fi
   local status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
+  bazel_cache verdict --command test \
     --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
@@ -1255,6 +1303,10 @@ cmd_restores() {
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
 if [ "$command" = evidence ]; then
   cmd_evidence "$4"
+fi
+if [ "$command" = docker-canary ]; then
+  cmd_docker_canary
+  exit
 fi
 validate_selection
 export_prepared

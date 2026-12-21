@@ -26,6 +26,8 @@ The arm64 legs restore go-daemon, then go-envoy-test (where `host-go` is true), 
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
+On Arm and x86, `setup-bazel` builds the Postgres sizing command, `test2json`, `bazel-cache` and both reporting commands in one invocation, with the runner identity tool when the remote cache is in use. Only successful targets are installed under `$RUNNER_TEMP/ci-leg-tools`: each consumer detects a missing executable, and a failed `spec-check` build does not stop `ci-report`.
+
 ## The build graph for the tests that read it
 
 A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
@@ -100,7 +102,7 @@ A test's `deadline:` tag gives its leg a limit of the deadline plus setup, 15 mi
 The step's log holds what Bazel prints up to the cut; under `--test_output=errors` that is the output of tests that finished and failed, never of the test still running.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part> --action-logs <run>/action-stderr` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
-`evidence` keeps each failed action's stderr that the BEP names in `<run>/action-stderr`, since the verdict's own `bazel run` is the next command of the output base and empties `bazel-out/_tmp/actions`, where Bazel writes it; the verdict reads each failed build's log line from there.
+`evidence` keeps failed actions' stderr in `<run>/action-stderr` because any later Bazel command in the same output base can erase `bazel-out/_tmp/actions`.
 Only a complete PASS for every requested label succeeds.
 A FLAKY result or any failed attempt fails the leg.
 

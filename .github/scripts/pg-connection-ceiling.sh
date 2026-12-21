@@ -9,14 +9,11 @@
 # slots are reserved for roles with the SUPERUSER attribute`) inside a room, a lease or a socket,
 # and nothing in the failure would name the cause.
 #
-# Usage: pg-connection-ceiling.sh <container>
-#   container  the service container id (${{ job.services.postgres.id }})
+# Usage: pg-connection-ceiling.sh <container> <connections executable>
 #
-# It holds no number of its own: //packages/envoy/internal/dispatch/store/cmd/connections prints
-# testlimits.FullSizeServerConnections, and this script adds only the server's own
-# superuser_reserved_connections. Bazel builds and runs that program (`bazel run --config=ci`,
-# after setup-bazel, so a leg takes it from the remote cache), not the runner's go, which would
-# compile it and its modules into the job's Go caches. The server's max_connections is on its
+# The executable prints testlimits.FullSizeServerConnections. This script adds
+# only the server's own superuser_reserved_connections.
+# The server's max_connections is on its
 # command line, which .github/scripts/postgres-service-settings.sh writes for every CI Postgres
 # service, so this script changes nothing: it reads `show max_connections` and fails, naming both
 # numbers, when the server allows less than the lane needs. A command-line setting outranks
@@ -26,15 +23,14 @@ set -euo pipefail
 
 container=${1:?the service container id}
 
-repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-target=//packages/envoy/internal/dispatch/store/cmd/connections
-server=$(cd -- "$repo_root" && bazel run --config=ci "$target") || {
-  echo "::error::pg-connection-ceiling: bazel run --config=ci $target failed, so the connections the suite needs are unknown"
+connections=${2:?the Bazel-built connections executable}
+server=$("$connections") || {
+  echo "::error::pg-connection-ceiling: $connections failed, so the connections the suite needs are unknown"
   exit 1
 }
 case $server in
   '' | *[!0-9]*)
-    echo "::error::pg-connection-ceiling: $target printed '${server}', which is no number"
+    echo "::error::pg-connection-ceiling: $connections printed '${server}', which is no number"
     exit 1
     ;;
 esac

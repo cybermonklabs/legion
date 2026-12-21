@@ -556,7 +556,7 @@ check "says nothing of a ledger" "$(is "$(grep -c "Go ledger names" <<<"$out")" 
 echo "case: a run it does not know, or a missing argument, is a usage error"
 run_tool "$temp" test-arm64 1 cached
 check "an unknown run exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg> <ordinary|fresh>")"
+check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg> <ordinary|fresh|docker-canary|smoke-image|held-port-image>")"
 run_tool "$temp" test-arm64 1
 check "two arguments exit 2" "$(is "$status" 2)"
 run_tool "$temp" ledger test-arm64 1 ordinary

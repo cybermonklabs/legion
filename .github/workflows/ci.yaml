@@ -223,7 +223,7 @@ jobs:
   # why: .github/actions/dispatch-results/README.md#the-selection-report
   selection-report:
     needs: [gate, targets]
-    if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name == 'pull_request') }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && needs.gate.outputs.decision == 'check' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -663,6 +663,7 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
           host-go: 'true'
+          prepare-leg-tools: ${{ github.job == 'test-arm64' || github.job == 'test-x86_64' }}
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
       # The fixed graph path is part of each graph-reading test's key through env_inherit.
       # why: .github/ci-notes/ci-job-test-arm64.md#the-build-graph-for-the-tests-that-read-it
@@ -679,9 +680,10 @@ jobs:
           .github/scripts/ci-graph.sh --env /tmp/ci-graph.jsonl >> "$GITHUB_ENV"
       # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
+        id: docker-canary
         name: Check the test Docker's contract
         if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
-        run: bazel test --config=ci //packages/envoy/internal/dockercanary:dockercanary_test
+        run: bash .github/scripts/ci-leg.sh docker-canary "$GITHUB_JOB" "${{ matrix.leg }}"
       - &postgres-settings
         name: Read the service's settings back
         if: steps.restores.outputs.empty != 'true'
@@ -690,18 +692,16 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      # The sizing program comes from Bazel (`bazel run`), so the step waits on the remote cache, or
-      # on a build where the cache misses: 140 s from nothing in a build-cluster pod. The limit only
-      # stops a hung step.
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 10
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}" "$CI_LEG_TOOLS/connections"
       - &validate
         name: Validate this leg's selection
         run: bash .github/scripts/ci-leg.sh validate "$GITHUB_JOB" "${{ matrix.leg }}"
       - &prepare
+        id: prepare
         name: Prepare this leg's tests
         run: bash .github/scripts/ci-leg.sh prepare "$GITHUB_JOB" "${{ matrix.leg }}"
       # A step that writes per-target identities goes here, before the rc file is frozen. The
@@ -799,7 +799,6 @@ jobs:
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
-      # Spec checks and each target of each run that started Bazel (ci-leg.sh invoked).
       # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
       - &results
         name: Report the results of this leg's spec checks
@@ -815,7 +814,11 @@ jobs:
           bazel-results: |
             ${{ steps.ordinary.outputs.invoked == 'true' && format('{0}/leg/ordinary', runner.temp) || '' }}
             ${{ steps.daily.outputs.invoked == 'true' && format('{0}/leg/fresh', runner.temp) || '' }}
+            ${{ steps.docker-canary.outputs.invoked == 'true' && format('{0}/leg/docker-canary', runner.temp) || '' }}
+            ${{ github.job == 'test-x86_64' && steps.prepare.outputs.smoke-image == 'true' && format('{0}/leg/smoke-image', runner.temp) || '' }}
+            ${{ github.job == 'test-x86_64' && steps.prepare.outputs.held-port-image == 'true' && format('{0}/leg/held-port-image', runner.temp) || '' }}
           unit: ${{ github.job }}
+          use-bazel-build: 'true'
 
   # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:

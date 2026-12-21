@@ -160,11 +160,10 @@ fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 # command the fuzz and property variables, LEGION_BASE_SHA, GITHUB_EVENT_NAME and CI_COMPARISON_KIND of its environment
 # on one line, its two image variables on the next, LEGION_ENVOY_STACK_BIN on a third and
 # LEGION_TEST_OMP on a fourth, and answers:
-#   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
-#         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
-#         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
-#         1 when its target is $STUB_FAILING_BUILD and 0 otherwise; with $STUB_ORDINARY_STALL set,
-#         the ordinary run stalls as an interrupted client does (its comment below says how);
+#   test  copies the ordinary or fresh BEP fixture when set, and returns that run's stub status;
+#         a setup test records a result and test.log if it was given a BEP path, unless
+#         STUB_SETUP_NO_BEP is set, and returns the canary's or image test's stub status.
+#         With STUB_ORDINARY_STALL set, the ordinary run stalls as an interrupted client does.
 #   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
 #         writes the two service identities to PATH as runtime-inputs does;
 #   build //tools/bazelci/cmd/runtime-inputs, info execution_root and cquery --output=files of
@@ -236,6 +235,15 @@ case "$command" in
     mkdir -p "$RUNNER_TEMP/fake-bazel-bin/bazel/go"
     rm -f "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
     printf '#!/bin/sh\necho "stand-in test2json $*"\n' > "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
+    if [ -n "${STUB_CANARY_EXIT:-}" ]; then
+      cat > "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json" <<'GO'
+#!/bin/sh
+set -eu
+read -r text
+[ "$text" = "log for //packages/envoy/internal/dockercanary:dockercanary_test" ]
+echo '{"Action":"fail","Test":"TestDockerContract"}'
+GO
+    fi
     # Read-only, as Bazel leaves its outputs.
     chmod 0555 "$RUNNER_TEMP/fake-bazel-bin/bazel/go/test2json"
     ;;
@@ -284,12 +292,26 @@ case "$command" in
     case "$bep" in
       */ordinary/bep.json) source=${STUB_ORDINARY_BEP:-} status=${STUB_ORDINARY_EXIT:-0} ;;
       */fresh/bep.json) source=${STUB_FRESH_BEP:-} status=${STUB_FRESH_EXIT:-0} ;;
-      '')
-        if [ "${!#}" = "${STUB_FAILING_BUILD:-}" ]; then
-          echo "stand-in bazel: the build of ${!#} failed" >&2
-          exit 1
+      '' | */docker-canary/bep.json | */smoke-image/bep.json | */held-port-image/bep.json)
+        target=${!#}
+        result=PASSED status=0
+        if [ "$target" = "${STUB_FAILING_BUILD:-}" ]; then
+          echo "stand-in bazel: the build of $target failed" >&2
+          result=FAILED status=1
+        elif [ "$target" = "//packages/envoy/internal/dockercanary:dockercanary_test" ]; then
+          status=${STUB_CANARY_EXIT:-0}
+          [ "$status" -eq 0 ] || result=FAILED
         fi
-        exit 0
+        if [ -n "$bep" ] && [ -z "${STUB_SETUP_NO_BEP:-}" ]; then
+          log="$RUNNER_TEMP/testlogs/${target#//}"
+          log=${log//:/\/}/test.log
+          mkdir -p "$(dirname "$log")"
+          printf 'log for %s\n' "$target" > "$log"
+          jq -nc --arg target "$target" --arg result "$result" --arg uri "file://$log" '
+            {id:{testResult:{label:$target, configuration:{id:"setup"}, run:1, shard:0, attempt:1}},
+             testResult:{status:$result, testAttemptDurationMillis:"1000", testActionOutput:[{name:"test.log", uri:$uri}]}}' > "$bep"
+        fi
+        exit "$status"
         ;;
       *) echo "stand-in bazel: a test whose BEP file is no leg's" >&2; exit 2 ;;
     esac
@@ -487,7 +509,7 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_END_AT_SECOND STUB_HOLD STUB_CANARY_EXIT STUB_SETUP_NO_BEP CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -2013,6 +2035,18 @@ check "  and leaves no leg/test2json, which the evidence step then names" \
   "$(is "$(test -e "$temp/leg/test2json" && echo record || echo none)" none)"
 unset STUB_FAILING_BUILD
 
+new_case "a host leg uses its prebuilt test2json without invoking Bazel for it"
+select_leg test-arm64 1 '["//pkg:plain_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+rule //pkg:plain_test go_test '[]' '[]' > "$temp/graph.jsonl"
+export STUB_GRAPH=$temp/graph.jsonl
+mkdir "$temp/tools"
+printf '#!/usr/bin/env bash\necho "prebuilt test2json"\n' > "$temp/tools/test2json"
+chmod +x "$temp/tools/test2json"
+CI_LEG_TOOLS="$temp/tools" leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "runs the prebuilt test2json" "$(is "$("$(cat "$temp/leg/test2json")")" "prebuilt test2json")"
+check "runs no Bazel build of it" "$(is "$(count "$calls" //bazel/go:test2json)" 0)"
+
 # The run's Go ledger, which tools/bazelci/cmd/ci-test-results reads from the run's
 # go-test-events/: ordinary writes invocations.jsonl, targets.txt and an empty executed.jsonl
 # before Bazel starts; evidence adds bep.json and go-targets.txt, the Go results the BEP
@@ -2081,10 +2115,49 @@ leg evidence test-arm64 1 daily
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$err" "evidence keeps an ordinary or a fresh run, not daily")"
 
+invocation_output() {
+  grep -qxF -- "$1=true" "$temp/setup-output" 2> /dev/null && echo true || echo false
+}
+
+setup_flags() {
+  printf '%s' "--build_event_json_file=$temp/leg/$1/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs"
+}
+
+setup_evidence() {
+  local run=$1 target=$2 result=$3 dir=$temp/leg/$1
+  local relative=${target#//}
+  check "$run keeps its declared configs" "$(jq -e -r '. == ["ci"]' "$dir/configs.json" 2> /dev/null || true)"
+  check "$run keeps its Bazel build event" \
+    "$(jq -e -r --arg target "$target" --arg result "$result" '.id.testResult.label == $target and .testResult.status == $result' "$dir/bep.json" 2> /dev/null || true)"
+  check "$run captures the result for its target and status" \
+    "$(jq -e -r --arg target "$target" --arg result "$result" '.id.label == $target and .status == $result and .execution == "executed"' "$dir/test-results.jsonl" 2> /dev/null || true)"
+  check "$run copies the result's log beside the BEP" \
+    "$(has "$(cat "$dir/testlogs/${relative//:/\/}/test.log" 2> /dev/null || true)" "log for $target")"
+}
+
+canary=//packages/envoy/internal/dockercanary:dockercanary_test
+new_case "a failed canary retains its result and Go cases even with no selected tests"
+select_leg test-arm64 1 '[]' '[]' '.legs["test-arm64"]["1"].docker = true'
+GITHUB_OUTPUT="$temp/setup-output" STUB_CANARY_EXIT=3 leg docker-canary test-arm64 1
+check "the canary returns Bazel's exact failure status" "$(is "$status" 3)"
+check "the canary keeps its command and adds only evidence flags" \
+  "$(is "$(grep '^test ' <<<"$calls" || true)" "test --config=ci $(setup_flags docker-canary) $canary")"
+check "the reporting step is told the canary ran" "$(invocation_output invoked)"
+setup_evidence docker-canary "$canary" FAILED
+casefile=$(jq -r --arg label "$canary" 'select(.id.label == $label) | .events' "$temp/leg/docker-canary/go-cases.jsonl" 2> /dev/null || true)
+check "the target's case stream records the failing Go test" \
+  "$(jq -e -r '.Action == "fail" and .Test == "TestDockerContract"' "$temp/leg/docker-canary/cases/$casefile" 2> /dev/null || true)"
+
+new_case "an invoked canary that left no BEP is still offered to the reporter"
+GITHUB_OUTPUT="$temp/setup-output" STUB_CANARY_EXIT=8 STUB_SETUP_NO_BEP=1 leg docker-canary test-x86_64 1
+check "the canary returns the failed invocation's status" "$(is "$status" 8)"
+check "the reporting step is told the canary ran" "$(invocation_output invoked)"
+check "there is no invented result ledger" "$(test ! -e "$temp/leg/docker-canary/test-results.jsonl" && echo true || echo false)"
+
 # The image cases run in test-x86_64's image leg, its last (15 here, the job's most), where
 # targets.py puts every reader; prepare follows the part's inheritors whatever its job and leg.
-listener_build="test --config=ci --nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image"
-held_port_build="test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image"
+listener_build="--nocache_test_results --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image"
+held_port_build="--test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image"
 
 new_case "prepare builds the listener image in the leg for a reader and exports it to ordinary"
 select_leg test-x86_64 15 "[\"//:pass_test\", \"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
@@ -2092,7 +2165,7 @@ export STUB_INHERITS=$inherits_all
 leg prepare test-x86_64 15
 check "exits 0" "$(is "$status" 0)"
 check "builds the listener image once, with no cached result, and no held-port image" \
-  "$(is "$(grep '^test ' <<<"$calls")" "$listener_build")"
+  "$(is "$(grep '^test ' <<<"$calls")" "test --config=ci $(setup_flags smoke-image) $listener_build")"
 check "the build receives the head's tag" \
   "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset")"
 check "loads no archive: Docker only reads the built image's ID and platform" \
@@ -2113,8 +2186,8 @@ export STUB_INHERITS=$inherits_all
 leg prepare test-x86_64 15
 check "exits 0" "$(is "$status" 0)"
 check "builds the listener image, then the held-port image" \
-  "$(is "$(grep '^test ' <<<"$calls")" "$listener_build
-$held_port_build")"
+  "$(is "$(grep '^test ' <<<"$calls")" "test --config=ci $(setup_flags smoke-image) $listener_build
+test --config=ci $(setup_flags held-port-image) $held_port_build")"
 check "the held-port build receives both tags" \
   "$(is "$(grep '^images ' <<<"$calls")" "images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=unset
 images ENVOY_SMOKE_IMAGE=$smoke_tag ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
@@ -2134,20 +2207,28 @@ check "ordinary builds neither image again" "$(is "$(count "$calls" "_image")" 0
 new_case "a failed listener image build fails the leg before a held-port build"
 select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy:smoke_image
-leg prepare test-x86_64 15
+GITHUB_OUTPUT="$temp/setup-output" leg prepare test-x86_64 15
 check "exits 1" "$(is "$status" 1)"
 check "names the listener build" \
   "$(contains "$err" "building the image ENVOY_SMOKE_IMAGE=$smoke_tag (//packages/envoy:smoke_image) failed")"
 check "builds no held-port image" "$(is "$(count "$calls" "heldport_image")" 0)"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+check "the reporting step is told the failed listener test ran" "$(invocation_output smoke-image)"
+setup_evidence smoke-image //packages/envoy:smoke_image FAILED
+check "no held-port directory or output is created" \
+  "$(test ! -e "$temp/leg/held-port-image" && [ "$(invocation_output held-port-image)" = false ] && echo true || echo false)"
 
 new_case "a failed held-port image build fails the leg"
 select_leg test-x86_64 15 "[\"$held_port_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_FAILING_BUILD=//packages/envoy/infra/host/heldportwrapper:heldport_image
-leg prepare test-x86_64 15
+GITHUB_OUTPUT="$temp/setup-output" leg prepare test-x86_64 15
 check "exits 1" "$(is "$status" 1)"
 check "names the held-port build" "$(contains "$err" "building the image ENVOY_SMOKE_HELD_PORT_IMAGE=$held_port_tag")"
 check "records only the listener image" "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $held_port_test")"
+check "both invocations are offered to the reporting step" \
+  "$(is "$(invocation_output smoke-image) $(invocation_output held-port-image)" "true true")"
+setup_evidence smoke-image //packages/envoy:smoke_image PASSED
+setup_evidence held-port-image //packages/envoy/infra/host/heldportwrapper:heldport_image FAILED
 
 new_case "a built image on another platform than linux/amd64 fails the leg by name"
 select_leg test-x86_64 15 "[\"$smoke_test\"]" '[]' '.legs["test-x86_64"]["15"].bun_checkout = true'
@@ -2191,11 +2272,13 @@ for job in test-x86_64 test-browser; do
   new_case "  $job"
   select_leg "$job" 1 '["//:pass_test"]' '[]' ".legs[\"$job\"][\"1\"].bun_checkout = true"
   export STUB_INHERITS=$inherits_all
-  leg prepare "$job" 1
+  GITHUB_OUTPUT="$temp/setup-output" leg prepare "$job" 1
   check "exits 0" "$(is "$status" 0)"
   check "runs no Bazel test, so builds no image" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
   check "runs no Docker command" "$(is "$docker_calls" "")"
   check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+  check "no image test directories or reporting outputs exist" \
+    "$(test ! -e "$temp/leg/smoke-image" && test ! -e "$temp/leg/held-port-image" && test ! -e "$temp/setup-output" && echo true || echo false)"
   check "runs the class's Playwright preparation over the leg's manifest entry" \
     "$(is "$script_calls" "dispatch-e2e-prepare.sh $temp/ci-targets/selection.json $job 1")"
 done
@@ -2601,6 +2684,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|docker-canary|validate|prepare|service|ordinary|daily|verdict|failed-targets <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"
