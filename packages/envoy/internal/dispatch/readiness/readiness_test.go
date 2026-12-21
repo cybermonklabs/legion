@@ -132,13 +132,14 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		DashboardAssets:  []string{"assets/main.js", "assets/style.css"},
 		ParentStatusRule: true,
 	}
+	exec(t, database, `insert into dashboard_builds (build, entry, owner_lock_protocol) values ('dashboard', 'assets/main.js', $1)`,
+		store.OwnerLockProtocol)
 	exec(t, database, `
 		update document_search_backfill set done = true;
 		delete from session_titles_backfill;
 		delete from issue_sessions_fill;
 		insert into parent_status_fix (unlinked, moved) values (0, 0);
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'owner');
-		insert into dashboard_builds (build, entry) values ('dashboard', 'assets/main.js');
 		insert into dashboard_assets (path, content, size, sha256)
 			select path, ''::bytea, 0, sha256(''::bytea)
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);

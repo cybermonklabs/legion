@@ -206,11 +206,11 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Embedder = resolveEmbedder(env, problems)
-	boot.Answerer = resolveAnswerer(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
 	if problems.stop() {
 		return boot
 	}
-	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, boot.Answerer, problems)
+	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
+	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
 	if !devSignIn && boot.Embedder.Place == embed.PlaceDev && !problems.has("DISPATCH_DEV_SIGNIN") {

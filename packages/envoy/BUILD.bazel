@@ -107,6 +107,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/dispatch-freeze-test:all_files",
         "//packages/envoy/cmd/dispatch-grant:all_files",
+        "//packages/envoy/cmd/dispatch-migrate:all_files",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
@@ -122,6 +123,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:all_files",
         "//packages/envoy/cmd/natstail:all_files",
         "//packages/envoy/cmd/spec-check:all_files",
+        "//packages/envoy/commitid:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
         "//packages/envoy/deploy/scripts:all_files",
@@ -575,6 +577,7 @@ filegroup(
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
+        "//packages/envoy/loadtest/interestload:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
         "//packages/envoy/loadtest/natsmem:all_files",
         "//packages/envoy/lockwaittest:all_files",
@@ -656,6 +659,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:context_files",
         "//packages/envoy/cmd/dispatch-freeze-test:context_files",
         "//packages/envoy/cmd/dispatch-grant:context_files",
+        "//packages/envoy/cmd/dispatch-migrate:context_files",
         "//packages/envoy/cmd/dispatch-modules:context_files",
         "//packages/envoy/cmd/dispatch-readme-guard:context_files",
         "//packages/envoy/cmd/dispatch-route-adopt:context_files",
@@ -671,6 +675,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:context_files",
         "//packages/envoy/cmd/natstail:context_files",
         "//packages/envoy/cmd/spec-check:context_files",
+        "//packages/envoy/commitid:context_files",
         "//packages/envoy/consumernames:context_files",
         "//packages/envoy/consumernames/pgstore:context_files",
         "//packages/envoy/deploy/scripts:context_files",
@@ -1124,6 +1129,7 @@ filegroup(
         "//packages/envoy/loadtest:context_files",
         "//packages/envoy/loadtest/browsertype:context_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:context_files",
+        "//packages/envoy/loadtest/interestload:context_files",
         "//packages/envoy/loadtest/listenerclient:context_files",
         "//packages/envoy/loadtest/natsmem:context_files",
         "//packages/envoy/lockwaittest:context_files",
@@ -1374,7 +1380,9 @@ harness_test(
 # //packages/envoy:smoke_image_notices, and through the held-port image
 # //packages/envoy/infra/host:host_test), so a change to an input of the image reaches them too.
 # Its data are the Dockerfile, its own Dockerfile.dockerignore, which BuildKit reads in place of
-# the root .dockerignore, and each COPY source, a directory by its tree.
+# the root .dockerignore, and each COPY source, a directory by its tree, or by its context_tree
+# where that dockerignore drops every file CONTEXT_EXCLUDED matches (bazel/go/defs.bzl): its Go
+# test files and testdata, so a change to those builds no image.
 # keep
 step_test(
     name = "smoke_image",
@@ -1394,9 +1402,10 @@ step_test(
     data = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
+        # packages/envoy whole (COPY packages/envoy ./), less its Go test files and testdata, which
+        # the dockerignore drops; docker/rds-global-bundle.pem and
         # internal/dispatch/pmdoc/schema/blocks.json among it.
-        ":tree",
+        ":context_tree",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
@@ -2073,6 +2082,7 @@ go_srcs(
         "//packages/envoy/cmd/dispatch:dispatch_test_rank_cutover",
         "//packages/envoy/cmd/dispatch-freeze-test",
         "//packages/envoy/cmd/dispatch-grant",
+        "//packages/envoy/cmd/dispatch-migrate",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-readme-guard",
         "//packages/envoy/cmd/dispatch-route-adopt",
@@ -2100,6 +2110,7 @@ go_srcs(
         "//packages/envoy/cmd/natsprobe",
         "//packages/envoy/cmd/natstail",
         "//packages/envoy/cmd/spec-check",
+        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/dispatchblocks",
@@ -2520,6 +2531,7 @@ go_srcs(
         "//packages/envoy/loadtest",
         "//packages/envoy/loadtest/browsertype",
         "//packages/envoy/loadtest/cmd/webhook-corpus",
+        "//packages/envoy/loadtest/interestload",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/loadtest/natsmem",
         "//packages/envoy/lockwaittest",
@@ -2600,6 +2612,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/cmd/dispatch-freeze-test:go_files",
         "//packages/envoy/cmd/dispatch-grant:go_files",
+        "//packages/envoy/cmd/dispatch-migrate:go_files",
         "//packages/envoy/cmd/dispatch-modules:go_files",
         "//packages/envoy/cmd/dispatch-readme-guard:go_files",
         "//packages/envoy/cmd/dispatch-route-adopt:go_files",
@@ -2615,6 +2628,7 @@ filegroup(
         "//packages/envoy/cmd/natsprobe:go_files",
         "//packages/envoy/cmd/natstail:go_files",
         "//packages/envoy/cmd/spec-check:go_files",
+        "//packages/envoy/commitid:go_files",
         "//packages/envoy/consumernames:go_files",
         "//packages/envoy/consumernames/pgstore:go_files",
         "//packages/envoy/deploy/scripts:go_files",
@@ -3045,6 +3059,7 @@ filegroup(
         "//packages/envoy/loadtest:go_files",
         "//packages/envoy/loadtest/browsertype:go_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:go_files",
+        "//packages/envoy/loadtest/interestload:go_files",
         "//packages/envoy/loadtest/listenerclient:go_files",
         "//packages/envoy/loadtest/natsmem:go_files",
         "//packages/envoy/lockwaittest:go_files",

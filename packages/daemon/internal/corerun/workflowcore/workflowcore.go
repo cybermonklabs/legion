@@ -79,6 +79,9 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
+	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
+	// which no reader of the issue's work takes as the issue's.
+	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
@@ -180,9 +183,20 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return c.flow.SettleFact(ctx, tx)
 }
 
-// Runner applies each event through the owner's composed workflow step.
+// Runner applies each event through the owner's composed workflow step, under the default limits.
 func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: stepWorkflow})
+}
+
+// RunnerUnder is Runner with the composed step under limits in place of the default ones, which
+// the proofs hold for as they hold for every value: the daemon of a test that waits on the real
+// clock for a work point to come due gives it a shorter work limit (the daemon's
+// overrides.coreLimits).
+func RunnerUnder(pool corerun.Pool, c Core, limits composed.Limits) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
+	step := func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
+		return composed.StepWorkflow(limits, s, e)
+	}
+	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: step})
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.

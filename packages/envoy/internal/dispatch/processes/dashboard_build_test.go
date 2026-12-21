@@ -30,13 +30,15 @@ func TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol(t *t
 		}
 		builds[i] = build
 		if i == 0 {
-			// An older build writes both its publication and its registration at protocol 0.
-			if _, err := db.Pool.Exec(ctx, `insert into dashboard_builds (build, entry, commit)
-				values ($1, '/assets/index-shared.js', 'older-server')`, build); err != nil {
+			// An older build at the same owner lock protocol publishes and registers under its own
+			// commit. Both builds share one dashboard_builds row, so their commits differ only in
+			// server_processes.
+			if _, err := db.Pool.Exec(ctx, `insert into dashboard_builds (build, entry, commit, owner_lock_protocol)
+				values ($1, '/assets/index-shared.js', 'older-server', $2)`, build, store.OwnerLockProtocol); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Pool.Exec(ctx, `insert into server_processes (instance, dashboard_build, commit, signing_keys)
-				values (gen_random_uuid(), $1, 'older-server', '{shared-key}')`, build); err != nil {
+			if _, err := db.Pool.Exec(ctx, `insert into server_processes (instance, dashboard_build, commit, signing_keys, owner_lock_protocol)
+				values (gen_random_uuid(), $1, 'older-server', '{shared-key}', $2)`, build, store.OwnerLockProtocol); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -61,7 +63,7 @@ func TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol(t *t
 		from server_processes where dashboard_build = $1`, builds[0]).Scan(&commits, &protocols); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(commits, []string{"current-server", "older-server"}) || !slices.Equal(protocols, []int{store.OwnerLockProtocol, 0}) {
+	if !slices.Equal(commits, []string{"current-server", "older-server"}) || !slices.Equal(protocols, []int{store.OwnerLockProtocol, store.OwnerLockProtocol}) {
 		t.Fatalf("server commits = %v and protocols = %v for one page", commits, protocols)
 	}
 }
