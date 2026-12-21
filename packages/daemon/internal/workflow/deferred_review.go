@@ -71,6 +71,10 @@ func deferredReviewOf(row record.PhaseRow, pr *record.PullRequest) *record.Defer
 	return waiting
 }
 
+// clearDeferredReview ends the dead wait row holds (dueWait.heldOn's nil): its issue is gone or out
+// of the workflow, its task is gone, or its pull request is gone, another issue's, or no longer
+// open at the head and handoff the wait was written for. No expiry of the core's can reach such a
+// wait, since none names it, so the sweep clears the row's own record of it.
 func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.PhaseRow) error {
 	decision := *row.Decision
 	decision.DeferredStuck = nil
@@ -81,20 +85,15 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 	return e.store.PutPhase(ctx, tx, row)
 }
 
-// finishDeferredReview consumes the wait in the transaction that hands its expiry to the core.
-// An open merge request takes the notice's place. A lingering tree leaves the wait pending.
+// finishDeferredReview hands the core the expiry of the wait row holds on pr
+// (CauseDeferredReviewExpired), in the sweep's transaction, the wait as the record holds it: the
+// core alone matches the wait, ends it and decides whether to tell the owner, an owed merge forward
+// of the conflicting head taking the notice's place. A lingering tree leaves the wait pending, as
+// the core does, and hands the core nothing: the expiry's key, once spent, would never reach the
+// core again.
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
-	issue, at := s.issue, s.at()
-	if !record.InWorkflow(issue) {
-		return nil
-	}
-	if _, owed := record.OwedMergeForward(*pr, issue, nil, at); owed {
-		return e.clearDeferredReview(ctx, tx, row)
-	}
+	issue := s.issue
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
-	}
-	if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 		return err
 	}
 	const cause = coreworkflow.CauseDeferredReviewExpired
@@ -235,8 +234,9 @@ func (w *dueWait) heldOn(ctx context.Context, tx pgx.Tx, records record.Store) (
 
 // expireDeferredReviews runs on the entry sweep. GitHub need not give an answer, and
 // neither the wait nor its deadline is lost on restart. It reads each due wait it acts on
-// before it changes any: then it clears each dead wait and expires each that still holds, on the
-// scope of the task whose round it is of, so the notice names that task's own reviewer.
+// before it changes any: then it clears each dead wait (clearDeferredReview) and hands the core the
+// expiry of each that still holds (finishDeferredReview), on the scope of the task whose round it is
+// of, so the notice names that task's own reviewer.
 func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 	waits, err := dueWaits(ctx, tx, e.store, e.cfg.Project, e.now())
 	if err != nil {
