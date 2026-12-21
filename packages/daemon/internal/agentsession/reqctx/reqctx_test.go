@@ -476,6 +476,26 @@ func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
 	}
 }
 
+func TestAppendingToHistoryDoesNotReplaceInput(t *testing.T) {
+	t.Parallel()
+	s := &script{t: t}
+	s.input("Begin.")
+	s.reply(model, "Ready.")
+	s.input("Continue.")
+	req, err := Build(WindowHead(head(), tools), Window{Events: s.events}, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req.History) == 0 || len(req.Input) == 0 || req.Input[0].Role != agentloop.Assistant {
+		t.Fatalf("fixture did not produce a split request with an assistant reply: %+v", req)
+	}
+	side := req
+	side.History = append(side.History, agentloop.Message{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: "Summarize."}}})
+	if req.Input[0].Role != agentloop.Assistant {
+		t.Fatalf("the side request replaced the next model input: %+v", req.Input[0])
+	}
+}
+
 // TestSoftSummarisesTheCoveredRangeAndCarriesTheNotes asks the summariser for one summary of the
 // covered range, after the previous window's summary, and opens the next window with it and the
 // latest notes.

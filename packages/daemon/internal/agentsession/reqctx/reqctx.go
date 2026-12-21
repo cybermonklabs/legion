@@ -225,7 +225,7 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	for i, t := range head.Tools {
 		tools[i] = agentloop.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
 	}
-	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split], Input: msgs[split:], Tools: tools}, nil
+	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split:split], Input: msgs[split:], Tools: tools}, nil
 }
 
 // noResult answers a call the log holds no result for once its reply is over, as one its turn's

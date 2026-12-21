@@ -73,6 +73,9 @@ func (s *session) callModel(e core.CallModel) error {
 		}
 		return size, err
 	}
+	if _, err := buildFirst(); err != nil {
+		return s.failReply(e, fmt.Errorf("build the request: %w", err))
+	}
 	if err := s.compactIfFull(estimateFirst); err != nil {
 		return err
 	}

@@ -1815,6 +1815,52 @@ func TestRemoteCheckpointFitsWithoutCompactingAgain(t *testing.T) {
 	}
 }
 
+func TestBuildErrorAfterCheckpointEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		compactAt int
+	}{{"automatic compaction off", 0}, {"automatic compaction on", 200}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, rigOptions{lease: 2 * time.Second})
+			r.agent("coder", "You code.", "fake/m1")
+			r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+				return say("answered"), nil
+			}
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+			ctx := testwait.Context(t)
+			epoch, err := r.log.Acquire(ctx, sid, "seed-checkpoint")
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+				Method:      event.MethodRemote,
+				Provider:    &event.ProviderRef{Provider: "fake", API: string(agentloop.OpenAIResponses), ModelID: "m1"},
+				WindowItems: []event.Item{event.Text(event.RoleUser, "fallback")},
+				WindowHead:  &event.WindowHead{SystemPrompt: "You code."},
+			})
+			checkpoint.Raw = []byte(`{"type":"not-a-compaction"}`)
+			if _, err := r.log.Write(ctx, sid, epoch, checkpoint); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.log.Release(ctx, sid, epoch); err != nil {
+				t.Fatal(err)
+			}
+			r.start("driver", func(cfg *Config) { cfg.CompactAt = c.compactAt })
+			r.send(sid, "wake", "continue")
+			ended := decode[event.TurnEnded](t, r.await(sid, "the resumed turn to end", turnEnded(1)))
+			if ended.Code != event.CodeProviderError || len(r.model.seen()) != 0 {
+				t.Fatalf("turn ended %s after %d model calls; want provider_error without a model call", ended.Code, len(r.model.seen()))
+			}
+			reply := decode[event.ModelReply](t, r.await(sid, "the build failure to be recorded", kind(event.KindModelReply)))
+			if reply.Fault == nil || !strings.Contains(reply.Fault.Detail, "not-a-compaction") {
+				t.Fatalf("model_reply did not record the invalid checkpoint: %+v", reply.Fault)
+			}
+		})
+	}
+}
+
 // A wake input that joins a model call which a cost limit stops before any reply saw it starts
 // exactly one next turn, as that turn's starting input: the limit is reached by the compaction run
 // for the call it joined. turn_ended lists the turn's starting input only. Nothing here waits on
