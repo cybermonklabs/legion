@@ -23,7 +23,7 @@ import {
   patchIssue,
   requestApproval,
 } from "./api";
-import { chooseDisplay } from "./filters";
+import { displayChoice, openDisplayMenu, openViewSection } from "./filters";
 import { openFilterFields, showPhoneOptions } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import {
@@ -376,9 +376,10 @@ export async function openField(page: Page, field: string): Promise<Locator> {
   return options;
 }
 
-/** Picks one choice of one **View** section (`chooseDisplay`). On a phone the menu is under the
- *  bar's Inbox options, which this opens first. */
+/** Picks one choice of an Inbox View field, opening the phone's Inbox options first. */
 export async function chooseView(page: Page, section: string, value: string): Promise<void> {
   await showPhoneOptions(page);
-  await chooseDisplay(page, section, value);
+  const menu = await openDisplayMenu(page);
+  await openViewSection(menu, section);
+  await displayChoice(menu, section, value).click();
 }

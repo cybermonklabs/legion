@@ -14,14 +14,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { type ControlSize, controlPadding } from "../../components/control-names";
-import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
-import type { FilterChip } from "../../components/filter-chips";
 import {
   armAtRowMarks,
   armHandOff,
@@ -38,7 +36,7 @@ import { ListFrame } from "../../components/list/ListFrame";
 import { PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import type { ListMarks } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
@@ -51,7 +49,6 @@ import {
   useLastMarkedPlace,
 } from "../../components/SelectionBar";
 import { TruncatedText } from "../../components/TruncatedText";
-import { useNestedPanels } from "../../components/useNestedPanels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
@@ -84,19 +81,8 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
-import {
-  buildReferencePath,
-  INBOX_ANSWERED_BY,
-  INBOX_FILTER_VOCABULARY,
-  INBOX_GROUP_BYS,
-  INBOX_SORTS,
-  type InboxAnsweredBy,
-  type InboxGroupBy,
-  type InboxShow,
-  type InboxSort,
-  NO_FILTER_VALUE,
-} from "../refs/routes";
+import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
+import type { InboxAnsweredBy, InboxShow } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import {
@@ -122,7 +108,7 @@ import {
   quoteReplyKey,
   quoteSelection,
 } from "../threads/quote-reply";
-import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
+import { useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
 import { AskCard } from "./AskCard";
@@ -159,15 +145,11 @@ import {
   DismissedWindow,
   type DismissedWindowHandle,
 } from "./dismissed-window";
-import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
+import { inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
 import { inboxEntryState } from "./entry-state";
 import {
   ALL_GROUP_KEY,
-  DIMENSION_LABELS,
-  dimensionValue,
-  dimensionValueLabel,
-  filterCounts,
   group,
   type InboxFilters,
   type InboxGroup,
@@ -180,6 +162,8 @@ import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
+import { inboxViewMenu } from "./inbox-view-menu";
+import { InboxFilterPanel } from "./InboxFilterPanel";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
@@ -231,14 +215,12 @@ import {
   SnoozePick,
 } from "./SnoozeControl";
 import {
-  EVERYONE_FILTER_VALUE,
   type InboxSection,
   inAssigneeFilter,
   isOwnList,
   isUnassigned,
   sectionOf,
   sectionTitles,
-  UNASSIGNED_FILTER_VALUE,
 } from "./sections";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
@@ -258,10 +240,6 @@ import {
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
-
-/** One of the **Filter** panel's controls that opens a popover of its own: one of the four
- *  filter fields, the assignee control beside them, or Done's **Answered by**. */
-type InboxFilterPanel = InboxFilterField | "assignee" | "answered-by";
 
 /** The line a row the reader was reading says once it leaves the view they are in, in that view's
  *  words: a dismissed thread leaves Done when it goes back into the Inbox, a reply of someone
@@ -293,65 +271,6 @@ const BAR_CONTROL_CLASS = `shrink-0 rounded-lg text-sm font-medium ${controlPadd
  *  (`SELECTION_BAR_TOP_PROPERTY`): the drawer opened over the List covers the List's bar, so its
  *  list keeps no room for that bar, and the List keeps none for the drawer's. */
 const INBOX_SELECTION_BAR_TOP_PROPERTY = "--inbox-selection-bar-top";
-
-/** The values a field offers, in the order its control lists them: its vocabulary, the one the
- *  address keeps the field's values by (`INBOX_FILTER_VOCABULARY`). Project is the one field
- *  whose vocabulary is the workspace's, so it is read off the rows themselves. */
-function fieldOptions(
-  field: InboxFilterField,
-  rows: readonly InboxListRow[],
-  viewer: string,
-  chosen: readonly string[]
-): string[] {
-  const vocabulary = INBOX_FILTER_VOCABULARY[field];
-  let listed: readonly string[];
-  if (vocabulary !== undefined) listed = vocabulary;
-  else {
-    const keys = new Set<string>();
-    for (const row of rows) {
-      const value = dimensionValue(row, field, viewer);
-      if (value !== NO_FILTER_VALUE) keys.add(value);
-    }
-    listed = [...keys].sort((left, right) => left.localeCompare(right)).concat(NO_FILTER_VALUE);
-  }
-  // A value the address carries that this list has no row for is still a row of the control,
-  // so the reader can always see what they are filtering by and switch it off.
-  return [...listed, ...chosen.filter((value) => !listed.includes(value))];
-}
-
-/** What the assignee control's trigger says, in the reader's own words. */
-function assigneeTriggerText(selected: readonly string[], viewer: string): string {
-  if (selected.length === 0) return "Assignee · everyone";
-  if (isOwnList(selected, viewer)) return "Assignee · you";
-  if (selected.length > 1) return `Assignee · ${selected.length}`;
-  const only = selected[0];
-  return `Assignee · ${only === UNASSIGNED_FILTER_VALUE ? "Unassigned" : only}`;
-}
-
-/** How the list may be ordered, as the display menu names each choice. */
-const SORT_LABELS: Record<InboxSort, string> = { ...DIMENSION_LABELS, newest: "Newest first" };
-
-/** How the list may be banded, as the display menu names each choice. */
-const GROUP_LABELS: Record<InboxGroupBy, string> = {
-  ...DIMENSION_LABELS,
-  none: "None",
-  "waiting-on": "Waiting on",
-};
-
-/** The choices of one display-menu section, in the order the menu lists them. */
-function menuOptions<T extends string>(
-  values: readonly T[],
-  labels: Record<T, string>
-): DisplayMenuSection["options"] {
-  return values.map((value) => ({ label: labels[value], value }));
-}
-
-/** The value a display-menu section hands back, as one of the words that section lists, or
- *  undefined for anything else. A menu holds sections of unrelated unions at once, so its own
- *  value type is a plain `string`; this is where the page reads its own word back out of one. */
-function pick<T extends string>(values: readonly T[], next: string): T | undefined {
-  return values.find((value) => value === next);
-}
 
 /** When an agent replied last on a row that still needs the viewer, that reply is surfaced so
  *  the viewer knows to look before answering. Whose turn it is ("Waiting on you" / "Waiting on
@@ -1429,17 +1348,11 @@ function InboxBody({
   }, []);
   /** Whether the one **Filter** panel stands open. */
   const [filterOpen, setFilterOpen] = useState(false);
-  /** Which of its five controls has its popover open: one at a time, and none once it shuts. */
-  const filterPanel = useNestedPanels<InboxFilterPanel>(filterOpen);
   /** Whether the display menu stands open. */
   const [viewOpen, setViewOpen] = useState(false);
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
-  // Every Inbox reader draws the assignee control and few open it, so the people are fetched on
-  // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
-  const [peopleWanted, setPeopleWanted] = useState(false);
-  const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
   const changeFilter = (next: InboxRoute) => {
     if (onFilterChange) {
       onFilterChange(next);
@@ -3732,235 +3645,14 @@ function InboxBody({
       });
     }
   };
-  // The agent narrowing's chip, the first of the bar's chips: the bar's shared removable chip,
-  // named for what its press does as every chip is, with the agent's live link beside it and
-  // outside it (`FilterChip.link`).
-  const agentChip: FilterChip | undefined =
-    agent === undefined || agentTitle === undefined
-      ? undefined
-      : {
-          key: "agent",
-          label: `Asks from ${agentTitle}`,
-          link: {
-            label: `Open live conversation with ${agentTitle}`,
-            to: buildReferencePath({ kind: "agent-session", session: agent }),
-          },
-          remove: clearAgent,
-        };
-
-  const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
-    const next: InboxFilters = { ...filters };
-    if (chosen.length === 0) delete next[field];
-    else next[field] = chosen;
-    changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
-  };
-  const chooseAssignees = (next: readonly string[] | undefined) =>
-    changeFilter({ ...filter, assignees: next });
-  /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
-  const chooseAnsweredBy = (next: readonly string[]) => {
-    const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
-    changeFilter({ ...filter, answeredBy: chosen.length === 0 ? undefined : chosen });
-  };
-
-  /**
-   * The five controls the one **Filter** panel holds: the four fields the address carries as
-   * comma lists, and who the list is for. Each row carries how many rows that value holds.
-   *
-   * Built here rather than above, and handed to `PanelTrigger` as the render prop it takes, so
-   * that a shut panel costs nothing: every count below walks the candidate rows once per field,
-   * and the reader scrolling a list with the panel shut must pay for none of it.
-   */
-  const renderFilterControls = (): ReactNode => {
-    // What each filter control counts: the rows that every filter that is on keeps, but for that
-    // control's own, so a reader opening Priority is told what each priority holds under the
-    // filters they have already set. The typed text is no filter here, as on `main`: the counts
-    // leave it out, as Clear filters leaves it standing, so a value whose rows the text hides
-    // still counts them.
-    const matchesOtherFields = (row: InboxListRow, field: InboxFilterPanel): boolean =>
-      INBOX_FILTER_FIELDS.every(
-        (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
-      ) &&
-      (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
-      (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
-    // How many answered asks each Answered by choice keeps, under every other narrowing.
-    const answeredByCounts = new Map<string, number>();
-    for (const row of done ? candidates : []) {
-      if (row.kind !== "answered" || !matchesOtherFields(row, "answered-by")) continue;
-      const by = answeredByOf(row.answered);
-      if (by !== undefined) answeredByCounts.set(by, (answeredByCounts.get(by) ?? 0) + 1);
-    }
-    // A login equal to either reserved word would be a row that means the filter rather than
-    // the person, so neither is offered among the people.
-    const reservedLogins: readonly string[] = [UNASSIGNED_FILTER_VALUE, EVERYONE_FILTER_VALUE];
-    const listedPeople = [
-      UNASSIGNED_FILTER_VALUE,
-      ...(people.data ?? [])
-        .map((person) => person.login)
-        .filter((login) => !reservedLogins.includes(login)),
-    ];
-    // A selected value the list does not hold - a person who has not signed in, or anyone at all
-    // while the request is out or refused - is still a row, so a filter read from the address
-    // always shows what it is filtering by and the reader can switch it off.
-    const assigneeOptions = [
-      ...listedPeople,
-      ...selection.filter((value) => !listedPeople.includes(value)),
-    ];
-    const assigneeCounts = filterCounts(
-      candidates,
-      "assignee",
-      (row) => matchesOtherFields(row, "assignee"),
-      viewer
-    );
-    // Every general field can count rows from either read: an ask's thread takes its starter's
-    // type too. In Done a refused read leaves the other's rows standing, but no general field
-    // shows a partial count. Answered by counts only the answers read and can still count that.
-    const threadsCounted = threads.answered && threads.dismissedError === undefined;
-    const answersCounted = threads.answered && threads.answersError === undefined;
-    const allCounted = threadsCounted && answersCounted;
-    return (
-      <>
-        {INBOX_FILTER_FIELDS.map((field) => {
-          const chosen = filters[field] ?? [];
-          const counts = filterCounts(
-            candidates,
-            field,
-            (row) => matchesOtherFields(row, field),
-            viewer
-          );
-          // Done counts the loaded pages while Show more has more to read. Until every read
-          // supplying these values has answered, offer the values without a count, never a
-          // misleading zero or the other source's rows alone.
-          return (
-            <MultiSelect
-              {...filterPanel(field)}
-              emptyMessage={`No matching ${DIMENSION_LABELS[field].toLowerCase()}.`}
-              key={field}
-              label={DIMENSION_LABELS[field]}
-              onChange={(next) => chooseField(field, next)}
-              optionDetail={(value) => (allCounted ? `${counts.get(value) ?? 0}` : undefined)}
-              optionDetailLabel={(value) =>
-                allCounted ? `${counts.get(value) ?? 0} rows` : undefined
-              }
-              optionLabel={(value) => dimensionValueLabel(field, value)}
-              options={fieldOptions(field, candidates, viewer, chosen)}
-              searchLabel={`Search ${DIMENSION_LABELS[field].toLowerCase()}`}
-              selected={chosen}
-              triggerAriaLabel={`Filter by ${DIMENSION_LABELS[field].toLowerCase()}`}
-            />
-          );
-        })}
-        {/* Who the list is listed for (`?assignee=`): the trigger says the selection in the
-            reader's own words, and the popover picks any number of people, with Unassigned
-            first. Unassigned lists what the server resolved no person for, and every project
-            naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
-            what the filter saying so is for. A person's count counts asks and threads, so it is
-            drawn only once the thread read has answered, as every field's above is. */}
-        <MultiSelect
-          emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
-          error={people.isError ? "Could not load the people list." : null}
-          label="Assignee"
-          onChange={chooseAssignees}
-          onOpenChange={(open) => {
-            if (open) setPeopleWanted(true);
-            filterPanel("assignee").onOpenChange(open);
-          }}
-          open={filterPanel("assignee").open}
-          optionDetail={(value) => {
-            const you = value === viewer;
-            if (!allCounted) return you ? "you" : undefined;
-            return `${you ? "you · " : ""}${assigneeCounts.get(value) ?? 0}`;
-          }}
-          optionDetailLabel={(value) => {
-            // While the thread read is out, the detail as drawn names the row: "you" or none.
-            if (!allCounted) return undefined;
-            return `${value === viewer ? "you, " : ""}${assigneeCounts.get(value) ?? 0} rows`;
-          }}
-          optionLabel={(value) => (value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value)}
-          options={assigneeOptions}
-          searchLabel="Search people"
-          selected={selection}
-          triggerAriaLabel="Filter by assignee"
-        >
-          {assigneeTriggerText(selection, viewer)}
-        </MultiSelect>
-        {/* Done's **Answered by** (R2): the answered asks an agent answered through an
-            approve-scoped token of the reader's, and the rest. Either choice keeps answered asks
-            alone; a dismissed thread has no answer anyone made. */}
-        {done ? (
-          <MultiSelect
-            {...filterPanel("answered-by")}
-            emptyMessage="No matching choice."
-            label={DONE_WORDS.answeredBy.label}
-            onChange={(next) => chooseAnsweredBy(next)}
-            optionDetail={(value) =>
-              answersCounted ? `${answeredByCounts.get(value) ?? 0}` : undefined
-            }
-            optionDetailLabel={(value) =>
-              answersCounted ? `${answeredByCounts.get(value) ?? 0} rows` : undefined
-            }
-            optionLabel={(value) =>
-              value === "agent" ? DONE_WORDS.answeredBy.agent : DONE_WORDS.answeredBy.you
-            }
-            options={[...INBOX_ANSWERED_BY]}
-            searchLabel="Search choices"
-            selected={answeredByChosen}
-            triggerAriaLabel={`Filter by ${DONE_WORDS.answeredBy.label.toLowerCase()}`}
-          />
-        ) : null}
-      </>
-    );
-  };
-
-  const tokens: FilterChip[] = [];
-  for (const field of INBOX_FILTER_FIELDS) {
-    for (const value of filters[field] ?? []) {
-      tokens.push({
-        key: `${field}:${value}`,
-        label: `${DIMENSION_LABELS[field]}: ${dimensionValueLabel(field, value)}`,
-        remove: () =>
-          chooseField(
-            field,
-            (filters[field] ?? []).filter((current) => current !== value)
-          ),
-      });
-    }
-  }
-  for (const value of answeredByChosen) {
-    tokens.push({
-      key: `answered-by:${value}`,
-      label: `${DONE_WORDS.answeredBy.label}: ${DONE_WORDS.answeredBy.chip[value]}`,
-      remove: () => chooseAnsweredBy(answeredByChosen.filter((current) => current !== value)),
-    });
-  }
-  if (filter.assignees !== undefined) {
-    if (filter.assignees.length === 0) {
-      tokens.push({
-        key: `assignee:${EVERYONE_FILTER_VALUE}`,
-        label: "Assignee: everyone",
-        remove: () => chooseAssignees(undefined),
-      });
-    }
-    for (const value of filter.assignees) {
-      tokens.push({
-        key: `assignee:${value}`,
-        label: `Assignee: ${value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value}`,
-        remove: () => {
-          const kept = (filter.assignees ?? []).filter((current) => current !== value);
-          chooseAssignees(kept.length === 0 ? undefined : kept);
-        },
-      });
-    }
-  }
-  // The bar's chips: the agent's first, then each field's values and who the list is for. The
-  // switch's choice is no narrowing of the panel's, so it draws no chip and is not counted.
-  const chips: readonly FilterChip[] = agentChip === undefined ? tokens : [agentChip, ...tokens];
-  // **Clear filters**, given while a chip is on: every narrowing of the Filter panel off at once
-  // - the four fields, who the list is for, Done's Answered by and the agent. What the reader
-  // typed, the order, the banding, which of the two lists is showing and the switch's choice are
-  // not narrowings of the panel and stay exactly as they are, so `section=needs-you` stays in the
-  // address.
+  const assignees = filter.assignees;
+  const filterCount =
+    (agent === undefined ? 0 : 1) +
+    (assignees === undefined ? 0 : Math.max(1, assignees.length)) +
+    answeredByChosen.length +
+    INBOX_FILTER_FIELDS.reduce((count, field) => count + (filters[field]?.length ?? 0), 0);
   const clearFilters =
-    chips.length === 0
+    filterCount === 0
       ? undefined
       : () =>
           changeFilter({
@@ -4037,48 +3729,16 @@ function InboxBody({
       </p>
     ) : null;
 
-  // How the list is ordered, how it is banded, which of the reader's two lists is showing, and
-  // which way a thread's own replies read. The first three are the list's, so they ride in the
-  // address and a link carries them; the thread order is the reader's own and is kept for their
-  // browser (`threads/thread-order.ts`). Choosing the Dismissed view takes `section=needs-you`
-  // off, since an ask is never dismissed and that list would hold nothing under it.
-  const displayMenu: DisplayMenuProps = {
-    label: "View",
+  const displayMenu = inboxViewMenu({
+    changeFilter,
+    filter,
+    groupBy,
     onOpenChange: setViewOpen,
     open: viewOpen,
-    sections: [
-      {
-        id: "sort",
-        label: "Sort by",
-        onChange: (next) => {
-          const picked = pick(INBOX_SORTS, next);
-          if (picked !== undefined) changeFilter({ ...filter, sort: picked });
-        },
-        options: menuOptions(INBOX_SORTS, SORT_LABELS),
-        value: sort,
-      },
-      {
-        id: "group",
-        label: "Group by",
-        onChange: (next) => {
-          const picked = pick(INBOX_GROUP_BYS, next);
-          if (picked !== undefined) changeFilter({ ...filter, group: picked });
-        },
-        options: menuOptions(INBOX_GROUP_BYS, GROUP_LABELS),
-        value: groupBy,
-      },
-      {
-        id: "order",
-        label: "Thread order",
-        onChange: (next) => {
-          const picked = pick(THREAD_ORDERS, next);
-          if (picked !== undefined) setThreadOrder(picked);
-        },
-        options: menuOptions(THREAD_ORDERS, THREAD_ORDER_LABELS),
-        value: threadOrder,
-      },
-    ],
-  };
+    setThreadOrder,
+    sort,
+    threadOrder,
+  });
 
   // The bar outlives an empty list: a pick that empties this view leaves its write in the air,
   // and the refusal that comes back has to land somewhere the reader can see. The phone uses
@@ -4264,7 +3924,7 @@ function InboxBody({
   // it. The drawer keeps its header line over its bar, which holds its search box and Done. The
   // credential requests stand under the bar, above the list they wait beside, and so does what a
   // refused or stopped **Mark all read** says. Nothing the reader can press here makes the head
-  // taller: the bar is one line that never wraps, its chips in that line, and the filter panel,
+  // taller: the bar is one line that never wraps, and the filter panel,
   // the display menu and **More** are portalled over the page (`AnchoredPanel`), and the
   // selection bar is drawn over the list. The drawer is at most 28rem wide from 768 px, so in a
   // window 768 px wide or wider its bar takes the narrow layout by its own width.
@@ -4273,13 +3933,10 @@ function InboxBody({
   // the page's name with its count, Inbox search, which opens the row's search box in the bar,
   // Inbox options, and **New message** last as its filled icon. Inbox options opens the row's
   // panel over the list, which holds Done, the switch, Filter, Mark all read and View. Opening it
-  // moves no row. The chips of a narrowed list stand in Filter, and the Options badge counts them
-  // even with the panel closed.
+  // moves no row. The Options badge repeats Filter's count while the panel is closed.
   const listControls = (
     <ControlRow
       actions={actions}
-      chips={chips}
-      clear={phonePage ? undefined : clearFilters}
       display={displayMenu}
       lead={header.kind === "page" ? doneControl : undefined}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
@@ -4291,7 +3948,7 @@ function InboxBody({
                 <PhoneInboxBar
                   done={done}
                   main={main}
-                  narrowingCount={chips.length}
+                  narrowingCount={filterCount}
                   onCloseSearch={() => {
                     typeQuery("");
                     setPhoneSearching(false);
@@ -4311,11 +3968,31 @@ function InboxBody({
       switch={inboxSwitch}
       trigger={{
         actionName: "Inbox filter",
-        children: renderFilterControls,
-        count: chips.length,
+        children: () => (
+          <InboxFilterPanel
+            agent={
+              agent === undefined || agentTitle === undefined
+                ? undefined
+                : { id: agent, name: agentTitle, remove: clearAgent }
+            }
+            answeredByChosen={answeredByChosen}
+            answersCounted={threads.answered && threads.answersError === undefined}
+            candidates={candidates}
+            changeFilter={changeFilter}
+            clear={clearFilters}
+            done={done}
+            filters={filters}
+            route={filter}
+            selection={selection}
+            threadsCounted={threads.answered && threads.dismissedError === undefined}
+            viewer={viewer}
+          />
+        ),
+        count: filterCount,
+        fields: true,
         onOpenChange: setFilterOpen,
         open: filterOpen,
-        stacked: true,
+        openOnArrow: true,
       }}
     />
   );

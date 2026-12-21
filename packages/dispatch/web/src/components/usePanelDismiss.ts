@@ -95,3 +95,23 @@ export function usePanelDismiss({
   }, [inner, onOpenChange, open, panelRef, triggerRef]);
   return hold;
 }
+
+/** An open inline choice list takes Escape before its containing panel. */
+export function useInlinePanelEscape(
+  panel: RefObject<HTMLElement | null>,
+  open: boolean,
+  close: () => void
+): void {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || inputMethodKey(event)) return;
+      if (!(event.target instanceof Node) || !panel.current?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [close, open, panel]);
+}

@@ -1,9 +1,11 @@
 import { CONTROL } from "../web/src/components/control-names";
 import { designFindings } from "./design-audits";
 import { control, openDisplayMenu, rowControls } from "./filters";
+import census from "./fixtures/inbox-panels-census.json";
 import { openFilterFields, pressDone, showPhoneOptions } from "./inbox-filter";
 import { openField, seedEveryField } from "./inbox-view";
 import { expect, type Locator, type Page, test } from "./test";
+import { readInboxPanels } from "./tools/inbox-panels-census";
 
 const windows = [
   { width: 1440, height: 900 },
@@ -43,8 +45,16 @@ test("c-panels: Filter fits its fields and View holds only order and grouping @p
     );
     const frame = await filter.evaluate((element) => {
       const style = getComputedStyle(element);
-      const inset = [style.paddingInlineStart, style.paddingInlineEnd, style.borderLeftWidth, style.borderRightWidth];
-      return { width: element.getBoundingClientRect().width, inset: inset.reduce((sum, part) => sum + Number.parseFloat(part), 0) };
+      const inset = [
+        style.paddingInlineStart,
+        style.paddingInlineEnd,
+        style.borderLeftWidth,
+        style.borderRightWidth,
+      ];
+      return {
+        inset: inset.reduce((sum, part) => sum + Number.parseFloat(part), 0),
+        width: element.getBoundingClientRect().width,
+      };
     });
     expect.soft(frame.width, `${viewport.width}px Filter width`).toBeLessThanOrEqual(
       Math.max(...boxes.map((box) => box.width)) + frame.inset + 1
@@ -53,15 +63,21 @@ test("c-panels: Filter fits its fields and View holds only order and grouping @p
     for (const field of fields) {
       const list = await openField(page, field);
       await expect(list.getByRole("option").first()).toBeVisible();
-      const heights = await list.getByRole("option").evaluateAll((options) => options.map((option) => option.getBoundingClientRect().height));
+      const heights = await list
+        .getByRole("option")
+        .evaluateAll((options) => options.map((option) => option.getBoundingClientRect().height));
       expect.soft([...new Set(heights)], `${viewport.width}px: ${field} choice heights`).toEqual([height]);
       await close(page, list);
     }
     await close(page, filter);
     await showPhoneOptions(page);
     const view = await openDisplayMenu(page);
-    await expect.soft(view.getByRole("group", { name: "List", exact: true })).toBeVisible({ timeout: 1500 });
-    await expect.soft(view.getByRole("group", { name: "Threads", exact: true })).toBeVisible({ timeout: 1500 });
+    await expect
+      .soft(view.getByRole("group", { name: "List", exact: true }))
+      .toBeVisible({ timeout: 1500 });
+    await expect
+      .soft(view.getByRole("group", { name: "Threads", exact: true }))
+      .toBeVisible({ timeout: 1500 });
     await expect(view.getByRole("group", { name: "Show", exact: true })).toHaveCount(0);
     await expect(view.getByText("Dismissed", { exact: true })).toHaveCount(0);
   }
@@ -70,7 +86,7 @@ test("c-panels: Filter fits its fields and View holds only order and grouping @p
 // SLOW(>=2s): the route changes on setting and clearing each filter in a live Inbox.
 test("the applied filters show as a count on Filter, not as chips @phone", async ({ page }) => {
   await seedEveryField();
-  await page.goto("/?priority=1&type=question");
+  await page.goto("/?priority=P1&type=question");
   await showPhoneOptions(page);
   const head = rowControls(page);
   await expect.soft(control(head, CONTROL.chip)).toHaveCount(0, { timeout: 1500 });
@@ -89,9 +105,21 @@ test("the panels pass the design audits @phone", async ({ page }, testInfo) => {
     await openFilterFields(page);
     const filter = '[role="dialog"][aria-label="Filter"]';
     for (const audit of ["controls", "spacing", "type", "overflow"] as const) {
-      expect.soft(await designFindings(page, filter, audit), `${viewport.width}px Filter ${audit}`).toEqual([]);
+      expect
+        .soft(await designFindings(page, filter, audit), `${viewport.width}px Filter ${audit}`)
+        .toEqual([]);
     }
   }
+});
+
+// SLOW(>=2s): opens each field in Inbox and Done, and each group in View, on the real server.
+test("c-nothing-lost: the base's Filter and View choices remain reachable @phone", async ({
+  page,
+}) => {
+  await seedEveryField();
+  await page.goto("/");
+  await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+  expect(await readInboxPanels(page)).toEqual(census);
 });
 
 test("Done stays reachable from the head, not from View @phone", async ({ page }) => {

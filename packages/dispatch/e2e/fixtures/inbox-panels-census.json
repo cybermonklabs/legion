@@ -1,0 +1,40 @@
+{
+  "doneFilters": {
+    "priority": ["P0", "P1", "P2", "P3", "No priority"],
+    "urgency": ["Low", "Medium", "High", "Blocking", "No urgency"],
+    "type": ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"],
+    "project": ["No project"],
+    "assignee": ["Unassigned", "alice", "bob", "carol"],
+    "answered by": ["An agent, through your token", "You"]
+  },
+  "filters": {
+    "priority": ["P0", "P1", "P2", "P3", "No priority"],
+    "urgency": ["Low", "Medium", "High", "Blocking", "No urgency"],
+    "type": ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"],
+    "project": ["CORE", "MIRROR", "No project"],
+    "assignee": ["Unassigned", "alice", "bob", "carol"]
+  },
+  "view": {
+    "Sort by": [
+      { "label": "Newest first", "value": "newest" },
+      { "label": "Priority", "value": "priority" },
+      { "label": "Urgency", "value": "urgency" },
+      { "label": "Type", "value": "type" },
+      { "label": "Project", "value": "project" },
+      { "label": "Assignee", "value": "assignee" }
+    ],
+    "Group by": [
+      { "label": "Priority", "value": "priority" },
+      { "label": "Urgency", "value": "urgency" },
+      { "label": "Type", "value": "type" },
+      { "label": "Project", "value": "project" },
+      { "label": "Assignee", "value": "assignee" },
+      { "label": "Waiting on", "value": "waiting-on" },
+      { "label": "None", "value": "none" }
+    ],
+    "Thread order": [
+      { "label": "Oldest first", "value": "oldest" },
+      { "label": "Newest first", "value": "newest" }
+    ]
+  }
+}

@@ -155,6 +155,15 @@ export async function shutDisplayMenu(page: Page, within: Locator | Page = page)
   await shutMore(within);
 }
 
+/** Opens an Inbox View field and returns its named radio group. */
+export async function openViewSection(menu: Locator, section: string): Promise<Locator> {
+  const trigger = menu.getByRole("button", { exact: true, name: section });
+  await setExpanded(`the ${section} choices`, trigger, "open");
+  const group = menu.getByRole("group", { exact: true, name: section });
+  await expect(group).toBeVisible();
+  return group;
+}
+
 /** One choice of one display-menu section, as the radio that carries it: the sections share
  *  value words, so each is read through its own fieldset. */
 export function displayChoice(menu: Locator, section: string, value: string): Locator {

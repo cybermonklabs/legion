@@ -1,14 +1,25 @@
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { selectedCardBg, textMutedOnCanvas } from "../theme/classes";
+import { hasFocusVisibleRing, selectedCardBg, textMutedOnCanvas } from "../theme/classes";
 import {
   focusVisibleRing,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
+import { ChevronIcon } from "./DisclosureToggle";
+import {
+  FIELD_CHOICE,
+  FieldGroup,
+  FieldMark,
+  FieldRowFace,
+  FieldValue,
+  fieldRowClass,
+  walkFieldList,
+} from "./field-list";
 import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { useInlinePanelEscape } from "./usePanelDismiss";
 
 /** One of a section's mutually exclusive choices, as the menu names it. */
 export interface DisplayMenuOption {
@@ -28,6 +39,7 @@ export interface DisplayMenuSection {
   /** The section's heading; a section with none - a lone choice that stands for every other,
    *  as "All" does - draws no `legend`. */
   readonly label?: string;
+  readonly group?: string;
   readonly onChange: (value: string) => void;
   /** Told a press on the choice that is already taken, which changes nothing and so tells
    *  `onChange` nothing: a menu whose choices are places hears that the reader pressed the place
@@ -54,6 +66,7 @@ export interface DisplayMenuProps {
   /** The panel's name and the trigger's text where the trigger draws its label: **View** in the
    *  Inbox and **Group by** on the Issues tab. */
   readonly label: string;
+  readonly layout?: "fields" | "list";
   readonly onOpenChange: (open: boolean) => void;
   /** The host owns it, so a page keeps one panel open at a time. */
   readonly open: boolean;
@@ -162,6 +175,122 @@ function Choice({
   );
 }
 
+function DisplayFields({ sections }: { sections: readonly DisplayMenuSection[] }): ReactNode {
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const choices = useRef<HTMLFieldSetElement>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const [active, setActive] = useState<string>();
+  const close = () => {
+    setActive(undefined);
+    trigger.current?.focus();
+  };
+  useInlinePanelEscape(choices, active !== undefined, close);
+  useEffect(() => {
+    const current = choices.current;
+    (current?.querySelector<HTMLInputElement>("input:checked") ??
+      current?.querySelector<HTMLInputElement>("input"))?.focus();
+  }, [active]);
+
+  const groups = new Map<string | undefined, DisplayMenuSection[]>();
+  for (const section of sections) {
+    const group = groups.get(section.group);
+    if (group === undefined) groups.set(section.group, [section]);
+    else group.push(section);
+  }
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the field buttons are the controls; the wrapper moves focus between them.
+    <div className="flex flex-col" onKeyDown={(event) => walkFieldList(event, root.current)} ref={root}>
+      {[...groups].map(([heading, rows], index) => (
+        <FieldGroup heading={heading} id={`${id}-${index}`} key={heading ?? ""} rule={index > 0}>
+          {rows.map((section) => {
+            const expanded = active === section.id;
+            const rowId = `${id}-${section.id}`;
+            const selected = section.options.find((option) => option.value === section.value);
+            const choose = (value: string) => {
+              if (value === section.value) section.onChosenPress?.(value);
+              else section.onChange(value);
+              close();
+            };
+            return (
+              <div key={section.id}>
+                <button
+                  aria-controls={expanded ? rowId : undefined}
+                  aria-expanded={expanded}
+                  aria-label={section.label}
+                  className={fieldRowClass(expanded)}
+                  data-field-row=""
+                  data-view-section=""
+                  onClick={(event) => {
+                    trigger.current = event.currentTarget;
+                    setActive(expanded ? undefined : section.id);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "ArrowRight" || expanded || inputMethodKey(event)) return;
+                    event.preventDefault();
+                    trigger.current = event.currentTarget;
+                    setActive(section.id);
+                  }}
+                  type="button"
+                >
+                  <FieldRowFace
+                    label={section.label ?? ""}
+                    mark={<ChevronIcon expanded={expanded} />}
+                    value={<FieldValue values={selected === undefined ? [] : [selected.label]} />}
+                  />
+                </button>
+                {expanded ? (
+                  <fieldset aria-label={section.label} id={rowId} ref={choices}>
+                    {section.options.map((option) => {
+                      const checked = option.value === section.value;
+                      return (
+                        <label
+                          className={`${FIELD_CHOICE} relative cursor-pointer has-focus-visible:ring-2 ${hasFocusVisibleRing}`}
+                          key={option.value}
+                        >
+                          <input
+                            checked={checked}
+                            className="absolute left-3 size-4 opacity-0"
+                            name={rowId}
+                            onChange={() => choose(option.value)}
+                            onClick={checked ? () => choose(option.value) : undefined}
+                            onKeyDown={(event) => {
+                              if (inputMethodKey(event)) return;
+                              if (event.key === "ArrowLeft") {
+                                event.preventDefault();
+                                close();
+                              } else if (event.key === "Enter" || (event.key === " " && checked)) {
+                                event.preventDefault();
+                                choose(option.value);
+                              } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                                event.preventDefault();
+                                const radios = Array.from(
+                                  choices.current?.querySelectorAll<HTMLInputElement>("input") ?? []
+                                );
+                                const at = radios.indexOf(event.currentTarget);
+                                radios[at + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+                              }
+                            }}
+                            type="radio"
+                            value={option.value}
+                          />
+                          <FieldMark checked={checked} multiple={false} />
+                          <span className="truncate">{option.label}</span>
+                          {option.detail}
+                        </label>
+                      );
+                    })}
+                  </fieldset>
+                ) : null}
+              </div>
+            );
+          })}
+        </FieldGroup>
+      ))}
+    </div>
+  );
+}
+
 /**
  * The one display menu: the button that opens a page's list settings - how the list is ordered,
  * how it is banded, which of its lists is showing - and the panel holding them, one `fieldset`
@@ -184,6 +313,7 @@ export function DisplayMenu({
   appearance,
   closeOnChoice = false,
   label,
+  layout = "list",
   onOpenChange,
   open,
   openOnArrow,
@@ -200,9 +330,10 @@ export function DisplayMenu({
     (triggerClassName === undefined ? undefined : { className: triggerClassName, kind: "class" });
   return (
     <PanelTrigger
-      align={role === undefined ? "left" : "right"}
+      align={layout === "fields" || role !== undefined ? "right" : "left"}
       appearance={triggerAppearance}
       control={CONTROL.displayMenu}
+      fields={layout === "fields"}
       handOffOnPress={!closeOnChoice}
       label={trigger ?? label}
       onOpenChange={onOpenChange}
@@ -214,7 +345,7 @@ export function DisplayMenu({
       size={size}
     >
       {(close) =>
-        sections.map((section) => (
+        layout === "fields" ? <DisplayFields sections={sections} /> : sections.map((section) => (
           <fieldset className="py-1" key={section.id}>
             {section.label === undefined ? null : (
               <legend className={`px-2 pb-1 text-xs font-semibold ${textMutedOnCanvas}`}>
