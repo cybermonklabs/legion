@@ -211,8 +211,8 @@ evidence is GitHub's own, and the report that decided the step stands (LEGION 20
 again. -/
 def returnedFailure (s : State) (t : Task) (place entry : Int64) : Bool :=
   (failedInputs s t place entry).any fun id =>
-    let (a, ok) := evidenceOf s.evidence id t.id place
-    ok && returnRecordOf a.returnedFor a.entry a.attempt != ReturnRecord.noReturn
+    (taskOf s.tasks id).2 && (!stepsPassed (taskOf s.tasks id).1 || (taskOf s.tasks id).1.pass > 0 ||
+      (taskOf s.tasks id).1.passedHead != (evidenceOf s.evidence id t.id place).1.sourceHead)
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
