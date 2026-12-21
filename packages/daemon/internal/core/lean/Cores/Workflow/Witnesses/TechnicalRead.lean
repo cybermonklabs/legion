@@ -48,8 +48,8 @@ theorem joined_review_lead_does_not_stand :
 
 /-- A dismissal does not erase same-head marks, and a decision on a newer head cannot inherit them. -/
 theorem merge_wait_marks_follow_the_deciding_head :
-    let kept : ReviewDecision := { (default : ReviewDecision) with toldHead := "h2", toldState := "blocked",
-      told := [⟨"blocked", "checks"⟩], stuck := ["undecided@h2"] }
+    let kept : ReviewDecision := { (default : ReviewDecision) with
+      toldHead := "h2", toldState := "blocked", told := [⟨"blocked", "checks"⟩], stuck := ["undecided@h2"] }
     let same := withToldOf { (default : ReviewDecision) with head := "h2" } kept
     let newer := withToldOf { (default : ReviewDecision) with head := "h3" } kept
     same.toldHead = "h2" ∧ same.toldState = "blocked" ∧ same.told = kept.told ∧
@@ -98,19 +98,21 @@ theorem cause_empty_reconciliation_plant :
   decide +kernel
 
 private def reporting : State :=
-  { before with issue := "LEG-7", tree := "LEG-7", owner := "LEG-7/architect", generation := 3,
+  let line : List LineStep := [
+    { (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
+    { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "LEG-7/reviewer" },
+    { (default : LineStep) with phase := Merging, role := Merger }]
+  let run : Run := { (default : Run) with
+    task := "a", place := 2, role := Reviewer, claim := "LEG-7/reviewer", entry := 1, given := true }
+  { before with
+    issue := "LEG-7", tree := "LEG-7", owner := "LEG-7/architect", generation := 3,
     pullRequest := { pr with mergeState := MergeStateClean, conflictingHead := "h2" },
-    tasks := [{ serial with id := "a", «at» := 2, line :=
-      [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
-       { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "LEG-7/reviewer" },
-       { (default : LineStep) with phase := Merging, role := Merger }] }],
-    runs := [{ (default : Run) with task := "a", place := 2, role := Reviewer,
-      claim := "LEG-7/reviewer", entry := 1, given := true }] }
+    tasks := [{ serial with id := "a", «at» := 2, line }], runs := [run] }
 
 private def reportAtConflict : Event :=
-  NewReport 200 { (default : Report) with key := "reviewer-1", claim := "LEG-7/reviewer",
-    task := "a", role := Reviewer, generation := 3, serving := 3, entry := 1, commit := "h2",
-    body := "{}", record := "rec", version := 1, session := "s" }
+  NewReport 200 { (default : Report) with
+    key := "reviewer-1", claim := "LEG-7/reviewer", task := "a", role := Reviewer, generation := 3,
+    serving := 3, entry := 1, commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
 
 private def readBeforeOpen (effects : List Effect) : List Effect :=
   match effects with
@@ -145,11 +147,11 @@ theorem ordinary_round_close_is_last_plant :
   decide +kernel
 
 private def reachingReview (state : TaskState) : Stepping :=
-  { s := { reporting with pullRequest := pr,
-      tasks := reporting.tasks.map fun t => { t with state },
-      rows := [{ (default : Row) with task := "a", place := 2, role := Reviewer, commit := "h2",
-        decision.state := DecisionApproved, decision.head := "h2" }] },
-    effects := [], «at» := 200 }
+  let row : Row := { (default : Row) with
+    task := "a", place := 2, role := Reviewer, commit := "h2",
+    decision.state := DecisionApproved, decision.head := "h2" }
+  let s := { reporting with pullRequest := pr, tasks := reporting.tasks.map fun t => { t with state }, rows := [row] }
+  { s, effects := [], «at» := 200 }
 
 /-- A task can keep the review place after passing. The old place-only guard would ask again. -/
 theorem passed_review_read_plant :

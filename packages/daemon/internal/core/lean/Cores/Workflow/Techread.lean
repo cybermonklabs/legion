@@ -32,6 +32,19 @@ def openTechnicalRead (st : Stepping) (row : Row) : Stepping × Row :=
       workLimit := Core.TechnicalReadBound, «until» := 0 }
   ((emit st { (default : Effect) with kind := EffectOpen, «open» := obligation }).2, row)
 
+/-- The same identity is written in the reviewer row and in the work-only Open. -/
+theorem open_technical_read_identity (st : Stepping) (row : Row) :
+    let (next, waiting) := openTechnicalRead st row
+    let episode := st.s.lastEffect + 1
+    let subject := technicalReadSubject st.s.issue row.task row.place
+    let obligation : Core.Open :=
+      { kind := ObligationTechnicalRead, subject, episode, owner := st.s.owner,
+        workLimit := Core.TechnicalReadBound, «until» := 0 }
+    waiting.decision.deferred.episode = episode ∧ next.s.lastEffect = episode ∧
+    next.effects = st.effects ++ [{ (default : Effect) with
+      id := episode, kind := EffectOpen, «open» := obligation }] := by
+  exact ⟨rfl, rfl, rfl⟩
+
 def forgetTechnicalRead (st : Stepping) (ref : WorkPoint) : Stepping :=
   { st with s.technicalReads := st.s.technicalReads.erase ref }
 

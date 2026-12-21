@@ -10,9 +10,10 @@ theorem technical_read_opens (l : Limits) (t : Table) (at_ : Time) (o : Core.Ope
     (kind : o.kind = "technical_read") (bound : o.workLimit = "technical_read") (noUntil : o.until = 0)
     (fresh : above t.highest (openID o) = true) :
     let next := stepTable l t (openEvent at_ o)
-    let entry : Entry := { id := openID o, owner := o.owner, created := at_, workPoint := at_ + 1800000,
-      alertPoint := 0, outagePoint := 0, deadline := 0, workDue := false, ownerTold := false,
-      alerted := false, outage := 0 }
+    let entry : Entry :=
+      { id := openID o, owner := o.owner, created := at_, workPoint := at_ + 1800000,
+        alertPoint := 0, outagePoint := 0, deadline := 0, workDue := false, ownerTold := false,
+        alerted := false, outage := 0 }
     next.1.entries = t.entries ++ [entry] ∧
       next.1.highest = setHighest o.kind o.subject o.episode t.highest ∧
       next.2 = [{ id := t.lastEffect + 1, kind := "ask_point", ref := openID o,
@@ -62,10 +63,12 @@ private theorem find_put_other {id ref : ID} {e : Entry} (different : id ≠ ref
   | x :: xs => by
     by_cases same : x.id = ref
     · have neq : x.id ≠ id := fun eq => different (eq.symm.trans same)
-      simp [put, find?, same, neq, key, Ne.symm different]
-    · by_cases found : x.id = id
-      · simp [put, find?, same, found]
-      · simp [put, find?, same, found, find_put_other different key xs]
+      simp only [put, same, ↓reduceIte]
+      simp [find?, key, neq, Ne.symm different]
+    · simp only [put, same, ↓reduceIte]
+      by_cases found : x.id = id
+      · simp [find?, found]
+      · simp [find?, found, find_put_other different key xs]
 
 private theorem find_id {ref : ID} {e : Entry} :
     ∀ {es}, find? ref es = some e → e.id = ref
@@ -85,7 +88,8 @@ theorem technical_read_retry_keeps_normal (t : Table) (at_ : Time) (ref id : ID)
     | none => simp [stepRetryWork, kind, held]
     | some e =>
       by_cases due : e.workDue = true
-      · simp [stepRetryWork, kind, held, due, emit, find_put_other different (find_id held)]
+      · have key : ({ e with workDue := false, retryPoint := at_ + 60000 } : Entry).id = ref := find_id held
+        simpa [stepRetryWork, kind, held, due, emit] using find_put_other different key t.entries
       · simp [stepRetryWork, kind, held, due]
   · simp [stepRetryWork, kind]
 
@@ -97,12 +101,16 @@ private theorem mem_put' {id : ID} {e x : Entry} : ∀ {es}, x ∈ put id e es �
   | [], hx => by simp [put] at hx
   | y :: ys, hx => by
     by_cases key : y.id = id
-    · simp [put, key] at hx
-      exact hx.imp_right (List.mem_cons_of_mem _)
-    · simp [put, key] at hx
-      rcases hx with eq | hx
-      · exact Or.inr (List.mem_cons.mpr (.inl eq))
-      · exact (mem_put' hx).imp_right (List.mem_cons_of_mem _)
+    · simp only [put, if_pos key, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact .inl rfl
+      · exact .inr (List.mem_cons_of_mem _ hx)
+    · simp only [put, if_neg key, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact .inr (List.mem_cons_self)
+      · rcases mem_put' hx with rfl | hx
+        · exact .inl rfl
+        · exact .inr (List.mem_cons_of_mem _ hx)
 
 private theorem normalRetryPoints_put {t : Table} {e : Entry} {id : ID}
     (h : NormalRetryPoints t) (he : e.id.kind ≠ TechnicalReadBound → e.retryPoint = 0) :
@@ -126,19 +134,23 @@ private theorem removeAll_mem' (id : ID) {e : Entry} :
   | x :: xs, hx => by
     by_cases key : x.id = id
     · exact List.mem_cons_of_mem _ (removeAll_mem' id (by simpa [removeAll, key] using hx))
-    · simp [removeAll, key] at hx
-      exact List.mem_cons.mpr (hx.imp_right (removeAll_mem' id))
+    · simp only [removeAll, if_neg key, List.mem_cons] at hx
+      rcases hx with rfl | hx
+      · exact List.mem_cons_self
+      · exact List.mem_cons_of_mem _ (removeAll_mem' id hx)
 
 private theorem normalRetryPoints_prune (t : Table) (id : ID) (h : NormalRetryPoints t) :
     NormalRetryPoints (prune t id).1 := by
   unfold prune
+  dsimp only
   split <;> exact fun x hx hk => h x (removeAll_mem' id hx) hk
 
 private theorem normalRetryPoints_open (l : Limits) (t : Table) (at_ : Time) (o : Core.Open)
     (h : NormalRetryPoints t) : NormalRetryPoints (stepOpen l t at_ o).1 := by
   unfold stepOpen
   split
-  · split
+  · dsimp only
+    split
     · exact h
     · have added : NormalRetryPoints { t with entries :=
         t.entries ++ [newEntry l at_ (if o.until = 0 then at_ + (l.work o.workLimit).1 else o.until) o] } := by
@@ -148,6 +160,7 @@ private theorem normalRetryPoints_open (l : Limits) (t : Table) (at_ : Time) (o 
         · simp only [List.mem_singleton] at hx
           subst x
           rfl
+      dsimp only
       split <;> exact added
   · exact h
 
@@ -213,7 +226,8 @@ theorem normal_retry_points_step (l : Limits) (t : Table) (e : TableEvent)
                   split
                   · apply normalRetryPoints_put h
                     intro normal
-                    exact (normal ((congrArg ID.kind (find_id hx)).trans (of_not_not kind))).elim
+                    have eq : e.ref.kind = TechnicalReadBound := Classical.byContradiction kind
+                    exact (normal ((congrArg ID.kind (find_id hx)).trans eq)).elim
                   · exact h
                 · exact h
             · exact h
@@ -237,12 +251,15 @@ private def pr : PullRequest :=
   { (default : PullRequest) with state := PullRequestOpen, repo := "acme/widgets", number := 42, head := "h2" }
 
 private def heldReview : State :=
-  { (default : State) with issue := "LEG-7", lastEffect := 1, pullRequest := pr, technicalReadPull := pr,
-    tasks := [{ (default : Task) with id := "a", «at» := 2, state := TaskHeld,
+  { (default : State) with
+    issue := "LEG-7", lastEffect := 1, pullRequest := pr, technicalReadPull := pr,
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 2, state := TaskHeld,
       line := [{ (default : LineStep) with phase := Testing, role := Tester },
                { (default : LineStep) with phase := Reviewing, role := Reviewer }] }],
-    rows := [{ (default : Row) with task := "a", place := 2, role := Reviewer, record := "review",
-      version := 1, completed := 200, decision.deferred := ⟨"acme/widgets", 42, "h2", "review", 1, 1⟩ }] }
+    rows := [{ (default : Row) with
+      task := "a", place := 2, role := Reviewer, record := "review", version := 1, completed := 200,
+      decision.deferred := ⟨"acme/widgets", 42, "h2", "review", 1, 1⟩ }] }
 
 private def initial : WorkflowState :=
   let (table, _) := stepOpen defaultLimits Table.empty 200 ⟨ref.kind, ref.subject, ref.episode, "", TechnicalReadBound, 0⟩
@@ -275,9 +292,9 @@ theorem resumed_review_expires_same_episode :
 private def expiryNoticeEvenOnClean (r : WorkflowState × List WorkflowEffect) :
     WorkflowState × List WorkflowEffect :=
   if r.2.isEmpty then
-    (r.1, [{ part := partWorkflow, issue := "LEG-7", table := default,
-      workflow := { (default : Effect) with kind := EffectNotice,
-        notice := { (default : Notice) with kind := NoticeReviewStuck } } }])
+    let notice : Notice := { (default : Notice) with kind := NoticeReviewStuck }
+    let workflow : Effect := { (default : Effect) with kind := EffectNotice, notice }
+    (r.1, [{ part := partWorkflow, issue := "LEG-7", table := default, workflow }])
   else r
 
 /-- A clean approval withdraws the wait silently. The same expiry on an undecided review tells. -/
@@ -285,7 +302,8 @@ theorem clean_expiry_notice_plant :
     let held := (deliverWork initial 1800200).1
     let running := { heldReview with tasks := heldReview.tasks.map fun t => { t with state := TaskRunning } }
     let clean := { pr with mergeState := MergeStateClean }
-    let approved := { running with pullRequest := clean, technicalReadPull := clean,
+    let approved := { running with
+      pullRequest := clean, technicalReadPull := clean,
       rows := running.rows.map fun r => { r with decision.state := DecisionApproved, decision.head := "h2" } }
     let quiet := deliverWork { held with issues := [approved] } 1860200
     let stuck := deliverWork { held with issues := [running] } 1860200
