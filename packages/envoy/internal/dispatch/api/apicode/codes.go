@@ -479,12 +479,13 @@ var (
 	// path or query parameter (for example %FF). JSON decoding replaces invalid UTF-8 with
 	// U+FFFD rather than giving this code. As with [NULCharacter], the message names the
 	// field and its one-based UTF-16 position; it also names the invalid byte. Nothing is written.
-	InvalidUTF8    = both("INVALID_UTF8", http.StatusBadRequest)
-	InvalidVersion = both("INVALID_VERSION", http.StatusBadRequest)
-	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
-	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
-	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
-	IssueNotFound  = both("ISSUE_NOT_FOUND", http.StatusNotFound)
+	InvalidUTF8              = both("INVALID_UTF8", http.StatusBadRequest)
+	InvalidVersion           = both("INVALID_VERSION", http.StatusBadRequest)
+	IssueChanged             = both("ISSUE_CHANGED", http.StatusConflict)
+	AcceptanceUndoSuperseded = both("ACCEPTANCE_UNDO_SUPERSEDED", http.StatusConflict)
+	IssueClaimed             = both("ISSUE_CLAIMED", http.StatusConflict)
+	IssueClosed              = both("ISSUE_CLOSED", http.StatusConflict)
+	IssueNotFound            = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
@@ -493,6 +494,7 @@ var (
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
@@ -544,10 +546,11 @@ var (
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
-	ParentContended      = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput    = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
-	StatusWriteInput     = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
+	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
+	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or

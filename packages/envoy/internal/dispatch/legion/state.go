@@ -93,6 +93,7 @@ type Admission struct {
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Rank is the last delivery rank read and whether the daemon can use it now.
 	Rank *AdmissionRank `json:"rank,omitempty"`
+	held []heldIssue
 }
 
 // AdmissionRank records the daemon's delivery rank for the waiting line.
@@ -123,6 +124,29 @@ type RankUnread struct {
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy,omitempty"`
+}
+
+type heldIssue struct {
+	Issue  string `json:"issue"`
+	Reason string `json:"reason"`
+}
+
+const HoldDesignGate = "design_gate"
+
+type admissionFields Admission
+
+type admissionObservation struct {
+	*admissionFields
+	Held []heldIssue `json:"held,omitempty"`
+}
+
+func (admission *Admission) UnmarshalJSON(value []byte) error {
+	wire := admissionObservation{admissionFields: (*admissionFields)(admission)}
+	if err := json.Unmarshal(value, &wire); err != nil {
+		return err
+	}
+	admission.held = wire.Held
+	return nil
 }
 
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
@@ -214,6 +238,7 @@ const (
 	PhaseVerifying        = "verifying"
 	PhaseDone             = "done"
 	PhaseHeld             = "held"
+	PhaseUnrecorded       = "unrecorded"
 )
 
 // JSONString is a JSON text's string value, or "" for a null, a number, or anything else: an
@@ -327,7 +352,12 @@ func claimValue(state string) json.RawMessage { return encodeValue(optional(stat
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.
-func admissionValue(admission *Admission) json.RawMessage { return encodeValue(admission) }
+func admissionValue(admission *Admission) json.RawMessage {
+	if admission == nil {
+		return encodeValue(nil)
+	}
+	return encodeValue(admissionObservation{admissionFields: (*admissionFields)(admission), Held: admission.held})
+}
 
 // settingsValue is the settings the daemon reports, `null` for none.
 func settingsValue(settings map[string]json.RawMessage) json.RawMessage {

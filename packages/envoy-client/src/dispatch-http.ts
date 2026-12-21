@@ -235,7 +235,7 @@ export class DispatchServiceError extends Error {
   readonly candidates: DispatchServiceErrorShape["candidates"] | undefined;
   readonly current: DispatchServiceErrorShape["current"] | undefined;
   readonly mismatches: DispatchServiceErrorShape["mismatches"] | undefined;
-  /** A `409 PARENT_STATUS_CONFLICT`'s issues: each one the write would leave out of line. */
+  /** Visible issues blocking the write: a closed parent, an open child, or an open descendant. */
   readonly issues: DispatchServiceErrorShape["issues"] | undefined;
   /** A status change's refusal: the entry of each step that wrote before it. */
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
@@ -885,8 +885,8 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
     404,
     `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
       "time the status change was sent. This build is older than that route, so it takes no " +
-      "include_children, unlink_children or include_parent, and nothing changed. No PATCH was " +
-      "sent in its place, since a PATCH would write the status without the option."
+      "include_children or unlink_children, and nothing changed. No PATCH was sent in its " +
+      "place, since a PATCH would write the status without the option."
   );
 }
 
@@ -2454,8 +2454,8 @@ export class DispatchClient {
    * `POST /api/v1/issues/{key}/status-change` with `dry_run`: the status change `input` asks,
    * checked under the owner locks of every issue it would write as the call itself is, with
    * nothing written. It answers what the call would change, or the refusal the call would get,
-   * except that it answers `409 PARENT_STATUS_CONFLICT` as the parent-status rule is on, whatever
-   * Dispatch's setting. A build without the route is told as `changeIssueStatus` tells it.
+   * with the parent-status rule applied in all projects for the check. A build without the route
+   * is told as `changeIssueStatus` tells it.
    */
   async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
     const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];

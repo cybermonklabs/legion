@@ -1492,7 +1492,7 @@ describe("dispatchToolSpecs", () => {
 
   // The status change route takes the status, the options, expected_sequence and the actor, and
   // drops each other member of its body with no error. So every argument of the tool but issue,
-  // status, reason, the three options and expected_sequence is a field of the PATCH that no option
+  // status, reason, the two options and expected_sequence is a field of the PATCH that no option
   // goes with, and an option beside labels_add is refused as an option beside any other such field
   // is.
   test("dispatch_issue_update refuses an option beside each field the status change does not take", () => {
@@ -1510,7 +1510,7 @@ describe("dispatchToolSpecs", () => {
     const beside = schemaFor("dispatch_issue_update").safeParse({
       issue: "DSP-1",
       status: "in_progress",
-      include_parent: true,
+      unlink_children: true,
       labels_add: ["api"],
     });
     expect(beside.success).toBe(false);
@@ -1558,6 +1558,39 @@ describe("dispatchToolSpecs", () => {
     const update: DispatchToolSpec = specFor("dispatch_issue_update");
     expect(update.validation?.message).toEndWith(
       "include_children does not go with unlink_children."
+    );
+  });
+
+  // Dispatch keeps one parent-status rule, a closed issue has no open issue below it, in the
+  // projects its deployment lists, and include_parent is gone: Dispatch takes a body that still
+  // sends it as the body without it, since a status change that reopens an issue moves the closed
+  // issues above it itself, and no rule asks a parent to be in work while a child is. So the tool
+  // takes the two options that answer the issues under the issue, states that rule, and refuses
+  // include_parent as a field it does not know.
+  test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
+    expect([...ISSUE_STATUS_OPTIONS]).toEqual(["include_children", "unlink_children"]);
+    const update: DispatchToolSpec = specFor("dispatch_issue_update");
+    const fields = Object.keys(update.arguments(schemaApi));
+    expect(fields).not.toContain("include_parent");
+    expect(
+      schemaFor("dispatch_issue_update").safeParse({
+        issue: "DSP-1",
+        status: "in_progress",
+        include_parent: true,
+      }).success
+    ).toBe(false);
+    const texts = [
+      update.description,
+      update.validation?.message ?? "",
+      ...fields.map((field) => argumentDescription("dispatch_issue_update", field)),
+    ];
+    for (const text of texts) {
+      expect(text).not.toContain("include_parent");
+      expect(text).not.toContain("is in work");
+    }
+    expect(update.description).toContain("A closed issue has no open issue below it");
+    expect(update.validation?.message).toContain(
+      "include_children and unlink_children go with status"
     );
   });
 
