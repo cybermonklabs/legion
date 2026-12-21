@@ -661,6 +661,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.SettleAgain",
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
+        "Cores.Workflow.Witnesses.VerifyingForward",
         "Cores.Workflow.Words",
     ],
     "Cores.Workflow.AgentWaitRules": [
@@ -1741,6 +1742,12 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
+        "Cores.Workflow.Witnesses.OwnHeadRead",
+    ],
+    "Cores.Workflow.Witnesses.VerifyingForward": [
+        "Cores.Workflow.GateUnreadRules",
+        "Cores.Workflow.Rows.Inputs",
+        "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [

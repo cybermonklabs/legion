@@ -413,4 +413,18 @@ theorem moved_attester_rejoin_is_held :
     out.s.lastEffect = 7 ∧ out.effects = [] := by
   decide +kernel
 
+/-- Refutes the unconditional old form of `UnreadRules.returnsLacking_iff`: this implementing
+task's own-head read stands and lacks nothing, but its pass moved. The related Go control is
+`TestReadableImplementerAsksForwardWhileAnotherTaskVerifies`, followed by a negative answer. -/
+theorem moved_implementer_refutes_unconditional_return_cases :
+    let s := { stateWith movedR with runs := [runR] }
+    aTaskVerifies s.tasks = true ∧ movedR.state = TaskPassed ∧ implements movedR = true ∧
+    (latestRunAt s.runs movedR.id movedR.«at»).2 = true ∧ readStands s movedR = true ∧
+    unreadable s movedR = false ∧ readLacksInput s movedR = false ∧ passMoved s movedR = true ∧
+    returnsLacking s movedR = true ∧ UnreadRules.lackingCase s movedR = false ∧
+    UnreadRules.unreadCase s movedR = false ∧
+    (UnreadRules.lackingCase s movedR || UnreadRules.unreadCase s movedR) = false ∧
+    returnsLacking s movedR ≠ (UnreadRules.lackingCase s movedR || UnreadRules.unreadCase s movedR) := by
+  decide +kernel
+
 end Workflow.Witnesses.VerifyingForward
