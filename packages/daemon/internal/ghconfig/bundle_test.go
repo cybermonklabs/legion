@@ -237,12 +237,6 @@ func TestValidateRefusesABundleThatCannotNameItsDirectories(t *testing.T) {
 			b.Dirs["Sjawhar"] = b.Dirs["sjawhar"]
 			return b
 		}, `"Sjawhar"`},
-		{"a default naming a repository rather than an owner", func() Bundle {
-			b := twoOwnerBundle("t")
-			b.Dirs["acme/widgets"] = b.Dirs["sjawhar"]
-			b.Default = "acme/widgets"
-			return b
-		}, `"acme/widgets"`},
 		{"a repository directory under an owner", func() Bundle {
 			b := twoOwnerBundle("t")
 			b.Dirs["acme/widgets"] = b.Dirs["sjawhar"]

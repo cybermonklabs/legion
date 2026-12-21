@@ -329,10 +329,10 @@ A registration the listener refuses with a `503` that says to ask again (one wit
 or `consumer_error`) is sent again after the answer's `Retry-After` (a second where it names none)
 for up to 10 s from its first refusal: a CI leg whose machine stalls for a few seconds under the
 load of other tests gets that answer from a listener whose bus did not answer within the
-registration's 3.5 s, and a plugin registers again after it. One stall catches only the
-registrations in flight, so a run with more refused registrations than its `-concurrency` (8)
-fails, as does a registration refused past the 10 s and any other refusal. A run that sent any
-registration again ends with a line that says how many and quotes the first refusal.
+registration's 3.5 s, and a plugin registers again after it. A registration refused past the 10 s
+fails the run, as does any other refusal; the refusals of several stalls in one run do not, however
+many they add up to. A run that sent any registration again ends with a line that says how many
+and quotes the first refusal.
 
 A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
 every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
@@ -1128,7 +1128,7 @@ Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if uns
 The refusal harness and the two server targets can run concurrently; none is exclusive.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/`.
 The Legion package's three regressions hold `stream.signal` to check that the intake rig's `quiet` and `judgedOrWaiting`, and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute`, wait for an acknowledged message that the durable has not counted.
-They run on the linked server alone and need the job's Postgres service and `DISPATCH_TEST_DATABASE_URL`.
+They run on the linked server alone and need `DISPATCH_TEST_DATABASE_URL`, which the target's own Postgres service gives them (`services = ["postgres"]`).
 The topology row runs `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` and `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` on the linked server alone; both hold `meta.apply`.
 It needs no Postgres service.
 The linked target's listener row holds `dedupe.reset`.
@@ -1139,7 +1139,7 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
 `forced_order_daemon_test` and `forced_order_intake_test`, in the `test-x86_64` legs, run the script with `-C packages/daemon` and no `-server`; the daemon refuses 2.10.29 (`natsversion.Refusal`).
-`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need the job's Postgres service and `LEGION_TEST_PG_DSN`.
+`forced_order_daemon_test` runs `./internal/testnats/`, and `forced_order_intake_test` runs `./internal/intake/`, whose four rows (`durable_names_forced_order_test.go` and `durable_names_reader_close_test.go`) each clone a database and need `LEGION_TEST_PG_DSN`, which the target's own Postgres service gives them.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 Every forced-order target runs go test under a 10-minute timeout (its `GO_TEST_TIMEOUT`, or the script's default) and has a `deadline` of 900 seconds, which bounds the whole target, compilation and listing included.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
@@ -2044,57 +2044,43 @@ shards.
 
 ## Measuring search on a copy of the corpus
 
-Three scripts measure a change to Dispatch search against the real corpus rather than a seeded
-one. The copy is production data: it stays on the machine that restored it.
+Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
+Start the Job with the command in [The copy run](../../../scripts/search-measure/README.md#the-copy-run).
+The copy stays in the Job.
 
-`corpus-copy.sh` restores the newest nightly dump into a Postgres container of its own and prints
-its `DATABASE_URL`. The bucket the dumps land in is the deployment's, so it is a required input:
+`corpus-copy.sh` restores the nightly evaluation export only in that Job as the evaluation account.
+For its own tests, it can also restore a local directory that holds a dump of a seeded database.
+It prints the restored database's `DATABASE_URL`.
 
-```bash
-DISPATCH_BACKUP_BUCKET=<bucket> packages/envoy/scripts/corpus-copy.sh
+Run `search-smoke.sh` inside the same Job with `--no-snippets`.
+For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
+The flag omits snippets and delete marks, so the Job's output carries no item text.
+If the server fails to start, the flag makes the script report the server log's path and line count instead of its contents.
+Without the flag, the script prints up to 60 characters of each snippet or the delete mark.
+
+The script starts `envoy-dispatch` from its checkout unless you pass `--binary`.
+The server uses a temporary `HOME`, a made-up agent token, a trusted identity header and no NATS.
+The server migrates its database at startup. Give it only a disposable database.
+
+In the build's `scripts` list, use an entry like this:
+
+```json
+{
+  "path": "packages/envoy/scripts/search-smoke.sh",
+  "args": ["--queries", "packages/envoy/scripts/search-smoke-queries.txt", "--binary", "{binary}", "--no-snippets"],
+  "starts_server": true
+}
 ```
 
-It downloads the dump under `DISPATCH_CORPUS_DIR` (default `$TMPDIR` or `/tmp`) and deletes it once
-it is restored, whether or not the restore succeeded. `DISPATCH_CORPUS_CONTAINER` (default
-`dispatch-corpus-pg`), `DISPATCH_CORPUS_PORT` (default `55433`, on `127.0.0.1`) and
-`DISPATCH_CORPUS_DATABASE` (default `dispatch_corpus`) name the copy. Run again while the container
-runs with compression off and holds the database, it prints the URL and restores nothing;
-`docker rm -f -v <container>` deletes the copy and its data volume.
-A stopped corpus container created without `pg_textsearch.compress_segments=off` is not started.
-A running one is refused before the download where its server reports `pg_textsearch.compress_segments`
-as anything but `off`, answers that read with an error, which the refusal prints, or does not answer it.
-Choose another `DISPATCH_CORPUS_CONTAINER` and port to restore a new copy without deleting the old one.
-`corpus-copy.test.sh` checks each of these paths with stand-in storage and Docker commands.
-CI runs it as `//packages/envoy/scripts:corpus_copy_test`.
-
-`corpus-copy.sh` restores the dump with `restore-dispatch-dump.sh <dump-file> [database-name]`,
-which restores one dump on any server: into a database of its own on the server
-`DISPATCH_ADMIN_URL` names (default: `dispatch-pg`'s), after which it prints that database's
-`DATABASE_URL`. The printed URL leaves out any password `DISPATCH_ADMIN_URL` carries, which its
-operator already holds, and keeps the default's fixed dev password `dispatch`.
-
-`search-smoke.sh` prints what a searcher sees for each query in a file
-(`search-smoke-queries.txt` is one): it starts `envoy-dispatch` against the copy, built from this
-checkout or named with `--binary`, and prints each answer as one line of totals, a `took_ms` line,
-and one `pos kind owner id snippet` line per hit. Two builds' runs diff, which is the before and
-after of a ranking change. The server runs with a throwaway `HOME`, a made-up agent token and a
-trusted identity header, so it reads no operator configuration and holds no credential, and with
-NATS off. It migrates the database it is given, as every start does, so point it only at a copy.
-
-```bash
-DATABASE_URL=<copy> packages/envoy/scripts/search-smoke.sh \
-  --queries packages/envoy/scripts/search-smoke-queries.txt [--binary <envoy-dispatch>] [--limit 20] [--offset 0]
-```
-
-`search-latency-compare.sh` compares a base checkout (usually `main`) with this one on the same
-copy: it runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
+To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
+to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
+The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
+It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
 base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
 
-```bash
-DISPATCH_BENCH_DATABASE_URL=<copy> packages/envoy/scripts/search-latency-compare.sh <base-checkout> [rounds]
-```
+See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
 
 ## Measuring the card on a fixed set of questions
 
@@ -2230,15 +2216,17 @@ The install runs no lifecycle hook; the later commands generate and build their 
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
-packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
+packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 ```
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
 of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
 of `origin/main`; `dispatch-build-prepare.sh` sets it to CI's pinned change base or to its own
 private main ref. `--commit HEAD` builds the current branch the same way.
-Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
+Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
@@ -2252,9 +2240,24 @@ the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
-`--repo <git-dir>` requires `--web-only` and archives `--commit` from that repository instead of the checkout, bypassing the ancestor-of-`HEAD` check.
-For a shallow scratch repository, fetch the requested SHA into it before running the script.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
+
+`--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
+checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
+floor release), for a caller that pins the commit and fetches it alone into a scratch repository
+first (`packages/dispatch/web_build.bzl`). A full build from `--repo` would skip the floor-release
+check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
+that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
+`--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
+`dispatch_release_source` (`defs.bzl`) makes the tar for a full build, and makes those checks
+itself before it fetches anything more: the pin must be a commit of main, and `FLOOR_COMMIT` of
+`dispatch-build-pins.txt`, the commit of `legion-envoy-v30.11.0`, must be its ancestor or the pin
+itself. `--node-modules <tar>`
+extracts that tar of the commit's install, every `node_modules` directory at its path from the root,
+into the archive in place of `bun install`, so the build reads no package registry
+(`dispatch_release_source` makes this tar too). `go build` takes `GOTOOLCHAIN` from the caller,
+`auto` where it sets none. `--repo`, `--archive`, `--node-modules` or `--web-only` with `--resolve` is
+a usage error.
 
 The script's last lines on standard error, its receipt, say that `<dir>` holds the build.
 The first says that the script built the commit into `<dir>`, or that `<dir>` already held that build.
@@ -2280,8 +2283,10 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 
 ## dispatch-build-prepare.sh and the two-build scenarios
 
-Each two-build target prepares the earlier Dispatch build it reads itself, in a directory of its
-own, so no test has to run before another and none shares a directory with another:
+A two-build target reads each earlier Dispatch build either as a Bazel output it holds or as a
+build it prepares itself from git history, in a directory of its own, so no test has to run before
+another and none shares a directory with another. The prepared builds come from
+`dispatch-build-prepare.sh`:
 
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
@@ -2290,9 +2295,10 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
-`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
-(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
+first-rollout tag must still name it). The base release, the keyed-write rollback build, the
+rank-first build and this tree's own build are Bazel outputs a cacheable target holds, so nothing
+prepares them. `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
@@ -2317,25 +2323,58 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is made whole even
 when all its refs are present: `build-dispatch-build.sh` refuses a shallow checkout.
 
-`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
-The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
-`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
-`dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
-targets look for.
+`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
+rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
+from. `dispatch-build-prepare.sh`, the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through `dispatch-build-prepare.sh
+resolve`) read the file itself, so the fill keys each entry by the commit the targets look for.
+`@dispatch_build_pins` (`bazel/dispatch_pins.bzl`) reads it for this package's BUILD file.
+
+The held builds are Bazel outputs. Each pinned commit is fetched first: `dispatch_release_source`
+(`defs.bzl`) is a tar of that commit's tree (`git archive`), a tar of its install (`bun install
+--frozen-lockfile --ignore-scripts`, every `node_modules` directory) and its Go modules as a
+`GOPROXY=file://` tree, each zip pinned by the commit's sums; it is the one action of a release
+that reads the network. `dispatch_release_build` then runs `build-dispatch-build.sh --commit <pin>
+--archive <fetched tar> --node-modules <fetched tar>` with `GOPROXY=file://<fetched modules>`, with
+no network, so the remote cache keeps both and a run fetches or builds only when the pin, the
+script or the tools change. The fetch is an action, not a repository rule, for the reason
+`go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
+holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
+the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
+`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release` and `:dispatch_base_release` are
+the releases.
+`dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
+`//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
+N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
+edits written by `//packages/envoy/cmd/dispatch/nextrelease`.
+`.github/workflows/release-envoy-listener.yaml` moves `PREVIOUS_RELEASE_COMMIT` to each release it
+tags, on the branch `release-pin` (`release-push.sh push-pin`, with the deploy key, in the step that
+pushes the tag); INFRA's controller opens or updates the one pull request from that branch.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
-`dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
-runs the scenario's inner test binary (the package's `go_test` compiled with the scenario's build
-tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over one named test, which
-`require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which holds the Go SDK's
-`test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the test2json events it
-writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. `//packages/envoy/cmd/dispatch` holds four:
-`dispatch_twobuild_previous_test`, `dispatch_twobuild_first_rollout_gate_test`,
-`dispatch_basebuild_test` and `dispatch_twobuild_same_test`.
+`dispatch-build-test.sh`, which names each held build by its runfiles path and prepares each other
+build into `$TEST_TMPDIR`, then runs the scenario's inner test binary (the package's `go_test`
+compiled with the scenario's build tag) through `bazel/go/wrapper.sh`: over the tag's tests, or over
+one named test, which `require-one-go-test-pass.sh` (the target `:require_one_go_test_pass`, which
+holds the Go SDK's `test2json`, `//bazel/go:test2json`) then requires to have passed alone, from the
+test2json events it writes to `$TEST_UNDECLARED_OUTPUTS_DIR/go-test-events.jsonl`. With `services`,
+the target starts its own servers first (`bazel/go/services.bzl`).
 
-The runner resolves the declared `.bazelversion` runfile to the checkout and verifies that it is
-the git root. The targets run outside the sandbox and are external: their git history is not a
-Bazel input. A copied runfile without a checkout is an error, not a substitute for that history.
+`//packages/envoy/cmd/dispatch` holds five. `dispatch_twobuild_previous_test` (this tree beside the
+pinned previous release), `dispatch_twobuild_same_test` (this tree beside its own build),
+`dispatch_twobuild_first_rollout_gate_test` (the owner lock gate's boot row beside the pinned
+first-rollout release) and `dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument`
+beside the pinned base release, which `--base-build` links as `$TMPDIR/base-dispatch`) hold every
+build, run in the sandbox with a Postgres server of their own, and are cacheable.
+`dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
+the one a release dispatch names) and runs in the schedule and the release route. The two builders
+(`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
+reads, so they run there too.
+
+A target that prepares a build reads the checkout: the runner resolves the declared `.bazelversion`
+runfile to the checkout and verifies that it is the git root, so such a target runs outside the
+sandbox and is external. A copied runfile without a checkout is an error, not a substitute for that
+history.
 
 ## build-released-scalar-client.sh
 

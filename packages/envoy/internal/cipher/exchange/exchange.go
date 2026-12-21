@@ -8,7 +8,9 @@
 // holder's (BROKER_SESSION_ACCOUNT_PAIRS, oauthstore.Store.BindSession), or it is a registered pod
 // whose session, holder, account and registrar match a declared handover
 // (BROKER_SESSION_HANDOVERS, oauthstore.Store.BindExchangeSession). Neither exception takes a fixed
-// or reserved name.
+// or reserved name. A machine's personless trade proved with the key of the holder's own live
+// session enrollment of the name writes under it and leaves it the holder's
+// (oauthstore.ExchangeClaim.Key).
 // Instance is the second rule beside it, and the only thing that separates two callers of one
 // principal: the pod uid a registration has to name for a pod of a free-session entry to write
 // under a session name.
@@ -214,14 +216,15 @@ type Claims struct {
 	// sets it: a job entry, whose Project is empty, a read entry, a workflow, a machine, a
 	// person's sign-in and a dev box never do, whatever session they carry.
 	LegionStatus bool
-	// IssueCreate is true for the token of an account entry marked by
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: a project controller's own Kubernetes service account
-	// naming one project and a person and fixing no session. Such a token is ProjectScopeNamed
-	// with that one project and holds the OAuth scope oauthwire.ScopeIssueCreate when not narrowed
-	// to reading (oauth.writeProjectScope), which Dispatch holds strictly to that one project for
-	// issue creation. Only the kubernetes identity provider sets it, never alongside LegionStatus;
-	// a job entry, a read entry, an entry naming no project or no person, an entry fixing a
-	// session, a workflow, a machine, a person's sign-in and a dev box never set it.
+	// IssueCreate is true for the token of the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for
+	// its account, such as a project's controller pod among the project's issue pods: the token's
+	// signed pod name is that pod's, and the account's entry names one project and a person and
+	// fixes no session. Such a token is ProjectScopeNamed with that one project and holds the
+	// OAuth scope oauthwire.ScopeIssueCreate only when the trade proves the key of its live
+	// registration (oauth.registeredPodSession) and is not narrowed to reading. Dispatch holds
+	// that grant to the one project. Only the kubernetes identity provider sets it, never alongside
+	// LegionStatus; a job entry, a read entry, an entry naming no project or no person, an entry
+	// fixing a session, a workflow, a machine, a person's sign-in and a dev box never set it.
 	IssueCreate bool
 	// Principal is who the session name belongs to, and is not a claim of the minted token: it is
 	// what the broker records as the name's holder, so a caller that may exchange cannot mint a
