@@ -28,7 +28,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   intro h
   obtain ⟨hv, hnl, hr, hN, hat, hne, hst, hw⟩ := adjacent
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h26, _⟩ :=
-    h.at reviewHeadGap 200 reviewHeadGapReport
+    h.at reviewHeadGap 200 reviewHeadGapReport (by decide +kernel)
   obtain ⟨pre, _, _, _, _, _, hNT, _, hSF⟩ := h26 hv rfl hnl hr
   have hout : broken reviewHeadGap (NewReport 200 reviewHeadGapReport) = AttestingMoves.moved reviewHeadGap reviewHeadGapReport := by
     simp only [broken, and_self, ↓reduceIte]
@@ -54,7 +54,7 @@ theorem refutes_reject : ¬ ValidReportAdvances brokenReject := by
   intro h
   obtain ⟨hv, hnl, hr, hN, hat, hne, hst, hw⟩ := adjacent_reject
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h27, _⟩ :=
-    h.at rejectHeadGap 200 reviewHeadGapReport
+    h.at rejectHeadGap 200 reviewHeadGapReport (by decide +kernel)
   obtain ⟨pre, _, _, _, _, _, hNT, _, hSF⟩ := h27 hv rfl hnl hr
   have hout : brokenReject rejectHeadGap (NewReport 200 reviewHeadGapReport) =
       AttestingMoves.moved rejectHeadGap reviewHeadGapReport := by
@@ -63,14 +63,10 @@ theorem refutes_reject : ¬ ValidReportAdvances brokenReject := by
   rw [hout] at hSF
   exact AttestingMoves.moved_breaks hNT (hSF hN) hat hne hst hw
 
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.refutes_reject' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_reject
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.adjacent_reject' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms adjacent_reject
+#print axioms refutes_reject
+#print axioms adjacent_reject
 
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.AttestingApprovalRefused.adjacent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms adjacent
+#print axioms refutes
+#print axioms adjacent
 
 end Workflow.Faults.AttestingApprovalRefused

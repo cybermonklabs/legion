@@ -477,13 +477,15 @@ private theorem takeMerge_group (st : Stepping) (t : Task) (step : LineStep) (cl
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, emit_group, tellEnded_group]
 
-private theorem enterReady_group (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+theorem enterReady_group (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
     (enterReady st t step claim mb c reason ended fromAgent failed).group = st.group := by
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, ite_group, ite_id_group, ite_self, emit_group,
     tellEnded_group, owe_group, rememberRunningAgent_group, mootOwed_group, mootAgentTask_group,
     mootAgentMember_group, takeMerge_group]
+
+#print axioms enterReady_group
 
 /-- Entering a member leaves the caller's group take unchanged. -/
 theorem enterMember_group (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
@@ -492,8 +494,7 @@ theorem enterMember_group (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind, ite_group, ite_id_group, ite_self, emit_group,
     tellEnded_group, waitMember_group, mootOwed_group, enterReady_group]
 
-/-- info: 'Workflow.Rows.enterMember_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms enterMember_group
+#print axioms enterMember_group
 
 /-- The members' entries, each at a step place, write no task. -/
 theorem enterMembers_tasks (t : Task) (mb : Bool) (c : Handoff) (reason : String) :

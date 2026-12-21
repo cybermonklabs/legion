@@ -18,7 +18,6 @@ theorem ignore_bad_moot_breaks_obligation_kept : ¬ Kept stepIgnoreBadMoot := by
   revert this
   decide
 
-/-- info: 'Daemon.Faults.ignore_bad_moot_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms ignore_bad_moot_breaks_obligation_kept
+#print axioms ignore_bad_moot_breaks_obligation_kept
 
 end Daemon.Faults

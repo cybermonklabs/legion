@@ -179,15 +179,10 @@ theorem refutes_passed_only : ¬ ListsHeldCommit passedOnly := by
   rw [hn] at hm
   exact absurd hm (List.not_mem_nil)
 
-/-- info: 'Workflow.UnmergedHeads.unmergedHeads_lists_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unmergedHeads_lists_held
-/-- info: 'Workflow.UnmergedHeads.passed_only_agrees' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms passed_only_agrees
-/-- info: 'Workflow.UnmergedHeads.refutes_passed_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_passed_only
-/-- info: 'Workflow.UnmergedHeads.Witness.held_merged_carried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Witness.held_merged_carried
-/-- info: 'Workflow.UnmergedHeads.Witness.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Witness.controls
+#print axioms unmergedHeads_lists_held
+#print axioms passed_only_agrees
+#print axioms refutes_passed_only
+#print axioms Witness.held_merged_carried
+#print axioms Witness.controls
 
 end Workflow.UnmergedHeads

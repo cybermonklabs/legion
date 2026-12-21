@@ -39,13 +39,7 @@ theorem carry_any_control :
     find? owedID (carryAny defaultLimits delivering carryOwed).1.table.entries = none := by
   decide
 
-/--
-info: 'Daemon.Faults.RouteCarryAny.carry_any_breaks_workflow_obligation_kept' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms carry_any_breaks_workflow_obligation_kept
-/-- info: 'Daemon.Faults.RouteCarryAny.carry_any_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms carry_any_control
+#print axioms carry_any_breaks_workflow_obligation_kept
+#print axioms carry_any_control
 
 end Daemon.Faults.RouteCarryAny

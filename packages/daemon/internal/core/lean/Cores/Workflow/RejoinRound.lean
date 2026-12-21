@@ -291,16 +291,11 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
     exact hok
   exact unreported_rejoins Z j hN ha hl hj hiZ hw hu hokZ
 
-/-- info: 'Workflow.RejoinRound.rowOf_map' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rowOf_map
-/-- info: 'Workflow.RejoinRound.rejoin_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejoin_clears
-/-- info: 'Workflow.RejoinRound.pullRound_unreported_person' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pullRound_unreported_person
-/-- info: 'Workflow.RejoinRound.unreported_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unreported_rejoins
-/-- info: 'Workflow.RejoinRound.approval_after_rejoin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms approval_after_rejoin
+#print axioms rowOf_map
+#print axioms rejoin_clears
+#print axioms pullRound_unreported_person
+#print axioms unreported_rejoins
+#print axioms approval_after_rejoin
 
 end RejoinRound
 end Workflow

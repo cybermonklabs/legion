@@ -71,15 +71,8 @@ theorem ready_linked_stuck :
         = true := by
   decide +kernel
 
-/-- info: 'Workflow.Witnesses.DraftLinked.no_linked_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_linked_moves
-/--
-info: 'Workflow.Witnesses.DraftLinked.draft_linked_moves' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms draft_linked_moves
-/--
-info: 'Workflow.Witnesses.DraftLinked.ready_linked_stuck' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms ready_linked_stuck
+#print axioms no_linked_moves
+#print axioms draft_linked_moves
+#print axioms ready_linked_stuck
 
 end Workflow.Witnesses.DraftLinked

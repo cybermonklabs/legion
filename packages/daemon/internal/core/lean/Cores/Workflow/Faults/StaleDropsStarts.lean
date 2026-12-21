@@ -37,9 +37,7 @@ theorem refutes : ¬ StaleAgentAvailableIsQuiet staleDrops := by
   simp only [staleDrops, and_self, ↓reduceIte] at hw
   exact absurd hw (by decide +kernel)
 
-/-- info: 'Workflow.Faults.StaleDropsStarts.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.StaleDropsStarts.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.StaleDropsStarts

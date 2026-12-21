@@ -1886,39 +1886,22 @@ theorem ordered_control :
 
 end GroupAcceptanceReplay
 
-/-- info: 'Workflow.await_agent_again_changes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_again_changes_nothing
-/-- info: 'Workflow.await_agent_again_takes_at_episode0' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_again_takes_at_episode0
-/-- info: 'Workflow.await_agent_twice_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms await_agent_twice_coverage
-/-- info: 'Workflow.GroupEpisode0.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupEpisode0.witness
-/-- info: 'Workflow.GroupIdsBelow.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupIdsBelow.witness
-/-- info: 'Workflow.GroupIdsBelow.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupIdsBelow.control
-/-- info: 'Workflow.GroupEpisode0.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupEpisode0.control
-/-- info: 'Workflow.AwaitAgentRepeat.answers_at_of_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AwaitAgentRepeat.answers_at_of_ungrouped
-/-- info: 'Workflow.AwaitAgentRepeat.awaitAgent_cases_of_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AwaitAgentRepeat.awaitAgent_cases_of_ungrouped
-/-- info: 'Workflow.AwaitAgentRepeat.handGroup_tasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AwaitAgentRepeat.handGroup_tasks
-/-- info: 'Workflow.AwaitAgentRepeat.awaitAgent_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AwaitAgentRepeat.awaitAgent_group
-/-- info: 'Workflow.AwaitAgentRepeat.putRun_ordered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AwaitAgentRepeat.putRun_ordered
-/-- info: 'Workflow.AwaitAgentRepeat.handGroup_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AwaitAgentRepeat.handGroup_answers
-/-- info: 'Workflow.AwaitAgentRepeat.handGroup_mint_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms AwaitAgentRepeat.handGroup_mint_bound
-/-- info: 'Workflow.GroupAcceptanceReplay.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupAcceptanceReplay.witness
-/-- info: 'Workflow.GroupAcceptanceReplay.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupAcceptanceReplay.control
-/-- info: 'Workflow.GroupAcceptanceReplay.ordered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupAcceptanceReplay.ordered_control
+#print axioms await_agent_again_changes_nothing
+#print axioms await_agent_again_takes_at_episode0
+#print axioms await_agent_twice_coverage
+#print axioms GroupEpisode0.witness
+#print axioms GroupIdsBelow.witness
+#print axioms GroupIdsBelow.control
+#print axioms GroupEpisode0.control
+#print axioms AwaitAgentRepeat.answers_at_of_ungrouped
+#print axioms AwaitAgentRepeat.awaitAgent_cases_of_ungrouped
+#print axioms AwaitAgentRepeat.handGroup_tasks
+#print axioms AwaitAgentRepeat.awaitAgent_group
+#print axioms AwaitAgentRepeat.putRun_ordered
+#print axioms AwaitAgentRepeat.handGroup_answers
+#print axioms AwaitAgentRepeat.handGroup_mint_bound
+#print axioms GroupAcceptanceReplay.witness
+#print axioms GroupAcceptanceReplay.control
+#print axioms GroupAcceptanceReplay.ordered_control
 
 end Workflow

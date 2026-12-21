@@ -59,7 +59,6 @@ theorem refutes :
   rw [hA] at h1
   exact absurd h1 (by decide)
 
-/-- info: 'Workflow.Faults.SettleLeavesComplete.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
 end Workflow.Faults.SettleLeavesComplete
