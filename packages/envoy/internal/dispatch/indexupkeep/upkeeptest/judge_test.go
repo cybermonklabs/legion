@@ -460,6 +460,25 @@ func TestTheCopysCycleWantsTheHNSWIndexesTheRetiredListDoesNotName(t *testing.T)
 	}
 }
 
+// cf-cycle-copy starts as production stands when a deployment names embeddings: the driver drops
+// the retired-index list's indexes after its migrations (store.RetireIndexes), as a server does once
+// it serves, so setup.json records the three per-kind graphs alone. A copy whose setup.json still
+// records a retired graph did not start that way (the driver's step did not run), so copyWants
+// refuses it, naming the graph, rather than judging the other graphs from another starting state.
+// Control: the three per-kind graphs alone are the copy's wants, with no error.
+func TestTheCopyRefusesASetupThatStillHoldsARetiredGraph(t *testing.T) {
+	perKind := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+	want, err := copyWants(perKind)
+	if err != nil || !slices.Equal(want, perKind) {
+		t.Fatalf("copyWants(%q) = %q, %v; want the three graphs and no error", perKind, want, err)
+	}
+	withRetired := append([]string{"embeddings_cosine"}, perKind...)
+	want, err = copyWants(withRetired)
+	if err == nil || !strings.Contains(err.Error(), `"embeddings_cosine"`) {
+		t.Fatalf("copyWants(%q) = %q, %v; want an error naming embeddings_cosine, a retired graph the copy still holds", withRetired, want, err)
+	}
+}
+
 // cf-cycle-copy's negative control is the wrong build cycle-skips-smallest, whose cycle leaves out
 // its smallest HNSW index that the retired-index list does not name. smallestWanted names that
 // index from the sizes read at the cycle's first statement, as the server orders its cycle:

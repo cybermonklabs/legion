@@ -64,10 +64,11 @@ func (h Harness) CycleCopy(ctx context.Context, o CycleCopyOptions) (err error) 
 	if err != nil {
 		return err
 	}
-	want, retired := cycleWants(hnsw)
-	if len(want) == 0 {
-		return fmt.Errorf("every HNSW index of the migrated table is retired (%q), so the copy has no graph for the cycle to rebuild", retired)
+	want, err := copyWants(hnsw)
+	if err != nil {
+		return err
 	}
+	_, retired := cycleWants(hnsw)
 	before, err := h.copyReading(ctx)
 	if err != nil {
 		return err
@@ -234,6 +235,15 @@ func cycleWants(hnsw []string) (wanted, retired []string) {
 		}
 	}
 	return wanted, retired
+}
+
+// copyWants is the HNSW indexes of the copy that the server's cycle must rebuild (cycleWants).
+func copyWants(hnsw []string) ([]string, error) {
+	want, retired := cycleWants(hnsw)
+	if len(want) == 0 {
+		return nil, fmt.Errorf("every HNSW index of the migrated table is retired (%q), so the copy has no graph for the cycle to rebuild", retired)
+	}
+	return want, nil
 }
 
 // smallestWanted is the index of want the cycle rebuilds first, the smallest of indexes (by name
