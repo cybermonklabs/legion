@@ -683,10 +683,11 @@ The target's deadline (`bazel/sh/deadline.sh`) bounds the whole run, and the scr
 `BUILD.bazel` states the deadline's rule beside it, with the measured run it rests on.
 `BAZELISK_HOME` is the Bazelisk launcher cache: Bazelisk selects the native Bazel from the frozen fixture's own `.bazelversion`.
 `HOME` must hold the `.bazelrc` whose repository-cache configuration the scenario requires; the target inherits both, and CI's `setup-bazel` sets them.
-The script writes its evidence under `$TEST_UNDECLARED_OUTPUTS_DIR/native-clock/` and its scratch under `TMPDIR`, which it removes on exit once every writer it started, nested Bazel servers among them, has stopped.
+The script writes its evidence under `$TEST_UNDECLARED_OUTPUTS_DIR/native-clock/` and its scratch under `TMPDIR`.
+On exit, which its own bounds put at least 60 seconds before its deadline, it removes the scratch, the nested output root included, once every writer it started, nested Bazel servers among them, has stopped; the cleanup ignores TERM, INT and HUP, so only the KILL that `bazel/sh/deadline.sh` sends 30 seconds after the deadline's TERM can cut it.
 Every nested Bazel keeps its output root, install base included, in that scratch: the policy rc that each nested command gets as a `--bazelrc` startup flag sets `--output_user_root`, and `TestNativeClockBuild` fails, naming the path, where `bazel info output_base` lies outside it.
 It also fails unless the nested Bazel's `repository_cache` is the one the runner's `.bazelrc` sets.
-A SIGKILL of the script runs no trap, so it leaves the scratch.
+A signal from outside before then, a Bazel `--test_timeout` shorter than the deadline or a cancelled job, leaves the cleanup only the sender's grace before its KILL, 30 seconds under `deadline.sh`, and a removal still running then leaves the scratch under `TMPDIR`.
 
 The native query is the original one-deep reverse dependencies union changed Go directories, excluding the moved packages.
 For both the moved packages plus model and every importer package, it queries all `go_library`, `go_test` and `go_binary` rules.

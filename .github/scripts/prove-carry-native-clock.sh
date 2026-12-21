@@ -131,6 +131,9 @@ stop_writers() {
 
 cleanup() {
   local status=$?
+  # At the deadline, deadline.sh's timeout sends TERM to this process group, then KILL 30 seconds
+  # later. Ignored here, and in each command cleanup starts, the TERM cannot cut the removal short.
+  trap '' TERM INT HUP
   if ! stop_writers; then
     echo "native clock cleanup kept $scratch: could not confirm all writers stopped" >&2
     [ "$status" -ne 0 ] || status=1
