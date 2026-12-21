@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -316,6 +317,24 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 			return false, "", nil
 		}
 	}
+	numbers := make([]int, len(rest))
+	var issues []string
+	for i, member := range rest {
+		numbers[i] = member.Number
+		if rank := prs[member.Number].Rank; rank.HasIssue && !slices.Contains(issues, rank.IssueKey) {
+			issues = append(issues, rank.IssueKey)
+		}
+	}
+	// Read revisions before the direct checks. A change during those reads, or
+	// while the grant or an earlier post is pending, invalidates their answers.
+	var issueRevisions map[string]string
+	if len(issues) != 0 {
+		var err error
+		issueRevisions, err = l.store.IssueRevisions(ctx, l.s.Repo, issues)
+		if err != nil || len(issueRevisions) != len(issues) {
+			return false, "", err
+		}
+	}
 	var unready Member
 	var readinessErr error
 	for _, m := range rest {
@@ -353,15 +372,27 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		}
 		return false, "", l.failFor(ctx, unready, readinessErr.Error())
 	}
-	numbers := make([]int, len(rest))
-	for i, member := range rest {
-		numbers[i] = member.Number
-	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	producer := CheckProducer()
 	guard := func(ctx context.Context) error {
 		if l.b.readinessRemaining(l.s.Repo, &seen) <= 0 {
 			return errLandingWaits
+		}
+		currentInput, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
+		if err != nil {
+			return err
+		}
+		if currentInput != input {
+			return errLandingWaits
+		}
+		if len(issues) != 0 {
+			currentRevisions, err := l.store.IssueRevisions(ctx, l.s.Repo, issues)
+			if err != nil {
+				return err
+			}
+			if !maps.Equal(currentRevisions, issueRevisions) {
+				return errLandingWaits
+			}
 		}
 		current, err := l.store.LandingObservations(ctx, l.s.Repo, numbers)
 		if err != nil {
@@ -405,7 +436,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		_, err := l.writes.PostCheck(send, l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
 		cancel()
 		if errors.Is(err, errLandingWaits) {
-			return false, "", l.revokeAfter(ctx, id, "GitHub readiness changed before the merge", nil)
+			return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", nil)
 		}
 		if err != nil {
 			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
@@ -424,7 +455,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		if errors.Is(err, errLandingWaits) {
 			err = nil
 		}
-		return false, "", l.revokeAfter(ctx, id, "GitHub readiness changed before the merge", err)
+		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
 	}
 	if stack {
 		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
