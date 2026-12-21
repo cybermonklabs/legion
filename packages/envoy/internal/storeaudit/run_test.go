@@ -230,7 +230,14 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	}
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
 	began := time.Now()
-	c.startCallout(t, acc, tokens, r.grants, []string{id.entry()})
+	other := acc
+	for _, a := range c.accounts {
+		if a != acc {
+			other = a
+			break
+		}
+	}
+	c.startCallout(t, other, tokens, r.grants, []string{id.entry()})
 	stores := storeNames(list)
 	starts := r.starts
 	if starts == 0 {
