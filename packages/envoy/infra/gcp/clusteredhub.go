@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net"
 	"regexp"
+	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -169,6 +171,9 @@ type ClusteredNatsHubArgs struct {
 	// The auth service's callout, as gcp:NatsHub's: unset, the hub renders exactly what it rendered
 	// before callouts existed.
 	AuthCallout *nats.AuthCalloutArgs `pulumi:"authCallout,optional"`
+	// The TLS WebSocket endpoint's private DNS name and certificate Secret. Unset, no listener
+	// or WebSocket ingress is rendered.
+	Websocket *ClusteredHubWebsocketArgs `pulumi:"websocket,optional"`
 	// The deployment may make a Dispatch project private, as gcp:NatsHub's privateProjects.
 	PrivateProjects bool `pulumi:"privateProjects,optional"`
 	// The credential the hub's servers present to one another on their routes, from a Kubernetes
@@ -192,6 +197,17 @@ type ClusteredNatsHubArgs struct {
 	// The federated identity the tailnet hosts join with in place of tailnetAuthKey: with tailnet,
 	// it or tailnetAuthKey, exactly one; refused without.
 	TailnetIdentity *TailnetIdentityArgs `pulumi:"tailnetIdentity,optional"`
+}
+
+// ClusteredHubWebsocketArgs names the externally reachable DNS host and an existing TLS Secret
+// in the hub namespace. The Secret holds tls.crt and tls.key and is mounted without being read.
+type ClusteredHubWebsocketArgs struct {
+	Hostname      string `pulumi:"hostname"`
+	TLSSecretName string `pulumi:"tlsSecretName"`
+}
+
+func (w *ClusteredHubWebsocketArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "ClusteredHubWebsocket")
 }
 
 // ClusteredHubTailnetArgs are the hub's tailnet entry: the Tailscale Service svc:<serviceName>,
@@ -375,6 +391,7 @@ type clusteredHubSettings struct {
 	// privateProjects is the input of that name: the chart waits on the hub pods' NetworkPolicy
 	// beside it (newClusteredHubKubernetes).
 	privateProjects bool
+	websocket       *ClusteredHubWebsocketArgs
 	// route is the resolved route credential, nil without routeAuthorization.
 	route    *clusteredHubRoute
 	tailnet  *clusteredHubTailnet
@@ -441,6 +458,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
 			}
 		}
+	}
+	if w := args.Websocket; w != nil {
+		fields = append(fields, field{"websocket.hostname", w.Hostname}, field{"websocket.tlsSecretName", w.TLSSecretName})
 	}
 	if r := args.RouteAuthorization; r != nil {
 		fields = append(fields, field{"routeAuthorization.secretName", r.SecretName},
@@ -518,6 +538,18 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
+	if w := args.Websocket; w != nil {
+		if !dnsSubdomain(w.Hostname) || !strings.Contains(w.Hostname, ".") || net.ParseIP(w.Hostname) != nil {
+			return clusteredHubSettings{}, core.InputErrorf("websocket.hostname", "websocket.hostname must be a DNS hostname, without a scheme or port")
+		}
+		if !dnsSubdomain(w.TLSSecretName) {
+			return clusteredHubSettings{}, core.InputErrorf("websocket.tlsSecretName", "websocket.tlsSecretName must name a Kubernetes Secret")
+		}
+		if args.AuthCallout == nil {
+			return clusteredHubSettings{}, core.InputErrorf("websocket", "websocket requires authCallout")
+		}
+		s.websocket = w
+	}
 	if args.NatsReplicas != nil {
 		if *args.NatsReplicas < 1 || *args.NatsReplicas > clusteredHubServers {
 			return clusteredHubSettings{}, core.InputErrorf("natsReplicas", "natsReplicas %d must be from 1 to %d: the hub runs %d servers, and JetStream keeps no more copies of a stream than it has servers; leave it unset for the listener's default",
@@ -587,6 +619,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
