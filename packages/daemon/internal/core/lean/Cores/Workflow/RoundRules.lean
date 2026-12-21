@@ -455,45 +455,40 @@ private theorem linkedRounds_inactive (t : Core.Time) (row : Row) (entry : Run) 
 
 theorem drafts_decide_nothing : DraftsDecideNothing reviewRound := by
   intro s T row t L' h
-  unfold reviewRound
-  dsimp only
-  split
-  · rename_i blocked
-    rw [if_pos blocked]
-  · rename_i ready
-    rw [if_neg ready]
-    split
-    · rename_i own
-      rw [if_pos own]
-    · rename_i useLinks
-      rw [if_neg useLinks, linkedRounds_drafts _ _ _ h]
+  let own := pullRound t row row.decision
+    (if s.pullRequest.state != "" && s.pullRequest.task == T.id then some s.pullRequest else none) true
+  let entry := (entryRun s.runs T.id row.place row.role).1
+  let blocked := !roundStands T || !reviewRerunDecisionCurrent s T row
+  let stops := own.outcome == .roundRejected || !worksLinks T
+  change (if blocked then default else if stops then own else linkedRounds t row entry L' 1 own) =
+    (if blocked then default else if stops then own else linkedRounds t row entry s.linked 1 own)
+  rw [linkedRounds_drafts _ _ _ h]
 
 theorem drafts_alone_judge_nothing : DraftsAloneJudgeNothing reviewRound := by
   intro s T row t h
-  unfold reviewRound
-  dsimp only
-  split
-  · rename_i blocked
-    rw [if_pos blocked]
-  · rename_i ready
-    rw [if_neg ready]
-    split
-    · rename_i own
-      rw [if_pos own]
-    · rename_i useLinks
-      rw [if_neg useLinks, linkedRounds_inactive _ _ _ _ (fun pr hm => by simp [linkedInRound, h pr hm])]
-      rfl
+  let own := pullRound t row row.decision
+    (if s.pullRequest.state != "" && s.pullRequest.task == T.id then some s.pullRequest else none) true
+  let entry := (entryRun s.runs T.id row.place row.role).1
+  let blocked := !roundStands T || !reviewRerunDecisionCurrent s T row
+  let stops := own.outcome == .roundRejected || !worksLinks T
+  change (if blocked then default else if stops then own else linkedRounds t row entry s.linked 1 own) =
+    (if blocked then default else if stops then own else own)
+  rw [linkedRounds_inactive _ _ _ _ (fun pr hm => by simp [linkedInRound, h pr hm])]
 
 theorem round_names_only_own (s : State) (T : Task) (row : Row) (t : Core.Time)
     (inactive : ∀ pr ∈ s.linked, linkedInRound pr = false) :
     (reviewRound s T row t).other = 0 := by
-  unfold reviewRound
+  let own := pullRound t row row.decision
+    (if s.pullRequest.state != "" && s.pullRequest.task == T.id then some s.pullRequest else none) true
+  let entry := (entryRun s.runs T.id row.place row.role).1
+  let blocked := !roundStands T || !reviewRerunDecisionCurrent s T row
+  let stops := own.outcome == .roundRejected || !worksLinks T
+  change (if blocked then default else if stops then own else linkedRounds t row entry s.linked 1 own).other = 0
+  rw [linkedRounds_inactive _ _ _ _ inactive]
+  simp only [ite_self]
   split
   · rfl
-  · split
-    · apply pullRound_other
-    · rw [linkedRounds_inactive _ _ _ _ inactive]
-      apply pullRound_other
+  · exact pullRound_other _ _ _ _ _
 
 /-- info: 'Workflow.RoundRules.mergeOutcomeOf_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mergeOutcomeOf_eq
