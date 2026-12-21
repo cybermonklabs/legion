@@ -607,6 +607,30 @@ func (c Core) refusedStarts(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	return refused, nil
 }
 
+// RefusedStart is a start the engine refused that the core still owes (refusedStarts), as the owed
+// route reads it: the owed task, its place, the step's role and the entry the start owes.
+type RefusedStart struct {
+	Task  string
+	Place record.TaskPlace
+	Role  claim.Role
+	Entry int64
+}
+
+// RefusedStarts is each start of issue's steps the engine refused that the core still owes, read
+// through records in tx by the core's own read (refusedStarts), so the owed route reads the starts
+// the core's rule 7a reads.
+func RefusedStarts(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]RefusedStart, error) {
+	refused, err := Core{store: records}.refusedStarts(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	starts := make([]RefusedStart, 0, len(refused))
+	for _, r := range refused {
+		starts = append(starts, RefusedStart{Task: r.on.line.task.Task, Place: r.on.place, Role: claim.Role(r.owe.Owe.Role), Entry: r.owe.Owe.Entry})
+	}
+	return starts, nil
+}
+
 // HandBack starts again each start of issue's steps that the engine refused because the
 // deployment no longer defined the step's role or model, and that the core still owes
 // (refusedStarts): the engine's start of the step where its task stands (Engine.StartStep), composed
