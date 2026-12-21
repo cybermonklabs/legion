@@ -256,10 +256,10 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	if err := migrateLaneDatabase(t, lane, current, next); err != nil {
 		t.Fatalf("migrate the seeded database through N and N+1: %v", err)
 	}
-	// The old clone refused a test or server client that stayed connected past its exit grace.
 	// Both boots stop and the fixture closes its own connections before this check.
+	// The grace preserves the clone's check for a future client that stays connected.
 	if err := storetest.WaitForNoClientSessions(t, lane); err != nil {
-		t.Fatalf("edited rollout left client sessions after migration: %v", err)
+		t.Fatalf("check for client sessions on the edited rollout database: %v", err)
 	}
 	var options dispatchOptions
 	if pair != nil {

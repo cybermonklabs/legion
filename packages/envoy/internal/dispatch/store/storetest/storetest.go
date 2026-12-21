@@ -918,8 +918,9 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill supplies the backend identifiers to this check. Migrations open connections that
-// no pool records, so a check after migration instead uses a bounded grace (WaitForNoClientSessions).
+// Only a Fill supplies the backend identifiers to this check. It cannot tell a migration
+// backend that is still ending from a connection the migration left open. It would fail
+// migrations that left none, so those use the bounded grace in WaitForNoClientSessions.
 func noSessionLeftOpen(key, template string, closed []int32, end time.Time, bounded bool) error {
 	connection, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
@@ -961,13 +962,14 @@ func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 		return err
 	}
 	ready(t)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
-	defer cancel()
-	admin, err := shared.admin.Acquire(ctx)
+	end, bounded := testdb.ConnectEnd(t)
+	admin, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
 		return fmt.Errorf("acquire admin connection to check client sessions: %w", err)
 	}
 	defer admin.Release()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
+	defer cancel()
 	read := func() ([]templateSession, error) {
 		return templateSessions(ctx, admin, config.Database)
 	}
@@ -984,14 +986,16 @@ func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
+			if ctx.Err() != nil {
+				continue
+			}
 			remaining, err := read()
-			if err == nil {
-				sessions = remaining
-				if len(sessions) == 0 {
-					return nil
-				}
-			} else if ctx.Err() == nil {
+			if err != nil {
 				return fmt.Errorf("read client sessions on %q: %w", config.Database, err)
+			}
+			sessions = remaining
+			if len(sessions) == 0 {
+				return nil
 			}
 		}
 	}
@@ -1152,7 +1156,7 @@ func adminExecUntil(end time.Time, bounded bool, statement string, timing *clone
 
 // acquireAdminUntil is adminExecUntil's wait for one of the admin pool's connections, with its
 // bound and its error, for a caller that runs more than one statement on the connection
-// (noSessionLeftOpen). The caller releases it.
+// (noSessionLeftOpen, WaitForNoClientSessions). The caller releases it.
 func acquireAdminUntil(end time.Time, bounded bool, timing *cloneTiming) (*pgxpool.Conn, error) {
 	began := time.Now()
 	if timing != nil && timing.start.IsZero() {
