@@ -5,6 +5,7 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
+import Cores.Workflow.SettleWaits
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -2773,10 +2774,10 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
       T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
 
 set_option maxHeartbeats 1000000 in
-theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
+theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
-    Ok s e A (settleAttestations st) := by
-  unfold Workflow.settleAttestations
+    Ok s e A (settlePass st) := by
+  unfold Workflow.settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -2789,9 +2790,9 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
   have h0 : SettleFrame.Inv st (Workflow.finishAttested st).s.tasks 0 (Workflow.finishAttested st) := by
     obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
     refine ⟨⟨ha, hm, hid, l, hl, fun j => ?_⟩, fun k _ => SettleFrame.DoneOrSame.refl _⟩
-    rcases hd j with h | ⟨-, h⟩
+    rcases hd j with h | ⟨hp, h⟩
     · exact Or.inl h
-    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inl ⟨hp, h⟩)
   refine (SettleFrame.forIn_pos (P := fun n x => Ok s e A x ∧ (C5Frames.DistinctTasks s →
     SettleFrame.Inv st (Workflow.finishAttested st).s.tasks n x)) _ _ _ ⟨Ok.finishAttested h, fun _ => h0⟩ ?_).1
   intro n hn x ⟨hx, hxi⟩
@@ -2844,6 +2845,37 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
+
+/-- A pass of the settle keeps `SettleOK`: each task it leaves running and waiting for its attestation is one its
+input held so (`SettleWaits.waits_pass`), so a later pass moves on only a task the settle's input could. -/
+theorem SettleOK.pass {st : Stepping} (h : SettleOK s e st) : SettleOK s e (settlePass st) := by
+  intro hd
+  obtain ⟨hN, hw⟩ := h hd
+  by_cases hg : st.s.attests = false ∨ st.s.lingers = true
+  · rw [SettleFrame.pass_idle st hg]
+    exact ⟨hN, hw⟩
+  have hg' : st.s.attests = true ∧ st.s.lingers = false := by
+    cases ha : st.s.attests <;> cases hl : st.s.lingers <;> simp_all
+  have hids := (SettleFrame.settled_pass st hN).2.2.1
+  refine ⟨by rw [hids]; exact hN, fun _ _ T hT hs hwa => ?_⟩
+  obtain ⟨j, hj, hjT⟩ := List.getElem_of_mem hT
+  have hget : (settlePass st).s.tasks.getD j default = T := by
+    simp [List.getD_eq_getElem?_getD, hj, hjT]
+  have hsame := SettleWaits.waits_pass st hN j (by rw [hget]; exact hs) (by rw [hget]; exact hwa)
+  rw [hget] at hsame
+  have hjl : j < st.s.tasks.length := by
+    rw [← SettleFrame.length_of_ids hids]; exact hj
+  have hmem : T ∈ st.s.tasks := by
+    rw [hsame]
+    simp [List.getD_eq_getElem?_getD, hjl]
+  exact hw hg'.1 hg'.2 T hmem hs hwa
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps `Ok`: each pass does. -/
+theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
+    Ok s e A (settleAttestations st) :=
+  (SettleRepeat.settle_inv (fun x => Ok s e A x ∧ SettleOK s e x)
+    (fun x hx => ⟨Ok.settlePass hx.1 hx.2 hev, SettleOK.pass hx.2⟩) st ⟨h, hset⟩).1
 
 /-! ## The reports and their outputs -/
 

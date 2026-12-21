@@ -1127,10 +1127,15 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
-/-- The settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of each task. -/
-theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+/-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of
+each task. -/
+theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' ph_step
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
+  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by

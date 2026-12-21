@@ -240,13 +240,14 @@ structure Task where
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
-  (`readComparedKnown`). Main's engine (cybermonklabs/legion#9982, 22fa0ba1) writes beside a read's answer the key
-  `read:<task>`, the digest of the inputs that read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the
-  heads at which its inputs were attested, `record/attestations.go:152-188`), and a read stands only while that digest
-  names the inputs the task needs now (`record.StoredPlan.ReadStands`). The record keeps only the digest, so the loader
-  reads it back: where the record's `read:<task>` is the digest of the task's `ReadInputs` at load, it sets these to
-  those inputs and `readComparedKnown`; otherwise to none and not known. The copy compares them with the inputs the
-  task needs at each point of the step (`readStands`, `Attest.lean`). -/
+  (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
+  read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the heads at which its inputs were attested,
+  `record.ReadInputsDigest`), and a read stands only while that digest names the inputs the task needs now
+  (`record.StoredPlan.ReadStands`); beside it, under `read:<task>.compared`, it writes those inputs themselves. The
+  loader sets these to them and `readComparedKnown` wherever their digest is the read's (`record.ReadCompared`),
+  whatever the inputs at load; for a digest-only read, to the inputs its answer found where their digest is the read's,
+  else only where the digest is of the task's `ReadInputs` at load; otherwise to none and not known. The copy compares
+  them with the inputs the task needs at each point of the step (`readStands`, `Attest.lean`). -/
   readCompared : List Input := []
   /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
   readComparedKnown : Bool := false

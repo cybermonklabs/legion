@@ -461,7 +461,7 @@ def answer : List Input := [{ key := "a", head := "a1" }, { key := "head:c", hea
 def digest : String := "digest-c"
 
 /-- The engine's write of the read's answer into `c` (E1, `answeredTask`). -/
-def readOf (s : State) : State := withTask s 1 (answeredTask s (s.tasks.getD 1 default) answer digest)
+def readOf (s : State) : State := withTask s 1 (answeredTask s (s.tasks.getD 1 default) answer digest "c-c")
 
 /-- The second fact: the read's answer; then its close. -/
 def acts2 (s : State) : List Act := [.write (readOf s)]
@@ -523,7 +523,7 @@ theorem planted1_waits (reaches : Notice → Prop) :
 head, the join ready, the answer `a` at the head the read expects and `c`'s own head, the pull request at the joined
 head), which leaves the loader's contract, no hold and the running steps as they were. -/
 theorem acts2_plant : FactActs stepWith 300 [] [] planted1 [] (acts2 planted1) := by
-  refine ⟨trivial, [], [], .readAnswer planted1 1 answer digest (by decide +kernel) (by decide +kernel)
+  refine ⟨trivial, [], [], .readAnswer planted1 1 answer digest "c-c" (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel), by contract_dec rank, by decide +kernel, by decide +kernel, ?_⟩
   exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
