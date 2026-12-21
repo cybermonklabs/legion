@@ -17,8 +17,9 @@ body: |-
   the jobs-unfetchable reason included, with each lone carriage return as a line feed.
   GitHub's text that Dispatch stores as a pull request's unfetchable reason, a merge window read's
   unread cause or code-owners read failure, and the merge bot's refused merge, landing failure,
-  discard reason and departure test is stored with each lone carriage return as a line feed; a
-  failure stored earlier stays as stored, and file paths and file text stay exact copies.
+  discard reason and departure test is stored with each lone carriage return as a line feed, as is
+  a departure's log line, the first line of a failing build action's error output; a failure
+  stored earlier stays as stored, and file paths and file text stay exact copies.
   New read causes and reconciliation errors convert after their existing bounds and markers;
   a reconciliation error whose legacy byte cut is not storable is repaired from its original
   source before a whole-character cut. New architecture failures and component titles, CI

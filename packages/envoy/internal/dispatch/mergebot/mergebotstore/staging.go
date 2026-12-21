@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
@@ -288,7 +289,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 // EndStaging ends staging id with verdict, its departures and its halves, in mode. A passing
 // verdict keeps the staging in flight to land only when it ends in land and land started it: a
 // staging another mode started was built at that mode's group size, so it ends with no landing,
-// and its members are staged again.
+// and its members are staged again. A log line is free text, stored with each lone CR a line feed.
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
 		count := 0
@@ -306,7 +307,7 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 			return false, err
 		}
 		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`, repo, id, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log); err != nil {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`, repo, id, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, lonecr.LoneCRLineFeeds(l.Log)); err != nil {
 				return false, err
 			}
 		}
