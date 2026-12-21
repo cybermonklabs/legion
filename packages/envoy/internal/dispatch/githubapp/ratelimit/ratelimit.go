@@ -51,8 +51,7 @@ func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bo
 		// A canceled wait can race the server granting the slot. Never reuse that session.
 		cleanup, cancel := duty.LeaseCall()
 		defer cancel()
-		defer conn.Release()
-		return nil, errors.Join(err, conn.Conn().Close(cleanup))
+		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
 	}
 	return func() {
 		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(`+graphQLSlotKey+`)`, installation, bulk); err != nil && !errors.Is(err, duty.ErrSessionClosed) {

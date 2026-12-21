@@ -1670,6 +1670,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", mediaTypeJSON)
 	request.Header.Set("Content-Type", "application/json")
+	if err := bounded.Err(); err != nil {
+		return nil, 0, nil, err
+	}
 	githubreads.NoteSent(ctx)
 	times.Sent = true
 	began := c.limitClock.Now()
