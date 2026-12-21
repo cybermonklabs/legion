@@ -1564,6 +1564,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if let some (code, words) := reviewBasisRefusal decides s.pullRequest entry r then
     return refuse st 409 code words
   row := reviewRow decides row entry r
+  let decision := row.decision
   let attestingPlace := if rerun then place else t.«at»
   let (kept, code, words) := attestationOfAt s t row entry r attestingPlace current lateReview
   if code != "" then
@@ -1587,7 +1588,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
   row := if decides then reviewedHead s row entry r else row
-  st := { st with s.linked := completionLinked decides s.linked t entry row.decision,
+  st := { st with s.linked := completionLinked decides s.linked t entry decision,
                   s.pullRequest := completionPull decides s.pullRequest r }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }

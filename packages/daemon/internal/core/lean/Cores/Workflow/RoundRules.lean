@@ -326,10 +326,13 @@ theorem judged_linked (t : Core.Time) (row : Row) (entry : Run) (links : List Pu
     split
     · have h := pullRound_rule t row (linkedRoundDecision row entry pr) (some pr) false
       rw [← h]
-      simp only [judged, chooseLinkedRound]
-      split
-      · rfl
-      · rw [ih]
+      let r := pullRound t row (linkedRoundDecision row entry pr) (some pr) false
+      by_cases hr : (r.outcome == .roundRejected) = true
+      · simp only [r, hr, ↓reduceIte] <;> rfl
+      · have hr' := Bool.eq_false_iff.mpr hr
+        simp only [r, hr', Bool.false_eq_true, ↓reduceIte]
+        rw [ih]
+        unfold chooseLinkedRound
         split <;> rfl
     · exact ih _ _
 

@@ -941,8 +941,8 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
     simp only [site, fc] at l2
-    simp only [Case.attestingRow, Case.reviewBasis, Case.decidesReview, Case.late, fc,
-      Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rh
+    simp only [Case.attestingRow, Case.attestingPlace, Case.reviewBasis, Case.decidesReview, Case.late, fc,
+      Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rg rh
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
@@ -951,12 +951,13 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     repeat' (with_reducible apply finishes_ite)
     all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
     all_goals repeat' reach_step
-    all_goals (apply Reach.base'; simp only [takenWith, Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
+    all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow, Case.decidesReview,
+      Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
     simp only [site, fc] at l2
-    simp only [Case.attestingRow, Case.decidesReview, reviewRow, Case.late, fc, Bool.false_and,
-      Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+    simp only [Case.attestingRow, Case.attestingPlace, Case.decidesReview, reviewRow, Case.late, fc,
+      Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and] at l3 l4 l7 l8 rg
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
@@ -966,7 +967,8 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     repeat' (with_reducible apply finishes_ite)
     all_goals first | with_reducible apply finishes_settle | with_reducible apply finishes_settle'
     all_goals repeat' reach_step
-    all_goals (apply Reach.base'; simp only [takenWith, Case.decidesReview, fc, Bool.and_false, Bool.false_and] <;> rfl)
+    all_goals (apply Reach.base'; simp only [takenWith, Case.completedLinks, Case.attestingRow, Case.decidesReview,
+      fc, Bool.and_false, Bool.false_and] <;> rfl)
 
 
 

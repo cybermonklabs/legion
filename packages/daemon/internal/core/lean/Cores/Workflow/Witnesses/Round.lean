@@ -605,5 +605,15 @@ theorem rerun_evidence_at_merge_refuted : ¬ RerunEvidencePosition attestationsK
 #print axioms final_recovery_plant_refuted
 #print axioms settled_binding_requires_completion
 #print axioms stored_vote_binding_plant_refuted
+#print axioms saved_vote_queues_only_reviewer
+#print axioms return_queues_only_at_merge
+#print axioms return_wrong_role_refuted
+#print axioms return_second_rerun_refuted
+#print axioms return_rerun_off_merge_refuted
+#print axioms linked_completion_uses_launch
+#print axioms missing_snapshot_plant_refuted
+#print axioms moved_link_plant_refuted
+#print axioms rerun_records_evidence_at_review
+#print axioms rerun_evidence_at_merge_refuted
 
 end Workflow.Witnesses.Round

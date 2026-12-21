@@ -151,7 +151,7 @@ private theorem allPlaces_lower : ∀ (l : List LineStep) (k : Nat), k + l.lengt
     rw [placesFrom_all_cons, Rows.ofNat_succ k, List.mem_cons] at hp
     rcases hp with h | h
     · subst p
-      rw [Rows.ofNat_toInt (by omega)]
+      rw [Rows.ofNat_toInt (k := k + 1) (by omega)]
       omega
     · have h := allPlaces_lower rest (k + 1) hr p h
       omega
@@ -166,7 +166,7 @@ theorem allPlaces_nodup : ∀ (l : List LineStep) (k : Nat), k + l.length < 2 ^ 
     refine ⟨?_, allPlaces_nodup rest (k + 1) hr⟩
     intro h
     have hle := allPlaces_lower rest (k + 1) hr _ h
-    rw [Rows.ofNat_toInt (by omega)] at hle
+    rw [Rows.ofNat_toInt (k := k + 1) (by omega)] at hle
     omega
 
 private theorem filter_eq_single {a : Int64} : ∀ l : List Int64, l.Nodup → a ∈ l →
