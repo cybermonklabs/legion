@@ -208,6 +208,8 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
 	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
+	relatedMeaningPlain := slices.Concat(relatedMeaning, documentSearchSeen())
+	walked := relatedWalked(t, ctx, f.database.Pool, relatedOverPostIndex.meaningScoped.walks, relatedMeaningPlain)
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
 		{
@@ -244,10 +246,10 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			holds:           documents,
 		},
 		{
-			name:            "the related-item check's meaning stage",
-			statement:       relatedMeaningScopedQuery,
+			name:            "the related-item check's meaning stage, over its walks' rows",
+			statement:       relatedMeaningQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
-			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
+			arguments:       append(slices.Clone(relatedMeaningPlain), walked),
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},
@@ -303,8 +305,10 @@ func (f documentSearchFixture) relatedArgumentsFor(project string) (keyword, mea
 // The owners are the fixture's own issue, as an issue create leaves its own issue out, and the
 // slice is never nil: over a NULL array the filter is null of every row, and `where not` then
 // drops the lot, which would make a plan of nothing.
-func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
+func (f documentSearchFixture) excludingStatements(t *testing.T) []documentSearchStatement {
+	t.Helper()
 	keyword, meaning := f.relatedArguments()
+	walked := relatedWalked(t, context.Background(), f.database.Pool, relatedOverPostIndex.meaningScoped.walks, slices.Concat(meaning, documentSearchSeen()))
 	owners := []any{[]string{"issue:" + f.issueKey}}
 	return []documentSearchStatement{
 		{
@@ -313,11 +317,11 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 			arguments: slices.Concat(keyword, owners, documentSearchSeen()),
 		},
 		{
-			// The scoped shape, as the plain pair above is: these arguments bind the fixture's
-			// project (relatedMeaningStatementFor).
-			name:      "the related-item check's meaning stage, excluding its own issue",
-			statement: relatedMeaningScopedExcludingQuery,
-			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
+			// The scoped walks, as the plain pair above runs them: these arguments bind the
+			// fixture's project (relatedMeaningStatementFor).
+			name:      "the related-item check's meaning stage, excluding its own issue, over its walks' rows",
+			statement: relatedMeaningExcludingQuery,
+			arguments: slices.Concat(meaning, owners, documentSearchSeen(), []any{walked}),
 		},
 	}
 }
@@ -362,7 +366,7 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 		}
 	}
 	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
-	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
+	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements(t)) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
 			if statement.present != nil {

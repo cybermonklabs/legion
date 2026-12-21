@@ -79,7 +79,7 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
      and coalesce(i.project_key, a.project_key) <> $2
      and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
      and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
-	"", "e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates), false) + `best as (
+	"", "e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates), searchMeaningWalk{}) + `best as (
   select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
    where 1 - distance >= $4
    order by other_project_candidates.id, r desc, window_id

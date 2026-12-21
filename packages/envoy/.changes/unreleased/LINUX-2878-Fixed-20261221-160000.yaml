@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A related-item check whose meaning search runs out of its 3 s now ends that search's transaction
+  within a few milliseconds of the 3 s. The search reads the nearest vectors in a statement of its
+  own before the statement that reads the chosen words and builds the page, in the same transaction
+  and snapshot, and each of the two statements runs under what is left of the transaction's bound.
+  Before, the vector read ran after the word reads, and Postgres finished a vector index read it
+  cannot interrupt before it ended the search: up to 1.6 s past the 3 s on a cold cache.
