@@ -44,8 +44,8 @@ func init() { Register(WorkflowRunHandler()) }
 //     attempt older than the 100 the record holds is not stored.
 //   - A marker is acknowledged and stores nothing: a workflow_run marker is W1-D's alone, whose
 //     repair reads the run (plan D7, need 5).
-//   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), the rules
-//     the check_run handler keeps in a copy of its own in runs.go.
+//   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), as every
+//     kind's handler does.
 func WorkflowRunHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
 }
