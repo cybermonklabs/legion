@@ -1,7 +1,7 @@
-diff --git a/packages/dispatch/web/src/features/conversation/delivery.ts b/packages/dispatch/web/src/features/conversation/delivery.ts
---- a/packages/dispatch/web/src/features/conversation/delivery.ts
-+++ b/packages/dispatch/web/src/features/conversation/delivery.ts
-@@ -426,8 +426,7 @@ export function attemptLines(
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -276,8 +276,7 @@ export function attemptLines(
  export function heldNotice(reason: MessageDelivery["held_reason"]): string | undefined {
    if (reason === "record_unsaved")
      return "Held: the session's record of this message cannot be saved yet";

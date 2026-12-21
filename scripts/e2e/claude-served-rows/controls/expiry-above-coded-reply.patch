@@ -1,7 +1,7 @@
-diff --git a/packages/dispatch/web/src/features/conversation/delivery.ts b/packages/dispatch/web/src/features/conversation/delivery.ts
---- a/packages/dispatch/web/src/features/conversation/delivery.ts
-+++ b/packages/dispatch/web/src/features/conversation/delivery.ts
-@@ -304,6 +304,7 @@ export function attemptOutcome(
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -113,6 +113,7 @@ export function attemptOutcome(
    if (latest.withdrawnAt != null) return "withdrawn";
    if (latest.writeReceipt === "written") return "written";
    if (latest.writeReceipt === "taken") return "taken";

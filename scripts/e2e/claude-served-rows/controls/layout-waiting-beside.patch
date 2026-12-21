@@ -1,7 +1,7 @@
-diff --git a/packages/dispatch/web/src/features/conversation/delivery.ts b/packages/dispatch/web/src/features/conversation/delivery.ts
---- a/packages/dispatch/web/src/features/conversation/delivery.ts
-+++ b/packages/dispatch/web/src/features/conversation/delivery.ts
-@@ -410,7 +410,7 @@ export function attemptLines(
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -260,7 +260,7 @@ export function attemptLines(
      (attempt?.handoff === "recorded" && gone);
    const held = heldNotice(reason);
    if (outcome === "not-yet-known") {

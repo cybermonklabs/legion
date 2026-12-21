@@ -1,7 +1,7 @@
-diff --git a/packages/dispatch/web/src/features/conversation/delivery.ts b/packages/dispatch/web/src/features/conversation/delivery.ts
---- a/packages/dispatch/web/src/features/conversation/delivery.ts
-+++ b/packages/dispatch/web/src/features/conversation/delivery.ts
-@@ -424,8 +424,7 @@ export function attemptLines(
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -274,8 +274,7 @@ export function attemptLines(
  }
  
  export function heldNotice(reason: MessageDelivery["held_reason"]): string | undefined {

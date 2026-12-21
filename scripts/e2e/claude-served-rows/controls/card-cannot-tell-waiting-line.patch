@@ -1,8 +1,7 @@
-diff --git a/packages/dispatch/web/src/features/conversation/delivery.ts b/packages/dispatch/web/src/features/conversation/delivery.ts
-index b390871d37..0d4f31b929 100644
---- a/packages/dispatch/web/src/features/conversation/delivery.ts
-+++ b/packages/dispatch/web/src/features/conversation/delivery.ts
-@@ -452,8 +452,7 @@ export function attemptLines(
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -261,8 +261,7 @@ export function attemptLines(
    const held = heldNotice(reason);
    if (outcome === "not-yet-known") {
      if (undecided) return [undecidedInputText, notYetKnownText];
