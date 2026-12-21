@@ -51,11 +51,6 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return closeView{}, err
 	}
-	for i := range members {
-		if members[i].Key == issue.Key {
-			members[i] = issue
-		}
-	}
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
 	if err != nil {
 		return closeView{}, err

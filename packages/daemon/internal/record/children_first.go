@@ -414,6 +414,7 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 	return facts.childrenFirst
 }
 
+// judgeChildren reads the daemon's records of the listed children in one query for childWaits.
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
 	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, error) {

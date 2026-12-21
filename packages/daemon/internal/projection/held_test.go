@@ -54,8 +54,8 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // parked tree, a root whose label is off, a root whose Dispatch chain reaches another live root,
 // a member of a tree whose root waits on a person, a parent that holds a phase start while a child
 // of it is open (awaiting_children), a member under a shut design gate, a child an unfinished
-// Dispatch link holds, a parent whose own children are still open, an issue beneath an accepted
-// ancestor, a parent held before its retro for the issue beneath it, a task stopped in its merge,
+// Dispatch link holds, a parent whose own children are still open, a parent held before its
+// retro for the issue beneath it, a task stopped in its merge,
 // an issue in accepting, retro or merging that nothing holds, which reads at_work
 // (record.HeldAtWork), a merged issue in verifying whose close waits, which reads close_waits
 // (record.HeldCloseWaits), and an issue none of the others is true of — and the rows are read from
@@ -212,9 +212,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		}
 	}
 
-	// LEGION-172, the accepted ancestor in merging, has no live binding and appears in held
-	// as at_work rather than in active. LEGION-185, the root of the tree whose sub-parent waits
-	// on its open child, holds no slot either: it stands at admitted, waiting in the line for one.
+	// LEGION-172 awaits its merge with no live slot binding. LEGION-185 waits for a slot.
 	wantActive := []string{"LEGION-150", "LEGION-160", "LEGION-175", "LEGION-190", "LEGION-196"}
 	if !reflect.DeepEqual(got.Admission.Active, wantActive) {
 		t.Fatalf("admission.active = %#v, want %#v: every issue holding a slot row, the roots a hold keeps out of the line among them, and neither root that gave its slot back for a wait",
@@ -258,9 +256,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 
 	// heldBy is absent where no issue holds the one that waits — a root whose label is off, a task
 	// that was stopped, an issue the pass names nowhere — which is a nil slice the wire form then
-	// omits, and not an empty array. at_work and close_waits are beside them: the accepted ancestor
-	// in merging reads at_work and nothing holds it (record.HeldAtWork), and the merged issue in
-	// verifying reads close_waits and nothing holds it either (record.HeldCloseWaits).
+	// omits, and not an empty array. The merging and verifying issues have no `heldBy`.
 	for _, row := range got.Admission.Held {
 		wire, err := json.Marshal(row)
 		if err != nil {

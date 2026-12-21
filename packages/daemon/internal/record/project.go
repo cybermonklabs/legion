@@ -166,6 +166,8 @@ func RunsAgain(issue Issue) bool {
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
 // nothing there, and while such a merge stands each start of a phase worker moves the working copy
 // to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started).
+// A next change takes no earlier generation's plan (workflow's planFirstStep). The closed-tree
+// adoption rule also refuses it (workflow's closedTreesMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -1993,10 +1995,8 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {
 		return false
 	}
-	if _, waits := line.Facts.ChildWaits[issue.Key]; waits {
-		return false
-	}
-	return true
+	_, waits := line.Facts.ChildWaits[issue.Key]
+	return !waits
 }
 
 // WaitingIssues is the issues of a waiting line, in its order, for a reader that wants the

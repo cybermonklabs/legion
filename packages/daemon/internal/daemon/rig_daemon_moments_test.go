@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -559,15 +561,18 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			return n.Kind == "child-status" && n.Role == claim.RoleArchitect &&
 				strings.HasPrefix(n.Reason, fmt.Sprintf("%s starts %s under %s", file.Child.Issue, first, r.key))
 		})
-		raw, err := json.Marshal(r.rigRecord())
+		path := filepath.Join(r.t.TempDir(), "record.json")
+		writeRigFile(r.t, path, r.rigRecord())
+		raw, err := os.ReadFile(path)
 		if err != nil {
-			r.t.Fatalf("encode the run evidence: %v", err)
+			r.t.Fatal(err)
 		}
-		var evidence struct {
-			ChildStarted bool `json:"childStarted"`
+		var evidence map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &evidence); err != nil {
+			r.t.Fatal(err)
 		}
-		if err := json.Unmarshal(raw, &evidence); err != nil || !evidence.ChildStarted {
-			r.t.Fatalf("the run evidence omits the child's start: %s (%v)", raw, err)
+		if string(evidence["childStarted"]) != "true" {
+			r.t.Fatal("the saved run record omits childStarted: true")
 		}
 	default:
 		var want []string

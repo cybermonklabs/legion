@@ -4336,15 +4336,17 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
 		},
 		{
-			name:   "a held reason from an older daemon keeps its order",
+			name:   "other reasons follow the current ladder in lexical order",
 			active: `[]`,
-			trees:  `["LEGION-214","LEGION-215"]`,
-			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]}]`,
+			trees:  `["LEGION-214","LEGION-215","LEGION-219"]`,
+			held: `[{"issue":"LEGION-219","reason":"future_hold"},` +
+				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]},` +
+				`{"issue":"LEGION-214","reason":"unclassified"}]`,
 			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"),
 				issue("LEGION-215", "LEGION-215", "merging", "retro"),
-				issue("LEGION-218", "LEGION-215", "admitted", "todo")),
-			want: "admission.held: 2 issues — accepted_ancestor 1, unclassified 1\n",
+				issue("LEGION-218", "LEGION-215", "admitted", "todo"),
+				issue("LEGION-219", "LEGION-219", "admitted", "todo")),
+			want: "admission.held: 3 issues — unclassified 1, accepted_ancestor 1, future_hold 1\n",
 		},
 		{name: "none", active: `[]`, trees: `[]`, held: `[]`, issues: `{}`, want: "admission.held: none\n"},
 	} {

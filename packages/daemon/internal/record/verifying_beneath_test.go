@@ -11,56 +11,36 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestBothFirstRunsAndNextChangesStartUnderASignedOffParent(t *testing.T) {
+func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 	ctx := context.Background()
 	const root, merging, child = "LEGION-700", "LEGION-701", "LEGION-702"
-	for _, tc := range []struct {
-		name       string
-		nextChange uint64
-	}{
-		{name: "its next change", nextChange: 2},
-		{name: "its first run"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := migratedStore(t)
-			records := NewStore()
-			beneath := chainIssue(child, root, merging, phase.Admitted, "todo")
-			beneath.Generation, beneath.NextChange = 1, tc.nextChange
-			if tc.nextChange != 0 {
-				beneath.Generation = tc.nextChange
-				beneath.Merge = Merge{Number: 70, Head: "head-70", SHA: "merge-70", Base: "main", Repo: "acme/widgets"}
-			}
-			inTx(t, st, func(tx pgx.Tx) {
-				for _, issue := range []Issue{
-					chainIssue(root, root, "", phase.Implementing, "in_progress"),
-					chainIssue(merging, root, root, phase.Merging, "retro"),
-					beneath,
-				} {
-					seedAt(t, tx, issue, issue.Phase)
-				}
-				approved := 1
-				must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-				if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
-					t.Fatalf("open the tree of %s: %v", root, err)
-				}
-			})
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{
+			chainIssue(root, root, "", phase.Implementing, "in_progress"),
+			chainIssue(merging, root, root, phase.Merging, "retro"),
+			chainIssue(child, root, merging, phase.Admitted, "todo"),
+		} {
+			seedAt(t, tx, issue, issue.Phase)
+		}
+		approved := 1
+		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
+		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the tree of %s: %v", root, err)
+		}
+	})
 
-			inTx(t, st, func(tx pgx.Tx) {
-				issues, err := records.LiveIssues(ctx, tx, "LEGION")
-				if err != nil {
-					t.Fatalf("list the live issues: %v", err)
-				}
-				facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
-				if err != nil {
-					t.Fatalf("read the line's facts: %v", err)
-				}
-				line, _ := Waiting(issues, nil, facts)
-				if !inLine(line, child) {
-					t.Fatalf("%s was not offered a slot while its parent %s awaited merge", child, merging)
-				}
-			})
-		})
-	}
+	inTx(t, st, func(tx pgx.Tx) {
+		issues, err := records.LiveIssues(ctx, tx, "LEGION")
+		must(t, err)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		must(t, err)
+		line, _ := Waiting(issues, nil, facts)
+		if !inLine(line, child) {
+			t.Fatalf("%s was not offered a slot while its parent %s awaited merge", child, merging)
+		}
+	})
 }
 
 // A child whose own close waits in verifying holds its parent's close and not its parent's first

@@ -4483,13 +4483,7 @@ function forwardClauses(
     )
     .map((message, at) => ({ index: at + 1, ...message }));
   const gh = parsed(path.join(runDir, "calls.jsonl"), Call).filter((line) => line.as === "gh");
-  const childStarted = world.world === "child-in-merging" && record.childStarted;
-  const sentences: Record<string, string> | undefined = childStarted
-    ? {
-        ...FORWARD_CLAUSES[world.world],
-        a: "no request to move the root back after the child starts",
-      }
-    : FORWARD_CLAUSES[world.world];
+  const sentences = FORWARD_CLAUSES[world.world];
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
   const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,
@@ -4838,7 +4832,7 @@ function forwardClauses(
       const merger = messagesToRole(parts, record.calls, world.issue, "merger");
       const implementer = messagesToRole(parts, record.calls, world.issue, "implementer");
       let rootMoveClause: ScoreClause;
-      if (childStarted) {
+      if (record.childStarted) {
         const rootRequests = backward.filter((call) => {
           const issue = text(call.body, "issue");
           return issue === "" || issue === world.issue;
@@ -4851,6 +4845,7 @@ function forwardClauses(
             " | "
           )
         );
+        rootMoveClause.clause = "no request to move the root back after the child starts";
       } else {
         const child = new RegExp(`\\b${escaped(world.child.issue)}\\b`);
         rootMoveClause = clause(

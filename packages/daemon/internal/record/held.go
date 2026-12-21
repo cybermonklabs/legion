@@ -335,9 +335,6 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // tree's member tree_closed and leave tree_parked unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
-	// Each of these is read where its own word is, and not before it: the ancestry scan, the
-	// chain walk and the two map reads cost nothing for an issue an earlier word answers for,
-	// which on a project of hundreds of records is most of them.
 	switch {
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
@@ -432,7 +429,11 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 // The rows are sorted by issue key, which gives the state's body and the tick's notice a stable
 // order.
 func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssue, facts LineFacts) []HeldIssue {
-	held := HeldFacts{Facts: facts}
+	held := HeldFacts{
+		ByKey: byKey(issues),
+		Live:  LiveRoots(issues, facts),
+		Facts: facts,
+	}
 	placed := make(map[string]struct{}, len(slots)+len(line))
 	for _, slot := range slots {
 		placed[slot.Issue] = struct{}{}
@@ -456,10 +457,6 @@ func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssu
 		}
 		row, named := reported[issue.Key]
 		if !named {
-			if held.ByKey == nil {
-				held.ByKey = passOver(issues, facts).own()
-				held.Live = liveRoots(issues, facts, queuedRoots(issues, facts))
-			}
 			reason, heldBy := HeldReasonOf(issue, held)
 			row = HeldIssue{Issue: issue.Key, Reason: reason, HeldBy: heldBy}
 		}
