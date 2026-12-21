@@ -335,3 +335,30 @@ func TestACutShortRateLimitRefusalHoldsTheHead(t *testing.T) {
 		t.Fatalf("the ledger holds a limit of %s under %s, want GitHub's two hours", recorded, scope)
 	}
 }
+
+// A limit that holds a verify request's head is written on the head's record with its end, for the
+// request's revision (cistore's Writer.MarkDeferred), so the listener waiting on the request gives
+// its episode up neither for silence nor for the age of the head's last observation inside it. Y
+// refuses the head's check suites; the record then carries the hold of the request and the end the
+// loop waits for.
+func TestAVerifyHoldWritesItsEndOnTheHeadsRecord(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	h.listHead()
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	request := h.waitForRequest(0)
+	h.holdOnTwoWindows(checkRunsPath, checkSuitesPath)
+
+	h.verifyPass()
+
+	failed := h.reconciler.verifyFailed[verifyHeadKey(request.Head)]
+	if failed.limitUntil.IsZero() {
+		t.Fatalf("control: the head is remembered as %+v, want held by Y", failed)
+	}
+	state := h.stateAt(gitHubRepository, 7, headSHA)
+	if state == nil || state.VerifyDeferredUntil != failed.limitUntil.UnixMilli() || state.VerifyHeldRev != request.Revision || state.VerifyHeldStream != request.Stream {
+		t.Fatalf("the head's record is %+v, want it to carry the hold of request %d and the deferral's end %d", state, request.Revision, failed.limitUntil.UnixMilli())
+	}
+}
