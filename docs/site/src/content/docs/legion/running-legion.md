@@ -295,6 +295,8 @@ webhook or a separate read:
   branch and GitHub still shows that head. GitHub does not make the close conditional on the head.
   Legion checks the head again after closing. If it changed during the close, Legion reopens
   the pull request. The new head still needs its own evidence.
+  If the close response is lost and GitHub shows the pull request open, Legion does not close it
+  again at that head. The issue waits for its architect to settle the open pull request.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict

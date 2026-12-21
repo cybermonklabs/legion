@@ -28,9 +28,10 @@ type TaskPullRequestsClose struct {
 	ConfirmedClosed bool            `json:"confirmed_closed,omitempty"`
 	// ClosedAt and ClosedHead identify the close GitHub reported for this attempt. They still
 	// name that close if the pull request has since reopened or been closed again.
-	ClosedAt    *time.Time `json:"closed_at,omitempty"`
-	ClosedHead  string     `json:"closed_head,omitempty"`
-	SiblingDone bool       `json:"sibling_done,omitempty"`
+	ClosedAt      *time.Time `json:"closed_at,omitempty"`
+	ClosedHead    string     `json:"closed_head,omitempty"`
+	CloseRevision int64      `json:"close_revision,omitempty"`
+	SiblingDone   bool       `json:"sibling_done,omitempty"`
 }
 
 func (TaskPullRequestsClose) OutboxKind() OutboxKind { return OutboxKindTaskPullRequestsClose }
@@ -78,14 +79,31 @@ func SiblingCloseHeads(ctx context.Context, tx pgx.Tx, issue Issue) ([]CloseTask
 	return heads, rows.Err()
 }
 
-// SiblingCloseInFlight is true from the checkpoint before the close write until the result is
-// recorded. A webhook cannot decide whether a close in this interval needs compensation.
-func SiblingCloseInFlight(ctx context.Context, tx pgx.Tx, issue string, head CloseTaskHead) (bool, error) {
-	var pending bool
-	err := tx.QueryRow(ctx, `select exists (select from outbox where issue = $1 and kind = 'task_pull_requests_close'
-		and payload->'closing_head'->>'repo' = $2 and payload->'closing_head'->'number' = to_jsonb($3::int))`,
-		issue, head.Repo, head.Number).Scan(&pending)
-	return pending, err
+// DeferSiblingClose records that a close arrived while the executor still owns the state
+// decision. An observation that started before this delivery must be refreshed before it counts.
+func DeferSiblingClose(ctx context.Context, tx pgx.Tx, issue string, head CloseTaskHead) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{close_revision}',
+		to_jsonb(coalesce((payload->>'close_revision')::bigint, 0) + 1))
+		where issue = $1 and kind = 'task_pull_requests_close'
+		and payload->'closing_head'->>'repo' = $2 and payload->'closing_head'->'number' = to_jsonb($3::int)`,
+		issue, head.Repo, head.Number)
+	return tag.RowsAffected() != 0, err
+}
+
+func SiblingCloseRevision(ctx context.Context, tx pgx.Tx, id int64) (int64, error) {
+	var rev int64
+	err := tx.QueryRow(ctx, `select coalesce((payload->>'close_revision')::bigint, 0) from outbox where id = $1`, id).Scan(&rev)
+	return rev, err
+}
+
+const UnconfirmedSiblingClose = "unconfirmed-sibling-pr-close"
+
+func TaskHeadWaitKey(issue Issue, head CloseTaskHead) string {
+	return fmt.Sprintf("%q/%d/%q/%q/%d/%q", issue.Key, issue.Generation, head.Task, head.Repo, head.Number, head.Head)
+}
+
+func UnconfirmedSiblingCloses(ctx context.Context, tx pgx.Tx, issue Issue) ([]string, error) {
+	return ProcessedUnder(ctx, tx, UnconfirmedSiblingClose, fmt.Sprintf("%q/%d/", issue.Key, issue.Generation))
 }
 
 func ReadSiblingClose(ctx context.Context, tx pgx.Tx, issue string, id int64, lease string) (TaskPullRequestsClose, bool, error) {

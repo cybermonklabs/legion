@@ -696,8 +696,8 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // request whose head is in a fork, or that the record holds for another issue (workflow's
 // refuseLink).
 //
-// `close-unmerged-task-head` tells the architect that an exact open task head lacks proof on the
-// default branch (workflow's tellUnmergedTaskHeads). It names the plan route and explicit closure.
+// `close-unmerged-task-head` tells the architect why a task's open pull request holds the close:
+// its exact head lacks proof on the default branch, or Legion could not confirm its close.
 // Only one notice is queued for each issue, generation, task, repository, number and head.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",

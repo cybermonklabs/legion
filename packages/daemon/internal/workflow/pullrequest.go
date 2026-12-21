@@ -1227,13 +1227,18 @@ func (e *Engine) queueOtherTaskCloses(ctx context.Context, tx pgx.Tx, merged rec
 	if err != nil {
 		return err
 	}
+	unconfirmed, err := record.UnconfirmedSiblingCloses(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
 	payload := record.TaskPullRequestsClose{Generation: issue.Generation, Comment: fmt.Sprintf("Merged in #%d.", merged.Number)}
 	for _, pr := range prs {
 		if pr.Task == merged.Task || e.samePullRequest(pr, merged) {
 			continue
 		}
 		head := record.CloseHeadOf(issue, pr, e.cfg.RepositoryRenames)
-		if head.Complete() && !slices.Contains(pending, head) {
+		if head.Complete() && !slices.Contains(pending, head) &&
+			(len(unconfirmed) == 0 || !slices.Contains(unconfirmed, record.TaskHeadWaitKey(issue, head))) {
 			payload.SiblingHeads = append(payload.SiblingHeads, head)
 		}
 	}
@@ -1871,7 +1876,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "closed")
 	}
 	head := record.CloseHeadOf(record.Issue{}, *pr, e.cfg.RepositoryRenames)
-	inFlight, err := record.SiblingCloseInFlight(ctx, tx, pr.Issue, head)
+	inFlight, err := record.DeferSiblingClose(ctx, tx, pr.Issue, head)
 	if err != nil || inFlight {
 		return intake.Result{}, err
 	}
@@ -1880,6 +1885,19 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		compensated, err := e.store.Processed(ctx, tx, record.CompensatedSiblingClose, record.SiblingCloseEvent(head, at))
 		if err != nil || compensated {
 			return intake.Result{}, err
+		}
+		if pr.State == record.PullRequestOpen && head.Head == pr.HeadSHA && at.Equal(pr.HeadUpdatedAt) {
+			issue, err := e.store.Issue(ctx, tx, pr.Issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if issue != nil {
+				unconfirmed, err := e.store.Processed(ctx, tx, record.UnconfirmedSiblingClose, record.TaskHeadWaitKey(*issue, head))
+				if err != nil || unconfirmed {
+					// The fresh open observation wins over an indistinguishable late close.
+					return intake.Result{}, err
+				}
+			}
 		}
 	}
 	if pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
@@ -1945,6 +1963,10 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	if err != nil || !held || row.Generation != fact.Generation || !slices.Contains(row.SiblingHeads, fact.Candidate) {
 		return err
 	}
+	if fact.Pull != nil && row.CloseRevision != fact.CloseRevision {
+		return fmt.Errorf("a close of %s arrived during sibling cleanup; read GitHub again",
+			prName(fact.Candidate.Repo, fact.Candidate.Number))
+	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
 		return err
@@ -1963,7 +1985,7 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	closedAt, closedHead := row.ClosedAt, row.ClosedHead
 	row.SiblingHeads = slices.DeleteFunc(row.SiblingHeads, func(head record.CloseTaskHead) bool { return head == fact.Candidate })
 	row.SiblingDone = len(row.SiblingHeads) == 0
-	row.ConfirmedClosed = false
+	row.ConfirmedClosed, row.CloseRevision = false, 0
 	row.ClosingHead, row.ClosedAt, row.ClosedHead = nil, nil, ""
 	if err := record.WriteSiblingClose(ctx, tx, fact.RowID, row); err != nil {
 		return err
@@ -2001,6 +2023,12 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 				pr.State, pr.HeadUpdatedAt = record.PullRequestState(pull.State), when
 				if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 					return err
+				}
+				if fact.UnconfirmedOpen && pr.State == record.PullRequestOpen {
+					head := record.CloseHeadOf(*issue, *pr, e.cfg.RepositoryRenames)
+					if _, err := e.store.MarkProcessed(ctx, tx, record.UnconfirmedSiblingClose, record.TaskHeadWaitKey(*issue, head)); err != nil {
+						return err
+					}
 				}
 			}
 		}

@@ -112,7 +112,8 @@ type WaitPullRequest struct {
 
 type WaitTaskHead struct {
 	CloseTaskHead
-	Since time.Time `json:"since"`
+	Since            time.Time `json:"since"`
+	UnconfirmedClose bool      `json:"unconfirmedClose,omitempty"`
 }
 
 // WaitReason is one reason of a next change, or a reported defect that holds the close: its id,
@@ -204,7 +205,7 @@ const (
 	beneathHeading           = "Issues beneath"
 	openChildrenHeading      = "Open children"
 	pullRequestsHeading      = "Pull requests"
-	unmergedTaskHeadsHeading = "Open task pull requests without default-branch proof"
+	unmergedTaskHeadsHeading = "Open task pull requests that hold the close"
 	cleaningTaskHeadsHeading = "Confirmed task heads awaiting pull request cleanup"
 	reportedDefectsHeading   = "Reported defects"
 	nextChangeHeading        = "Next change"
@@ -355,6 +356,11 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	if len(wait.UnmergedTaskHeads) > 0 {
 		section(unmergedTaskHeadsHeading)
 		for _, held := range wait.UnmergedTaskHeads {
+			if held.UnconfirmedClose {
+				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, open at %s after an unconfirmed close, since %s\n",
+					held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), waitTime(held.Since))
+				continue
+			}
 			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s not proved on %s, since %s\n",
 				held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), codeSpan(held.DefaultBranch), waitTime(held.Since))
 		}

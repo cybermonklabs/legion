@@ -372,7 +372,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			for _, head := range view.wait.UnmergedTaskHeads {
 				if !keeps(head.Task) {
 					refusals = append(refusals, plan.Refusal{Task: head.Task, Reason: fmt.Sprintf(
-						"Keep task %q while its pull request %s is open without proof for head %q on the default branch. "+
+						"Keep task %q while its open pull request %s holds the issue's close at head %q. "+
 							"Merge that head or explicitly close the pull request before removing the task.",
 						head.Task, prName(head.Repo, head.Number), head.Head)})
 				}

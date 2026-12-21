@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -74,11 +75,17 @@ func (r *outbox) closeSiblingPullRequests(ctx context.Context, row record.Outbox
 func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, payload record.TaskPullRequestsClose,
 	head record.CloseTaskHead, renames ghrepo.Renames) error {
 	recovering := payload.ClosingHead != nil && *payload.ClosingHead == head
+	if !recovering {
+		payload.ClosedAt, payload.ClosedHead, payload.ConfirmedClosed = nil, "", false
+	}
 	var before record.SiblingCloseBaseline
+	var revision int64
+	var unconfirmedOpen bool
 	settle := func(pull *githubrest.PullRequest) error {
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("sibling-close:%d:%s:%d", row.ID, row.LeaseToken, head.Number),
 			intake.SiblingCloseSettled{Issue: row.Issue, Generation: payload.Generation, RowID: row.ID,
-				Lease: row.LeaseToken, Candidate: head, Before: before, Pull: pull}, r.handlers...)
+				Lease: row.LeaseToken, Candidate: head, Before: before, Pull: pull,
+				CloseRevision: revision, UnconfirmedOpen: unconfirmedOpen}, r.handlers...)
 		return err
 	}
 	if !head.Complete() {
@@ -109,8 +116,15 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		return err
 	}
 	path := fmt.Sprintf("/pulls/%d", head.Number)
-	read := func() (githubrest.PullRequest, error) {
+	read := func(inFlight bool) (githubrest.PullRequest, error) {
 		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			if inFlight {
+				at, err := record.SiblingCloseRevision(ctx, tx, row.ID)
+				if err != nil {
+					return err
+				}
+				revision = at
+			}
 			pr, err := ghrepo.Under(renames, head.Repo, func(repo string) (*record.PullRequest, error) {
 				return r.records.PullRequestRowByNumber(ctx, tx, repo, head.Number)
 			})
@@ -149,7 +163,7 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 			}
 		}
 	}
-	live, err := read()
+	live, err := read(recovering)
 	if err != nil {
 		return err
 	}
@@ -157,12 +171,9 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		return settle(&live)
 	}
 	if live.State == "open" {
-		if live.Head.SHA != head.Head || (recovering && (payload.ClosedAt != nil || payload.ConfirmedClosed)) {
+		if recovering || live.Head.SHA != head.Head {
+			unconfirmedOpen = recovering && payload.ClosedAt == nil && !payload.ConfirmedClosed
 			return settle(&live)
-		}
-		if recovering {
-			return errors.Join(fmt.Errorf("%s#%d remains open at the proved head", head.Repo, head.Number),
-				r.clearSiblingCloseCheckpoint(ctx, row, head))
 		}
 		saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, nil, "")
 		if err != nil {
@@ -173,6 +184,10 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		}
 		var closed githubrest.PullRequest
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "closed"}, &closed)
+		var refusal *githubrest.Answer
+		if errors.As(writeErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 && refusal.Status != http.StatusRequestTimeout {
+			return errors.Join(writeErr, r.clearSiblingCloseCheckpoint(ctx, row, head))
+		}
 		if writeErr == nil {
 			if closed.Number != head.Number || !renames.Same(closed.BaseRepository(), head.Repo) ||
 				closed.State != "closed" || closed.Head.SHA == "" || closed.ClosedAt == nil || closed.ClosedAt.IsZero() {
@@ -185,18 +200,16 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 				payload.ClosedAt, payload.ClosedHead = closed.ClosedAt, closed.Head.SHA
 			}
 		}
-		live, err = read()
+		live, err = read(true)
 		if err != nil {
 			return errors.Join(writeErr, err)
 		}
-		if live.IsMerged() || (live.State == "open" && (live.Head.SHA != head.Head || payload.ClosedAt != nil)) {
+		if live.IsMerged() {
 			return settle(&live)
 		}
 		if live.State == "open" {
-			if writeErr == nil {
-				writeErr = fmt.Errorf("%s#%d remains open after the close write", head.Repo, head.Number)
-			}
-			return errors.Join(writeErr, r.clearSiblingCloseCheckpoint(ctx, row, head))
+			unconfirmedOpen = payload.ClosedAt == nil
+			return settle(&live)
 		}
 	} else if !recovering {
 		// A close before our first write is an explicit close, not sibling integration.
@@ -206,10 +219,7 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		// The first close is no longer the live close. Leave this explicit close alone.
 		return settle(&live)
 	}
-	if payload.ConfirmedClosed && payload.ClosedAt == nil && live.Head.SHA != head.Head {
-		return settle(&live)
-	}
-	if live.Head.SHA != head.Head || (payload.ClosedAt != nil && payload.ClosedHead != head.Head) {
+	if payload.ClosedAt == nil {
 		closed := live.UpdatedAt
 		if live.ClosedAt != nil {
 			closed = *live.ClosedAt
@@ -217,22 +227,23 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		if closed.IsZero() {
 			return fmt.Errorf("the close of %s#%d names no GitHub clock", head.Repo, head.Number)
 		}
-		if first := payload.ClosedAt; first != nil {
-			if !first.Equal(closed) {
-				return fmt.Errorf("GitHub has not confirmed the original close of %s#%d or a later explicit close", head.Repo, head.Number)
-			}
-		} else {
-			saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, &closed, live.Head.SHA)
-			if err != nil || !saved {
-				return err
-			}
+		saved, err := r.checkpointSiblingClose(ctx, row, payload.Generation, head, renames, &closed, live.Head.SHA)
+		if err != nil || !saved {
+			return err
+		}
+		payload.ClosedAt, payload.ClosedHead = &closed, live.Head.SHA
+	}
+	if live.Head.SHA != head.Head || payload.ClosedHead != head.Head {
+		closed := cmp.Or(live.ClosedAt, &live.UpdatedAt)
+		if !payload.ClosedAt.Equal(*closed) {
+			return fmt.Errorf("GitHub has not confirmed the original close of %s#%d or a later explicit close", head.Repo, head.Number)
 		}
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "open"}, nil)
-		reopened, err := read()
+		reopened, err := read(true)
 		if err != nil {
 			return errors.Join(writeErr, err)
 		}
-		if !reopened.IsMerged() && reopened.State != "open" && !laterSiblingClose(reopened, &closed) {
+		if !reopened.IsMerged() && reopened.State != "open" && !laterSiblingClose(reopened, closed) {
 			return errors.Join(writeErr, fmt.Errorf("the compensation did not reopen %s#%d", head.Repo, head.Number))
 		}
 		return settle(&reopened)
@@ -258,7 +269,7 @@ func laterSiblingClose(pull githubrest.PullRequest, first *time.Time) bool {
 func (r *outbox) clearSiblingCloseCheckpoint(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead) error {
 	_, err := r.editSiblingCloseCheckpoint(ctx, row, head, func(current *record.TaskPullRequestsClose) {
 		current.ClosingHead, current.ClosedAt, current.ClosedHead = nil, nil, ""
-		current.ConfirmedClosed = false
+		current.ConfirmedClosed, current.CloseRevision = false, 0
 	})
 	return err
 }

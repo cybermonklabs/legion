@@ -1785,13 +1785,15 @@ func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
 // decoded from an external event. A nil Pull settles a candidate the executor did not mutate.
 // Before is the record read immediately before GitHub supplied Pull.
 type SiblingCloseSettled struct {
-	Issue      string
-	Generation uint64
-	RowID      int64
-	Lease      string
-	Candidate  record.CloseTaskHead
-	Before     record.SiblingCloseBaseline
-	Pull       *githubrest.PullRequest
+	Issue           string
+	Generation      uint64
+	RowID           int64
+	Lease           string
+	Candidate       record.CloseTaskHead
+	Before          record.SiblingCloseBaseline
+	Pull            *githubrest.PullRequest
+	CloseRevision   int64
+	UnconfirmedOpen bool
 }
 
 func (f SiblingCloseSettled) namedIssue() (string, bool) { return f.Issue, true }

@@ -57,8 +57,13 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since})
 		}
 		for _, held := range stored.UnmergedTaskHeads {
-			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Since: held.Since,
-				Hold: fmt.Sprintf("open at %s without proof on %s (task %s)", held.Head, held.DefaultBranch, held.Task)})
+			var hold string
+			if held.UnconfirmedClose {
+				hold = fmt.Sprintf("open at %s after an unconfirmed close (task %s)", held.Head, held.Task)
+			} else {
+				hold = fmt.Sprintf("open at %s without proof on %s (task %s)", held.Head, held.DefaultBranch, held.Task)
+			}
+			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Since: held.Since, Hold: hold})
 		}
 		for _, held := range stored.CleaningTaskHeads {
 			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Since: held.Since,

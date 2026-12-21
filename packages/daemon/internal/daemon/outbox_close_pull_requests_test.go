@@ -202,12 +202,22 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a generation change during the pre-close read prevents the write", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{changeGenerationOnRead: true})
 	})
+	t.Run("a lost close response does not close an explicitly reopened pull request again", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{lostClose: true, reopenBeforeRead: true})
+	})
+	t.Run("a lost close response still settles the proved head that stayed closed", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{lostClose: true})
+	})
+	t.Run("a human close delivered during the final read is counted after a new read", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, closeDuringRead: true})
+	})
 }
 
 type siblingCloseScenario struct {
 	pushBefore, pushDuring, rejectOnce       bool
 	recloseDuringRecovery, reopenOnComment   bool
 	reopenBeforeRead, changeGenerationOnRead bool
+	lostClose, closeDuringRead               bool
 }
 
 func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
@@ -266,6 +276,8 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	var closedAt time.Time
 	changeGeneration := scenario.changeGenerationOnRead
 	var writes []string
+	loseClose, closeDuringRead := scenario.lostClose, scenario.closeDuringRead
+	var humanClose time.Time
 	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/pulls/1" {
 			if scenario.reopenOnComment && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/issues/1/comments" {
@@ -299,6 +311,17 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 		}
 		replyState := state
+		replyAt := at
+		if r.Method == http.MethodGet && closeDuringRead && slices.Equal(writes, []string{"closed", "open"}) {
+			closeDuringRead = false
+			humanClose = at.Add(time.Second)
+			state, at, closedAt = "closed", humanClose, humanClose
+			if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "close-during-final-read", intake.PullRequestClosed{
+				Repo: "acme/widgets", Number: 1, HeadSHA: head, UpdatedAt: humanClose, ClosedAt: humanClose,
+			}, rig.runner.handlers...); err != nil {
+				t.Errorf("apply the human close during the final read: %v", err)
+			}
+		}
 		if r.Method == http.MethodPatch {
 			var body struct{ State string }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -308,7 +331,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 			if reject {
 				reject = false
-				http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+				http.Error(w, "request rejected before any write", http.StatusUnprocessableEntity)
 				return
 			}
 			state = body.State
@@ -328,6 +351,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 				if after, err := rig.runner.recordedIssue(r.Context(), issue.Key); err != nil || after == nil || after.Phase != "verifying" {
 					t.Errorf("issue after the provisional webhook = %+v, %v, want verifying before settlement", after, err)
 				}
+				replyAt = at
 				if scenario.reopenBeforeRead {
 					state = "open"
 					if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "reopen-before-post-close-read", intake.PullRequestOpened{
@@ -336,6 +360,12 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 					}, rig.runner.handlers...); err != nil {
 						t.Errorf("apply the same-second reopen before the next read: %v", err)
 					}
+				}
+				if loseClose {
+					loseClose = false
+					loseReopenRead = true
+					http.Error(w, "the gateway lost GitHub's response after the close", http.StatusBadGateway)
+					return
 				}
 			}
 			if state == "open" && scenario.recloseDuringRecovery {
@@ -349,7 +379,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"number": 1, "state": replyState, "merged": false,
 			"head": map[string]any{"sha": head, "ref": branch, "repo": repository},
-			"base": map[string]any{"ref": "main", "repo": repository}, "updated_at": at, "closed_at": closed})
+			"base": map[string]any{"ref": "main", "repo": repository}, "updated_at": replyAt, "closed_at": closed})
 	}})
 	var id int64
 	if err := rig.pool.QueryRow(t.Context(), `select id from outbox where kind = $1`, string(record.OutboxKindTaskPullRequestsClose)).Scan(&id); err != nil {
@@ -367,6 +397,71 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			t.Fatalf("retry after an unchanged open head: checkpoint = %v, read error = %v", attempting, err)
 		}
 		runErr = rig.executeAt(id, due.Add(time.Second))
+	}
+	if scenario.lostClose || scenario.closeDuringRead {
+		// Drive each scheduled retry through the real executor. A lost post-write read does
+		// not entitle it to send another close. An invalidated read must get another answer.
+		for retries := 0; runErr != nil && retries < 2; retries++ {
+			var due time.Time
+			if err := rig.pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, id).Scan(&due); err != nil {
+				t.Fatalf("read the queued reconciliation: %v", err)
+			}
+			runErr = rig.executeAt(id, due.Add(time.Second))
+		}
+		if runErr != nil {
+			t.Fatalf("reconcile the pull request: %v", runErr)
+		}
+		mu.Lock()
+		gotWrites, gotState, reportedClose := slices.Clone(writes), state, humanClose
+		reopenedAt := at
+		mu.Unlock()
+		if scenario.closeDuringRead {
+			if gotState != "closed" || !slices.Equal(gotWrites, []string{"closed", "open"}) {
+				t.Fatalf("the explicit close must stand without another GitHub write: state = %q, writes = %q", gotState, gotWrites)
+			}
+			assertSiblingPullState(t, rig, advanced, record.PullRequestClosed, reportedClose)
+			if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" {
+				t.Fatalf("issue after the fresh read of the explicit close = %s, want done", got.Phase)
+			}
+			return
+		}
+		if !scenario.reopenBeforeRead {
+			if gotState != "closed" || !slices.Equal(gotWrites, []string{"closed"}) || len(closing.calls()) != 1 {
+				t.Fatalf("the proved close must stand without another write: state = %q, writes = %q, comments = %q", gotState, gotWrites, closing.calls())
+			}
+			assertSiblingPullState(t, rig, proved, record.PullRequestClosed, reopenedAt)
+			if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" {
+				t.Fatalf("issue after the fresh read of the proved close = %s, want done", got.Phase)
+			}
+			return
+		}
+		if gotState != "open" || !slices.Equal(gotWrites, []string{"closed"}) || len(closing.calls()) != 0 {
+			t.Fatalf("the response was lost after the close: GitHub has state %q, writes %q and comments %q; want just the first close and no comment",
+				gotState, gotWrites, closing.calls())
+		}
+		assertSiblingPullState(t, rig, proved, record.PullRequestOpen, reopenedAt)
+		applyFact(t, rig.pool, "test", "late-close-after-lost-response", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+			HeadSHA: proved, UpdatedAt: reopenedAt, ClosedAt: reopenedAt}, rig.runner.handlers...)
+		assertSiblingPullState(t, rig, proved, record.PullRequestOpen, reopenedAt)
+		applyFact(t, rig.pool, "test", "repeat-proof-after-reopen", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
+			ReadAt: now.Add(time.Minute), Answer: &record.CheckReadAnswer{TaskHeadsOnDefault: []record.CloseTaskHead{proof}}}, rig.runner.handlers...)
+		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "verifying" {
+			t.Fatalf("after the ambiguous close and explicit reopen, issue = %s, want verifying", got.Phase)
+		}
+		var notices int
+		if err := rig.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'notice'
+			and payload->>'kind' = 'close-unmerged-task-head' and strpos(payload->>'reason', $2) > 0`, issue.Key, proved).
+			Scan(&notices); err != nil || notices != 1 {
+			t.Fatalf("architect notices for the reopened head = %d, %v, want one", notices, err)
+		}
+		explicitAt := reopenedAt.Add(2 * time.Minute)
+		applyFact(t, rig.pool, "test", "close-after-ambiguous-reopen", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+			HeadSHA: proved, UpdatedAt: explicitAt, ClosedAt: explicitAt}, rig.runner.handlers...)
+		assertSiblingPullState(t, rig, proved, record.PullRequestClosed, explicitAt)
+		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" {
+			t.Fatalf("issue after the later explicit close = %s, want done", got.Phase)
+		}
+		return
 	}
 	if scenario.recloseDuringRecovery || scenario.reopenOnComment {
 		if runErr == nil {
