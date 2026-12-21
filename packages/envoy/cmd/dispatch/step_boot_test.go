@@ -121,6 +121,34 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	}
 }
 
+// A step-on server starts the task that makes the meaning vector partitions and builds their HNSW
+// indexes, which is DDL, once, and only after its readiness gate has opened. Over a database whose
+// meaning vector fill is done and one of whose projects has no partition, the task's start line and
+// its build of that partition's index both follow the gate's line in the log.
+func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
+	migrateSQL(t, db, `insert into projects (key, name, default_assignee) values ('MVIB', 'Meaning vector index build', 'alice@d.example')`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	started := `msg="` + meaningVectorIndexBuildStartLine + `"`
+	const built = `msg="dispatch: building a meaning vector index"`
+	p.WaitForOutput(t, started, built)
+	out := p.Output.String()
+	gate := strings.Index(out, gateOpenedLine)
+	for _, line := range []string{started, built} {
+		if at := strings.Index(out, line); gate < 0 || at < gate {
+			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
+		}
+	}
+	if n := strings.Count(out, started); n != 1 {
+		t.Errorf("the meaning vector index build started %d times, want once", n)
+	}
+}
+
 var releaseWriteTables = []string{
 	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
 	"issue_sessions_fill", "parent_status_fix", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
