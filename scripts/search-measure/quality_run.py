@@ -20,6 +20,12 @@ from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, 
 from quality_set import HALF_CHOICES, REFERENCE_SET_ISSUE, jsonl_object_lines, read_set, select_half
 
 MODES = ("full", "keywords_only")
+# Each filter a set query may carry, as a person's search record holds it (quality_candidates.py),
+# and the /api/v1/search/results parameter that replays it (parseSearchFilters): the record's since
+# is the route's updated_since, the one window bound /api/v1 names. A record's until, kinds, as_of,
+# several projects and number_project have no /api/v1 form, so a query that carries one is refused
+# rather than run as a different search than the person made.
+REPLAYED_FILTERS = {"project": "project", "status": "status", "author": "author", "since": "updated_since"}
 
 
 class RunRefused(ValueError):
@@ -167,16 +173,27 @@ def check_search_query(qid, text, filters):
         raise RunRefused("set: query id is empty")
     if not isinstance(text, str) or not isinstance(filters, dict):
         raise RunRefused(f"query {qid}: expected text and filters")
-    unknown = filters.keys() - {"project"}
+    unknown = filters.keys() - REPLAYED_FILTERS.keys()
     if unknown:
         raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
-    project = filters.get("project")
-    if project is not None and not isinstance(project, str):
-        raise RunRefused(f"query {qid}: expected a project string")
+    # A null filter names nothing, as a record's null project does; any other value is a string.
+    named = {name: value for name, value in filters.items() if value is not None}
+    for name, value in named.items():
+        if not isinstance(value, str):
+            raise RunRefused(f"query {qid}: expected a {name} string")
+    since = named.get("since")
+    if since is not None:
+        # RFC 3339, as the route parses it (time.RFC3339): a date, a time and an offset.
+        try:
+            parsed = datetime.fromisoformat(since[:-1] + "+00:00" if since.endswith("Z") else since)
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.tzinfo is None or "T" not in since:
+            raise RunRefused(f"query {qid}: the since filter must be an RFC 3339 time")
     try:
         text.encode("utf-8")
-        if project is not None:
-            project.encode("utf-8")
+        for value in named.values():
+            value.encode("utf-8")
     except UnicodeError as error:
         raise RunRefused(f"query {qid}: cannot encode search parameters as UTF-8") from error
 
@@ -337,8 +354,9 @@ def run_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, comm
     last_start = None
     for qid, text, filters in queries:
         parameters = {"q": text, "limit": limit}
-        if filters.get("project") is not None:
-            parameters["project"] = filters["project"]
+        for name, parameter in REPLAYED_FILTERS.items():
+            if filters.get(name) is not None:
+                parameters[parameter] = filters[name]
         if mode == "keywords_only":
             parameters["keywords_only"] = "true"
         requests = []

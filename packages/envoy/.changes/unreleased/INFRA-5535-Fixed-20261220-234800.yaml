@@ -4,6 +4,7 @@ body: |-
     The restore's pg_textsearch probe no longer fails where a migration already created the extension, which is every current export night.
     The Job answers only after the server's search indexes are built, and refuses a run whose answers were read around a missing index or whose keyword half found nothing.
     On a copy of the export, a build script's output reaches the run record only when its entry sets `"snippet_safe": true`.
+    The set runner replays a query's `status`, `author` and `since` filters as the person's search had them, so a set holding such queries (set v3 on INFRA-4896) no longer refuses the copy run.
 time: 2026-12-20T23:48:00.000000000Z
 custom:
     Issue: INFRA-5535

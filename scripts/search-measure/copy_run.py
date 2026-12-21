@@ -560,8 +560,9 @@ def strip_set(query_set, *, seeded):
     """Keep only the runner's inputs and, on seeded runs, the pooled item keys."""
     lines = [json.dumps({"meta": {"version": query_set.version}})]
     for query in query_set.queries:
-        if query.filters.keys() - {"project"}:
-            raise Refused(f"query {query.id}: the runner only accepts a project filter")
+        unknown = query.filters.keys() - quality_run.REPLAYED_FILTERS.keys()
+        if unknown:
+            raise Refused(f"query {query.id}: the runner cannot replay its {', '.join(sorted(unknown))} filter")
         row = {"id": query.id, "text": query.text, "filters": query.filters}
         if seeded:
             row["pool"] = list(query.pool)
