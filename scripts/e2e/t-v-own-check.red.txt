@@ -4,6 +4,7 @@
 # TestRequiredHeadChecksKeepsDispatchVerification and TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses
 # keep main's required-check behavior. Omitting the check from RequiredHeadChecks breaks the first
 # and the window's bot-head-checks row; skipping it in requiredChecksRefusal breaks the review-mode row.
+# Accepting an absent approval run in checkApproval breaks the check-mode row.
 go packages/envoy/internal/contracts ^TestSelfDependentCheckNamesEveryCheckDispatchPosts$ packages/envoy/internal/contracts/self_dependent_check_test.go
 go packages/envoy/internal/dispatch/docs ^TestACheckCannotTakeDispatchVerificationAsItsProof$ packages/envoy/internal/dispatch/docs/ci_check_test.go
 go packages/envoy/cmd/merge-bot-check ^TestRequiredSetFromFile$/^(stage-d-a|stage-d-b|cutover|no-review-no-check|verification-not-required-on-main|verification-not-required-in-ruleset|dispatch-verification-other-app|dispatch-verification-legion-app|dispatch-verification-any-app|legion-verification-legion-app|legion-verification-other-app|ruleset-no-approving-review-legion-verification|ruleset-no-pull-request)$ packages/envoy/cmd/merge-bot-check/required_set_test.go packages/envoy/cmd/merge-bot-check/testdata/required-set/cutover-base.json packages/envoy/cmd/merge-bot-check/testdata/required-set/stage-d-a.json packages/envoy/cmd/merge-bot-check/testdata/required-set/cutover.json

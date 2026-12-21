@@ -47,6 +47,8 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 		s := window(pull(number, issueAt("ACME", 30)))
 		s.RequiredChecks = []string{"ci-ok", verification, "merge-bot"}
 		s.PullRequests[0].SuccessfulChecks = []string{"ci-ok"}
+		// A pull request without an approval run still gets a verdict when bot facts were read.
+		s.Bot = &mergewindow.BotFacts{}
 		return s
 	}
 	readiness := func(t *testing.T, s mergewindow.Snapshot) string {
@@ -99,11 +101,11 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 		s := snapshot()
 		s.ApprovalCheck = mergewindow.ApprovalCheck{Name: verification, AppID: dispatchApp}
 		p := &s.PullRequests[0]
-		p.Approvals = nil
-		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: dispatchApp, ID: 41, Conclusion: "failure"}
-		requireReadiness(t, s, "not ready: the approval check Dispatch verification concluded failure at h70")
+		if got := readiness(t, s); !strings.HasPrefix(got, "not ready:") || !strings.Contains(got, verification) {
+			t.Errorf("#%d readiness = %q, want refusal naming Dispatch verification", number, got)
+		}
 
-		p.ApprovalCheck.Conclusion = "success"
+		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: dispatchApp, ID: 41, Conclusion: "success"}
 		requireReadiness(t, s, "approval check Dispatch verification passed at h70")
 	})
 }
