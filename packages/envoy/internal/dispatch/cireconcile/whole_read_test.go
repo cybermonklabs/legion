@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"fmt"
 	"net/url"
 	"slices"
 	"strconv"
@@ -229,58 +230,63 @@ func TestAWholeReadMakesTheRunsWhole(t *testing.T) {
 // A head whose record its webhooks carry, which a pass stamped with no GitHub read, is read whole
 // once a settle asks for it (pull_request_heads.ci_read_whole_sha) and its newest event is
 // UnreadGrace old: not while that event is newer, and then once, its workflow runs listed, after
-// which the request is cleared and the next pass reads nothing. The control is the pass that
-// stamps a carried head with no read whatever its row asks.
+// which the request is cleared and the next pass reads nothing. A head of a SHA-256 repository, 64
+// hex digits, is read as a 40-digit one is. The control is the pass that stamps a carried head
+// with no read whatever its row asks.
 func TestTheSettlerAsksAWholeReadOfACarriedHead(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	pull := head(65)
-	h.listHeads(pull)
-	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-1")
-	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
-	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
-	h.pass()
-	if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
-		t.Fatalf("the head its webhooks carry is stamped at %q, want %.7s", read, pull.sha)
-	}
-	if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 0 {
-		t.Fatalf("the pass read the check runs of the head its webhooks carry: %+v", asked)
-	}
+	for _, pull := range []fakePull{head(65), {number: 66, sha: fmt.Sprintf("%064x", 66)}} {
+		t.Run(fmt.Sprintf("a head of %d hex digits", len(pull.sha)), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.listHeads(pull)
+			h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-1")
+			h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+			h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+			h.pass()
+			if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
+				t.Fatalf("the head its webhooks carry is stamped at %q, want %.7s", read, pull.sha)
+			}
+			if asked := h.github.sincePath(0, runsOf(pull)); len(asked) != 0 {
+				t.Fatalf("the pass read the check runs of the head its webhooks carry: %+v", asked)
+			}
 
-	h.exec(`update pull_request_heads set event_at = now() where repo = $1 and number = $2`, gitHubRepository, pull.number)
-	h.askWholeRead(pull)
-	sent := h.github.count()
-	h.pass()
-	if more := h.github.count() - sent; more != 0 {
-		t.Fatalf("a pass inside UnreadGrace of the head's newest event sent GitHub %d requests, want none: %+v", more, h.github.received()[sent:])
-	}
-	if asked := h.wholeReadAsked(pull); asked != pull.sha {
-		t.Fatalf("a pass inside UnreadGrace left the request at %q, want %.7s", asked, pull.sha)
-	}
+			h.exec(`update pull_request_heads set event_at = now() where repo = $1 and number = $2`, gitHubRepository, pull.number)
+			h.askWholeRead(pull)
+			sent := h.github.count()
+			h.pass()
+			if more := h.github.count() - sent; more != 0 {
+				t.Fatalf("a pass inside UnreadGrace of the head's newest event sent GitHub %d requests, want none: %+v", more, h.github.received()[sent:])
+			}
+			if asked := h.wholeReadAsked(pull); asked != pull.sha {
+				t.Fatalf("a pass inside UnreadGrace left the request at %q, want %.7s", asked, pull.sha)
+			}
 
-	h.exec(`update pull_request_heads set event_at = $3 where repo = $1 and number = $2`, gitHubRepository, pull.number, longAgo)
-	sent = h.github.count()
-	h.pass()
-	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
-		t.Fatalf("the pass read the check runs of the head a settle asked a whole read of %d times, want once", len(asked))
-	}
-	if listed := h.workflowRunListings(sent, pull); listed != 1 {
-		t.Fatalf("the whole read listed the head's workflow runs %d times, want once", listed)
-	}
-	if asked := h.wholeReadAsked(pull); asked != "" {
-		t.Fatalf("after the whole read the request names %.7s, want it cleared", asked)
-	}
-	if record := h.recordOf(pull, pull.number); record == nil || !record.SuiteFacts["900"].Known() {
-		t.Fatalf("after the whole read the record is %+v, want suite 900's facts", record)
-	}
-	if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
-		t.Fatalf("after the whole read the head is stamped at %q, want %.7s", read, pull.sha)
-	}
+			h.exec(`update pull_request_heads set event_at = $3 where repo = $1 and number = $2`, gitHubRepository, pull.number, longAgo)
+			sent = h.github.count()
+			h.pass()
+			if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+				t.Fatalf("the pass read the check runs of the head a settle asked a whole read of %d times, want once", len(asked))
+			}
+			if listed := h.workflowRunListings(sent, pull); listed != 1 {
+				t.Fatalf("the whole read listed the head's workflow runs %d times, want once", listed)
+			}
+			if asked := h.wholeReadAsked(pull); asked != "" {
+				t.Fatalf("after the whole read the request names %.7s, want it cleared", asked)
+			}
+			if record := h.recordOf(pull, pull.number); record == nil || !record.SuiteFacts["900"].Known() {
+				t.Fatalf("after the whole read the record is %+v, want suite 900's facts", record)
+			}
+			if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
+				t.Fatalf("after the whole read the head is stamped at %q, want %.7s", read, pull.sha)
+			}
 
-	sent = h.github.count()
-	h.pass()
-	if more := h.github.count() - sent; more != 0 {
-		t.Fatalf("the pass after the request was cleared sent GitHub %d requests, want none: %+v", more, h.github.received()[sent:])
+			sent = h.github.count()
+			h.pass()
+			if more := h.github.count() - sent; more != 0 {
+				t.Fatalf("the pass after the request was cleared sent GitHub %d requests, want none: %+v", more, h.github.received()[sent:])
+			}
+		})
 	}
 }
 

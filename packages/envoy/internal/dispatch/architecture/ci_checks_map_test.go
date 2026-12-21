@@ -586,6 +586,25 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	}
 }
 
+// A SHA-256 repository names its default branch's head in 64 hex digits: the import stores the
+// map's version and the head row at that commit, as at a 40-digit one.
+func TestTheImportStoresTheMapAtASHA256Commit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	commit := strings.Repeat("c4", 32)
+	mapYAML := "app_id: 15368\nchecks:\n  legacy / job:\n    - modern / job\n"
+	fake := &fakeSource{t: t, files: validFiles(), commit: commit, ciChecks: new(mapYAML)}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("sync at %s: %v", commit, err)
+	}
+	rows := ciChecksMapRows(t, database)
+	if len(rows) != 1 || rows[0].commitSHA != commit || rows[0].blobSHA != ciChecksBlobSHA(mapYAML) {
+		t.Fatalf("ci_check_maps = %#v, want 1 row at %s", rows, commit)
+	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commit)
+}
+
 // A moved head whose .dispatch subtree entries are unchanged makes exactly one GitHub listing
 // (.dispatch) and no blob read, and the default branch the first sync read stands, so the second
 // sync reads no repository object. The head row keeps its version, at the moved head.

@@ -1571,11 +1571,14 @@ func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnve
 // A workflow_run delivery is folded into the CI record of each pull request it lists, with its
 // suite, workflow file, event, run id and attempt with its start, before its envelopes are
 // published, and the fold publishes no envelope of its own: the handler publishes what it publishes
-// for the delivery with no fold. A fold that fails answers 503 and publishes nothing, so GitHub's
+// for the delivery with no fold. The head here is a SHA-256 repository's, 64 hex digits, and is
+// folded as a 40-digit one is. A fold that fails answers 503 and publishes nothing, so GitHub's
 // redelivery is folded again.
 func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T) {
 	body := githubFixture(t, "workflow-run-with-pr")
 	run := body["workflow_run"].(map[string]any)
+	sha256Head := strings.Repeat("2b", 32)
+	run["head_sha"] = sha256Head
 	run["check_suite_id"] = 131569172323
 	run["event"] = "pull_request"
 	run["run_attempt"] = 2
@@ -1596,7 +1599,7 @@ func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T)
 
 	recorder, publisher := &mockRecorder{}, &mockPublisher{}
 	postDelivery(t, GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)), "workflow_run", "delivery-fold", raw, nil)
-	want := contracts.SuiteEventObservation{Owner: "example-org", Repo: "example-repo", SHA: "2222222222222222222222222222222222222222",
+	want := contracts.SuiteEventObservation{Owner: "example-org", Repo: "example-repo", SHA: sha256Head,
 		SuiteID: "131569172323", Event: "pull_request", Path: ".github/workflows/ci.yml", RunID: "3001", Attempt: 2, RunStartedAt: "2026-12-10T23:21:56Z"}
 	if len(recorder.eventCalls) != 2 || recorder.eventCalls[0].Number != "42" || recorder.eventCalls[1].Number != "43" {
 		t.Fatalf("folded %+v, want the suite's facts for #42 and #43", recorder.eventCalls)

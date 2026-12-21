@@ -306,7 +306,8 @@ func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 // lists no check run, so it asks none. A read-only caller's read asks none, while a writer's read
 // of the same head does. A head whose record holds a run of every listed suite asks none, though
 // one suite's facts are missing (the settler asks for those), and neither does a merged pull
-// request's final head nor a head whose record overflowed.
+// request's final head nor a head whose record overflowed. A head of a SHA-256 repository, 64
+// hex digits, is asked for as a 40-digit one is.
 func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 	t.Parallel()
 	fake := newCheckRunsFake()
@@ -324,11 +325,19 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 	for index, row := range []struct {
 		name     string
 		state    string
+		head     string
 		recorded func(t *testing.T, head string, number int)
 		read     func(t *testing.T, key, head string, number int)
 		asks     bool
 	}{
 		{name: "a writer's read beside a suite the record never got", state: "open",
+			recorded: func(t *testing.T, head string, number int) {
+				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
+			},
+			read: func(t *testing.T, key, _ string, _ int) {
+				assertReadFailed(t, checkOf(t, readResults(t, rig.handler, key), "c1"), ciCheckRun, "32")
+			}, asks: true},
+		{name: "a writer's read at a SHA-256 head beside a suite the record never got", state: "open", head: sha256Head,
 			recorded: func(t *testing.T, head string, number int) {
 				deliverCIRuns(t, fake.record, "acme/widgets", number, head, []map[string]any{held()})
 			},
@@ -379,6 +388,9 @@ func TestTheResultsReadAsksAWholeReadForARunTheRecordNeverGot(t *testing.T) {
 			t.Parallel()
 			key := issueOfProject(t, rig.handler, "RESWR", row.name, ciCheckBlock("c1", ciCheckKept))
 			head, number := fmt.Sprintf("%040x", index+1), 100+index
+			if row.head != "" {
+				head = row.head
+			}
 			writeHead(t, rig.database, "acme/widgets", number, head, row.state, key)
 			fake.set(head, held(), unheld())
 			if row.recorded != nil {

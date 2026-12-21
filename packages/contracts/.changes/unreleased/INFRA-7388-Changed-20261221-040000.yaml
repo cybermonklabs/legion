@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `at` field of the `dispatch_results` tool in `src/dispatch-tools.ts`, and the `?at=` text of
+  `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` in the OpenAPI
+  documents, name a commit of 40 or 64 lowercase hex characters, a commit of a SHA-1 or a SHA-256
+  repository. No field, code or type is added, removed or retyped.
+time: 2026-12-21T04:00:00Z
+custom:
+    Issue: INFRA-7388

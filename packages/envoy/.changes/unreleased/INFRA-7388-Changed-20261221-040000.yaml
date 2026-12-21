@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` take `?at=` as a commit
+  of 40 or 64 lowercase hex digits, the head of a pull request in a SHA-1 or a SHA-256 repository,
+  and read a check CI proves at that head as at any other; any other value is still
+  400 INVALID_QUERY. The GitHub App client takes a 64-digit commit or tree SHA wherever it took a
+  40-digit one, so the import reads the architecture notes and `.dispatch/ci-checks.yaml` of a
+  SHA-256 repository's default branch, and stores that map's version at its 64-digit commit.
+time: 2026-12-21T04:00:00Z
+custom:
+    Issue: INFRA-7388

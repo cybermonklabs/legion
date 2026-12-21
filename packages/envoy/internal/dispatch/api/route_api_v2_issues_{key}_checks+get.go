@@ -132,7 +132,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"heads on its branches, and a check that is not yet due carries no ci. Where Dispatch holds no head of " +
 			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
-			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
+			"checks with that one commit, 40 or 64 lowercase hex characters (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
 			"an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and " +
 			"carries as ci the read at the first head that commit is " +

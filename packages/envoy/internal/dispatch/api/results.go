@@ -48,6 +48,10 @@ const resultCommitHexLength = 40
 // resultCommitSHA is the commit a result ran at, as the column's own check spells it.
 var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
 
+// atCommitSHA is the commit a read of the results may name with ?at=, a pull request's head as
+// GitHub names it: 40 lowercase hex digits in a SHA-1 repository, or 64 in a SHA-256 one.
+var atCommitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
 const (
@@ -766,9 +770,9 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := r.URL.Query().Get("at")
-	if at != noCommitNamed && !resultCommitSHA.MatchString(at) {
+	if at != noCommitNamed && !atCommitSHA.MatchString(at) {
 		writeError(w, r, apicode.InvalidQuery,
-			"at must be a commit of 40 lowercase hex characters")
+			"at must be a commit of 40 or 64 lowercase hex characters")
 		return
 	}
 	issueKey := r.PathValue("key")

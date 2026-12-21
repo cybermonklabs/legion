@@ -91,8 +91,9 @@ const (
 	mediaTypeSHA  = "application/vnd.github.sha"
 )
 
-// commitSHA is the whole of Ref's answer: one full commit SHA, lowercase hex.
-var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+// commitSHA is the whole of Ref's answer: one full commit SHA, lowercase hex, 40 digits in a
+// SHA-1 repository and 64 in a SHA-256 one. A tree's SHA has the same form.
+var commitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // RequestTimeout bounds one API call -- the request and reading its body -- unless the caller's
 // own context ends sooner, which always wins. GitHub terminates a request it has spent about
