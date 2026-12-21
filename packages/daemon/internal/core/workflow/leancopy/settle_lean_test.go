@@ -507,6 +507,7 @@ var reviewReturnControls = [...]string{
 	"return_second_rerun_refuted", "return_rerun_off_merge_refuted",
 	"linked_completion_uses_launch", "missing_snapshot_plant_refuted", "moved_link_plant_refuted",
 	"rerun_records_evidence_at_review", "rerun_evidence_at_merge_refuted",
+	"rerun_approval_reads_review_site", "ordinary_approval_reads_task_site",
 	"expiry_tells_without_settling", "expired_observation_plant_refuted",
 	"sibling_recovery_keeps_approval", "sibling_rebinding_refuted",
 	"verification_holds_review", "old_standing_guard_tells_stuck", "verification_guard_plant_refuted",

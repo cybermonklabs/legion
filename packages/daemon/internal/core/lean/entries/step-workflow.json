@@ -750,6 +750,16 @@
       "test": "TestLean_ReviewReturnControls/rerun_records_evidence_at_review"
     },
     {
+      "name": "Workflow.Witnesses.Round.rerun_approval_reads_review_site",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/rerun_approval_reads_review_site"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.ordinary_approval_reads_task_site",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewReturnControls/ordinary_approval_reads_task_site"
+    },
+    {
       "name": "Workflow.Witnesses.Round.expiry_tells_without_settling",
       "module": "Cores.Workflow.Witnesses.Round",
       "test": "TestLean_ReviewReturnControls/expiry_tells_without_settling"

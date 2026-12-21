@@ -616,6 +616,26 @@ theorem rerun_evidence_at_merge_refuted : ¬ RerunEvidencePosition attestationsK
   unfold RerunEvidencePosition
   decide +kernel
 
+theorem rerun_approval_reads_review_site :
+    let base := at_ 3 2 MergeStateClean
+    let original := base.tasks.getD 0 default
+    let line := original.line.map fun step =>
+      if step.role == Reviewer then { step with attests := true } else step
+    let t := { original with line, passedHead := "h1", reruns := [2] }
+    let st := stepping { base with tasks := [t], attests := true }
+    let row := reviewRow { head := "h1" }
+    attestedInputs st.s t t.«at» = [] ∧
+      ((approveAttestation st t row).2.s.evidence.map (·.position)) = [2] := by
+  decide +kernel
+
+theorem ordinary_approval_reads_task_site :
+    let st := stepping (atMerge default)
+    let t := st.s.tasks.getD 0 default
+    let row := reviewRow { head := "h1" }
+    reviewRerun t = false ∧ attestedInputs st.s t t.«at» = [] ∧
+      (approveAttestation st t row).1 = true ∧ (approveAttestation st t row).2.s = st.s := by
+  decide +kernel
+
 def expiryFixture : State :=
   let base := at_ 2 1 "behind"
   let pr := { base.pullRequest with checks := "build", approval := { yes := true, head := "h2" } }
@@ -707,6 +727,8 @@ theorem verification_guard_plant_refuted : ¬ VerificationHoldsReview settlesVer
 #print axioms moved_link_plant_refuted
 #print axioms rerun_records_evidence_at_review
 #print axioms rerun_evidence_at_merge_refuted
+#print axioms rerun_approval_reads_review_site
+#print axioms ordinary_approval_reads_task_site
 #print axioms sibling_recovery_keeps_approval
 #print axioms sibling_rebinding_refuted
 #print axioms verification_holds_review

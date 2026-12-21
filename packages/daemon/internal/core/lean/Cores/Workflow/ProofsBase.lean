@@ -1454,23 +1454,24 @@ theorem opt_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Op
     | yield b => exact ih b hr fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
 
 /--
-What a round's approval writes: no effect, and nothing of the state but its attestations. The
-attestations it writes are not stated here: `putAttestation` keeps the evidence it has when that
-evidence is of a later attempt or entry, so a pass is not always recorded (see the note in
-`C5.lean`'s report to `WorkflowProofsReport`).
+Approval writes no effects and changes only evidence. It reads inputs at the review place for a
+rerun and at the task's current place otherwise (`core/workflow/review.go:626–631`).
+`putAttestation` keeps evidence from a later attempt or entry, so a pass is not always recorded.
 -/
 theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
     EvidenceOnly st (approveAttestation st t row).2 ∧
     ((approveAttestation st t row).1 = false → (approveAttestation st t row).2 = st) ∧
-    (attestedInputs st.s t t.«at» = [] → approveAttestation st t row = (true, st)) := by
+    (attestedInputs st.s t (if reviewRerun t then row.place else t.«at») = [] →
+      approveAttestation st t row = (true, st)) := by
   unfold approveAttestation
   simp only [Id.run_pure, Id.run_bind]
+  generalize attestedInputs st.s t (if reviewRerun t then row.place else t.«at») = inputs
   split
   · exact ⟨⟨rfl, rfl⟩, fun h => absurd h (by simp), fun _ => rfl⟩
   split
   · refine ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => ?_⟩
     rename_i h1 h2
-    exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] : ((attestedInputs st.s t t.«at»).length == 0) = true) h1
+    exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] : (inputs.length == 0) = true) h1
   · rename_i h1 h2
     have hloop : ∀ l : List Attestation, ∀ init : Stepping, EvidenceOnly st init →
         EvidenceOnly st (Id.run (forIn l init fun a st' => pure (ForInStep.yield
@@ -1484,7 +1485,7 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
       rfl
     refine bind_forIn_opt (c := (false, st)) (init := (none, []))
       (Q := fun d => EvidenceOnly st d.2 ∧ (d.1 = false → d.2 = st) ∧
-        (attestedInputs st.s t t.«at» = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
+        (inputs = [] → d = (true, st))) _ _ _ (Or.inl rfl) ?_ ?_
     · intro id b hb
       repeat' split
       all_goals simp only [ForInStep.run]
@@ -1496,10 +1497,16 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
       · simp only [hp]
         refine ⟨hloop _ st ⟨rfl, rfl⟩, fun h => absurd h (by simp), fun he => ?_⟩
         exact absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1
+          (inputs.length == 0) = true) h1
       · simp only [hp]
         exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
-          ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
+          (inputs.length == 0) = true) h1⟩
+
+/-- Outside a review rerun, the task's own place still determines whether approval has inputs. -/
+theorem approveAttestation_no_inputs_off_rerun (st : Stepping) (t : Task) (row : Row)
+    (h : reviewRerun t = false) (he : attestedInputs st.s t t.«at» = []) :
+    approveAttestation st t row = (true, st) :=
+  (approveAttestation_shape st t row).2.2 (by simpa only [h, Bool.false_eq_true, ↓reduceIte] using he)
 
 /-- info: 'Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms approveAttestation_shape
