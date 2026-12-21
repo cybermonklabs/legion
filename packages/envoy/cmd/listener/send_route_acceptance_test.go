@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -371,7 +370,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 			t.Cleanup(client.Close)
 			rig := openStampRig(t, client)
 			if row.interest {
-				if _, err := storetest.Upsert(rig.registry, store.Interest{
+				if _, err := rig.registry.Upsert(store.Interest{
 					SessionID: sender, MachineID: "test-machine", Dir: "/test/" + sender,
 				}, []string{contracts.LegacyAgentSubject(sender)}); err != nil {
 					t.Fatalf("write the sender's interest record: %v", err)

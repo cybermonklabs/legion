@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -251,7 +250,7 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 	handler := durableTestHandler(t, cfg)
 	reply := func(sessionID string) (contracts.Envelope, *natsgo.Subscription) {
 		t.Helper()
-		if _, err := storetest.Upsert(harness.registry, store.Interest{
+		if _, err := harness.registry.Upsert(store.Interest{
 			SessionID: sessionID, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-211",
 		}, nil); err != nil {
 			t.Fatalf("record the interest row %s left: %v", sessionID, err)

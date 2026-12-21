@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -69,7 +68,7 @@ func TestAnUnreadableInterestRecordIsNotAnsweredAsTheBusNotAnswering(t *testing.
 	// The listing answers the refilling 503 until the session copy has completed a read of its
 	// bucket, and that answer is no answer about the record this test is about.
 	waitForSessions(t, sessions)
-	if _, err := storetest.Upsert(registry, store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable}, []string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
+	if _, err := registry.Upsert(store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable}, []string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
 		t.Fatalf("write %s's interest record: %v", readable, err)
 	}
 	interestBucket, err := client.JS().KeyValue(bus.InterestBucket)

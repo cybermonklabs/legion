@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -219,7 +218,7 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 			// Each claimant's session registered its interest row, which a claim that lands merges
 			// the role's lane topic into.
 			for _, id := range ids {
-				if _, err := storetest.Upsert(registry, store.Interest{SessionID: id, MachineID: "test-machine"}, nil); err != nil {
+				if _, err := registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine"}, nil); err != nil {
 					t.Fatalf("register %s's interest row: %v", id, err)
 				}
 			}
@@ -337,7 +336,7 @@ func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *tes
 			// Each claimant's session registered its interest row, which a granted claim merges the
 			// role's lane topic into.
 			for _, claimant := range claimants {
-				if _, err := storetest.Upsert(registry, store.Interest{SessionID: claimant.sessionID, MachineID: "test-machine"}, nil); err != nil {
+				if _, err := registry.Upsert(store.Interest{SessionID: claimant.sessionID, MachineID: "test-machine"}, nil); err != nil {
 					t.Fatalf("register %s's interest row: %v", claimant.sessionID, err)
 				}
 			}

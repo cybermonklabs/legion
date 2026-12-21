@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -91,7 +90,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 			for _, id := range []string{missed, cached} {
 				stores.register(t, id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id})
 			}
-			if _, err := storetest.Upsert(stores.registry, store.Interest{SessionID: cached, MachineID: "test-machine", Dir: "/test/" + cached}, cachedTopics); err != nil {
+			if _, err := stores.registry.Upsert(store.Interest{SessionID: cached, MachineID: "test-machine", Dir: "/test/" + cached}, cachedTopics); err != nil {
 				t.Fatalf("write %s's interest record: %v", cached, err)
 			}
 			if _, ok := stores.registry.Cached(cached); !ok {

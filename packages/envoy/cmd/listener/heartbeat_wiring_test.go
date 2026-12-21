@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -43,7 +42,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			// sessions', which is this row's subject; it weighs no role claim.
 			harness := newListenerDeliveryHarnessAt(t, setupPublishTestClient(t), sessionClock.Now, []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute), session.WithSessionMaxAge(3*24*time.Hour))
 			const id, topic = "ses_wired_heartbeat", "notifications.team.heartbeat"
-			if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/work/heartbeat"}, []string{topic}); err != nil {
+			if _, err := harness.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/work/heartbeat"}, []string{topic}); err != nil {
 				t.Fatal(err)
 			}
 			if row != "never held" {

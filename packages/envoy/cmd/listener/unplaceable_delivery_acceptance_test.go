@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -438,7 +437,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		t.Helper()
 		harness := unplaceableHarness(t)
 		interest := store.Interest{SessionID: target, MachineID: harness.config.machineID}
-		if _, err := storetest.Upsert(harness.registry, interest, []string{contracts.LegacyAgentSubject(target)}); err != nil {
+		if _, err := harness.registry.Upsert(interest, []string{contracts.LegacyAgentSubject(target)}); err != nil {
 			t.Fatalf("register %s's interest naming this listener: %v", target, err)
 		}
 		if entry != nil {
@@ -569,7 +568,7 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		harness := unplaceableHarness(t)
 		const target = "ses_interest_no_record_followed"
 		item := listenerTestEnvelope("notifications.github.owner.repo.issue.1", "no-record-followed-topic")
-		if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: target, MachineID: harness.config.machineID}, []string{item.Topic}); err != nil {
+		if _, err := harness.registry.Upsert(store.Interest{SessionID: target, MachineID: harness.config.machineID}, []string{item.Topic}); err != nil {
 			t.Fatalf("register %s's interest in %s: %v", target, item.Topic, err)
 		}
 		harness.handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})

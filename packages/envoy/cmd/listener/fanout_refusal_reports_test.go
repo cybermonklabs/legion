@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -158,7 +157,7 @@ func TestTheFanoutReportsItsOwnRefusalsForTheSessionsItDeliversTo(t *testing.T) 
 			harness := newListenerDeliveryHarness(t)
 			sessionID := "ses_fanout_refusal_" + id.New()
 			topic := "notifications.github.acme.fanout-refusal-" + id.New() + ".mention"
-			if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+			if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 				t.Fatalf("register %s's interest: %v", sessionID, err)
 			}
 			if tc.entry != nil {
@@ -224,7 +223,7 @@ func TestTheFanoutRecordsARecipientItCannotReachBeforeItsException(t *testing.T)
 	harness := newListenerDeliveryHarness(t)
 	sessionID := "ses_fanout_no_path_" + id.New()
 	topic := "notifications.github.acme.fanout-no-path-" + id.New() + ".mention"
-	if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("register %s's interest: %v", sessionID, err)
 	}
 	// The entry of a session on no delivery path at all: no consumer of its own holding its

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -217,7 +216,7 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 		rig.register(t, counted, []string{matched[outside]})
 		// The row and the record as an earlier build left them: a merging write, which no plan of
 		// this build's registration shapes, and the record written from that row.
-		if _, err := storetest.Upsert(registry, store.Interest{SessionID: sesC, MachineID: "other-machine"}, earlier); err != nil {
+		if _, err := registry.Upsert(store.Interest{SessionID: sesC, MachineID: "other-machine"}, earlier); err != nil {
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesC, err)
 		}
 		recordKnown(t, rig.known, session.KnownSession{SessionID: sesC, Title: "an earlier build's session", Topics: earlier})

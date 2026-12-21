@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 )
 
 // The durable matches a stored message's subject against this machine's interests (the registry's
@@ -23,16 +22,16 @@ func TestSubjectIndexAcksADurableMessageNoSessionNeedsBeforeDecodingIt(t *testin
 	harness := newListenerDeliveryHarness(t)
 	// An interest whose session entry has lapsed: the durable cannot read a record saying the
 	// session takes the message itself, so it decodes and delivers it (durableNeedsDelivery).
-	if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: "ses_followed", MachineID: "test-machine"}, []string{"notifications.dispatch.issue.FOLLOWED-1.>"}); err != nil {
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: "ses_followed", MachineID: "test-machine"}, []string{"notifications.dispatch.issue.FOLLOWED-1.>"}); err != nil {
 		t.Fatalf("register the followed session's interest: %v", err)
 	}
-	if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: "ses_relayed", MachineID: "test-machine"}, []string{"notifications.dispatch.issue.SELF-1.*"}); err != nil {
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: "ses_relayed", MachineID: "test-machine"}, []string{"notifications.dispatch.issue.SELF-1.*"}); err != nil {
 		t.Fatalf("register the relayed session's interest: %v", err)
 	}
 	if err := harness.sessions.Put("ses_relayed", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Delivery: session.DeliveryConsumer, Epoch: "e"}); err != nil {
 		t.Fatalf("register the relayed session: %v", err)
 	}
-	if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: "ses_elsewhere", MachineID: "other-machine"}, []string{contracts.LegacyAgentSubject("ses_elsewhere")}); err != nil {
+	if _, err := harness.registry.Upsert(store.Interest{SessionID: "ses_elsewhere", MachineID: "other-machine"}, []string{contracts.LegacyAgentSubject("ses_elsewhere")}); err != nil {
 		t.Fatalf("register another listener's session: %v", err)
 	}
 	decoded := func() int { return strings.Count(harness.logs.String(), "listener decode failed") }

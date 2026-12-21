@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -193,7 +192,7 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		const sessionID = "ses_lock_held_filter"
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		const added = "notifications.dispatch.issue.LOCKHELDFILTER.>"
-		if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
+		if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
 			t.Fatalf("store %s on the session's row: %v", added, err)
 		}
 		cutMainConnection(t, hold, client)

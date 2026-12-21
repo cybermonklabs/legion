@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,7 +69,7 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 	recordThrough := func(t *testing.T, sessionID string, registrations ...session.SessionEntry) {
 		t.Helper()
 		for _, through := range registrations {
-			if _, err := storetest.Upsert(registry, store.Interest{SessionID: sessionID, MachineID: through.MachineID, Dir: through.Dir}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+			if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: through.MachineID, Dir: through.Dir}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 				t.Fatalf("register %s through %s: %v", sessionID, through.MachineID, err)
 			}
 		}
@@ -159,7 +158,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	if err != nil {
 		t.Fatalf("open the writing listener's registry: %v", err)
 	}
-	if _, err := storetest.Upsert(writer, store.Interest{SessionID: sender, MachineID: machine, Dir: dir}, []string{contracts.LegacyAgentSubject(sender)}); err != nil {
+	if _, err := writer.Upsert(store.Interest{SessionID: sender, MachineID: machine, Dir: dir}, []string{contracts.LegacyAgentSubject(sender)}); err != nil {
 		t.Fatalf("write %s's interest record: %v", sender, err)
 	}
 	if _, held := registry.Cached(sender); held {
@@ -222,7 +221,7 @@ func TestASenderStampLogsAtWarnTheReadThroughThatDidNotAnswer(t *testing.T) {
 	// the stamp reads no bucket for its machine and directory.
 	record := func(t *testing.T, sessionID string) {
 		t.Helper()
-		if _, err := storetest.Upsert(registry, store.Interest{SessionID: sessionID, MachineID: "interest-machine", Dir: "/work/interest"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "interest-machine", Dir: "/work/interest"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 			t.Fatalf("write %s's interest record: %v", sessionID, err)
 		}
 		testwait.Eventually(t, "the interest cache to hold "+sessionID+"'s record", func() bool {

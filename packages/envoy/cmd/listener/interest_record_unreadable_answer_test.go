@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -62,7 +61,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	// The listing answers the refilling 503 until the session copy has completed a read of its
 	// bucket, which says nothing about the record this test writes.
 	waitForSessions(t, sessions)
-	if _, err := storetest.Upsert(registry, store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable}, []string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
+	if _, err := registry.Upsert(store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable}, []string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
 		t.Fatalf("write %s's interest record: %v", readable, err)
 	}
 	if _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {

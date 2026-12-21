@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -326,7 +325,7 @@ func (r *edgeRig) placeElsewhere(t *testing.T, sessionID string, projects ...str
 	if err := r.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Title: sessionID, Projects: projects}); err != nil {
 		t.Fatalf("register %s elsewhere: %v", sessionID, err)
 	}
-	if _, err := storetest.Upsert(r.deps.registry, store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+	if _, err := r.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 		t.Fatalf("write %s's interest row: %v", sessionID, err)
 	}
 }
@@ -336,7 +335,7 @@ func (r *edgeRig) placeElsewhere(t *testing.T, sessionID string, projects ...str
 func (r *edgeRig) placeElsewhereFollowing(t *testing.T, sessionID string, projects []string, topics ...string) {
 	t.Helper()
 	r.placeElsewhere(t, sessionID, projects...)
-	if _, err := storetest.Upsert(r.deps.registry, store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, topics); err != nil {
+	if _, err := r.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, topics); err != nil {
 		t.Fatalf("write %s's interest row with %v: %v", sessionID, topics, err)
 	}
 }

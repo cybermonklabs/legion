@@ -231,6 +231,20 @@ func (caughtUpSource) observe(context.Context) (continuity, error) {
 	return continuity{Sessions: 1, Known: 1, CaughtUp: true}, nil
 }
 
+// registerKnown stores sessionID's known-session record as its registration stores one: admitted
+// first (session.KnownSessions.AdmitRegistration), then written at the admission's revision
+// (RecordRegistrationWithin). No other write creates a record.
+func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
+	t.Helper()
+	admission, err := known.AdmitRegistration(t.Context(), sessionID, "")
+	if err != nil {
+		t.Fatalf("admit %s's registration: %v", sessionID, err)
+	}
+	if err := known.RecordRegistrationWithin(t.Context(), admission, session.KnownSession{SessionID: sessionID}); err != nil {
+		t.Fatalf("record %s's registration: %v", sessionID, err)
+	}
+}
+
 // The census's row bound counts only sessions whose known-session record the bucket can still
 // hold, so a record the copy keeps past the retention, which the sweep has not dropped yet, gets
 // no census row and no refresh of the row it had.
@@ -253,13 +267,9 @@ func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 			if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_lagging"}); err != nil {
-				t.Fatal(err)
-			}
+			registerKnown(t, known, "ses_lagging")
 			clock.advance(time.Hour)
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_kept"}); err != nil {
-				t.Fatal(err)
-			}
+			registerKnown(t, known, "ses_kept")
 			caughtUp(t, known)
 			cache := &callbackCache{rows: map[string]session.Registration{
 				"ses_lagging": {AdmissionToken: token("a"), MachineID: "gke"},

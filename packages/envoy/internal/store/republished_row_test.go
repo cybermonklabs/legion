@@ -46,11 +46,11 @@ func TestAWriteOverARepublishedRecordReplacesItAtItsTrueSequence(t *testing.T) {
 	t.Run(plannedWrite, func(t *testing.T) {
 		victim := "ses_republished_planned"
 		own.SessionID = victim
-		if _, err := registerPlanned(ctx, reg, own, []string{bindingPrivTopic}); err != nil {
+		if _, err := reg.UpsertWithin(ctx, own, []string{bindingPrivTopic}); err != nil {
 			t.Fatalf("register %s: %v", victim, err)
 		}
 		stored := forge(t, victim)
-		row, err := registerPlanned(ctx, reg, own, []string{bindingPrivTopic})
+		row, err := reg.UpsertWithin(ctx, own, []string{bindingPrivTopic})
 		if err != nil {
 			t.Fatalf("%s for %s over the record republished at %d: %v", plannedWrite, victim, stored, err)
 		}

@@ -37,32 +37,7 @@ func awaitInterestApplied(t *testing.T, r *Registry, key string, revision uint64
 	})
 }
 
-// registerPlanned writes item's row with topics as the listener's registration route does: a plan,
-// then the planned write, planned again over the bucket's row after a conflict, three plans at
-// most (cmd/listener's registrationPlanAttempts).
-func registerPlanned(ctx context.Context, r *Registry, item Interest, topics []string) (Interest, error) {
-	var err error
-	for attempt := 1; attempt <= 3; attempt++ {
-		var plan InterestPlan
-		if attempt == 1 {
-			plan, err = r.PlanInterest(ctx, item.SessionID, topics)
-		} else {
-			plan, err = r.PlanInterestAfterConflict(ctx, item.SessionID, topics)
-		}
-		if err != nil {
-			return Interest{}, err
-		}
-		var row Interest
-		row, err = r.UpsertPlanned(ctx, item, plan)
-		if errors.Is(err, ErrInterestPlanConflict) {
-			continue
-		}
-		return row, err
-	}
-	return Interest{}, err
-}
-
-// plannedWrite names the registration's planned write (registerPlanned), the one write that creates
+// plannedWrite names the registration's planned write (UpsertWithin), the one write that creates
 // or replaces a session's own row (UpsertPlanned), in a test's messages.
 const plannedWrite = "the registration's planned write"
 
@@ -98,7 +73,7 @@ func TestAnInterestRowNamingAnotherKeyIsReplacedNotMerged(t *testing.T) {
 	stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
 	awaitInterestApplied(t, reg, victim, stored)
 
-	row, err := registerPlanned(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
 	if err != nil {
 		t.Fatalf("%s for %s over the copy: %v", plannedWrite, victim, err)
 	}
@@ -172,7 +147,7 @@ func TestAnInterestRowNamingNoMachineOrTimeIsReplacedNotMerged(t *testing.T) {
 		if got, _, err := reg.RefreshAt(ctx, key); !errors.Is(err, ErrMalformedInterest) {
 			t.Errorf("RefreshAt(%s) = %+v, %v; want ErrMalformedInterest", key, got, err)
 		}
-		row, err := registerPlanned(ctx, reg, Interest{SessionID: key, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+		row, err := reg.UpsertWithin(ctx, Interest{SessionID: key, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
 		if err != nil {
 			t.Fatalf("register %s over the row: %v", key, err)
 		}
@@ -209,13 +184,13 @@ func TestAJetStreamAnswerAtAnInterestKeyIsHealedByTheNextWrite(t *testing.T) {
 	reg := openRegistry(t, conn)
 	ctx := context.Background()
 	victim := "ses_priv_planned"
-	if _, err := registerPlanned(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+	if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
 		t.Fatalf("register %s: %v", victim, err)
 	}
 	stored := testnats.ServerWritesKey(t, conn, bus.InterestBucket, victim, testnats.StreamInfo("KV_"+bus.InterestBucket), nil)
 	awaitInterestApplied(t, reg, victim, stored)
 
-	row, err := registerPlanned(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
 	if err != nil {
 		t.Fatalf("%s for %s over the stream info answer: %v", plannedWrite, victim, err)
 	}
@@ -266,7 +241,7 @@ func TestAWriteOverACopiedDeleteMarkerReplacesItAtItsTrueSequence(t *testing.T) 
 		// Sequential: every marker goes through the parent's registry and bucket handle.
 		t.Run(marker.name, func(t *testing.T) {
 			victim := "ses_marked_" + marker.suffix + "_planned"
-			if _, err := registerPlanned(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+			if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
 				t.Fatalf("register %s: %v", victim, err)
 			}
 			var stored uint64
@@ -288,7 +263,7 @@ func TestAWriteOverACopiedDeleteMarkerReplacesItAtItsTrueSequence(t *testing.T) 
 				t.Fatalf("RefreshAt(%s) over %s = %+v at revision %d, %v; want no row at revision 0", victim, marker.name, row, revision, err)
 			}
 
-			row, err := registerPlanned(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+			row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
 			if err != nil {
 				t.Fatalf("%s for %s over %s stored at %d: %v", plannedWrite, victim, marker.name, stored, err)
 			}

@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -1349,7 +1348,7 @@ func TestRoleSetHandler_SetsRole(t *testing.T) {
 	if err := sessions.Put("ses_role", session.SessionEntry{MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register role session: %v", err)
 	}
-	if _, err := storetest.Upsert(registry, store.Interest{SessionID: "ses_role", MachineID: "test-machine"}, nil); err != nil {
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_role", MachineID: "test-machine"}, nil); err != nil {
 		t.Fatalf("register role session's interest row: %v", err)
 	}
 
@@ -1420,7 +1419,7 @@ func setupAdminTestRegistry(t *testing.T, interests map[string][]string) *store.
 	}
 	for sessionID, topics := range interests {
 		allTopics := append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...)
-		if _, err := storetest.Upsert(registry, store.Interest{
+		if _, err := registry.Upsert(store.Interest{
 			SessionID: sessionID,
 			MachineID: "test-machine",
 			Dir:       "/test",
@@ -1491,7 +1490,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create registry: %v", err)
 	}
-	if _, err := storetest.Upsert(registry, store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"}, []string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_known", MachineID: "test-machine", Dir: "/test"}, []string{contracts.LegacyAgentSubject("ses_known")}); err != nil {
 		t.Fatalf("failed to upsert interest: %v", err)
 	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
@@ -1602,7 +1601,7 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 	t.Cleanup(sessions.StopWatch)
 	waitForSessions(t, sessions)
 	for _, sessionID := range interests {
-		if _, err := storetest.Upsert(registry, store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine", Dir: "/test/" + sessionID}, []string{contracts.LegacyAgentSubject(sessionID)}); err != nil {
 			t.Fatalf("failed to upsert interest for %s: %v", sessionID, err)
 		}
 	}
@@ -1901,7 +1900,7 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
-	if _, err := storetest.Upsert(registry, store.Interest{
+	if _, err := registry.Upsert(store.Interest{
 		SessionID: "ses_titled",
 		MachineID: "test-machine",
 		Dir:       "/test/ses_titled",
@@ -3923,7 +3922,7 @@ func TestListenerDeliveryHandler_PortlessSelfSubscribedEntryIsSkippedOnlyOnItsAg
 			// Given
 			harness := newListenerDeliveryHarness(t)
 			item := listenerTestEnvelope(tc.topic, "self-subscribed-unreachable")
-			if _, err := storetest.Upsert(harness.registry, store.Interest{
+			if _, err := harness.registry.Upsert(store.Interest{
 				SessionID: "ses_omp",
 				MachineID: "test-machine",
 			}, []string{item.Topic}); err != nil {
@@ -3965,7 +3964,7 @@ func TestListenerDeliveryHandler_FailedDeliveryOnNonControlTopic_NoException(t *
 	// Use a topic that is neither a control topic (notifications.role.*) nor an agent subject.
 	item := listenerTestEnvelope("notifications.github.owner.repo.issue.1", "dedupe-non-control")
 	// Register a subscriber for this topic, with no session record behind it.
-	if _, err := storetest.Upsert(harness.registry, store.Interest{
+	if _, err := harness.registry.Upsert(store.Interest{
 		SessionID: "ses_subscriber",
 		MachineID: "test-machine",
 	}, []string{item.Topic}); err != nil {
@@ -3995,7 +3994,7 @@ func TestListenerDeliveryHandler_FailedDeliveryOnExceptionTopic_NoException(t *t
 	// Use an exceptions topic (notifications.envoy.exceptions.*)
 	item := listenerTestEnvelope("notifications.envoy.exceptions.notifications.role.some-role", "dedupe-exception-topic")
 	// Register a subscriber for this exceptions topic, with no session record behind it.
-	if _, err := storetest.Upsert(harness.registry, store.Interest{
+	if _, err := harness.registry.Upsert(store.Interest{
 		SessionID: "ses_subscriber",
 		MachineID: "test-machine",
 	}, []string{item.Topic}); err != nil {
@@ -4218,7 +4217,7 @@ func (f *roleForwarder) settled(t *testing.T) {
 // the exception (fanoutDelivery).
 func (h listenerDeliveryHarness) registerFanoutTarget(t *testing.T, sessionID, topic string, capabilities []string) {
 	t.Helper()
-	if _, err := storetest.Upsert(h.registry, store.Interest{
+	if _, err := h.registry.Upsert(store.Interest{
 		SessionID: sessionID,
 		MachineID: "test-machine",
 	}, []string{topic}); err != nil {
@@ -4239,7 +4238,7 @@ func (h listenerDeliveryHarness) registerFanoutTarget(t *testing.T, sessionID, t
 // skipped, with nothing recorded (session.SessionEntry.ConsumerRelaysStored).
 func (h listenerDeliveryHarness) registerConsumerTarget(t *testing.T, sessionID, topic string, capabilities []string) {
 	t.Helper()
-	if _, err := storetest.Upsert(h.registry, store.Interest{
+	if _, err := h.registry.Upsert(store.Interest{
 		SessionID: sessionID,
 		MachineID: "test-machine",
 	}, []string{topic}); err != nil {
@@ -4958,7 +4957,7 @@ func TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection(t *t
 	if err != nil {
 		t.Fatalf("open the registry as another listener: %v", err)
 	}
-	if _, err := storetest.Upsert(other, store.Interest{SessionID: "ses_after_move", MachineID: "other-listener"}, []string{"notifications.agent.ses_after_move"}); err != nil {
+	if _, err := other.Upsert(store.Interest{SessionID: "ses_after_move", MachineID: "other-listener"}, []string{"notifications.agent.ses_after_move"}); err != nil {
 		t.Fatalf("subscribe through another listener: %v", err)
 	}
 	testwait.Until(t, "the moved registry's cache to see another listener's subscription", func() (string, bool) {
@@ -5746,7 +5745,7 @@ func TestSelfHealthRebuildsAnInterestWatcherThatEndedWhileConnected(t *testing.T
 		t.Fatalf("open a second registry: %v", err)
 	}
 	t.Cleanup(other.StopWatch)
-	if _, err := storetest.Upsert(other, store.Interest{SessionID: "ses_after_rebuild", MachineID: "m1"}, []string{"notifications.rebuilt"}); err != nil {
+	if _, err := other.Upsert(store.Interest{SessionID: "ses_after_rebuild", MachineID: "m1"}, []string{"notifications.rebuilt"}); err != nil {
 		t.Fatalf("write an interest after the rebuild: %v", err)
 	}
 	// Match reads only the cache, which is what delivery reads; Get would fall back to KV on a miss.

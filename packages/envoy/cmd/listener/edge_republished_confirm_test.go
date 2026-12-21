@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -389,7 +388,7 @@ func TestPruneEdgeInterestsSkipsAnUnadmittedSession(t *testing.T) {
 	if err := rig.deps.sessions.Put(unadmitted, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("store %s's record: %v", unadmitted, err)
 	}
-	if _, err := storetest.Upsert(rig.deps.registry, store.Interest{SessionID: unadmitted, MachineID: "test-machine"}, []string{githubTopic}); err != nil {
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: unadmitted, MachineID: "test-machine"}, []string{githubTopic}); err != nil {
 		t.Fatalf("store %s's interest row: %v", unadmitted, err)
 	}
 	pruneEdgeInterests(context.Background(), rig.deps, "test-machine")

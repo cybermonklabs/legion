@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -1621,7 +1620,7 @@ func TestAnEdgePruneLogsTheEndOfARunWhenTheSessionMovesToAnotherListener(t *test
 	t.Parallel()
 	const sessionID = "ses_edge_prune_moved"
 	rig := startFailedRemovalRun(t, sessionID)
-	if _, err := storetest.Upsert(rig.deps.registry, store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, []string{edgeRowTwo}); err != nil {
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, []string{edgeRowTwo}); err != nil {
 		t.Fatalf("write %s's interest row as another listener's: %v", sessionID, err)
 	}
 	testwait.Eventually(t, "the listener's copy of the interests to name the other listener", func() bool {

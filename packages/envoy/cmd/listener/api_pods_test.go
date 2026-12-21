@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -463,7 +462,7 @@ func TestALostWriteAnswersA503ThatDeployedClientsReadAsABusOutage(t *testing.T) 
 	// subscribed stores ses_raced's interest row through d, naming topics.
 	subscribed := func(t *testing.T, d *listenerDeps, topics ...string) {
 		t.Helper()
-		if _, err := storetest.Upsert(d.registry, store.Interest{SessionID: "ses_raced", MachineID: "test-machine"}, topics); err != nil {
+		if _, err := d.registry.Upsert(store.Interest{SessionID: "ses_raced", MachineID: "test-machine"}, topics); err != nil {
 			t.Fatalf("store ses_raced's interest row: %v", err)
 		}
 	}

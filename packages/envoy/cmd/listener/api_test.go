@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -3056,7 +3055,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 			if err != nil {
 				t.Fatalf("open the writing listener's registry: %v", err)
 			}
-			if _, err := storetest.Upsert(writer, store.Interest{
+			if _, err := writer.Upsert(store.Interest{
 				SessionID: sender, MachineID: "test-machine", Dir: "/test/" + sender,
 			}, []string{contracts.LegacyAgentSubject(sender)}); err != nil {
 				t.Fatalf("write %s's interest record: %v", sender, err)

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 )
 
 // A registration that leaves a topic out of the session's consumer filter names it in its answer
@@ -109,7 +108,7 @@ func TestARegistrationWhoseEntryWriteFailsStillLogsTheTopicsItLeftOut(t *testing
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	// An earlier build's row: it holds a topic the session's consumer filter leaves out, which
 	// this registration's body does not name.
-	if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{leftOut}); err != nil {
+	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{leftOut}); err != nil {
 		t.Fatalf("store the earlier build's row: %v", err)
 	}
 	stored, _, err := rig.harness.registry.RefreshAt(context.Background(), sessionID)

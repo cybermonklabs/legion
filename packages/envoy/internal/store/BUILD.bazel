@@ -88,7 +88,6 @@ go_test(
         "role_release_set_test.go",
         "role_renewal_record_test.go",
         "scan_clock_test.go",
-        "seed_rows_test.go",
         "stopped_interest_test.go",
         "subject_index_machines_test.go",
         "subject_index_test.go",

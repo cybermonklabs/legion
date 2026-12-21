@@ -10,7 +10,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -18,7 +17,7 @@ func TestE2E_InterestReaperCleanup(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
 	const topic = "notifications.slack.*.*.mention"
-	if _, err := storetest.Upsert(env.registry, store.Interest{SessionID: "ses_stale", MachineID: "test-machine", Dir: "/stale"}, []string{topic}); err != nil {
+	if _, err := env.registry.Upsert(store.Interest{SessionID: "ses_stale", MachineID: "test-machine", Dir: "/stale"}, []string{topic}); err != nil {
 		t.Fatalf("upsert stale interest: %v", err)
 	}
 

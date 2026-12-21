@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -203,7 +202,7 @@ func TestAnEdgeReadsNoScopeFromAForgedSessionRecord(t *testing.T) {
 		// The row was created with no previous revision, and its copy carries that expectation,
 		// so the stream stores it only on a session key that holds no record yet.
 		const victim = "ses_forge_pub_row"
-		if _, err := storetest.Upsert(rig.deps.registry, store.Interest{SessionID: victim, MachineID: "shared-listener"}, []string{contracts.LegacyAgentSubject(victim)}); err != nil {
+		if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: victim, MachineID: "shared-listener"}, []string{contracts.LegacyAgentSubject(victim)}); err != nil {
 			t.Fatalf("write %s's interest row: %v", victim, err)
 		}
 		testnats.ServerCopiesKey(t, conn, bus.SessionBucket, victim, bus.InterestBucket, victim)
@@ -261,7 +260,7 @@ func (r *edgeRig) placeFollowing(t *testing.T, sessionID string, projects []stri
 	if err := r.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Title: sessionID, Projects: projects}); err != nil {
 		t.Fatalf("register %s elsewhere: %v", sessionID, err)
 	}
-	if _, err := storetest.Upsert(r.deps.registry, store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...)); err != nil {
+	if _, err := r.deps.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "shared-listener"}, append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...)); err != nil {
 		t.Fatalf("write %s's interest row: %v", sessionID, err)
 	}
 }

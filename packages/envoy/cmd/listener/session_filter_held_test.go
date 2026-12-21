@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -120,7 +119,7 @@ var heldRebuildCases = []heldRebuildCase{
 				}
 				return
 			}
-			if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{heldFollowed}); err != nil {
+			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{heldFollowed}); err != nil {
 				t.Errorf("store %s's row past the registration's plan: %v", sessionID, err)
 			}
 			lose()

@@ -122,6 +122,37 @@ func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch 
 	}
 }
 
+// Upsert is UpsertWithin with no deadline of its own, for a caller that answers no request.
+func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
+	return r.UpsertWithin(context.Background(), item, topics)
+}
+
+// UpsertWithin stores item.SessionID's interest row as a registration of item naming topics stores
+// it, for a caller that filters no session consumer on the plan: a plan of the row (PlanInterest)
+// written under the revision it was read at (UpsertPlanned), each bucket call waiting no longer
+// than ctx. Topics merge into the row the bucket holds, a session with no row gets one, and a row
+// this build cannot decode is replaced, logged at WARN naming the session, as a registration's
+// write does; it returns the row as it now stands. A plan the bucket refused
+// (ErrInterestPlanConflict) is made again from the stream's leader (PlanInterestAfterConflict), up
+// to interestWriteAttempts times, past which the caller sees ErrInterestPlanConflict and nothing
+// is stored.
+func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []string) (Interest, error) {
+	plan, err := r.PlanInterest(ctx, item.SessionID, topics)
+	for attempt := 1; ; attempt++ {
+		if err != nil {
+			return Interest{}, err
+		}
+		row, err := r.UpsertPlanned(ctx, item, plan)
+		if !errors.Is(err, ErrInterestPlanConflict) {
+			return row, err
+		}
+		if attempt == interestWriteAttempts {
+			return Interest{}, fmt.Errorf("store %s's interest row: %w after %d plans", item.SessionID, err, interestWriteAttempts)
+		}
+		plan, err = r.PlanInterestAfterConflict(ctx, item.SessionID, topics)
+	}
+}
+
 // mergeStoredRow merges topics into item.SessionID's interest record (mergeForUpsert) and writes
 // it, stamped with the registry's clock, each bucket call waiting no longer than ctx
 // (bus.BoundedOn), for a writer that is not the session's registration: a role claim's merge of
@@ -774,12 +805,13 @@ func topicsExcept(topics, kept []string) []string {
 }
 
 // interestWriteAttempts bounds the times a writer of an interest row builds that row again after
-// the bucket refused the write or delete it built: an unsubscribe's (removeInterestTopics) and a
-// role claim's (mergeStoredRow). Each refusal is another writer storing the session's row between
-// that call's read and its write, which only a registration, a role claim or an unsubscribe of
-// the same session does; three attempts cover a burst of those and still end, rather than
-// letting one writer spin against another that keeps winning. The registration's loop is
-// bounded the same way and for the same reason (registrationPlanAttempts in cmd/listener).
+// the bucket refused the write or delete it built: an unsubscribe's (removeInterestTopics), a role
+// claim's (mergeStoredRow) and an Upsert's plan (UpsertWithin). Each refusal is another writer
+// storing the session's row between that call's read and its write, which only a registration, a
+// role claim or an unsubscribe of the same session does; three attempts cover a burst of those and
+// still end, rather than letting one writer spin against another that keeps winning. The
+// registration's loop is bounded the same way and for the same reason (registrationPlanAttempts in
+// cmd/listener).
 const interestWriteAttempts = 3
 
 // ErrInterestTopicsNotRemoved is an unsubscribe every attempt of which the bucket refused

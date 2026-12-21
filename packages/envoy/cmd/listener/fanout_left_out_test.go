@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,7 +73,7 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 		if kept != "" {
 			rig.register(t, sessionID, []string{kept})
 		}
-		if _, err := storetest.Upsert(registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{leftOut}); err != nil {
+		if _, err := registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{leftOut}); err != nil {
 			t.Fatalf("store %s on %s's row as an earlier build did: %v", leftOut, sessionID, err)
 		}
 		if row, _ := registry.CachedInterest(sessionID); !slices.Contains(row.Topics, leftOut) {
@@ -116,7 +115,7 @@ func TestAFanOutThatMatchesAnEarlierBuildsRowThroughALeftOutTopicLogsIt(t *testi
 			}
 			oldRow(t, tc.sessionID, tc.kept, tc.leftOut)
 			if tc.gone != "" {
-				if _, err := storetest.Upsert(registry, store.Interest{SessionID: tc.gone, MachineID: "test-machine"}, []string{tc.subject}); err != nil {
+				if _, err := registry.Upsert(store.Interest{SessionID: tc.gone, MachineID: "test-machine"}, []string{tc.subject}); err != nil {
 					t.Fatalf("store %s's row: %v", tc.gone, err)
 				}
 			}

@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1041,7 +1040,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 	} {
 		subject := contracts.LegacyAgentSubject(tc.session)
 		if tc.row {
-			if _, err := storetest.Upsert(rig.warm.registry, store.Interest{SessionID: tc.session, MachineID: rigMachineID}, []string{subject}); err != nil {
+			if _, err := rig.warm.registry.Upsert(store.Interest{SessionID: tc.session, MachineID: rigMachineID}, []string{subject}); err != nil {
 				t.Fatalf("register %s's interest naming this listener: %v", tc.session, err)
 			}
 		}

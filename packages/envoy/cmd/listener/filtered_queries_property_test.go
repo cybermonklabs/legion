@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -605,7 +604,7 @@ func TestTheFilteredRoutesAnswerNothingOfAProjectTheTokenDoesNotSee(t *testing.T
 	requireStatus(t, rig.subscribe(t, rig.personToken(edgeP, "PRIV"), edgeP, topicOfP), http.StatusOK, "the registration of P's session at the edge")
 	rig.placeElsewhereFollowing(t, peer, []string{"ACME"}, topicOfA)
 	rig.placeElsewhereFollowing(t, sharedP, []string{"PRIV"}, topicOfP, topicOfA)
-	if _, err := storetest.Upsert(rig.deps.registry, store.Interest{SessionID: reader, MachineID: "shared-listener"}, []string{topicOfP}); err != nil {
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: reader, MachineID: "shared-listener"}, []string{topicOfP}); err != nil {
 		t.Fatalf("store a topic of P in %s's row as another listener would: %v", reader, err)
 	}
 	nothingOfP := func(asked string, recorder *httptest.ResponseRecorder) {

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 )
 
 // A reply on a stopped Legion agent's ask reaches it as a message on its own agent topic, and
@@ -66,7 +65,7 @@ func TestAMessageToAStoppedAgentWhoseInterestNamesThisListenerIsHandedToItsDaemo
 
 	// The row the stopped agent left behind: it registered through this listener, and nothing
 	// removes the row when its process stops.
-	if _, err := storetest.Upsert(harness.registry, store.Interest{
+	if _, err := harness.registry.Upsert(store.Interest{
 		SessionID: sessionID, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-204",
 	}, nil); err != nil {
 		t.Fatalf("record the interest row the stopped agent left: %v", err)

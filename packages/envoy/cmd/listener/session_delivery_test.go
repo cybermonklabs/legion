@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -519,7 +518,7 @@ func TestSessionConsumerCarriesTheGapAndTheUnsubscribeAcrossARefusedWrite(t *tes
 		dropped   = "notifications.dispatch.issue.GAP-2.>"
 	)
 	// A row the registration will merge, and no consumer yet: the first pass creates it.
-	if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{kept, dropped}); err != nil {
+	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{kept, dropped}); err != nil {
 		t.Fatalf("seed the session's interest row: %v", err)
 	}
 	// Two messages gone from the stream's head, as aged-out ones are, so a resume point below
@@ -583,7 +582,7 @@ func TestSessionConsumerRefusesARegistrationEveryPlanOfWhichIsOutrun(t *testing.
 	rig.deps.consumers.beforeRegister = func() {
 		passes++
 		topic := fmt.Sprintf("notifications.dispatch.issue.OUTRUN-%d.>", passes)
-		if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+		if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 			t.Errorf("store %s under the registration's plan: %v", topic, err)
 		}
 	}
@@ -1169,7 +1168,7 @@ func awaitLockUsers(t *testing.T, locks *sessionLocks, sessionID string, n int) 
 // registration following topic does under the session's consumer lock, which the caller holds.
 func followWhileLocked(t *testing.T, rig *sessionConsumerRig, sessionID, topic string) {
 	t.Helper()
-	if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("store %s's interest in %s: %v", sessionID, topic, err)
 	}
 	if err := rig.deps.consumers.consumers.UpdateFilter(context.Background(), sessionID, sessionConsumerFilter(sessionID, []string{topic})); err != nil {

@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2736,7 +2735,7 @@ func bindTestDurable(t *testing.T, rig *relayRig, name, subject string) {
 func keepTheDurableReading(t *testing.T, rig *relayRig, topic string) string {
 	t.Helper()
 	sessionID := "ses_durable_reader_" + id.New()
-	if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
+	if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 		t.Fatalf("register the interest of %s: %v", sessionID, err)
 	}
 	return sessionID

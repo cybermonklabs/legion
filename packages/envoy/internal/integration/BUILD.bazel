@@ -28,7 +28,6 @@ go_test(
         "//packages/envoy/internal/mcpbridge",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
-        "//packages/envoy/internal/store/storetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",

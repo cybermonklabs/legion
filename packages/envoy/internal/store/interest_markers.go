@@ -24,7 +24,7 @@ import (
 // and the unsubscribe's), and nats.go waits for it no longer than the MaxWait of the handle it
 // goes out on, whatever the caller's context: 10 s (bus.RequestTimeout; the watcher's handle,
 // kvwatch.go). That is the longest any interest write runs, and the only bound of one whose
-// caller's context never ends (SetRole). The purge age is ten times it, so a write sent
+// caller's context never ends (Upsert, SetRole). The purge age is ten times it, so a write sent
 // late is refused by the marker for the whole time it can still land. The floor alone would
 // purge a marker at the first pass after every live key had been written past it, however young
 // the marker: a pass runs as each listener starts and every five minutes after.

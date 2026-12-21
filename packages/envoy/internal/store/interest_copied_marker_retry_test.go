@@ -62,7 +62,7 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 	useKV(t, reg, counted)
 	victim := "ses_copied_marker_retry_planned"
 	source := victim + "_source"
-	if _, err := registerPlanned(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+	if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
 		t.Fatalf("register %s: %v", victim, err)
 	}
 	putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
@@ -74,7 +74,7 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 	awaitInterestApplied(t, reg, victim, stored)
 
 	before := len(counted.fences())
-	row, err := registerPlanned(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
 	if err != nil {
 		t.Fatalf("%s for %s over the marker copied at %d: %v (writes fenced on %v)", plannedWrite, victim, stored, err, counted.fences()[before:])
 	}

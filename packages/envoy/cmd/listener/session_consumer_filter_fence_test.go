@@ -44,7 +44,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -677,7 +676,7 @@ func TestACorrectivePassThatFindsNoConsumerReportsNothingLeftBehind(t *testing.T
 		case 1:
 			// The row of a write that sets no filter - a role claim's - stored under the
 			// refollow's own write, which is what sends the fence round again.
-			if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
+			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
 				t.Errorf("store %s on the session's row: %v", added, err)
 			}
 		case 2:
@@ -976,7 +975,7 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 		// The row of a write that sets no filter - a role claim's - stored under the restore's
 		// own write, which is what sends the fence round again.
 		moved.Do(func() {
-			if _, err := storetest.Upsert(rig.harness.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
+			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{added}); err != nil {
 				t.Errorf("store %s on the session's row: %v", added, err)
 			}
 			if _, movedTo, err = rig.harness.registry.RefreshAt(context.Background(), sessionID); err != nil {

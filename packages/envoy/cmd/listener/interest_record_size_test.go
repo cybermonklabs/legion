@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -181,7 +180,7 @@ func requireWideRegistrationRenews(t *testing.T, sessionID string, tokenBytes in
 		t.Fatalf("seed %s's unrenewed claim: %v", role, err)
 	}
 	ctx := testwait.Context(t)
-	if _, err := storetest.UpsertWithin(ctx, deps.registry, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
+	if _, err := deps.registry.UpsertWithin(ctx, store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
 		t.Fatalf("register %s's interest in %s's lane: %v", sessionID, role, err)
 	}
 	testwait.Until(t, role+" to reach the role claim view", func() ([]string, bool) {

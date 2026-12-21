@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 )
 
 // A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
@@ -54,7 +53,7 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("register %s: %v", recorded, err)
 			}
-			if _, err := storetest.Upsert(harness.registry, store.Interest{SessionID: elsewhere, MachineID: "other-machine"}, []string{contracts.LegacyAgentSubject(elsewhere)}); err != nil {
+			if _, err := harness.registry.Upsert(store.Interest{SessionID: elsewhere, MachineID: "other-machine"}, []string{contracts.LegacyAgentSubject(elsewhere)}); err != nil {
 				t.Fatalf("register %s through another listener: %v", elsewhere, err)
 			}
 

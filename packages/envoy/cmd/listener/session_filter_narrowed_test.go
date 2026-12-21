@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -240,7 +239,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			switch passes {
 			case 1:
 				// Another listener's registration adds a topic under the first pass's write.
-				if _, err := storetest.Upsert(registry, store.Interest{SessionID: sesA, MachineID: "test-machine"}, []string{teamU}); err != nil {
+				if _, err := registry.Upsert(store.Interest{SessionID: sesA, MachineID: "test-machine"}, []string{teamU}); err != nil {
 					t.Errorf("store %s on %s's row: %v", teamU, sesA, err)
 				}
 			case 2:
