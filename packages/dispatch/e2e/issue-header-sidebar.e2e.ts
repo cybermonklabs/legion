@@ -150,6 +150,7 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
   await test.step("row 7: a refused write opens the fold to its row", async () => {
     await page.setViewportSize({ height: 900, width: 1024 });
     const fold = issueSidebarFold(page);
+    await expect(fold).toBeVisible();
     await openIssueDetails(page);
     // The refusal is held until the reader has folded the sidebar over the row it comes back to.
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
