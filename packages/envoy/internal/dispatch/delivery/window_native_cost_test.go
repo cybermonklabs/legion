@@ -70,6 +70,11 @@ type windowTestSlot struct {
 	clock *clocktest.Fake
 }
 
+func (s windowTestSlot) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	s.clock.Advance(2 * time.Second)
+	return s.Limits.Wait(ctx, scope)
+}
+
 func (s windowTestSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {
 	s.clock.Advance(5 * time.Second)
 	return func() {}, nil

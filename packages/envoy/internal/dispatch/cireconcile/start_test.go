@@ -747,7 +747,7 @@ func TestARollupReadGitHubIsSlowToAnswerEndsWithinItsShareOfTheFirstPass(t *test
 func TestARollupQueryCanceledWaitingForItsSlotIsNotCounted(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
-	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
 	limits := waitingRollupSlot{Limits: h.reconciler.Limits, waiting: make(chan struct{})}
 	r := h.reconciler
 	r.GitHub = h.github.client(limits)
