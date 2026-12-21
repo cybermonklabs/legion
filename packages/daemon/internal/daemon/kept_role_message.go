@@ -168,7 +168,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // message past its hour, and each message names its move back or its phases, so its reader judges
 // which round it was for.
 //
-// All nine executors that publish to a role's topic, these three among them, end a row whose
+// All ten executors that publish to a role's topic, these three among them, end a row whose
 // message the listener refuses for itself (notify.ErrMessageRefused) at that run, with one ERROR
 // line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused): no notice,
 // no message on the issue, not the one an undelivered hook prompt writes either. A notice of a pod
@@ -176,7 +176,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // (refusedNoReaderEnd). The listener refuses the same message the same way however often it is
 // sent, so a retry would never end.
 //
-// The six other executors each have their own rules for the publisher's other answers:
+// The seven other executors each have their own rules for the publisher's other answers:
 // updateAsk, through publishToRole, ends the row for a topic with no holder and retries every
 // other failure; deliverNotice, an architect's notice, holds the row for a topic with no holder
 // while the owning architect can hold its role again (noticeAnswered); roleMessage ends the row
@@ -188,14 +188,16 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // merger's claim has neither failed nor retired, and retries every other failure
 // (merge_queue_removal.go); mergeForwardMessage, a message of a merge forward, holds its row the
 // same way while the role's claim has neither failed nor retired and the merge forward still
-// stands at the row's head (merge_forward.go), those two publishing through the deliverHeld they
-// share; and controllerNotice, every notice told to the project's controller, publishes only once
-// the registered controller session holds the controller's role live, and holds its row for a
-// topic with no live holder, however long that lasts. Each of those six publishes with keep:
-// false: deliverNotice, the two through deliverHeld and controllerNotice hold their own row, and a
+// stands at the row's head (merge_forward.go), agentMessage, a message the answer loop gives a
+// released agent, holds its row the same way while the role's claim has neither failed nor retired
+// (agent_message.go), those three publishing through the deliverHeld they share; and
+// controllerNotice, every notice told to the project's controller, publishes only once the
+// registered controller session holds the controller's role live, and holds its row for a topic
+// with no live holder, however long that lasts. Each of those seven publishes with keep: false:
+// deliverNotice, the three through deliverHeld and controllerNotice hold their own row, and a
 // kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
-// the role answers. So whoever changes the rule for a topic with no holder must read all nine
+// the role answers. So whoever changes the rule for a topic with no holder must read all ten
 // executors, the three of this flow among them, not this function alone.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	wake, err := r.claimWakeOf(ctx, token)

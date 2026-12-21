@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -143,7 +144,7 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	agent := ghtool.Agent{Issue: conv.Issue, Role: conv.Role, Session: conv.Session, Phase: facts.Phase, Repository: facts.Repository,
 		Head: facts.HandoffCommits[conv.Role], PullRequest: pullRequest}
 	if l.cfg.AppID != nil {
-		agent.AppID = l.cfg.AppID(conv.Role)
+		agent.AppID = l.cfg.AppID(ctx, conv.Issue, conv.Role)
 	}
 	tool, err := l.cfg.Tools.Open(ctx, agent, q.ID)
 	if err != nil {
@@ -185,7 +186,7 @@ func (l *Loop) generate(ctx context.Context, q store.AnswerQuestion, origin Orig
 	// The answer is handed the project's pause flag, so its tools refuse every write while the
 	// project is paused (answer.Request.Paused).
 	req := answer.Request{
-		Agent:         answer.Agent{Role: conv.Role, Issue: conv.Issue, Session: conv.Session, Phase: facts.Phase, GHUsage: agent.Usage()},
+		Agent:         answer.Agent{Token: conv.Token, Role: conv.Role, Issue: conv.Issue, Session: conv.Session, Phase: facts.Phase, GHUsage: agent.Usage()},
 		Store:         sessionStore,
 		ChangeNote:    changeNote(conv.Issue, facts),
 		Question:      answer.Question{ID: q.ID, Text: origin.Text, Asker: origin.Asker, Where: origin.Where},
@@ -689,15 +690,15 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 	var err error
 	switch origin.Kind {
 	case KindMessage:
-		err = l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body)
+		err = l.dispatchReplyError(l.replyDispatch(q.Session).ReplyToMessage(ctx, origin.MessageID, origin.Attempt, q.Session, body))
 	case KindMention:
-		err = l.cfg.Dispatch.ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
+		err = l.dispatchReplyError(l.replyDispatch(q.Session).ReplyToComment(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body))
 	case KindAskReply:
 		err = l.postOnAsk(ctx, q, origin, body)
 	case KindThreadReply:
 		err = l.postInThread(ctx, q, origin, body)
 	case KindEnvoy:
-		err = l.cfg.Envoy.Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
+		err = l.replyEnvoy(q.Session).Send(ctx, notify.Message{Target: origin.Sender, SourceSession: q.Session, Text: body, InReplyTo: origin.EventID, IdempotencyKey: q.ID})
 	default:
 		err = fmt.Errorf("no route posts a %s", origin.Kind)
 	}
@@ -872,7 +873,7 @@ func (l *Loop) postOnAsk(ctx context.Context, q store.AnswerQuestion, origin Ori
 	if l.holdsAnswer(q, ask.Replies, "the ask's thread") {
 		return nil
 	}
-	return l.cfg.Dispatch.ReplyOnAsk(ctx, origin.Issue, origin.AskID, q.Session, body)
+	return l.dispatchReplyError(l.replyDispatch(q.Session).ReplyOnAsk(ctx, origin.Issue, origin.AskID, q.Session, body))
 }
 
 // postInThread replies to the question in its comment thread, unless the thread already holds
@@ -886,7 +887,25 @@ func (l *Loop) postInThread(ctx context.Context, q store.AnswerQuestion, origin 
 	if l.holdsAnswer(q, thread.Replies, "the comment thread") {
 		return nil
 	}
-	return l.cfg.Dispatch.ReplyInThread(ctx, origin.Issue, origin.CommentID, q.Session, body)
+	return l.dispatchReplyError(l.replyDispatch(q.Session).ReplyInThread(ctx, origin.Issue, origin.CommentID, q.Session, body))
+}
+
+func (l *Loop) replyDispatch(session string) Dispatch {
+	if l.cfg.ReplyDispatch != nil {
+		return l.cfg.ReplyDispatch(session)
+	}
+	return l.cfg.Dispatch
+}
+
+// dispatchReplyError classifies the backend's specific delegation policy refusal only on
+// writes through the dedicated reply client, never on reads or on the shared Dispatch client.
+func (l *Loop) dispatchReplyError(err error) error {
+	var refusal *dispatch.Error
+	if l.cfg.ReplyDispatch != nil && errors.As(err, &refusal) &&
+		refusal.Status == http.StatusForbidden && refusal.Code == "DELEGATION_ONLY_TOKEN" {
+		return fmt.Errorf("%w: %w", ErrDelegationRefused, err)
+	}
+	return err
 }
 
 // holdsAnswer is whether replies, those of where, hold the agent's reply carrying q's marker.
@@ -901,13 +920,17 @@ func (l *Loop) holdsAnswer(q store.AnswerQuestion, replies []dispatch.Comment, w
 	return false
 }
 
-// refusedForGood is whether err is a refusal a retry would meet again: Dispatch's own refusal of
-// the write, as the outbox reads one (dispatch.PermanentRefusal: a 4xx with Dispatch's code, but a
-// credential answer, a stale issue, a contended parent or an outage), or the listener's refusal
-// (notify.ErrRefused: its 4xx but an outage, a 408 or a 429 that something in front of it sent).
+// ErrDelegationRefused marks a broker or delegated reply policy refusal a retry would meet
+// again. It survives the HTTP clients' transport wrappers, which received no upstream response
+// when the broker refused a trade.
+var ErrDelegationRefused = errors.New("answer delegation refused by policy")
+
+// refusedForGood is whether a retry would meet the same refusal: an answer delegation policy
+// refusal, Dispatch's permanent write refusal (also used by the outbox), or the listener's
+// permanent message refusal.
 func refusedForGood(err error) bool {
 	_, permanent := dispatch.PermanentRefusal(err)
-	return permanent || errors.Is(err, notify.ErrRefused)
+	return permanent || errors.Is(err, ErrDelegationRefused) || errors.Is(err, notify.ErrRefused)
 }
 
 // drop ends q with nothing posted.

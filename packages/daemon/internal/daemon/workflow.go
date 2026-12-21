@@ -114,6 +114,7 @@ type workflowRuntime struct {
 	dispatchProject string
 	stateDir        string
 	log             *slog.Logger
+	answers         *answering // nil unless the host check enables it
 	// acts is the acts boot chose (newPaneActs): the outbox makes its workspace acts through them
 	// (newOutbox), and the backfill reads the repositories' spellings through their reader of the
 	// shared clones (paneActs.SharedClones): under a pane user that user's helper owns every shared

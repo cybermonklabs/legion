@@ -247,8 +247,8 @@ func systemPrompt(req Request, bounds config.AnswerBounds) string {
 	b.WriteString("Decline work your tools cannot do, such as work that needs your working copy or a run of your phase: say plainly that you cannot do it now and what it needs, and do not promise to do it later. Say plainly when you do not know.\n\n")
 	b.WriteString("Reply by calling the `reply` tool once, with all three of kind, text and needs. Only your first reply in this form reaches the asker. Text you write outside it reaches no one. " +
 		"The daemon ends this run the moment it takes your reply, so that call then shows as aborted: the reply was taken all the same. The kinds:\n")
-	b.WriteString("- \"answered\": text is your answer to the message; needs is \"\".\n")
-	b.WriteString("- \"not_answered\": you cannot answer from your conversation or what your tools read; text says so to the asker, and needs says what you would need, such as your working copy.\n")
+	b.WriteString("- \"answered\": text is your answer to the message; needs is \"\". Use \"answered\" only for a text that gives what the message asks.\n")
+	b.WriteString("- \"not_answered\": you cannot answer from your conversation or what your tools read; text says so to the asker, and needs says what you would need, such as your working copy. A reply whose text says that you do not know or cannot find what the message asks is \"not_answered\", even when the text adds related facts that you hold.\n")
 	b.WriteString("- \"needs_work\": the message asks for work your tools cannot do; text tells the asker you cannot do it now, and needs names the work.\n")
 	if req.MayAskNothing {
 		b.WriteString("- \"none\": the message asks nothing of you; text is \"\" and needs is \"\".\n")
@@ -299,11 +299,11 @@ type form struct {
 func replySchema(mayAskNothing bool) json.RawMessage {
 	var schema replyArgsSchema
 	schema.Type = "object"
-	schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered" and "needs_work".`
+	schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered" and "needs_work". Use "answered" only for a text that gives what the message asks. A text that says you do not know or cannot find what the message asks is "not_answered", even when it adds related facts that you hold.`
 	schema.Properties.Text.Description = "What the asker reads. Never empty."
 	schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered."
 	if mayAskNothing {
-		schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered", "needs_work" and "none".`
+		schema.Properties.Kind.Description = `The reply's kind, one of "answered", "not_answered", "needs_work" and "none". Use "answered" only for a text that gives what the message asks. A text that says you do not know or cannot find what the message asks is "not_answered", even when it adds related facts that you hold.`
 		schema.Properties.Text.Description = "What the asker reads. Never empty, but for none, where it is empty."
 		schema.Properties.Needs.Description = "For not_answered, what you would need to answer, such as your working copy; for needs_work, the work the message asks for. Never empty for those two kinds; empty for answered and for none."
 	}

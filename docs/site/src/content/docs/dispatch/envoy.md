@@ -523,8 +523,7 @@ the listener sends nothing and answers the `503` with `Retry-After: 1` that says
 not sent and may be sent again later, and the refused hand-off costs the sender nothing. Nothing
 is stored, so nothing is handed off later by itself: the same message sent again is handed off
 once the stream captures the subject again and the listener has read that, at its next read of
-the stream's subjects, which it makes every minute. No Legion daemon writes an answering
-record yet, so until one does the listener hands nothing off. A role is handed off to its newest
+the stream's subjects, which it makes every minute. A role is handed off to its newest
 session whether its issue has left the workflow or not. A message handed off raises no wake
 report, and costs its sender
 what its publish stored, as a send's own publish does. For a role the registry holds no entry
@@ -541,6 +540,11 @@ listener hands nothing off: its grant
 `notifications.legion.<project>.agents.<session>` nor the kept lane `notifications.envoy.kept.>`, so
 a role publish through an edge listener to a role nobody holds is answered as it was before the
 hand-off: `404`, with nothing kept.
+
+A send or publish with `handoff: false` can still be stored for a session or kept for a role,
+but the listener does not hand it to a daemon. The opt-out stays with the stored copy, including
+when it is forwarded or the listener decides it again after waiting for a session.
+
 A role send the API refuses `404` also raises one exception on
 `notifications.envoy.exceptions.notifications.role.<role>`, naming the reason it refused:
 `unclaimed` when nothing claims the role and nothing was kept, or `holder_lapsed` when the claim's
@@ -577,8 +581,7 @@ targeted message's card warns beside its Retry that sending it in a different mo
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
 when its send reports. A target whose lookup carries neither field, and a send the listener then
-refuses or only stores for the stopped session, keeps the answer the listener gave. No Legion
-daemon writes an answering record yet, so until one does no lookup carries either field.
+refuses or only stores for the stopped session, keeps the answer the listener gave.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
@@ -921,8 +924,13 @@ So a daemon that reads only
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
-only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
+With the answer loop on, the daemon also opens a fourth durable consumer per project:
+`legion-go-<token>-answers`, filtering `notifications.legion.<token>.agents.>` for messages the
+listener hands off for the project's stopped agents. The project token is its name in lowercase
+with only letters and digits. With the answer loop off, the daemon does not open this consumer.
+
+A daemon whose `legion.yaml` sets `consumer_names: fresh` uses these as logical names only:
+each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
 carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
 own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
 connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
@@ -981,7 +989,7 @@ A release that renames one of the daemon's consumers adds the old name to those 
 delete goes into the grant before that release reaches the daemon.
 
 The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
+not just the daemon's consumers: a holder of the daemon's seed can read, recreate with another filter,
 and drain any consumer of the stream, every host's listener consumer and another project's daemon
 consumers included. It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,

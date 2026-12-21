@@ -25,7 +25,7 @@ import (
 //
 // Every row publishes through a keep path (PublishStoredAckKeptFor, PublishAckWithinKeptFor), which
 // with no keep (Keep{}) is PublishStoredAck or PublishAckWithin. NATS counts the keep headers a
-// positive keep writes (Keep.header) against the limit as it counts the Nats-Msg-Id, so an envelope
+// positive keep writes (publishHeader) against the limit as it counts the Nats-Msg-Id, so an envelope
 // that fits beside its other headers is refused with the keep headers beside it; the at-limit rows
 // store the same envelope with no keep, with its Nats-Msg-Id and no keep header. Each refusal names
 // the data with every header against the server's limit.
@@ -123,10 +123,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 						case "keep-headers-over-limit":
 							// The data is the at-limit row's, which fits with no keep.
 							keep = KeepFor(3*time.Hour, item.DedupeKey)
-							header := keep.header()
-							if msgID != "" {
-								header.Set(nats.MsgIdHdr, msgID)
-							}
+							header := publishHeader(nil, msgID, keep)
 							headerBytes = (&nats.Msg{Header: header}).Size()
 							if int64(dataSize+headerBytes) <= limit {
 								t.Fatalf("the keep headers leave the envelope at %d bytes against %d", dataSize+headerBytes, limit)

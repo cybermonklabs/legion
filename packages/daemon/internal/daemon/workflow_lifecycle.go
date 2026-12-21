@@ -31,26 +31,36 @@ import (
 // opened and clears it, so a later call — this one retried after an unreachable NATS, or after the
 // NATS auth service refused the service token (natsauth.Credential.WaitsOut) — starts clean rather
 // than leaking the connection this one could not finish setting up. Close comes before
-// natsauth.WithLastError on both failure paths, never after: WithLastError only looks once the
-// connection reports itself closed, and Close does not clear what the connection last recorded.
-func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
+// natsauth.WithLastError on failures: WithLastError only looks once the connection reports
+// itself closed, and Close does not clear what the connection last recorded.
+func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) (err error) {
 	conn, err := w.dial(cfg, nc, natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision))
 	if err != nil {
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
 	w.conn.Store(conn)
+	var handoffs *intake.Handoffs
+	defer func() {
+		if err != nil {
+			conn.Close()
+			w.conn.Store(nil)
+			w.consumers.Close()
+			w.consumers = nil
+			handoffs.Close()
+		}
+	}()
+	natsFailure := func(err error) error {
+		conn.Close()
+		return natsauth.WithLastError(err, conn)
+	}
 	js, err := jetstream.New(conn)
 	if err != nil {
-		conn.Close()
-		w.conn.Store(nil)
-		return fmt.Errorf("open Envoy JetStream: %w", natsauth.WithLastError(err, conn))
+		return fmt.Errorf("open Envoy JetStream: %w", natsFailure(err))
 	}
 	w.log.Info("legion workflow boot stage", "stage", "intake")
 	logIntakeHandlerLimit(ctx, w.log, cfg)
 	heard, err := w.heardAtBoot(ctx)
 	if err != nil {
-		conn.Close()
-		w.conn.Store(nil)
 		return err
 	}
 	// servesNone is whether the live records the boot just read (heardAtBoot) name no repository,
@@ -97,22 +107,27 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
-		conn.Close()
-		w.conn.Store(nil)
-		return natsauth.WithLastError(err, conn)
+		return natsFailure(err)
+	}
+	if w.answers != nil {
+		handoffs, err = intake.OpenHandoffs(ctx, js, w.pool, spec)
+		if err != nil {
+			return natsFailure(err)
+		}
 	}
 	// The decoder's index of the pull requests the issues link is loaded before the consumers run,
 	// so no event of a linked pull request on a branch other than legion/<KEY> is decoded as
 	// nobody's while the index is empty (decision 17); the links the boot reads from Dispatch
 	// change it on commit afterwards (linksTaken).
 	if err := w.loadLinksAtBoot(ctx); err != nil {
-		conn.Close()
-		w.conn.Store(nil)
 		return err
 	}
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
 			"project", cfg.Project)
+	}
+	if w.answers != nil {
+		w.answers.handoffs = handoffs
 	}
 	w.bootID = fmt.Sprintf("%d", time.Now().UnixNano())
 	return nil
@@ -218,6 +233,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	if w.answers != nil {
+		group.Go(func() error {
+			return w.answers.run(running, func(err error) error { return natsauth.WithLastError(err, w.conn.Load()) })
+		})
+	}
 	if w.startFailures != nil {
 		group.Go(func() error {
 			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))
@@ -403,12 +423,11 @@ func (w *workflowRuntime) reconnectWatchdogWith(ctx context.Context, conn connSt
 	}
 }
 
-// closeNATS closes the workflow's Envoy NATS connection, and the connections its consumers opened
-// of their own (intake.Consumers.Close, each fresh consumer name's), and nothing else, so run can
-// close them at the stop's budget without waiting for the rest of stop. It is safe on a nil
-// runtime, as stop is, and safe to call more than once and from any goroutine: nats.Conn.Close and
-// Consumers.Close are idempotent, the connection is read through an atomic pointer, and consumers
-// is written only by the boot, before any goroutine that calls this starts.
+// closeNATS closes the workflow's Envoy NATS connection and the generation connections opened
+// by its intake and answer consumers. It closes nothing else, so run can do this at the stop's
+// budget without waiting for the rest of stop. It is safe on a nil runtime and may be called more
+// than once: the connection is read through an atomic pointer and the consumer handles are
+// written only during boot.
 func (w *workflowRuntime) closeNATS() {
 	if w == nil {
 		return
@@ -416,6 +435,9 @@ func (w *workflowRuntime) closeNATS() {
 	w.consumers.Close()
 	if conn := w.conn.Load(); conn != nil {
 		conn.Close()
+	}
+	if w.answers != nil {
+		w.answers.handoffs.Close()
 	}
 }
 

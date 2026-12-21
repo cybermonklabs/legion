@@ -258,6 +258,9 @@ filegroup(
     srcs = [
         # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
         ".omp-pin",
+        # answer-loop-reads.test.ts's A13 row runs the guide's answering rollback block, which
+        # answer-loop.sh's a13_disable_base_answers reads from this page.
+        "docs/rollbacks/sections/rolling-back-below-the-release-that-answers-for-a-stopped-agent.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -652,7 +655,9 @@ filegroup(
         "//packages/daemon/internal/agenthistory:all_files",
         "//packages/daemon/internal/alertline:all_files",
         "//packages/daemon/internal/answer:all_files",
+        "//packages/daemon/internal/answerchains:all_files",
         "//packages/daemon/internal/answerloop:all_files",
+        "//packages/daemon/internal/answerrunner:all_files",
         "//packages/daemon/internal/api:all_files",
         "//packages/daemon/internal/apifixture:all_files",
         "//packages/daemon/internal/appauth:all_files",

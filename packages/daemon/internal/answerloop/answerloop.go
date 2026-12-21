@@ -339,15 +339,19 @@ type Config struct {
 	PassOn    PassOn
 	Decisions Decisions
 	Wakes     Wakes
+	// ReplyDispatch and ReplyEnvoy bind direct writes to their source session. With no
+	// delegation on that service, the loop uses Dispatch or Envoy as before.
+	ReplyDispatch func(session string) Dispatch
+	ReplyEnvoy    func(session string) Envoy
 	// DispatchTools opens each answer's dispatch tool; nil is a daemon that found no dispatch
 	// command (or no bun for it), whose answers are offered gh alone.
 	DispatchTools DispatchTools
 	// WebSearchTools opens each answer's web_search tool; nil is a daemon whose answers configures
 	// none (config.Answers.WebSearchOff), whose answers are offered no web_search tool.
 	WebSearchTools WebSearchTools
-	// AppID is the configured id of a role's GitHub App (config.GitHubApps), which the gh tool's
-	// log line names.
-	AppID func(claim.Role) string
+	// AppID is the configured id of the GitHub App a role acts as on an issue (config.GitHubApps),
+	// which the gh tool's log line names.
+	AppID func(ctx context.Context, issue string, role claim.Role) string
 	// Answer answers one question as its agent, on the agent's own session: the daemon's engine,
 	// (*answer.Engine).Answer.
 	Answer func(ctx context.Context, req answer.Request) (answer.Reply, error)
@@ -714,17 +718,16 @@ func answeredNote(o Origin) string {
 // stored for nobody. An asker whose claim the daemon released is given the answer through Wakes
 // instead (Receive).
 //
-// A send the listener refuses for good (notify.ErrRefused: it knows no such session) is logged and
-// the message dropped, which keepForAsker answers (dropped): no later delivery of it would fare
-// better. Any other failure is an error, so the hand-off comes again.
+// If the listener or the broker refuses the send permanently, log the refusal and drop the
+// message. A later delivery cannot succeed. Return other failures for the hand-off to retry.
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
-	err = l.cfg.Envoy.Send(ctx, notify.Message{
+	err = l.replyEnvoy(d.Sender).Send(ctx, notify.Message{
 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
 		IdempotencyKey: d.Identity, LiveOnly: true,
 	})
 	switch {
-	case errors.Is(err, notify.ErrRefused):
-		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: the listener refused it",
+	case errors.Is(err, notify.ErrRefused), errors.Is(err, ErrDelegationRefused):
+		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: delivery was refused",
 			"delivery", d.Identity, "session", conv.Session, "error", err)
 		return true, nil
 	case err != nil:
@@ -733,6 +736,13 @@ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.Ag
 	l.cfg.Log.Info("answers: the loop's own answer is sent to the asking agent's session again, for the listener to keep",
 		"delivery", d.Identity, "issue", conv.Issue, "role", conv.Role, "session", conv.Session)
 	return false, nil
+}
+
+func (l *Loop) replyEnvoy(session string) Envoy {
+	if l.cfg.ReplyEnvoy != nil {
+		return l.cfg.ReplyEnvoy(session)
+	}
+	return l.cfg.Envoy
 }
 
 // conversationFor is the conversation a hand-off is answered from: for a message to a role, the

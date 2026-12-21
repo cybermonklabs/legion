@@ -20,6 +20,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -1658,17 +1660,22 @@ func TestClientBoundsEveryCall(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	client := New(server.URL, BearerTransport(dispatchToken, nil))
-	client.timeout = 20 * time.Millisecond
-	_, err := client.IssueRow(context.Background(), "LEGION-11")
+	client.timeout = time.Second
+	callErr := make(chan error, 1)
+	go func() {
+		_, err := client.IssueRow(ctx, "LEGION-11")
+		callErr <- err
+	}()
+
+	const bound = 10 * time.Second
+	testwait.ReceiveWithin(t, bound, "the bounded request at the server", "the client never sent it", started)
+	err := testwait.ReceiveWithin(t, bound, "the call's error", "the client's deadline did not end the call", callErr)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("read issue error = %v, want context deadline exceeded", err)
-	}
-	select {
-	case <-started:
-	default:
-		t.Fatal("server never received the bounded request")
 	}
 }
 

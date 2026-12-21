@@ -29,10 +29,8 @@ const (
 	legionHandoffAgents = ".agents."
 )
 
-// isLegionHandoffSubject reports whether subject is a hand-off's: notifications.legion.<project>.
-// agents.<session>. The notification stream retains it for a prospective daemon reader, which no
-// daemon opens yet, so it reaches every listener's durable too, which holds no envelope to deliver
-// there.
+// Daemons consume the hand-off subject separately. The listener's ordinary relay has no
+// envelope to deliver for that subject.
 func isLegionHandoffSubject(subject string) bool {
 	rest, ok := strings.CutPrefix(subject, legionHandoffPrefix)
 	project, sessionID, agents := strings.Cut(rest, legionHandoffAgents)
@@ -518,6 +516,21 @@ func legionHandoffWindow() time.Duration {
 // reads as (sendHandedOff.deliveryStatus), so both hand-offs say the same word for it.
 const legionHandedOffDeliveryStatus = "handed_off"
 
+// The opt-out belongs to the stored message, not its envelope or its dedupe key. A missing
+// header (including on messages stored by older listeners) leaves the hand-off rules unchanged.
+const handoffHeader = "Envoy-Handoff"
+
+func handoffHeaders(optedOut bool) nats.Header {
+	if !optedOut {
+		return nil
+	}
+	return nats.Header{handoffHeader: []string{"false"}}
+}
+
+func storedHandoffOptOut(header nats.Header) bool {
+	return header.Get(handoffHeader) == "false"
+}
+
 // offerAgentDeliveryToLegion offers one agent-subject delivery this listener found no session
 // record for to the stopped Legion agent's daemon, and reports whether that offer was the
 // message's whole outcome. The decision on a message with no record reaches it
@@ -559,7 +572,9 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var read legionEntryRead
-	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID, read: &read})
+	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{
+		envelope: item, session: sessionID, optedOut: storedHandoffOptOut(message.msg.Header), read: &read,
+	})
 	switch {
 	case err != nil:
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{

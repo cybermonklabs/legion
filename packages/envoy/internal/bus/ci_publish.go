@@ -46,7 +46,7 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{topology.CIEventsStream}}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header)
+	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, Keep{}, header)
 }
 
 // APIRequester sends one JetStream API request at a time over a client's connection, as

@@ -88,6 +88,8 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			contract:       api.DaemonAPIVersion(),
 			roleReferences: p.roleReferences,
 			pane:           reads.pane,
+			sessionDSN:     reads.sessionDSN,
+			sessionStorage: reads.sessionDSN != "",
 			log:            log,
 		}
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
@@ -111,6 +113,11 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 			}
 			if err := verify(ctx); err != nil {
 				return err
+			}
+			if gate.sessionDSN != "" {
+				if err := gate.verifySessionTable(ctx); err != nil {
+					return err
+				}
 			}
 			return checkPaneResumeInCWD(ctx, cfg, image)
 		}
@@ -381,6 +388,7 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		AdoptTimeout:            cfg.SlowCommandTimeout,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
+		SessionDSNFile:          cfg.Runtime.Tmux.SessionDSN(),
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
 		PaneUser:                reads.pane,
 		TmuxPath:                reads.tmuxPath,

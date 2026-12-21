@@ -1,6 +1,7 @@
 # lib/model-gateway-url.sh
 
-Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the model gateway's Anthropic endpoint, once it is one a stage proof can use.
+Prints `LEGION_E2E_MODEL_GATEWAY_URL`, the base URL that serves Anthropic's `/v1/messages` with the gateway's own credential.
+Use the LiteLLM root, not the `/anthropic` pass-through.
 [`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh) reads the variable through it.
 The repository carries no default: the operator sets it to the `baseUrl` of the `anthropic` provider in their own gateway route (`~/.omp/agent/models.yml`).
 

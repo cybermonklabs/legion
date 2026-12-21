@@ -205,6 +205,8 @@ type WebSearch interface {
 // where the daemon's record holds one, the issue's pull request), which the gh tool's description
 // and the system prompt name in the words the tool's own refusals use.
 type Agent struct {
+	// Token names the exact claim, including a numbered agent, independently of its base Role.
+	Token   claim.Token
 	Role    claim.Role
 	Issue   string
 	Session string
@@ -274,10 +276,11 @@ type Request struct {
 	// not expand chains or normalize roles in Go. Each chain keeps its selector order.
 	// The engine's judge assignment replaces the request's, and judge's chain stays empty.
 	// The answer starts on the session's recorded model. The daemon's wiring fills these objects
-	// from the agent's settings; nothing in this tree fills them yet. The zero value carries
-	// neither. A project chain whose key the overlay does not name can still apply when Oh My Pi
-	// resumes into the agent's working copy; with no applicable chain, a refused call ends the
-	// answer (ProviderError).
+	// at each question from one read by the pinned Oh My Pi under the asking agent's whole
+	// PI_CONFIG_FILES (internal/daemon's answerWithChains). The zero value carries neither. A
+	// project chain whose key the overlay does not name can still apply when Oh My Pi resumes into
+	// the agent's working copy; with no applicable chain, a refused call ends the answer
+	// (ProviderError).
 	FallbackChains FallbackChains
 	// GH runs the gh tool's calls.
 	GH GH
@@ -413,7 +416,7 @@ func New(cfg Config) (*Engine, error) {
 		return nil, errors.New("answer: answers has no answer_seconds, model_calls or output_tokens bound")
 	}
 	e := &Engine{
-		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: filepath.Join(cfg.Dir, "work"), keyDir: filepath.Join(cfg.Dir, "keys-cwd"),
+		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: WorkDirectory(cfg.Dir), keyDir: filepath.Join(cfg.Dir, "keys-cwd"),
 		answers: cfg.Answers, environ: cfg.Environ, start: cfg.Start, log: cfg.Log, running: map[string]*answering{},
 	}
 	if e.log == nil {
@@ -435,6 +438,10 @@ func New(cfg Config) (*Engine, error) {
 	}
 	return e, nil
 }
+
+// WorkDirectory is the work directory of the engine whose directory is dir (Config.Dir), in which
+// the engine makes each answer's working directory (Engine.workDir).
+func WorkDirectory(dir string) string { return filepath.Join(dir, "work") }
 
 // agentDir is Oh My Pi's agent directory under the engine's home, which holds the routes and the
 // settings.

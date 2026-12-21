@@ -54,7 +54,10 @@ type overrides struct {
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
 	// nkey seed is read from when the configuration names no file; nil is the process's.
-	environ []string
+	environ                []string
+	startConversationProxy startConversationProxy // nil starts a real Cloud SQL proxy
+	// answerLaunch supplies the boot wait and relay executable. A zero value uses both defaults.
+	answerLaunch answerLaunchOptions
 	// orphanSweep is how often orphans are reconciled; zero is orphanSweepInterval.
 	orphanSweep time.Duration
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
@@ -548,6 +551,8 @@ type plan struct {
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
+	registered              func(context.Context, supervise.Claim)
+	answers                 answersReads
 	// claimWriteRefused tells the workflow of a claim write the store refused for good, once for
 	// each refusal, which tells the roles providerErrorRunReached's rule names once for each claim,
 	// generation, SQLSTATE and constraint; nil without a workflow, where the refusal's log line is
@@ -569,7 +574,8 @@ type plan struct {
 	// listener is what every call of the daemon's to the Envoy listener presents: the bearer
 	// secrets' ENVOY_TOKEN holds, or the daemon's own broker token. run sets it once boot has
 	// settled the daemon's credentials (settleCredentials), before anything calls the listener.
-	listener listenerCredential
+	listener          listenerCredential
+	answerDelegations *answerDelegations
 	// nats is the user the daemon's own NATS connection authenticates as (natsConnection); no launch
 	// carries its seed unless it is the pane seed.
 	nats natsConnection
@@ -806,7 +812,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		answers: reads.answers,
+		tools:   reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,

@@ -92,7 +92,7 @@ func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *
 	harness, _ := heldSessionHarness(t, client)
 	const role = "resolution-guard-down"
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
-	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}, false); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
@@ -405,18 +405,17 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	rig.cfg.clock = rig.clk
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
 	item.SourceSession = "ses_" + role + "_sender"
-	// Kept on the rig's clock, which bounds the keep's publish (roleKeepPublishWindow) on a fake
-	// nothing moves, so a loaded machine does not end the rig's setup.
-	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{})
+	// The keep's publish window runs on the test clock, so load cannot end the rig's setup.
+	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{}, false)
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	rig.kept = kept
 	claimRoleWith(t, harness, rig.holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 	start := forward(client, rig.clk)
-	rig.cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	rig.cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, optedOut bool) (func() (bus.StoredAck, error), error) {
 		rig.forwards.Add(1)
-		return start(subject, item, msgID, timeout, keep)
+		return start(subject, item, msgID, timeout, keep, optedOut)
 	}
 	return rig
 }

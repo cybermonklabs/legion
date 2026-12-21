@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"slices"
 
@@ -44,6 +45,7 @@ type bootReads struct {
 	rolePrompts         []rolePrompt      // the words read for each role with a configured prompt file
 	tmux                tmuxReads         // runtime: tmux
 	sandbox             sandboxReads      // runtime: kubernetes
+	answers             answersReads
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
 	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
 	// answered or finished, or could not read its self-test helper's /proc entry
@@ -267,6 +269,16 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
+	if cfg.Answers != nil {
+		// A pod without a runner needs none of the answer loop's boot dependencies.
+		if answerPodRefusal(*cfg.Answers, lookup) == nil {
+			r.answers, err = readAnswersBoot(cfg, r.tmux, lookup)
+			if err != nil {
+				return bootReads{}, err
+			}
+		}
+		r.answers.dispatch = answersDispatch(lookup, cfg.StateDir, cfg.DispatchURL, cfg.DispatchTokenFile, dispatchInstall, cfg.DispatchTokenBroker)
+	}
 	// A boot probe of the pane user that proved nothing, because it ended before it answered or
 	// finished or this daemon could not read its self-test helper's /proc entry, is the one
 	// warning of the runtime's reads: logged here as the boot reads it, and printed by `legion
@@ -277,6 +289,47 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		r.warnings = append(r.warnings, warning)
 	}
 	return r, nil
+}
+
+type answersReads struct {
+	gh                      string
+	leakCheck, leakCheckTag string
+	backfillDSN             string
+	sessionTableURL         string // Set only after starting the Cloud SQL proxy.
+	dispatch                dispatchFound
+}
+
+func readAnswersBoot(cfg config.Config, tmux tmuxReads, lookup func(string) (string, bool)) (answersReads, error) {
+	var r answersReads
+	var err error
+	if r.gh, err = answersGH(lookup, cfg.StateDir, tmux.tools); err != nil {
+		return answersReads{}, err
+	}
+	if r.leakCheck, r.leakCheckTag, err = answersLeakCheck(cfg.Runtime.Name, cfg.LeakCheck, lookup); err != nil {
+		return answersReads{}, err
+	}
+	r.backfillDSN = tmux.sessionDSN
+	if file := cfg.Answers.ConversationStore.DSNFile; r.backfillDSN == "" && file != "" {
+		r.backfillDSN, err = readPostgresURL("answers.conversation_store.dsn_file", file)
+		if err != nil {
+			return answersReads{}, err
+		}
+	}
+	return r, nil
+}
+
+func readPostgresURL(key, file string) (string, error) {
+	dsn, err := config.ReadSecretPointer(key, file)
+	if err != nil {
+		return "", err
+	}
+	if parsed, err := url.Parse(dsn); err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
+		return "", fmt.Errorf("%s names %s, which holds no postgres:// URL", key, file)
+	}
+	if err := pgdsn.Refusal(key+" names "+file+", whose URL", dsn); err != nil {
+		return "", err
+	}
+	return dsn, nil
 }
 
 // natsConnection is the NATS credential the daemon's own connection presents, as
@@ -327,9 +380,10 @@ func (c natsConnection) log(log *slog.Logger) {
 // environment these were read from; and, where the deployment names a pane user, that user
 // whole.
 type tmuxReads struct {
-	launches map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
-	tmuxPath string                          // the tmux this daemon's runtime runs (tmux.Options.TmuxPath)
-	tools    map[string]string               // nil without a repository
+	launches   map[runtime.Backend]launchReads // Oh My Pi's absent when boot does not run the host's Oh My Pi
+	tmuxPath   string                          // the tmux this daemon's runtime runs (tmux.Options.TmuxPath)
+	tools      map[string]string               // nil without a repository
+	sessionDSN string                          // "" under the files store
 	// environ is the daemon's own environment readTmux read (overrides.environment), which the
 	// runtime builds every pane's out of (tmux.Options.Environ).
 	environ []string
@@ -466,6 +520,11 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	if err := refuseWhatThePaneUserDoesNotOwn(cfg.StateDir, r.pane, log); err != nil {
 		return tmuxReads{}, err
+	}
+	if file := cfg.Runtime.Tmux.SessionDSN(); file != "" {
+		if r.sessionDSN, err = readPostgresURL("runtime.tmux.session_dsn_file", file); err != nil {
+			return tmuxReads{}, err
+		}
 	}
 	return r, nil
 }

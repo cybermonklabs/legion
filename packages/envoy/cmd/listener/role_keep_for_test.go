@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -199,11 +201,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		publish := listener.cfg.keepPublish
 		t.Cleanup(func() { listener.cfg.keepPublish = publish })
 		var keepForSeen time.Duration
-		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep, header nats.Header) (bus.StoredAck, error) {
 			if subject == laneSubject {
 				keepForSeen = keep.For
 			}
-			return publish(ctx, subject, item, msgID, keep)
+			return publish(ctx, subject, item, msgID, keep, header)
 		}
 		answer := postMessage(mux, "publish", token, mustJSON(t, map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "For the next holder", "keep_for": "3h",

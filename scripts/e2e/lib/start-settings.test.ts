@@ -2210,6 +2210,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // the words named after `from` match in any order, each as many times as it is named
   // (withOriginsSorted).
   test("every start's settings can be read, but for the words named here", () => {
+    const answerIssuerOutputs = [
+      '"answer-proof-broker=$account=$work/broker-dispatch"',
+      '"answer-proof-broker=$daemon=$work/broker-registrar-$key"',
+      '"answer-proof-broker=$worker=$work/broker-worker-$key"',
+      '"answer-proof-exchange=$daemon=$work/broker-daemon-$key"',
+    ].join(" ");
+    const issuerOutputReason = "an array whose words come at run time, from";
     const exceptions: { why: string; refused: string[] }[] = [
       {
         why: "process-tree.sh:822-839 assigns local batch fixed single-quoted shell text. The sh -c at :908 takes procs_naming as argv[0], then -e patterns and environment-file paths as positional inputs, not shell source. NAMING_SNAP holds the fixed local snap awk program (:844-852), or the literal BEGIN { exit } (:859), and NAMING_MOVED holds the fixed local moved awk program (:853-854). No caller text is interpolated into shell or awk source; these settings hold programs, not credentials.",
@@ -2413,16 +2420,24 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:438.",
+        why: "The dev OIDC issuer's --token takes an audience, a service-account name and the path where it writes a newly issued token, not a credential value. Both dispatch-identity.sh and answer-loop-broker.sh pass only those three fields through the rig's service helpers.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:909: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+          `scripts/e2e/lib/answer-loop-broker.sh:30: "\${identity_args[@]}": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:439: "$1": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:442: "$@": ${issuerOutputReason} "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:481: "$@": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:199: "$_name": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:468: "\${1}": ${issuerOutputReason} ${answerIssuerOutputs}`,
+          `scripts/e2e/lib/rig.sh:468: "\${@:2}": ${issuerOutputReason} "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" ${answerIssuerOutputs}`,
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, and a build's process ID and registry instance. The messages carry no secret-named setting.",
+        why: "These diagnostics carry a jj version, build-input names and paths, an owner/name repository, a port, a DSN variable's name, or a build's process ID and registry instance. answer-runner-kind.sh and answer-scope-host.sh keep their failure messages for the verdict line. The messages carry no secret-named setting.",
         refused: [
+          'scripts/e2e/answer-runner-kind.sh:147: "$runner_failure": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
+          'scripts/e2e/answer-scope-host.sh:58: "${scope_failure:-run stopped before the check finished}": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$name=$path" "${!2}" "$*" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',
           'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}" "${!pid_var}" "${!instance_var}"',

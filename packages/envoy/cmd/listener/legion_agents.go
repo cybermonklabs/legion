@@ -309,29 +309,41 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, listenerwire.APIError{Code: code, Error: message})
 }
 
-// refuseRegistryWrite answers a write of the Legion agent registry with its refusal, if it has
-// one, and reports whether it answered. The edge refuses every such write 403
-// (edgeLegionWriteRefusal); elsewhere a caller whose credential names a session is refused 403
-// (registryWriteBySession), which logs that refusal to logger. The edge's rule is read first, so
-// a broker token at the edge gets the edge's answer. Each handler that writes the registry calls
-// it before it reads the body, so a refused write writes nothing.
-func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) bool {
+// registryWriteProject checks the caller before the handler reads a write's body. A legacy
+// credential is not project-bound; a verified daemon's broker token is bound to its one project.
+// The edge still refuses every write, and other broker tokens cannot write the registry.
+func registryWriteProject(w http.ResponseWriter, r *http.Request, logger *logging.Logger) (project string, allowed bool) {
 	if refusal := edgeLegionWriteRefusal(r); refusal != nil {
 		refusal.write(w)
-		return true
+		return "", false
+	}
+	if caller, proved := brokerCaller(r); proved && !caller.PersonPod && !caller.Delegated && daemonCaller(r) {
+		project = strings.ToLower(caller.Projects[0])
+		if legionagents.ValidateProject(project) == nil {
+			return project, true
+		}
 	}
 	if refusal := registryWriteBySession(r, logger); refusal != "" {
 		writeJSONError(w, http.StatusForbidden, refusal)
-		return true
+		return "", false
 	}
-	return false
+	return "", true
+}
+
+// refuseRegistryProject is checked for the path's project or for every entry before any write.
+func refuseRegistryProject(w http.ResponseWriter, allowed, requested string) bool {
+	if allowed == "" || allowed == requested {
+		return false
+	}
+	writeJSONError(w, http.StatusForbidden, "a Legion daemon's broker token may write only its own project", "legion_project")
+	return true
 }
 
 // legionAgentSessionHandler serves /v1/legion/agents/sessions/<session_id>. GET answers the
 // session's entry, its replacement within its role token, whether it is live and whether its
 // project answers, or `404 {"error":"unknown legion agent <id>"}` when the bucket holds no entry
 // for it. PUT records the one entry its body holds, whose session_id must be the path's, and
-// answers it as stored, unless it is refused as every registry write may be (refuseRegistryWrite).
+// answers it as stored, unless the caller cannot write its project (registryWriteProject).
 func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
@@ -376,7 +388,8 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
 		case http.MethodPut:
-			if refuseRegistryWrite(w, r, logger) {
+			project, allowed := registryWriteProject(w, r, logger)
+			if !allowed {
 				return
 			}
 			if err := legionagents.ValidateSessionID(sessionID); err != nil {
@@ -389,6 +402,9 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			if entry.SessionID != sessionID {
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
+				return
+			}
+			if refuseRegistryProject(w, project, entry.LegionProject) {
 				return
 			}
 			registry, ok := d.legionAgents.serving(w)
@@ -464,8 +480,7 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 // `{"entries":[…]}` of at most legionagents.MaxBatch entries in a body of at most apiBodyLimit
 // bytes, all validated and checked before the first write, so one bad entry refuses the batch
 // with nothing written. A batch that fails after that answers how many entries were written
-// (writeLegionAgentError). A PUT is first refused as every registry write may be
-// (refuseRegistryWrite).
+// (writeLegionAgentError). A daemon's broker token must cover every entry (registryWriteProject).
 func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -498,7 +513,8 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			}
 			writeJSON(w, http.StatusOK, list)
 		case http.MethodPut:
-			if refuseRegistryWrite(w, r, logger) {
+			project, allowed := registryWriteProject(w, r, logger)
+			if !allowed {
 				return
 			}
 			var body listenerwire.LegionAgentBatch
@@ -508,6 +524,13 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			if body.Entries == nil {
 				writeJSONError(w, http.StatusBadRequest, "entries is required", "entries")
 				return
+			}
+			if project != "" {
+				for _, entry := range body.Entries {
+					if refuseRegistryProject(w, project, entry.LegionProject) {
+						return
+					}
+				}
 			}
 			registry, ok := d.legionAgents.serving(w)
 			if !ok {
@@ -528,16 +551,17 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 // legionProjectHandler serves PUT /v1/legion/projects/<legion_project>: the project's answering
 // record, `{"answering":<bool>,"updated_at":"<RFC 3339 UTC>"}`, which the Legion daemon writes at
 // boot and every minute while it answers for the project's stopped agents (legionagents.Project).
-// It answers the record as stored. It is refused as every registry write may be
-// (refuseRegistryWrite); a path that is not a Legion project token, a body without answering, or
-// an updated_at that is not an RFC 3339 UTC time is a 400; and none writes anything.
+// It answers the record as stored. A daemon's broker token must cover the path's project
+// (registryWriteProject). An invalid project token, missing answering, or invalid UTC timestamp
+// is a 400, with nothing written.
 func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		if refuseRegistryWrite(w, r, logger) {
+		allowedProject, allowed := registryWriteProject(w, r, logger)
+		if !allowed {
 			return
 		}
 		project := strings.TrimPrefix(r.URL.Path, "/v1/legion/projects/")
@@ -547,6 +571,9 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		if err := legionagents.ValidateProject(project); err != nil {
 			writeLegionAgentError(w, err)
+			return
+		}
+		if refuseRegistryProject(w, allowedProject, project) {
 			return
 		}
 		var body listenerwire.LegionProjectRequest

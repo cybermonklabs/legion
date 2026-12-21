@@ -109,6 +109,9 @@ func TestReleasedNumberedAgentsUnansweredQuestionWakesItsOwnClaim(t *testing.T) 
 	r, path := releasedNumberedImplementerRig(t)
 	before := fileContent(t, path)
 	r.answer = func(req answer.Request) (answer.Reply, error) {
+		if req.Agent.Token != numberedImplementerToken || req.Agent.Role != claim.RoleImplementer {
+			t.Errorf("engine agent = %+v, want implementer-2's exact token and base role implementer", req.Agent)
+		}
 		reply := answered(req, "I would need my working copy.")
 		reply.Kind = answer.NotAnswered
 		return reply, nil

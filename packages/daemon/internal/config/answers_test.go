@@ -403,31 +403,29 @@ func TestAnswersThatNameNoProviderLeaveTheLoopOff(t *testing.T) {
 	}
 }
 
-// Under `dispatch_token_broker: true` the daemon's Dispatch credential acts only as its own
-// session, legion-daemon:<PROJECT>, so Dispatch refuses a reply the loop writes in a stopped
-// agent's name, and the loop's dispatch tool has no Dispatch token for an agent's session. A
-// Kubernetes file that sets the broker and a complete `answers` block loads with the loop off, as
-// with no block, and one warning, the broker line, which stands alone where the block names no
-// provider and no store either. Its control, the same file with dispatch_token_file in place of
-// the broker, turns the loop on and warns of nothing.
-func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
-	const answersOffBroker = "answers is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:LEGSMOKE; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without answers"
+// Complete Kubernetes answers stay on under the broker. Incomplete settings still get their own
+// warning.
+func TestAnswersBesideTheDispatchTokenBrokerStayOn(t *testing.T) {
 	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
 	complete := answersBlock(anthropicByFile, opusPrice, daemonDSNFile)
-	for name, block := range map[string]string{
-		"a complete block":                      complete,
-		"a block with no provider and no store": "answers:\n  providers: {}\n",
+	for _, tc := range []struct {
+		name, block string
+		on          bool
+		warnings    []string
+	}{
+		{"a complete block", complete, true, nil},
+		{"a block with no provider and no store", "answers:\n  providers: {}\n", false, []string{answersOffNoModel + answersOffNoStoreEither}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeAnswersFile(t, broker+block), noEnv)
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeAnswersFile(t, broker+tc.block), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
-			if !cfg.DispatchTokenBroker || cfg.Answers != nil {
-				t.Errorf("DispatchTokenBroker = %t, Answers = %+v; want the broker on and nil: under the broker, no loop", cfg.DispatchTokenBroker, cfg.Answers)
+			if !cfg.DispatchTokenBroker || (cfg.Answers != nil) != tc.on {
+				t.Errorf("broker on = %t, answers on = %t; want true, %t", cfg.DispatchTokenBroker, cfg.Answers != nil, tc.on)
 			}
-			if !reflect.DeepEqual(cfg.Warnings, []string{answersOffBroker}) {
-				t.Errorf("Warnings = %#v, want the one line %q", cfg.Warnings, answersOffBroker)
+			if strings.Join(cfg.Warnings, "\n") != strings.Join(tc.warnings, "\n") {
+				t.Errorf("warnings = %q; want %q", cfg.Warnings, tc.warnings)
 			}
 		})
 	}
@@ -441,6 +439,21 @@ func TestAnswersBesideTheDispatchTokenBrokerLeaveTheLoopOff(t *testing.T) {
 				cfg.DispatchTokenBroker, cfg.Answers, cfg.Warnings)
 		}
 	})
+}
+
+func TestTmuxAnswersNeedBrokerPodRegistration(t *testing.T) {
+	complete := answersBlock(anthropicByFile, opusPrice, "")
+	cfg, err := LoadForValidation(writeAnswersFile(t, minimalFile+brokerOn+complete), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if !cfg.DispatchTokenBroker || cfg.Answers != nil {
+		t.Errorf("broker on = %t, answers = %+v; want broker on and answers off", cfg.DispatchTokenBroker, cfg.Answers)
+	}
+	if got := strings.Join(cfg.Warnings, "\n"); !strings.Contains(got, "tmux sessions have no broker pod registration") ||
+		!strings.Contains(got, "without Dispatch") {
+		t.Errorf("warnings = %q; want the missing registration and the no-Dispatch memory probe", got)
+	}
 }
 
 // A block that names no model provider is still read whole and held to every rule that does not
@@ -489,9 +502,11 @@ func TestAnswersThatNameNoProviderStillRefuseAMalformedBlock(t *testing.T) {
 // Every shape the block may not take is refused naming the key, an unknown key by its full dotted
 // name.
 func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, block, want string }{
 		{"not a mapping", "answers: on\n", "answers must be a mapping"},
 		{"an unknown key", answersBlock(anthropicByFile, opusPrice, "  model: anthropic/claude-opus-5-5\n"), "unknown key answers.model"},
+		{"a relative runner_socket", answersBlock(anthropicByFile, opusPrice, "  runner_socket: run/runner.sock\n"), "answers.runner_socket must be an absolute path"},
 		{"no providers, a model priced", "answers:\n  prices:\n" + opusPrice, "answers.prices.anthropic/claude-opus-5-5 prices a model of anthropic, which answers.providers does not name, so the loop never calls it; remove it or configure the provider"},
 		{"a provider written with no value", answersBlock("    anthropic: null\n", opusPrice, ""), noEndpoint},
 		{"providers not a mapping", "answers:\n  providers: [anthropic]\n  prices:\n" + opusPrice, providersNoMapping},
@@ -523,6 +538,7 @@ func TestAnswersRefusesEachMalformedShapeByName(t *testing.T) {
 		{"an unknown conversation_store key", answersBlock(anthropicByFile, opusPrice, "  conversation_store: {password: hunter2}\n"), "unknown key answers.conversation_store.password"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := LoadForValidation(writeAnswersFile(t, minimalFile+tc.block), noEnv)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("LoadForValidation = %v, want %q", err, tc.want)

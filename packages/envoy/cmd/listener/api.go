@@ -1188,6 +1188,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		hasEntry := err == nil
 		var known session.KnownSession
+		optedOut := optedOutOfHandoff(body)
 		// wakeOwed is a send whose target has no entry and whose message no daemon took: it owes
 		// the target's agent wake, which wake reports at each answer from the point the wake is
 		// owed, before the answer is written (the request's line names the sender of a charge that
@@ -1220,7 +1221,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// in the agent's place is not the agent connected.
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+				optedOut: optedOut || request.ConnectedOnly, read: &entryRead,
 			}, record, sender, &item)
 			if handoffErr != nil {
 				record.refuseBusUnavailable(w, handoffErr)
@@ -1314,11 +1315,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// A send that names its idempotency_key is stored once under it whatever the key's form, so
 		// a caller answered 503 maybe_stored that sends again under that key is answered the copy
 		// the first send stored (listenerwire.CodeMaybeStored).
+		header := handoffHeaders(optedOut)
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if body.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep, header)
 			}
-			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
+			return d.client.PublishAckWithHeader(ctx, item, keep, header)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err != nil {
@@ -1966,10 +1968,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
-		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
-		// the subjects that read kept, so a read landing between cannot set them apart. A core
-		// answer leaves both counts out: no read for this request found the topic uncaptured, so
-		// whether a stream stores the message is unknown (recipientCounts). The counts are of the
+		// The send and the counts take the transport's one judgement, on the subjects that
+		// read kept, so a read landing between cannot set them apart. A core answer leaves
+		// both counts out: no read for this request found the topic uncaptured, so whether a
+		// stream stores the message is unknown (recipientCounts). The counts are of the
 		// moment of the publish, read from memory alone but for a controller notice lane's role
 		// claim, read once, so they cost any other publish below no JetStream request. Only this
 		// branch counts: a role send names its holder, and a refused topic reaches nobody. A Legion
@@ -1991,11 +1993,12 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// daemon's state message names its outbox row there, a sequence of its own store, which a
 		// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
 		// store's new message as the old one's repeat.
+		header := handoffHeaders(optedOutOfHandoff(request.MessageBody))
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if request.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
+				return d.client.PublishAckByKeyOnWithHeader(ctx, item, jetStream, bus.Keep{}, header)
 			}
-			return d.client.PublishAckOn(ctx, item, jetStream)
+			return d.client.PublishAckOnWithHeader(ctx, item, jetStream, bus.Keep{}, header)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
 		if err != nil {

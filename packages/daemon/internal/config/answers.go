@@ -43,17 +43,18 @@ var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 
 // Answers is the settled `answers` block: what the daemon's model loop needs to answer a question
 // to an agent that is not running, from that agent's own conversation. Config.Answers is nil when
-// the file sets none, or sets one that names no model provider (answersOffWithNoProvider) or no
-// connection to the conversation store its runtime.kubernetes.session_store reads through
-// (answersOff), or sets one beside `dispatch_token_broker: true` (answersOffUnderBroker), and the
-// loop is then off.
+// the file sets none, names no model provider or no conversation-store connection, or the broker
+// cannot delegate a tmux session's identity.
 type Answers struct {
 	// RoutesFile is `answers.routes_file`, the Oh My Pi model-routes file (models.yml) the
 	// deployment's agents read, an absolute path: an absolute one kept as written, and a relative
 	// one resolved against the file's directory, and against the working directory too where the
 	// file was named by a relative path. The loader read it for the names of its providers, which
-	// Providers is keyed by; no daemon code reads it after the load yet.
+	// Providers is keyed by. The answer engine reads it to build its own model routes.
 	RoutesFile string
+	// RunnerSocket is the absolute path of the sidecar socket the daemon relays Oh My Pi to.
+	// With no path, the daemon runs Oh My Pi on its host, or disables the loop in a Kubernetes pod.
+	RunnerSocket string
 	// Providers are the model providers the loop may call, each by the name RoutesFile gives it,
 	// with its endpoint and its key. A provider of RoutesFile that is not here is not called.
 	Providers map[AnswerProvider]AnswerEndpoint
@@ -80,7 +81,7 @@ type AnswerWebSearch struct {
 
 // WebSearchOff is why the loop offers no web_search tool, "" where it offers one: the file sets no
 // answers.web_search block, or answers.providers names no anthropic, the provider every search runs
-// on. No daemon code calls it yet; nothing else of the block changes for it.
+// on.
 func (a Answers) WebSearchOff() string {
 	if a.WebSearch == nil {
 		return "no " + webSearchKey + " block (set its model and price_per_search)"
@@ -144,14 +145,20 @@ type AnswerPrice struct {
 
 // ConversationStore is the settled `answers.conversation_store`: the daemon's own way into the
 // database the deployment's conversations live in. Under runtime.kubernetes.session_store postgres,
-// DSNFile is the file holding that database's postgres:// URL, kept as an absolute path that no
-// daemon code reads yet: an absolute one as written, and a relative one resolved against the
-// file's directory, and against the working directory too where the file was named by a relative
-// path (absoluteUnderConfig); under runtime.tmux.session_store postgres it is
-// runtime.tmux.session_dsn_file, kept the same way (resolveTmux), the file the daemon is to share
-// with its panes. Under cloudsql-iam, Database is the instance and database
-// runtime.kubernetes.session_database names with the IAM login the daemon signs in as. Both are
-// empty under runtime tmux's files store, whose conversations are files on the daemon's own host.
+// DSNFile holds that database's postgres:// URL. The loader does not read the file.
+// It keeps an absolute path as written. It resolves a relative path against the config file's
+// directory, and against the working directory too if the config file path was relative
+// (absoluteUnderConfig). Daemon boot reads the URL for backfill.
+// Under postgres, the answer loop reads the DSN file again at each session lookup
+// (answerloop's sessionStore). Each answer's Oh My Pi reads it to resume the session.
+// Under runtime.tmux.session_store postgres, DSNFile is runtime.tmux.session_dsn_file, resolved the
+// same way (resolveTmux) and shared by the panes and the answer engine.
+// Under cloudsql-iam, Database is the instance and database runtime.kubernetes.session_database
+// names with the IAM login the daemon signs in as. The answer loop uses the Cloud SQL proxy's
+// client URL (ompsessions.Endpoint.ClientURL) to look up sessions. Each answer's Oh My Pi reads
+// the DSN file the daemon writes beside the proxy socket.
+// Both are empty under runtime tmux's files store, whose conversations are files on the daemon's
+// own host.
 type ConversationStore struct {
 	DSNFile  string
 	Database ompsessions.Database
@@ -189,7 +196,9 @@ func defaultAnswerBounds() AnswerBounds {
 // `answers.providers` in the file's order, one written with no value among them, each of which
 // the routes file must name.
 type answersFile struct {
-	routesFile   string
+	routesFile string
+	// runnerSocket is the optional absolute path read by readAnswers without opening the socket.
+	runnerSocket string
 	providers    map[AnswerProvider]AnswerEndpoint
 	providerKeys []providerKey
 	prices       map[string]AnswerPrice
@@ -226,6 +235,12 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	read := &answersFile{}
 	if read.routesFile, err = optionalString(fields["routes_file"], key+".routes_file"); err != nil {
 		return nil, err
+	}
+	if read.runnerSocket, err = optionalString(fields["runner_socket"], key+".runner_socket"); err != nil {
+		return nil, err
+	}
+	if read.runnerSocket != "" && !filepath.IsAbs(read.runnerSocket) {
+		return nil, fmt.Errorf("%s.runner_socket must be an absolute path", key)
 	}
 	if read.providers, read.providerKeys, err = readAnswerProviders(fields["providers"], key+".providers"); err != nil {
 		return nil, err
@@ -549,17 +564,9 @@ func readNumber(value *yaml.Node, key string) (*float64, error) {
 // directory too where the file was named by a relative path (a refusal naming the key where the
 // working directory cannot be read), the routes file read and every key of `answers.providers`
 // held to a provider it names (checkRoutesFile), and the conversation store the runtime's own
-// store needs (conversationStoreOf). A block that names no model provider, or no such store, or
-// that the file sets beside `dispatch_token_broker: true`, leaves cfg.Answers nil, the loop off as
-// with no block, and adds one line to cfg.Warnings saying why: the broker line whatever else is
-// missing, since under the broker nothing the block names turns the loop on; else the provider
-// line when both are missing, since without a provider no store would turn the loop on. Every
-// other key of the block was already read and held to its rules, and a routes file that is set is
-// read and a conversation_store key the runtime does not use is refused before any line, so a
-// malformed block is refused, never turned off.
-//
-// It reads cfg.DispatchTokenBroker, so the order of resolve matters: resolve settles that field
-// (resolveDispatchTokenBroker) before it settles `answers`.
+// store needs (conversationStoreOf). Missing providers or store settings turn the loop off with
+// a warning. The broker also turns it off under tmux, whose sessions lack verified pod
+// registration. A malformed block is refused rather than reported as off.
 func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	read := file.Answers
 	if read == nil {
@@ -580,10 +587,11 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case cfg.DispatchTokenBroker:
-		off = answersOffUnderBroker(cfg.Project)
-	case len(read.providers) == 0:
+	if cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux" {
+		cfg.Warnings = append(cfg.Warnings, answersOffUnderTmuxBroker)
+		return nil
+	}
+	if len(read.providers) == 0 {
 		// With no connection to the conversation store either, the line names both things to
 		// set, so an operator who follows it meets no second line at the next boot.
 		if off != "" {
@@ -598,6 +606,7 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	answers := &Answers{
 		RoutesFile:        routesFile,
+		RunnerSocket:      read.runnerSocket,
 		Providers:         make(map[AnswerProvider]AnswerEndpoint, len(read.providers)),
 		Prices:            read.prices,
 		ConversationStore: store,
@@ -760,14 +769,4 @@ const answersOffWithNoProvider = answersKey + " is set, but the answer loop is o
 // connection to the conversation store either.
 const answersOffAndNoStore = ", and " + conversationStoreKey + " to the daemon's connection to the conversation store as well"
 
-// answersOffUnderBroker is the warning for a file that sets `answers` beside
-// `dispatch_token_broker: true`. The broker's token proves only the daemon's own session,
-// legion-daemon:<project> (internal/dispatch's DaemonSession), so Dispatch refuses with it every
-// reply the loop writes there in a stopped agent's name; and the loop's dispatch tool has no
-// Dispatch token for an agent's session, since the broker leaves dispatch_token_file unset. No key
-// of the block turns the loop on then, so the line names none. A warning, not a refusal, for the
-// reason answersOff gives: such a deployment boots as it does without the block.
-func answersOffUnderBroker(project string) string {
-	return fmt.Sprintf("%s is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:%s; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without %s",
-		answersKey, project, answersKey)
-}
+const answersOffUnderTmuxBroker = answersKey + " is set, but the answer loop is off: tmux sessions have no broker pod registration, so the daemon cannot get a delegation token; use the Kubernetes runtime for stopped-agent answers. Local memory probes still work without Dispatch."

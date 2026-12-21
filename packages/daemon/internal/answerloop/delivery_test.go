@@ -1,11 +1,14 @@
 package answerloop
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
 // answerHandoff is the loop's own answer handed back to this daemon: the message the answer one
@@ -75,6 +78,36 @@ func TestTheLoopsOwnAnswerIsKeptForAStoppedAsker(t *testing.T) {
 	}
 	if after := fileContent(t, path); after != before {
 		t.Errorf("the asker's conversation was written to:\n%s", strings.TrimPrefix(after, before))
+	}
+}
+
+type rejectedAnswerSender struct {
+	Envoy
+	err error
+}
+
+func (s rejectedAnswerSender) Send(context.Context, notify.Message) error { return s.err }
+
+func TestKeepingAnAnswerDropsOnlyPermanentDelegationRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		drop bool
+	}{
+		{"policy refused the sender", ErrDelegationRefused, true},
+		{"broker unavailable", errors.New("broker unavailable"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			r.conversation("ses_asker", testerToken, 0)
+			r.loop.cfg.ReplyEnvoy = func(string) Envoy { return rejectedAnswerSender{err: tc.err} }
+			h := answerHandoff("ses_asker", "ses_tester", "evt-9", "agent.ses_asker.k9",
+				"Plum.\n\n"+intake.AnswerMarker+"k9 -->")
+			dropped, err := r.loop.Receive(r.ctx, h, nil)
+			if dropped != tc.drop || (tc.drop && err != nil) || (!tc.drop && !errors.Is(err, tc.err)) {
+				t.Errorf("Receive = (%t, %v); want dropped = %t, and only an outage returned for retry", dropped, err, tc.drop)
+			}
+		})
 	}
 }
 

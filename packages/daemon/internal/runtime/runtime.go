@@ -481,6 +481,15 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// LaunchOverlayReader reads the complete PI_CONFIG_FILES list a launch gives the claim's role.
+// Variants are the arms resolved for that launch. A retained pod can supply a different list from
+// current configuration. An empty list is a successful answer, not a request for a fallback.
+// The read needs no process locator and starts or changes nothing. An error means no list is known.
+// Runtimes that do not implement this use the configured operator, role and variant overlays.
+type LaunchOverlayReader interface {
+	LaunchOverlays(ctx context.Context, token claim.Token, role claim.Role, variants []Variant) ([]string, error)
+}
+
 // MemoryKillReportWaiter joins a runtime's pending memory-kill report workers, including their loss
 // warnings, after the runtime is cancelled. The daemon calls it during cleanup even if Observe
 // never began. Runtimes without report workers need not implement it.

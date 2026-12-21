@@ -64,6 +64,7 @@ docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md	no
 docs/kubernetes/selecting-the-store.md	no
 docs/kubernetes/session-store.md	no
 docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md	no
+docs/kubernetes/the-answer-loop.md	no
 docs/kubernetes/the-controller.md	no
 docs/kubernetes/the-daemons-kubernetes-request-rate.md	no
 docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md	no
@@ -457,6 +458,7 @@ docs/rollbacks/20261207090000_request_asker.md	no
 docs/rollbacks/20261208143936_step_commits.md	no
 docs/rollbacks/20261209121943_production_close_notice.md	no
 docs/rollbacks/README.md	no
+docs/rollbacks/sections/rolling-back-below-the-release-that-answers-for-a-stopped-agent.md	no
 docs/rollbacks/sections/rolling-back-below-the-release-that-ends-an-issue-pods-grown-agent.md	no
 docs/rollbacks/sections/rolling-back-below-the-release-that-guards-an-issue-pods-memory.md	no
 docs/rollbacks/sections/rolling-back-below-the-release-that-guards-the-controllers-pods-memory.md	no

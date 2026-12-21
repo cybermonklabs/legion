@@ -741,10 +741,12 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // delete is the end of a notice of a pod no path can read on the store's record of that read
 // (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
 // the notice ended that stays; so only an architect's or a controller's notice has its payload
-// decoded here. The one line, at Error once the finish commits, is what says the message is lost:
-// it names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
-// owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
-// does.
+// decoded here, and a message for a released agent, whose person's decision, where it carries one,
+// goes on before the finish as at the row's other undelivered ends (passRefusedDecision), since it
+// is no word about the refusal but the decision itself, which would otherwise reach nobody. The
+// one line, at Error once the finish commits, is what says the message is lost: it names the row,
+// its kind, its issue, its attempts and the refusal. An architect's notice for an owner step still
+// ends its notice beside the delete (finishOwnerStep), as every end of such a row does.
 //
 // A status row Dispatch refused finishes so it no longer holds its issue's later writes back. Its
 // reason and its status are two writes, and the one the issue's lifecycle stands on is the
@@ -796,6 +798,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			// at once (expediteNextRoleMessage). refusedNoReaderEnd writes nothing for a role
 			// message.
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
+		}
+		if row.Kind == record.OutboxKindAgentMessage {
+			// The one follow-up of a refused message for a released agent is the person's decision
+			// it carries, which would otherwise reach nobody (passRefusedDecision). It is passed in
+			// a transaction of its own before the finish, as at the row's other undelivered ends,
+			// and marked by the decision's id, so a run whose finish does not commit passes nothing
+			// again.
+			if err := r.passRefusedDecision(ctx, row); err != nil {
+				return err
+			}
 		}
 		return r.endRefused(ctx, row, follow, func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
@@ -1544,6 +1556,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeQueueRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
+	case record.AgentMessage:
+		return r.agentMessage(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:

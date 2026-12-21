@@ -289,17 +289,18 @@ func OutboxLanes() []OutboxLane {
 var roleWaitKinds = []OutboxKind{
 	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
+	OutboxKindAgentMessage,
 }
 
 // WaitsForRole is whether a row of kind publishes a message to one role's Envoy topic: an
 // architect's notice, a controller's notice, the merger's message that its pull request left the
 // merge queue, a merge forward's message, a hook's words, the end of a phase, a review cap's
-// prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
-// other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
-// that run, a row whose message the listener refused for the message itself (messageRefused,
-// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
-// names every kind the lanes run with its answer, so a kind added to a lane fails it until
-// somebody decides which it is.
+// prompt, a role message (a merge-conflict notice among them), an update round's ask and a message
+// the answer loop gives a released agent. Every other kind publishes to no role and answers false.
+// internal/daemon's settle reads it to end, at that run, a row whose message the listener refused
+// for the message itself (messageRefused, permanentRefusal, finishRefused).
+// internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait names every kind the lanes run
+// with its answer, so a kind added to a lane fails it until somebody decides which it is.
 func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
 }

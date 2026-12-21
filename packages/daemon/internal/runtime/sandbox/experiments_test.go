@@ -281,3 +281,40 @@ func TestAKeptPodMissingOneArmsMountDropsThatArmAndLeavesItOut(t *testing.T) {
 		t.Errorf("the kept launch names %s=%q, want %q: beta's overlays are not in its pod", runtime.SpendArmsAttribute, got, want)
 	}
 }
+
+func TestLaunchOverlaysKeepsHeldFilesOfAPartialArm(t *testing.T) {
+	t.Parallel()
+	built := func(o *Options) {
+		operatorTells(o, sharedOverlay)
+		mountOverlay(o, "operator-overlay", sharedOverlay, "overlay.yml")
+		mountOverlay(o, "role-tester", testerOverlay, "tester.yml")
+		mountOverlay(o, "arm-alpha", armOverlay, "alpha.yml")
+		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
+		o.ExperimentVariants = alphaArms()
+	}
+	g := newRig(t, nil, withWaitsToTheDeadline(), withOptions(built))
+	spec := drawnIntoAlpha(t)
+	loc := g.spawn(spec)
+	r2 := restartedOver(t, g, loc, func(o *Options) {
+		built(o)
+		mountOverlay(o, "arm-added", projectOverlay, "project.yml")
+		o.ExperimentVariants[0].ConfigFiles = []string{armOverlay, projectOverlay}
+	})
+	spec.Variants[0].ConfigFiles = []string{armOverlay, projectOverlay}
+	queried, err := r2.LaunchOverlays(g.ctx, spec.Claim, spec.Role, spec.Variants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := g.resumeNext(loc, &spec)
+	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("Resume replaced %s with %s, want the retained pod", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+	}
+	env := startEnv(startSent(t, g, 2))
+	want := []string{sharedOverlay, testerOverlay, armOverlay}
+	if !slices.Equal(queried, want) || env["PI_CONFIG_FILES"] != strings.Join(want, ":") {
+		t.Errorf("LaunchOverlays = %q, actual PI_CONFIG_FILES = %q, want every held file %q, including the partial arm's", queried, env["PI_CONFIG_FILES"], want)
+	}
+	if strings.Contains(env[runtime.SpendAttributesVariable], runtime.SpendArmsAttribute+"=") {
+		t.Errorf("spend attributes = %q, want no carried arm: one of alpha's files is absent", env[runtime.SpendAttributesVariable])
+	}
+}

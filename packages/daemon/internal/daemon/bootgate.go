@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -167,6 +168,13 @@ type pluginGate struct {
 	// skipAgentModels leaves the prompt-named task agents' models unresolved (ImageProbe's
 	// SkipAgentModels); every other gate holds each agent to its own model.
 	skipAgentModels bool
+	// sessionDSN is the database URL every pane uses under tmux postgres, whose session table the
+	// daemon reads over its own connection (verifySessionTable).
+	sessionDSN string
+	// sessionStorage makes verify also prove the Oh My Pi build carries the session.storage setting
+	// (verifySessionStorage), as panes that keep their sessions in Postgres need. It travels in
+	// the gate request, so under a pane user the probe runs as that user with the rest of verify.
+	sessionStorage bool
 	// stdin is each probe's standard input; nil is /dev/null. When it is a terminal this process
 	// holds the foreground of, each attempt runs as the terminal's foreground job, and its stderr
 	// is also copied to echo, so a launch prefix's prompt is seen and can be answered (terminalJob).
@@ -289,6 +297,25 @@ func (g pluginGate) verify(ctx context.Context) error {
 	g.log.Info("boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy",
 		"lane", lane.described, "manifest", lane.manifest, "version", plugin.version, "daemonApiVersion", g.contract,
 		"envoyInterface", from.envoyInterface, "envoyFrom", from.envoy)
+	if g.sessionStorage {
+		return g.verifySessionStorage(ctx)
+	}
+	return nil
+}
+
+// verifySessionTable reads the panes' session table over this daemon's own connection, so a boot
+// refuses a database that does not answer or whose table Oh My Pi could not use.
+func (g pluginGate) verifySessionTable(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, g.timeout)
+	defer cancel()
+	conn, err := ompsessions.ConnectURL(ctx, g.sessionDSN)
+	if err != nil {
+		return fmt.Errorf("%s: the session database runtime.tmux.session_dsn_file names does not answer: %w", g.label(), err)
+	}
+	defer conn.Close(context.Background())
+	if err := ompsessions.Probe(ctx, conn); err != nil {
+		return fmt.Errorf("%s: the session database runtime.tmux.session_dsn_file names: %w", g.label(), err)
+	}
 	return nil
 }
 
@@ -309,7 +336,7 @@ func (g pluginGate) verify(ctx context.Context) error {
 func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
 	asked := paneuser.GateRequest{
 		Env: g.env, WorkDir: g.workDir, Invocation: g.invocation, Prefix: g.prefix,
-		Timeout: g.timeout, Attempts: g.retry.Attempts, Contract: g.contract,
+		Timeout: g.timeout, Attempts: g.retry.Attempts, Contract: g.contract, SessionStorage: g.sessionStorage,
 	}
 	if !g.roleReferences.Zero() {
 		asked.RoleReferences = g.roleReferences.Encode()
@@ -402,6 +429,7 @@ func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.L
 		retry:          retry,
 		contract:       asked.Contract,
 		roleReferences: references,
+		sessionStorage: asked.SessionStorage,
 		log:            log,
 	}.verify(ctx)
 }

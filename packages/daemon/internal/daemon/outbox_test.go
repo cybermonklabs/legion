@@ -1748,22 +1748,31 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		// recipient is the recipient whose end of the record of a read of a pod no path can read
 		// the row writes, "" for a row that writes none.
 		recipient store.NoReaderRecipient
+		// passes is whether the row carries a person's decision, which its refusal passes on as
+		// one agent-decision notice (passRefusedDecision) and its control passes on not at all.
+		passes bool
 	}{
-		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt, ""},
-		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded, ""},
-		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt, ""},
+		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt, "", false},
+		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded, "", false},
+		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt, "", false},
 		{"an architect's notice", record.OutboxKindNotice, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 			return queueNotice(t, listener, supervise.StateWorking, "ses_live")
-		}, ""},
-		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
-		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
-		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
-		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
-		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
-		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
-		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
-		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, ""},
+		}, "", false},
+		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect, false},
+		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect, false},
+		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, "", false},
+		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController, false},
+		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, "", false},
+		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, "", false},
+		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, "", false},
+		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, "", false},
+		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk, "", false},
+		{"a message for a released agent", record.OutboxKindAgentMessage, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueAgentMessage(t, listener, nil)
+		}, "", false},
+		{"a message for a released agent that carries a person's decision", record.OutboxKindAgentMessage, func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+			return queueAgentMessage(t, listener, &agentMessageDecision)
+		}, "", true},
 	}
 	answers := []struct {
 		name    string
@@ -1836,6 +1845,9 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 							kept, retried.Attempts, refusedLines, queued.Attempts+1)
 					}
 					recordIs("after the 503", "")
+					if passed := agentDecisionNoticeRows(t, runner.pool); len(passed) != 0 {
+						t.Fatalf("after the 503 the agent-decision notices are %v, want none: the row is retried, and its decision still rides on it", passed)
+					}
 					return
 				}
 				if answer.refusesRecord {
@@ -1866,7 +1878,16 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					return
 				}
 				want := slices.DeleteFunc(slices.Clone(before), func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", id)) })
-				if left := queuedRows(t, runner.pool); !slices.Equal(left, want) {
+				left := queuedRows(t, runner.pool)
+				passed := agentDecisionNoticeRows(t, runner.pool)
+				if kind.passes {
+					// The one row the refusal writes is the notice of the decision the row carried.
+					if len(passed) != 1 {
+						t.Fatalf("the agent-decision notices after the refusal are %v, want the one notice of the decision the row carried:\n%s", passed, logs.String())
+					}
+					left = slices.DeleteFunc(left, func(row string) bool { return strings.HasPrefix(row, fmt.Sprintf("%d ", passed[0])) })
+				}
+				if !slices.Equal(left, want) {
 					t.Fatalf("the outbox holds %v after the run, want %v: the refused row finished at its run, and no other row written:\n%s", left, want, logs.String())
 				}
 				errorLines := loggedLines(t, logs.String(), `"level":"ERROR"`)
@@ -2239,6 +2260,40 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
 }
 
+// agentMessageDecision is a person's answer of an ask LEGION-208's tester opened, which the answer
+// loop gives the tester's wake while its claim is released (record.AgentMessage.Decision).
+var agentMessageDecision = record.AgentMessageDecision{ID: "decision-refused-1", Asker: "a person",
+	Ref: "dispatch://LEGION-208/ask/a-1", Text: "Approved.", Answered: true, AskKind: "approval", AskIssue: "LEGION-208"}
+
+// queueAgentMessage queues the message the answer loop gives LEGION-208's tester while its claim is
+// released (releasedWakes), carrying decision where it is not nil, with the tester launched and
+// ready, so the row's run reaches its publish (agentMessage, deliverHeld), and answers the runner,
+// the row's id and the tester's topic.
+func queueAgentMessage(t *testing.T, listener *listenerStandIn, decision *record.AgentMessageDecision) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := mergeForwardRunnerIn(t, listener.publisher, record.PullRequestOpen, nil)
+	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.AgentMessage{Role: claim.RoleTester, Claim: tester,
+		Session: "ses_tester", Text: "A person replied on your issue.", Decision: decision}, time.Now().Add(-time.Minute)))
+	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
+}
+
+// agentDecisionNoticeRows is the id of each row of the outbox that tells a person's decision on a
+// stopped agent's ask, an architect's notice or a controller's (routedDecisions), oldest first.
+func agentDecisionNoticeRows(t *testing.T, pool *store.Pool) []int64 {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select id from outbox where kind in ($1, $2) and payload->>'kind' = $3 order by id`,
+		string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice), string(record.AgentDecisionNotice))
+	if err != nil {
+		t.Fatalf("read the agent-decision notices: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatalf("read the agent-decision notices: %v", err)
+	}
+	return ids
+}
+
 // queueNoReaderNotice queues the two notices of LEGION-1's pod pod-a, a read that no path can make,
 // with the store's record of that read, as notice_exceptions_no_reader_test.go's rig records them
 // (newNoReaderReholdRig), and answers the rig's runner, the id of the architect's row and the
@@ -2324,10 +2379,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// A message to one claim's role, and an update round's ask to a role in the issue's pod.
 		record.OutboxKindRoleMessage: true,
 		record.OutboxKindUpdateAsk:   true,
-		// A message for an agent whose claim the daemon released: no executor in this change
-		// publishes it. The change that adds its executor answers true, with the kind's row in the
-		// refusal test and the follow-up of a decision the row carries.
-		record.OutboxKindAgentMessage: false,
+		// A message the answer loop gives an agent whose claim the daemon released, published to
+		// that claim's role topic once its woken session holds the role (agentMessage).
+		record.OutboxKindAgentMessage: true,
 		// GitHub reads apply facts; any role message those facts queue is another row.
 		record.OutboxKindMergeQueueRead:        false,
 		record.OutboxKindConflictConfirm:       false,

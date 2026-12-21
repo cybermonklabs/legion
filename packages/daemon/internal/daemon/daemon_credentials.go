@@ -30,6 +30,7 @@ type credentials struct {
 	dispatch http.RoundTripper
 	// listener is what every call to the Envoy listener presents (listenerCredentialOf).
 	listener listenerCredential
+	answers  *answerDelegations
 }
 
 // settleCredentials settles, at boot and before anything opens (run), the credentials the daemon's
@@ -59,6 +60,9 @@ func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, relea
 		return credentials{}, err
 	}
 	settled := credentials{dispatch: dispatchTransport, listener: listener}
+	if cfg.Answers != nil && cfg.DispatchTokenBroker {
+		settled.answers = newAnswerDelegations(brokerClient, getenv(cipherclient.BrokerURLVar), cfg.DispatchURL, cfg.EnvoyURL, log)
+	}
 	if brokerClient != nil {
 		go renewBrokerCredential(ctx, brokerClient, held, dispatch.DaemonSession(cfg.Project), log)
 	}
