@@ -222,6 +222,10 @@ func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
 // the batch. The owner advisory lock the function takes keeps it from the server's fill, and no
 // server runs on the seed's database.
 //
+// A message window's write also writes its comment twin through embeddings_mirror. The per-row
+// copy is off for that write too, so the batch includes the twin's key. On an older schema with
+// no mirror there is no row at that key, and the join copies nothing for it.
+//
 // The five kinds are tested on the batch's rows, in the repairs, and never on embeddings. There,
 // beside embedding is not null, they imply the predicate of the partial index
 // embeddings_vector_model (migration 20261204071104), and the planner reads the batch through that
@@ -239,9 +243,16 @@ func (r *seedRun) perRowCopyStands(ctx context.Context) (bool, error) {
 // into the materialized batch costs nothing measurable: the batch holds each vector as a pointer
 // to its TOAST value, under 50 kB for 200 rows.
 const meaningVectorCopies = `
-	with batch as materialized (
+	with keys as materialized (
+	  select k.kind, k.id from unnest($1::text[], $2::text[]) as k (kind, id)
+	), copied_keys as (
+	  select k.kind, k.id from keys k
+	  union all
+	  select 'comment_block', 'comment/' || substr(k.id, 9) from keys k
+	   where k.kind = 'message_block' and k.id like 'message/%'
+	), batch as materialized (
 	  select e.kind, e.id, e.model, e.embedding, o.project_key, o.owner_id, o.author_kind
-	    from unnest($1::text[], $2::text[]) as k (kind, id)
+	    from copied_keys k
 	    join public.embeddings e on e.kind = k.kind and e.id = k.id
 	    left join lateral public.meaning_vectors_owner(e.kind, e.id) o on true
 	   where e.embedding is not null and e.model is not null

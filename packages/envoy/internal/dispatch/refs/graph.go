@@ -155,8 +155,13 @@ func blockKindList(kinds ...string) string {
 // holds no block link, so its own edge stays; an ask's question part holds the links its row
 // holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
+	return heldByABlockOf(alias, itemKinds)
+}
+
+// heldByABlockOf is heldByABlock over a document's blocks and the blocks of the item kinds items.
+func heldByABlockOf(alias string, items []ItemKind) string {
 	holders := []string{blockHolds(alias, "artifact", "block_refs", "artifact_id")}
-	for _, item := range itemKinds {
+	for _, item := range items {
 		tables, _ := item.tables()
 		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
 	}

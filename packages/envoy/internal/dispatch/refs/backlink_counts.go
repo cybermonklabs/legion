@@ -224,6 +224,35 @@ type backlinkTarget struct {
 	one bool
 }
 
+// askCountedItems is the item kinds an ask's count reads the links and own refs rows of: a
+// comment's and an ask's. Every stored message is a comment with the same id, and the mirror keeps
+// that comment's blocks, block links and refs rows equal to the message's, so reading the message's
+// own rows as well would count a moved post's citation twice.
+var askCountedItems = []ItemKind{ItemComment, ItemAsk}
+
+// items is the item kinds whose block links and own refs rows the arms for t count, and whose
+// blocks hold the item mentions they leave out (heldByABlockOf). An ask's count and its parts' are
+// the counts every process keeps (KeptCounts), and read askCountedItems; every other kind reads
+// every item kind.
+func (t backlinkTarget) items() []ItemKind {
+	if t.kind == string(ItemAsk) || t.kind == ItemAsk.BlockKind() {
+		return askCountedItems
+	}
+	return itemKinds
+}
+
+// uncountedSources leaves out of a read of refs, aliased alias, each row whose source is an item
+// kind that items leaves out.
+func uncountedSources(alias string, items []ItemKind) string {
+	var left string
+	for _, item := range itemKinds {
+		if !slices.Contains(items, item) {
+			left += ` and ` + alias + `.from_kind <> '` + string(item) + `'`
+		}
+	}
+	return left
+}
+
 // read is how an arm whose rows point at the address toID is written for the target: the address
 // the arm counts, the join that reaches it, the predicate that keys the arm on the addresses
 // bound as $1, and the expression the arm's own test of the address is written over. An arm over
@@ -833,12 +862,12 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if target.kind == BlockNodeKind {
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
-	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
-	// (to_kind, to_id, (<item>::text)), then the blocks table's primary key for the join. The
-	// join keeps the view's position filter (itemBlockLinks, itemBlockCurrent): a link a block
-	// holds is listed while that block is one of the item's current ones, and the count copies
-	// the view's answer rather than correcting it.
-	for _, item := range itemKinds {
+	// One arm per item kind the target counts (backlinkTarget.items) over the links its blocks
+	// hold: <kind>_block_refs_to (to_kind, to_id, (<item>::text)), then the blocks table's primary
+	// key for the join. The join keeps the view's position filter (itemBlockLinks,
+	// itemBlockCurrent): a link a block holds is listed while that block is one of the item's
+	// current ones, and the count copies the view's answer rather than correcting it.
+	for _, item := range target.items() {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
@@ -872,10 +901,11 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 	if target.kind == "issue" && target.blocks == "" {
 		return heldIssueMentionsArm(target, exclude)
 	}
+	items := target.items()
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
-			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
-			and not ` + heldByABlock("r") + `
+			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + uncountedSources("r", items) + exclude + `
+			and not ` + heldByABlockOf("r", items) + `
 			offset 0`
 	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
 }

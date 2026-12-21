@@ -35,7 +35,7 @@ const KeptCountsChannel = "dispatch_backlink_marks"
 // reads the list from Postgres (pg_depend of the statement and the functions' bodies).
 var keptCountedRelations = []string{
 	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks",
-	"document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs",
+	"document_blocks", "graph_nodes", "graph_tuples", "refs",
 }
 
 // keptCountTables is the kept count's own tables, each with its guard.
@@ -96,7 +96,7 @@ var keptCountStorage = func() string {
 // replaced by one that misses a write, then counted under, would leave the counts it stores exact
 // under its own identity and stale after that write. TestTheKeptCountsManifestIsTheMigrations
 // holds it to a database the build migrated.
-const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
+const keptCountManifest = "7b5e1d679ac5f8e51c01efd8998bd50c"
 
 // keptCountManifestSQL hashes what keptCountManifest names, in the database.
 var keptCountManifestSQL = func() string {
