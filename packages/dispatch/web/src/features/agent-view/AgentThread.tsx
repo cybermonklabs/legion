@@ -556,6 +556,11 @@ function AssistantMessage(): ReactNode {
   );
 }
 
+/** How far above and below the scroller's screen a turn near the reader may go before its
+ *  reasoning is held again: four screens each way, twice the margin a turn comes near at, so a
+ *  turn at the edge does not flip as the reader scrolls back and forth (`useNearCards`). */
+const TURNS_RELEASE = "400% 0px";
+
 /** The most commands the list shows at once: a session with every skill installed lists
  *  hundreds, and the person narrows them by typing. */
 const SHOWN_COMMANDS = 50;
@@ -1197,10 +1202,12 @@ export function AgentThread({
   });
   // The turns near the reader, read only once the reader is placed in the transcript and while
   // the view is in front, so a first look from the transcript's top marks no turn the reader is
-  // not near; within the scroller, whose screen is the reader's.
+  // not near; within the scroller, whose screen is the reader's. A turn the reader leaves far
+  // behind is far again (`TURNS_RELEASE`).
   const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
   const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
     attribute: "data-message-id",
+    release: TURNS_RELEASE,
     root: viewport,
   });
   const renderMessage = useCallback(

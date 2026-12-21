@@ -16,8 +16,11 @@ import { keyedListeners } from "./keyed-listeners";
  * `features/conversation/use-follow-latest.ts` watches its newest card), with a margin of two
  * screens above and below the screen (`NEAR_MARGIN`): the page's, or that of the scroller the
  * list is drawn in, since an observer of the page's screen sees nothing of a card its own
- * scroller clips. A card that comes inside it is near for good: it is watched no more, and its
- * work runs before a scroll brings it on screen. A screenful of cards where the reader starts
+ * scroller clips. A card that comes inside it is near, and its work runs before a scroll brings
+ * it on screen. In the Conversation it is near for good; a list that names a wider band
+ * (`NearCardsWatch.release`) has a second observer count a near card far again once it leaves
+ * that band, so its work is let go while the reader is far from it, and the gap between the two
+ * margins keeps a card at the edge from flipping. A screenful of cards where the reader starts
  * (`FIRST_CARDS`) is never held, so a short list holds nothing, and neither does a page whose
  * browser reports no intersections (`IntersectionObserver` not defined).
  */
@@ -35,9 +38,10 @@ export interface NearCards {
   readonly watches: boolean;
   /** Whether the card `id` has come near the screen, or was kept near. */
   near(id: string): boolean;
-  /** Counts the card `id` near for good, as one of the cards where the reader starts. */
+  /** Counts the card `id` near, as one of the cards where the reader starts. */
   keep(id: string): void;
-  /** Tells `listener` when the card `id` comes near, until the function it answers is called. */
+  /** Tells `listener` when the card `id` comes near or goes far, until the function it answers
+   *  is called. */
   subscribe(id: string, listener: () => void): () => void;
 }
 
@@ -47,6 +51,9 @@ export interface NearCardsWatch {
   readonly attribute: string;
   /** The scroller the list is drawn in, whose screen a card comes near; the page's where null. */
   readonly root: Element | null;
+  /** How far above and below the screen a near card may go before it is far again, as a root
+   *  margin wider than `NEAR_MARGIN`; a card that comes near is near for good where unset. */
+  readonly release?: string;
 }
 
 const CONVERSATION_CARDS: NearCardsWatch = { attribute: "data-turn", root: null };
@@ -72,30 +79,51 @@ function nearCardsStore(): NearCardsStore {
     near: (id) => near.has(id),
     keep: comeNear,
     subscribe: listeners.subscribe,
-    watch: (list, { attribute, root }) => {
+    watch: (list, { attribute, release, root }) => {
       if (!watches) return () => {};
       const screen = new IntersectionObserver(
         (entries) => {
           for (const entry of entries) {
             if (!entry.isIntersecting) continue;
             screen.unobserve(entry.target);
+            band?.observe(entry.target);
             const id = entry.target.getAttribute(attribute);
             if (id !== null) comeNear(id);
           }
         },
         { root, rootMargin: NEAR_MARGIN }
       );
+      const band =
+        release === undefined
+          ? null
+          : new IntersectionObserver(
+              (entries) => {
+                for (const entry of entries) {
+                  const id = entry.target.getAttribute(attribute);
+                  if (entry.isIntersecting || id === null || !near.has(id)) continue;
+                  band?.unobserve(entry.target);
+                  screen.observe(entry.target);
+                  near.delete(id);
+                  listeners.tell(id);
+                }
+              },
+              { root, rootMargin: release }
+            );
       const observe = (card: Node) => {
         if (!(card instanceof Element)) return;
         const id = card.getAttribute(attribute);
-        if (id !== null && !near.has(id)) screen.observe(card);
+        if (id === null) return;
+        if (!near.has(id)) screen.observe(card);
+        else band?.observe(card);
       };
       for (const card of list.children) observe(card);
       const drawn = new MutationObserver((records) => {
         for (const record of records) {
           record.addedNodes.forEach(observe);
           record.removedNodes.forEach((card) => {
-            if (card instanceof Element) screen.unobserve(card);
+            if (!(card instanceof Element)) return;
+            screen.unobserve(card);
+            band?.unobserve(card);
           });
         }
       });
@@ -103,6 +131,7 @@ function nearCardsStore(): NearCardsStore {
       return () => {
         drawn.disconnect();
         screen.disconnect();
+        band?.disconnect();
       };
     },
   };
@@ -116,50 +145,53 @@ export function useNearCards(
   cards: NearCardsWatch = CONVERSATION_CARDS
 ): NearCards {
   const [store] = useState(nearCardsStore);
-  const { attribute, root } = cards;
+  const { attribute, release, root } = cards;
   useEffect(
-    () => (list === null ? undefined : store.watch(list, { attribute, root })),
-    [attribute, list, root, store]
+    () => (list === null ? undefined : store.watch(list, { attribute, release, root })),
+    [attribute, list, release, root, store]
   );
   return store;
 }
 
 /**
- * Whether the card `id` has come near the screen, or is one of the cards where the reader starts
+ * Whether the card `id` is near the screen, or is one of the cards where the reader starts
  * (`kept`, `FIRST_CARDS`), which never hold; always where the browser reports no intersections.
- * A card that comes near draws again the component that reads it, and nothing else. The
- * subscription is taken in the commit that draws the card, and a report that came between that
- * render and its commit draws the card again too, so none is missed. `comingNear` is called
- * before the component draws again, in the report's call or in that commit: what must happen
- * before the card's work changes the page, such as a hold on the reader's line.
+ * A card that comes near or goes far draws again the component that reads it, and nothing else.
+ * The subscription is taken in the commit that draws the card, and a report that came between
+ * that render and its commit draws the card again too, so none is missed. `comingNear` and
+ * `goingFar` are called before the component draws again, in the report's call or in that
+ * commit: what must happen before the card's work changes the page, such as a hold on the
+ * reader's line, or a reading of what the work drew.
  */
 export function useCardNear(
   cards: NearCards,
   id: string,
   kept: boolean,
-  comingNear?: () => void
+  comingNear?: () => void,
+  goingFar?: () => void
 ): boolean {
   const coming = useRef(comingNear);
   coming.current = comingNear;
+  const going = useRef(goingFar);
+  going.current = goingFar;
+  const keptNow = useRef(kept);
+  keptNow.current = kept;
   const [, drawAgain] = useReducer((count: number) => count + 1, 0);
-  const near = kept || cards.near(id) || !cards.watches;
+  const nearAtDraw = cards.near(id);
   // A kept card stays near once cards drawn beside it move it out of the kept screenful: its
-  // work ran as it was drawn, and no hold comes back.
+  // work ran as it was drawn, and no hold comes back until the reader leaves it far behind. Only
+  // a held card takes a hold as it comes near; a kept one still reads what it drew as it goes
+  // far, for when it is held again.
   useLayoutEffect(() => {
-    if (kept) {
-      cards.keep(id);
-      return;
-    }
-    if (near) return;
-    const cameNear = () => {
-      coming.current?.();
+    const before = cards.near(id);
+    if (kept) cards.keep(id);
+    const changed = () => {
+      if (!cards.near(id)) going.current?.();
+      else if (!keptNow.current) coming.current?.();
       drawAgain();
     };
-    if (cards.near(id)) {
-      cameNear();
-      return;
-    }
-    return cards.subscribe(id, cameNear);
-  }, [cards, id, kept, near]);
-  return near;
+    if (before !== nearAtDraw) changed();
+    return cards.subscribe(id, changed);
+  }, [cards, id, kept, nearAtDraw]);
+  return kept || nearAtDraw || !cards.watches;
 }

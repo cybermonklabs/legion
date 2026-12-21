@@ -130,10 +130,18 @@ function Thread({
   );
 }
 
-/** The thread's nearness, which a row moves by hand: a turn is near once `comeNear` names it. */
-function nearCards(): { cards: NearCards; comeNear: (id: string) => void } {
+/** The thread's nearness, which a row moves by hand: a turn is near once `comeNear` names it,
+ *  and far again once `goFar` does. */
+function nearCards(): {
+  cards: NearCards;
+  comeNear: (id: string) => void;
+  goFar: (id: string) => void;
+} {
   const near = new Set<string>();
   const listeners = new Map<string, Set<() => void>>();
+  const tell = (id: string) => {
+    for (const listener of [...(listeners.get(id) ?? [])]) listener();
+  };
   return {
     cards: {
       keep: (id) => near.add(id),
@@ -148,7 +156,11 @@ function nearCards(): { cards: NearCards; comeNear: (id: string) => void } {
     },
     comeNear: (id) => {
       near.add(id);
-      for (const listener of [...(listeners.get(id) ?? [])]) listener();
+      tell(id);
+    },
+    goFar: (id) => {
+      near.delete(id);
+      tell(id);
     },
   };
 }
@@ -302,6 +314,41 @@ test("a held block's estimate wraps at the width of the column the thread measur
     width = DESKTOP_COLUMN;
     sizes.resize(column);
     expect(size()).toEqual([`auto ${desktop}lh`]);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
+test("a part held again takes the height its body drew while the column keeps the width it drew at, and the estimate at any other width", async () => {
+  const sizes = installResizeObserver();
+  const worker = installFakeParseWorker();
+  const { cards, comeNear, goFar } = nearCards();
+  const column = document.createElement("div");
+  let width = DESKTOP_COLUMN;
+  Object.defineProperty(column, "clientWidth", { get: () => width });
+  const view = render(<Thread cards={cards} column={column} holdLine={() => () => {}} />);
+  const size = () => skippedLayouts(view.container).map((layout) => layout.size);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    const block = view.container.querySelector("[data-markdown-held]");
+    if (block === null) throw new Error("the far part is not held");
+    act(() => comeNear("held"));
+    expect(size()).toEqual([]);
+    // The body drew 240 px tall in the desktop column.
+    block.getBoundingClientRect = () => new DOMRect(0, 0, DESKTOP_COLUMN, 240);
+
+    act(() => goFar("held"));
+    expect(size()).toEqual(["auto 240px"]);
+
+    width = PHONE_COLUMN;
+    sizes.resize(column);
+    expect(size()).toEqual([`auto ${heldLines(HELD, PHONE_COLUMN)}lh`]);
+
+    width = DESKTOP_COLUMN;
+    sizes.resize(column);
+    expect(size()).toEqual(["auto 240px"]);
   } finally {
     view.unmount();
     sizes.restore();
