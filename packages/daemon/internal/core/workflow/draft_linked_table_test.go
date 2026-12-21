@@ -34,14 +34,14 @@ func TestLinkedDraftTable(t *testing.T) {
 			name:    "ready_linked_stuck",
 			control: "the round passes over a linked pull request that is no draft",
 			start:   ready,
-			// The round answers nothing, so the reviewer is asked for the round's obligation after the
-			// review-stuck notice, as the copy does.
+			// The undecided link holds the round, but the approved own pull request still owes its read.
 			steps: []step{{NewReport(200, reviewerReport()), rounded(with(completed(ready, "reviewer", 200), func(s *State) {
 				s.Linked[0].Decision.Stuck = []string{"undecided@l1"} // told once per head and cause (S3, N2)
-				s.LastEffect = 2
+				s.LastEffect = 3
 			}), "a", 2),
 				[]Effect{stuckNotice(1, "the reviewer completed its round on pull request o/r#9 with no review that decides it: only an APPROVE of head l1"+undecidedSuffix, reviewerTopic),
-					roundAsked(2, "a")}}},
+					roundAsked(2, "a"),
+					rRead(3, "o/r", 7)}}},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

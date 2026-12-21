@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -564,10 +565,10 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 			Commits: fact.Commits})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
 		return e.pullRequestOpened(ctx, tx, intake.PullRequestOpened{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch, Base: fact.Base,
-			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft, Commits: fact.Commits})
+			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft, Commits: fact.Commits}, coreworkflow.CauseLinkHead)
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen && fact.HeadSHA != recorded.HeadSHA:
 		return e.pullRequestSynchronized(ctx, tx, intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
-			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft, Commits: fact.Commits})
+			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft, Commits: fact.Commits}, coreworkflow.CauseLinkHead)
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen:
 		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt)
 		return intake.Result{}, err

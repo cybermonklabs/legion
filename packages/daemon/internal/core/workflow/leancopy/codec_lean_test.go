@@ -89,7 +89,10 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents:         codecList(g, (*codecGen).agentOccupant),
+		PullRequestBefore:     workflow.PullRequestSnapshot{Head: g.text(), State: g.text()},
+		PullRequestReadTarget: workflow.PullRequestKey{Repo: g.text(), Number: g.num()},
+		TechnicalReads:        codecList(g, (*codecGen).workPoint), TechnicalReadPull: g.pullRequest()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -143,7 +146,7 @@ func (g *codecGen) reviewDecision() workflow.ReviewDecision {
 
 func (g *codecGen) deferredStuck() workflow.DeferredStuck {
 	return workflow.DeferredStuck{Repo: g.text(), Number: g.num(), Head: g.text(), Record: g.text(),
-		Version: g.num()}
+		Version: g.num(), Episode: g.num()}
 }
 
 func (g *codecGen) stuckTold() workflow.StuckTold {
@@ -181,7 +184,7 @@ func (g *codecGen) input() workflow.Input {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Together: g.flag()}
 }
 
 func (g *codecGen) run() workflow.Run {

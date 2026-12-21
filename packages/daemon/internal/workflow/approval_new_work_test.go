@@ -125,8 +125,8 @@ func TestADraftOnlySynchronizeReachesTheCoreAsARoundObservation(t *testing.T) {
 	for _, tc := range []struct {
 		name, head, cause string
 	}{
-		{name: "draft at the recorded head", head: reviewLinkedHead, cause: coreworkflow.CauseDraft},
-		{name: "draft and head move together", head: reviewLinkedHeadNext, cause: byPush},
+		{name: "draft at the recorded head", head: reviewLinkedHead, cause: coreworkflow.CauseSynchronizedDraft},
+		{name: "draft and head move together", head: reviewLinkedHeadNext, cause: coreworkflow.CauseSynchronized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -218,10 +218,10 @@ func TestARejectionOfATaskWhoseOwnWorkIsOnMainReturnsNothingOnAPlanThatDoesNotAt
 // The default task, on a plan that does not attest, in reviewing; a maintainer requests changes on
 // its pull request #42, its own and not linked. Where the task's run at its place names no pull
 // request (step_starts pr_repo and pr_number null, as a start that read none leaves it), the
-// task's own read (scopePullRequestRow) answers none, and the round takes #42 as its own
-// (roundPullsAt). settleReview's guard and rejectedAttestation read that one pull request, so with
-// #42 merged the issue stays in reviewing, no implementer pass is counted, and the reviewer is told
-// once that the failure is main's. The controls: the run naming #42, merged, which ends the same;
+// round takes #42 as its own. The core judges the rejection on that pull request: with #42 merged
+// the issue stays in reviewing, no implementer pass is counted, and the reviewer is told
+// why the work stays on main.
+// The controls: the run naming #42, merged, ends the same;
 // and the run naming none with #42 open, where the work goes back to implementing and nothing is
 // told.
 //

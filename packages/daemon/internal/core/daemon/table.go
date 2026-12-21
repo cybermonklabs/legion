@@ -26,6 +26,9 @@
 //     core that opened the entry, applies the Close or Moot that core answers, and then gives the
 //     table an owner check; an owner check of an entry whose work point came tells its owner, once.
 //     So a wait that its core ends at its work point, such as a declared wait's wake, tells no one.
+//     A technical read waits for GitHub, not an agent. It asks only its work point and sends none of
+//     the table's notices. When the workflow core leaves that exact wait open at its work point,
+//     the table asks for another delivery without moving the original point.
 //   - A Close must have an outcome valid for its kind; invalid outcomes are refused. Notice
 //     obligations have no valid Close: they end only by withdrawal in this slice, since no event
 //     carries a notice until the session feed returns with the stop route. Other entries end by a
@@ -79,6 +82,8 @@ func (l Limits) Work(b core.Bound) (core.Time, bool) {
 		return l.WorkStart, true
 	case core.DeliverBound:
 		return l.WorkDeliver, true
+	case core.TechnicalReadBound:
+		return 30 * 60_000, true
 	}
 	return 0, false
 }
@@ -108,7 +113,7 @@ func withdrawing(by core.Withdrawal) bool {
 }
 
 // Entry is one open obligation. WorkDue says its work point came; Outage is the outage item it
-// joined, 0 none.
+// joined, 0 none. RetryPoint names a later delivery of a technical read's work point, if asked.
 type Entry struct {
 	ID          ID
 	Owner       string
@@ -121,6 +126,7 @@ type Entry struct {
 	OwnerTold   bool
 	Alerted     bool
 	Outage      int64
+	RetryPoint  core.Time `json:",omitempty"`
 }
 
 // Highest is the highest episode of one kind and subject that the table opened.
@@ -159,6 +165,7 @@ const (
 	TableMoot       TableEventKind = "moot"
 	TablePoint      TableEventKind = "point"
 	TableOwnerCheck TableEventKind = "owner_check"
+	tableRetryWork  TableEventKind = "retry_work"
 )
 
 // TableEvent is one input of the table. Ref names the entry of a point or an owner check.
@@ -255,6 +262,8 @@ func StepTable(l Limits, t Table, e TableEvent) (Table, []TableEffect) {
 		st.point(e.At, e.Ref, e.Point)
 	case TableOwnerCheck:
 		st.ownerCheck(e.Ref)
+	case tableRetryWork:
+		st.retryWork(e.At, e.Ref)
 	}
 	return st.t, st.effects
 }
@@ -322,17 +331,18 @@ func (st *stepping) open(l Limits, at core.Time, o core.Open) {
 		}
 		work = at + limit
 	}
-	deadline := work + l.Budget()
-	e := Entry{
-		ID: id, Owner: o.Owner, Created: at,
-		WorkPoint:   work,
-		AlertPoint:  deadline - 2*l.Runner,
-		OutagePoint: deadline - l.Runner,
-		Deadline:    deadline,
+	e := Entry{ID: id, Owner: o.Owner, Created: at, WorkPoint: work}
+	if id.Kind != string(core.TechnicalReadBound) {
+		e.Deadline = work + l.Budget()
+		e.AlertPoint = e.Deadline - 2*l.Runner
+		e.OutagePoint = e.Deadline - l.Runner
 	}
 	st.t.Entries = append(slices.Clone(st.t.Entries), e)
 	st.raise(id)
 	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointWork, At: e.WorkPoint})
+	if id.Kind == string(core.TechnicalReadBound) {
+		return
+	}
 	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointAlert, At: e.AlertPoint})
 	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointOutage, At: e.OutagePoint})
 }
@@ -368,8 +378,16 @@ func (st *stepping) point(at core.Time, id ID, p Point) {
 		return
 	}
 	e := st.t.Entries[i]
+	technical := id.Kind == string(core.TechnicalReadBound)
+	if technical && p != PointWork {
+		return
+	}
+	work := e.WorkPoint
+	if e.RetryPoint != 0 {
+		work = e.RetryPoint
+	}
 	switch {
-	case p == PointWork && at >= e.WorkPoint && !e.WorkDue:
+	case p == PointWork && at >= work && !e.WorkDue:
 		e.WorkDue = true
 		st.put(i, e)
 		st.emit(TableEffect{Kind: AtWorkPoint, Ref: id})
@@ -392,7 +410,26 @@ func (st *stepping) point(at core.Time, id ID, p Point) {
 	}
 }
 
+// retryWork schedules the next delivery only when the workflow kept the technical read open
+// at its point. The original work point remains the completion's deadline.
+func (st *stepping) retryWork(at core.Time, id ID) {
+	if id.Kind != string(core.TechnicalReadBound) {
+		return
+	}
+	i := st.find(id)
+	if i < 0 || !st.t.Entries[i].WorkDue {
+		return
+	}
+	e := st.t.Entries[i]
+	e.WorkDue, e.RetryPoint = false, at+60_000
+	st.put(i, e)
+	st.emit(TableEffect{Kind: AskPoint, Ref: id, Point: PointWork, At: e.RetryPoint})
+}
+
 func (st *stepping) ownerCheck(id ID) {
+	if id.Kind == string(core.TechnicalReadBound) {
+		return
+	}
 	i := st.find(id)
 	if i < 0 {
 		return

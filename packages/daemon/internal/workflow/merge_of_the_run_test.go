@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -450,7 +451,7 @@ type reviewingMergeDoor struct {
 }
 
 func (d *reviewingMergeDoor) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest,
-	tells bool, before string, newWork bool, cause string, at time.Time,
+	tells bool, before coreworkflow.PullRequestSnapshot, newWork bool, cause, settledHead string, at time.Time,
 ) error {
 	recorded, err := d.store.Issue(ctx, tx, issue)
 	if err != nil {
@@ -466,7 +467,7 @@ func (d *reviewingMergeDoor) PullRequest(ctx context.Context, tx pgx.Tx, issue, 
 	}
 	d.observations = append(d.observations, mergeDoorObservation{issue: issue, key: key, pull: prName(pr.Repo, pr.Number),
 		cause: cause, at: at, snapshot: recorded.Merge, notices: notices})
-	return d.CoreEvents.PullRequest(ctx, tx, issue, key, task, pr, tells, before, newWork, cause, at)
+	return d.CoreEvents.PullRequest(ctx, tx, issue, key, task, pr, tells, before, newWork, cause, settledHead, at)
 }
 
 // Unlike a link read, a direct merge delivery reaches the handler without a batch to combine its

@@ -175,7 +175,7 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 
 // Step 2. Another pull request lands on the base and GitHub answers the issue's head conflicting
 // with it, while the tester's turn runs. The push onto the base asks the daemon to read every open
-// pull request on that base (workflow's basePush, mergeStateOwed: the issue stands in testing),
+// pull request on that base whose issue is still in the workflow,
 // and this read of the issue's head is its first conflicting one: the daemon records it, queues its
 // second read a minute on (record.ConflictConfirm), logs it and acts on nothing. No role of the
 // issue is sent anything on its role topic, the architect's included, taken or refused, and

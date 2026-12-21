@@ -151,6 +151,41 @@ func TestEachBasePushIsToldWithTheCommitsItMovedItsBranchBetween(t *testing.T) {
 	}
 }
 
+func TestBasePushReceiptSurvivesTheAnswer(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedBasePushTree(t, pool)
+	first := recordedPR(t, pool, "LEGION-208")
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	var batches [][]BaseRead
+	engine.cfg.ReadBaseMergeStates = func(_, _ string, owed []BaseRead) { batches = append(batches, owed) }
+	apply := applyFacts(t, pool, engine)
+	push := intake.BasePush{Repo: first.Repo, Branch: first.Base, Before: "before", After: "after"}
+	mustTake(t, "the first push", apply("github.first-base-push", push))
+	if len(batches) != 1 || len(batches[0]) != 2 {
+		t.Fatalf("first push asked for batches %v, want one batch of two pull requests", batches)
+	}
+	for _, key := range []string{"LEGION-208", "LEGION-209"} {
+		pr := recordedPR(t, pool, key)
+		mustTake(t, "GitHub's answer for "+key, apply("answer-"+key, intake.PullRequestMergeability{
+			Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, Base: pr.Base, BaseSHA: push.After,
+			MergeState: record.MergeStateBlocked, Mergeable: record.MergeabilityMergeable}))
+		if got := recordedPR(t, pool, key); got.BaseMoved != "" {
+			t.Fatalf("%s still has pending base %q after the answer", key, got.BaseMoved)
+		}
+	}
+	// A webhook redelivery keeps its original GitHub delivery key, even after its answer
+	// clears the pending read. The same commit can later be pushed again under a fresh key.
+	if result := apply("github.first-base-push", push); !result.Duplicate || len(batches) != 1 {
+		t.Fatalf("the same delivery after its answer returned %+v and batches %v; want a duplicate and no new batch", result, batches)
+	}
+	mustTake(t, "a later push", apply("github.later-base-push",
+		intake.BasePush{Repo: push.Repo, Branch: push.Branch, Before: push.After, After: "later"}))
+	if len(batches) != 2 || len(batches[1]) != 2 {
+		t.Fatalf("later push asked for batches %v, want a second batch of two pull requests", batches)
+	}
+}
+
 // A pull request an issue links can have its head on a branch other pull requests sit on:
 // LEGION-208 links sjawhar/legion#7000, from main onto release/1.0, and its own #42 is open onto
 // main. A push to main is then the head push of #7000 and a move of #42's base at once: it records

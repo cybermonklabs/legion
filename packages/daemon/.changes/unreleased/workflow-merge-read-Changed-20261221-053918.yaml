@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The workflow core decides when to read GitHub's merge state. A repeated notification of an
+  already-open pull request or an unchanged head no longer starts a redundant read. Deferred
+  technical reviews expire on their own scheduled work point rather than the periodic entry sweep.
+time: 2026-12-21T05:39:18Z
+custom:
+    Issue: workflow-merge-read

@@ -1364,9 +1364,7 @@ func checkView(check record.ProductionCheck) api.CheckView {
 // standing in the round's phase, nil for a round that waits on nothing there: pr is a task's own
 // pull request (taskView), and for an issue with no plan rows the newest open member of its review
 // round else its merge (roundPullRequest); reviewer is the reviewer's row as it bears on pr
-// (reviewerOfTask, reviewerOn). The rule is classify.RoundWaitsOnMergeState, the one the engine
-// reads to decide whether this round waits on a read of GitHub (workflow's reviewRound and
-// mergeStateOwed), so the view carries the object for exactly the rounds the daemon is reading for.
+// (reviewerOfTask, reviewerOn). classify.RoundWaitsOnMergeState decides whether to show the wait.
 // The daemon also reads on a head move or a base push for an active pull request, to find a
 // conflict. Those reads put no wait on the view. The rule holds only for an open pull request, so
 // a record of a closed or merged one carries no wait here, and not for a head the record holds in

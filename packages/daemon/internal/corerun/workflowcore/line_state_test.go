@@ -120,7 +120,7 @@ func TestLoadedReviewingStepBelongsToReviewer(t *testing.T) {
 			},
 		},
 	}
-	loaded, err := linesOf(stored)[0].lineSteps("LEGION", "LEGION-208")
+	loaded, err := linesOf(stored)[0].lineSteps("LEGION", "LEGION-208", true)
 	if err != nil {
 		t.Fatal(err)
 	}

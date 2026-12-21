@@ -89,6 +89,15 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 					opened[episodeOf(ObligationRound, RoundSubject(c.start.Issue, task.ID), task.Round)] = true
 				}
 			}
+			for _, ref := range c.start.TechnicalReads {
+				opened[episodeOf(ref.Kind, ref.Subject, ref.Episode)] = true
+			}
+			for _, row := range c.start.Rows {
+				if row.Decision.Deferred.Episode != 0 {
+					ref := technicalReadRef(c.start.Issue, row)
+					opened[episodeOf(ref.Kind, ref.Subject, ref.Episode)] = true
+				}
+			}
 			s := c.start
 			for i, st := range c.steps {
 				next, effects := Step(s, st.event)

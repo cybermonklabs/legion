@@ -583,8 +583,7 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 
 // heldOrStoppedOf is the scope of the held or stopped task of stored, the plan of issue's run, whose
 // step at its place is role's (Walk.endingRole), first in task id order: a stopped task's step is no
-// running step, so a fact of role reaches it here (scopeOfRole, completionScope). ok is false
-// where no such task stands.
+// running step, so scopeOfRole finds it here. ok is false where no such task stands.
 func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.Role) (TaskScope, bool) {
 	for _, s := range scopesOn(issue, stored) {
 		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(s.standsAt()) == role {
@@ -652,51 +651,6 @@ func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 		return record.Run{}, false, err
 	}
 	return run, true, nil
-}
-
-// completionScope is the scope a completion (fact, intake.HandoffComplete) is read on: the task the
-// route named (fact.Task); for a fact that names none, the task of the run the claim runs
-// (claimRunTask: its open run at the issue's generation, else its latest run there, a completion of
-// a run that ended), else the held or stopped task whose step at its place is the role's
-// (heldOrStoppedOf: the report of the run a stop ended), the claim read as factClaim reads it. A
-// completion of the role's own claim (claim.NewToken) that none of them reaches is of the plan's
-// merging task: the claim of a row raised before the plan, or of a step a later version took off
-// the task's line. A keyed agent's claim that none of them reaches runs no step of the plan, and ok
-// is false: the completion is of no step, and moves no task. A run with no plan rows is its issue.
-// A record key that is no issue key names no claim and keeps no run (recordsSteps, factClaim's ""),
-// so a completion there that names no task is of the running step its role works (Issue.Running).
-func (e *Engine) completionScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.HandoffComplete) (TaskScope, bool, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err == nil, err
-	}
-	task := fact.Task
-	token := factClaim(issue, fact.Role, fact.Claim)
-	if task == "" {
-		if task, _, err = claimRunTask(ctx, e.store, tx, issue, token); err != nil {
-			return TaskScope{}, false, err
-		}
-	}
-	if task == "" && token == "" {
-		if step, ok := openStepIn(issue.Running, fact.Role); ok {
-			task = step.Task
-		}
-	}
-	if task == "" && token != "" {
-		if s, ok := heldOrStoppedOf(issue, stored, fact.Role); ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, err == nil, err
-		}
-		if own, err := stepClaim(issue, issue.Key, fact.Role); err == nil && token == own {
-			task, _ = stored.MergingTask()
-		}
-	}
-	s, ok := scopeOn(issue, stored, task)
-	if !ok {
-		return s, false, nil
-	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
-	return s, err == nil, err
 }
 
 // actScope is the scope an owner's call on the act at answers is read on (sign_off and the
@@ -913,9 +867,7 @@ func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (
 // scopePullRequestRow reads what scopePullRequest reads, by the same rule, run first
 // (runPullRequestRow), as its row alone: none of what it remembers of its settled heads, and a
 // record PutPullRequest refuses. It is the read of a handler that writes the record back nowhere
-// and reads neither its SettledHeads nor its head run's Settled (handoff, backward, signOff and the
-// sign_off route's judgement, SignOffRefusal, and the merge-state read after a reviewer's
-// completion, askMergeState).
+// and reads neither its SettledHeads nor its head run's Settled (handoff, backward and sign-off).
 func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
 	switch {

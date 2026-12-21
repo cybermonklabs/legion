@@ -86,10 +86,17 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		}
 
 		pool, engine, asked := rig(t)
-		mustSpend(t, "the synchronize of #42", applyFacts(t, pool, engine)("synchronize-42", intake.PullRequestSynchronized{
-			Repo: "sjawhar/legion", Number: 42, Branch: sharedBranch, Before: headEarlier, HeadSHA: headOne, Sender: "a-writer"}))
+		apply := applyFacts(t, pool, engine)
+		sync := intake.PullRequestSynchronized{
+			Repo: "sjawhar/legion", Number: 42, Branch: sharedBranch, Before: headOne, HeadSHA: headTwo, Sender: "a-writer"}
+		mustSpend(t, "the synchronize of #42", apply("synchronize-42", sync))
 		if want := []string{"sjawhar/legion#42"}; !slices.Equal(*asked, want) {
 			t.Errorf("the synchronize of #42 asked the merge-state reads %v; want %v, the read of #42 alone: the fact names its pull request's number", *asked, want)
+		}
+		*asked = nil
+		mustSpend(t, "the redelivery of #42", apply("synchronize-redelivered", sync))
+		if len(*asked) != 0 {
+			t.Errorf("the unchanged head of #42 asked the merge-state reads %v; want none", *asked)
 		}
 
 		pool, engine, asked = rig(t)
