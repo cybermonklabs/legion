@@ -664,13 +664,17 @@ func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
 // TestCreatePullRequestByRepositoryIDGoesToItsInstallation: gh pr create and gh issue create send
 // gh's own documents, which name their repository only by input.repositoryId, a repository's node
 // id: R_ and the array [0, repository id] of two, not three. Each goes under the installation of
-// that repository's account. The named revert: proxy-node-id-array-of-three-only.
+// that repository's account, and so does an issue whose repositoryId is the repository's legacy
+// id ("010:Repository1415231272") written with dots, which GitHub reads as the id written plainly.
+// The named reverts: proxy-node-id-array-of-three-only and proxy-node-id-legacy-strict.
 func TestCreatePullRequestByRepositoryIDGoesToItsInstallation(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
 	repository := proxyrulestest.GitHubRepositoryNodeID(1415231272)
+	const legacy = "MDEw.OlJl.cG9z.aXRv.cnkx.NDE1.MjMx.Mjcy"
 	for i, row := range []struct{ field, body string }{
 		{"createPullRequest", graphQL(ghPullRequestCreate, `{"input":{"repositoryId":"`+repository+`","title":"t","body":"b","baseRefName":"main","headRefName":"topic"}}`)},
 		{"createIssue", graphQL(ghIssueCreate, `{"input":{"repositoryId":"`+repository+`","title":"t","body":"b"}}`)},
+		{"createIssue", graphQL(ghIssueCreate, `{"input":{"repositoryId":"`+legacy+`","title":"t","body":"b"}}`)},
 	} {
 		before := len(rr.stand.Calls())
 		answer, body := rr.call(http.MethodPost, "/graphql", row.body, rr.holder(routedApp, "acme"))

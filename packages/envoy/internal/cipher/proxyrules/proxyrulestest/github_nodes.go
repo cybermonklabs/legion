@@ -50,14 +50,14 @@ func appendNodeNumber(packed []byte, n int64) []byte {
 // nodeRepositoryID is the repository id a node id holds, read as GitHub writes one: the
 // MessagePack array [0, repository, object] after any type prefix, the array [0, repository]
 // after R_, each number in any of MessagePack's non-negative integer forms, or the older base64 of
-// "010:Repository<id>". Every other string holds none.
+// "010:Repository<id>", read as GitHub reads it (legacyText). Every other string holds none.
 func nodeRepositoryID(id string) (int64, bool) {
 	prefix, packed, current := strings.Cut(id, "_")
 	if !current {
-		legacy, err := base64.StdEncoding.DecodeString(id)
-		number, isRepository := strings.CutPrefix(string(legacy), "010:Repository")
+		legacy, read := legacyText(id)
+		number, isRepository := strings.CutPrefix(legacy, "010:Repository")
 		repository, parsed := strconv.ParseInt(number, 10, 64)
-		return repository, err == nil && isRepository && parsed == nil && repository > 0
+		return repository, read && isRepository && parsed == nil && repository > 0
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(packed, "="))
 	if err != nil || len(raw) == 0 || (raw[0] != 0x93 && !(raw[0] == 0x92 && prefix == "R")) {
@@ -197,12 +197,31 @@ func (g *GitHubStand) SpendGraphQL() {
 }
 
 // legacyIssue is the issue a legacy node id names, the base64 of "05:Issue<id>": the form a REST
-// sub_issue_id is asked of GitHub in.
+// sub_issue_id is asked of GitHub in, read as GitHub reads it (legacyText).
 func legacyIssue(id string) (int64, bool) {
-	legacy, err := base64.StdEncoding.DecodeString(id)
-	number, isIssue := strings.CutPrefix(string(legacy), "05:Issue")
+	legacy, read := legacyText(id)
+	number, isIssue := strings.CutPrefix(legacy, "05:Issue")
 	issue, parsed := strconv.ParseInt(number, 10, 64)
-	return issue, err == nil && isIssue && parsed == nil && issue > 0
+	return issue, read && isIssue && parsed == nil && issue > 0
+}
+
+// legacyText is a legacy node id decoded as GitHub decodes one (2026-12-21 probes of node(id:)):
+// the text before its first "=", with every byte outside standard base64's alphabet dropped,
+// decoded with no padding, a last lone character dropped too. So an id written with dots, spaces
+// or no padding names what the id written plainly names.
+func legacyText(id string) (string, bool) {
+	id, _, _ = strings.Cut(id, "=")
+	kept := make([]byte, 0, len(id))
+	for i := range len(id) {
+		if c := id[i]; 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '+' || c == '/' {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept)%4 == 1 {
+		kept = kept[:len(kept)-1]
+	}
+	legacy, err := base64.RawStdEncoding.DecodeString(string(kept))
+	return string(legacy), err == nil
 }
 
 // viewerLogin is the login GitHub answers viewer { login } with for a token of scope: the account
