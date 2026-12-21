@@ -71,7 +71,7 @@ func aliasedRow(key string) error {
 // handleMain hands each row's error to writeHandlerError; its judge reaches none of them.
 func (s *server) handleMain(w http.ResponseWriter, r *http.Request) {
 	key := r.Header.Get("Key")
-	for _, err := range []error{goneRow(key), lockedRow(key), retiredRow(key), aliasedRow(key), store.Lookup(key), store.Missing(key), store.ReadBatch(key)} {
+	for _, err := range []error{goneRow(key), lockedRow(key), retiredRow(key), aliasedRow(key), store.Lookup(key), store.Missing(key), store.ReadBatch(key), leasedRow(w, r, key, rowLease{})} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -95,3 +95,22 @@ func (s *server) handleUnique(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeUnique(input string) (*ruleAtCall, error) { return nil, nil }
+
+// rowLease is the one type of the module that implements the interface literal leasedRow asserts to.
+type rowLease struct{}
+
+func (rowLease) refuse(w http.ResponseWriter, r *http.Request, key string) {
+	if key == "contended" {
+		writeError(w, r, apicode.ParentContended, "the row is contended")
+	}
+}
+
+// leasedRow calls the method an interface literal declares, which runs rowLease's.
+func leasedRow(w http.ResponseWriter, r *http.Request, key string, lease any) error {
+	if leased, ok := lease.(interface {
+		refuse(http.ResponseWriter, *http.Request, string)
+	}); ok {
+		leased.refuse(w, r, key)
+	}
+	return nil
+}
