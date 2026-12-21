@@ -60,8 +60,9 @@
 // selected baseline once every file the baseline covers is recorded. The version table decides,
 // never a look at the schema, so a table that records only a version a later release wrote runs no
 // baseline. Dispatch's runner reads the table again under its advisory lock before it runs a
-// baseline (dispatch's store.applyPending). [Exec] refuses a baseline, so the broker's runner,
-// which plans none, applies none.
+// baseline, and, once the baseline's transaction commits, vacuums each table it rewrote under that
+// lock ([Locking.RetryTableLockTimeouts], dispatch's store.applyPending). [Exec] refuses a
+// baseline, so the broker's runner, which plans none, applies none.
 //
 // # Recording versions and identities
 //
@@ -386,6 +387,7 @@
 // pgx's DeallocateAll then clears the local statement
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
-// fails is closed instead of reused. Dispatch's non-transactional path closes its owned
-// connection without returning it to the pool, so that path needs no session reset.
+// fails is closed instead of reused. Dispatch's path that applies a non-transactional migration
+// closes its owned connection without returning it to the pool, so that path needs no session
+// reset; Dispatch's vacuum after a baseline gives its connection back through this reset.
 package pgmigrate

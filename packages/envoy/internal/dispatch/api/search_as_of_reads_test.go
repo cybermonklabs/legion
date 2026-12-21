@@ -842,9 +842,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	}
 	// graph_nodes and graph_tuples hold rows the migrations seed, laid out by how the template was
 	// built: the files write them one migration at a time, and the baseline writes them at once and
-	// then sets the cells a migration computed when it ran, which leaves dead versions in the heap
-	// and in the indexes built after. Rewritten in key order, they lie on the same pages whichever
-	// way the template was built, as embeddings' rows do after its VACUUM FULL.
+	// then sets the cells a migration computed when it ran, which writes each row it sets again at
+	// another place in the heap. Rewritten in key order, they lie on the same pages whichever way
+	// the template was built, as embeddings' rows do after its VACUUM FULL.
 	if _, err := database.Pool.Exec(ctx, "cluster public.graph_nodes using graph_nodes_pkey; cluster public.graph_tuples using graph_tuples_pkey"); err != nil {
 		t.Fatalf("rewrite the seeded graph tables in key order: %v", err)
 	}

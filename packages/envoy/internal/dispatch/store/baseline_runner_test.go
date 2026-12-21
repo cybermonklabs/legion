@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -581,4 +584,108 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stampedFile creates a table whose column at a baseline computes again: the baseline loads a
+// fixed value and its UPDATE sets now(), as the shipped baseline loads the cut's frozen literal and
+// computes graph_tuples.at again. The column is indexed, so each row the UPDATE sets is a new
+// version, not a HOT one, and leaves a dead item that only an index vacuum frees. The UPDATE sets
+// the first 100 of 20,000 rows, which lie on the first of the table's hundred or so pages, so a
+// plain VACUUM (INDEX_CLEANUP AUTO) finds dead items on fewer than 2% of its pages and skips index
+// vacuuming, as it does for graph_tuples in a grown database. The table has autovacuum off, so no
+// autovacuum frees them before the test counts them.
+const stampedFile = "create table stamped_t (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
+	"create index stamped_t_at on stamped_t (at);\n" +
+	"insert into stamped_t (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
+
+func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	file := &fstest.MapFile{Data: []byte(stampedFile)}
+	ordinary, err := pgmigrate.LoadBuilt(fstest.MapFS{"migrations/0010_stamped.up.sql": file}, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(ordinary[0])}, stampedFile+"update stamped_t set at = now() where id <= 100;\n")
+	set := fstest.MapFS{
+		"migrations/0010_stamped.up.sql":  file,
+		"migrations/0020_baseline.up.sql": &fstest.MapFile{Data: []byte(baseline)},
+	}
+	migrations, err := pgmigrate.LoadBuilt(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		run      func(t *testing.T, store *Store)
+		dead     int
+		vacuumed bool
+	}{
+		"the runner's migrate": {vacuumed: true, run: func(t *testing.T, store *Store) {
+			if err := store.migrate(ctx, set); err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+		}},
+		"the baseline's transaction alone, before the runner's vacuum": {run: func(t *testing.T, store *Store) {
+			if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
+				t.Fatal(err)
+			}
+			rewritten, err := store.executeBaselineWith(ctx, store.locking.ForRun(), migrations, migrations[1])
+			if err != nil {
+				t.Fatalf("run the baseline: %v", err)
+			}
+			if want := []pgx.Identifier{{"public", "stamped_t"}}; !slices.EqualFunc(rewritten, want, slices.Equal) {
+				t.Errorf("the baseline's transaction rewrote %v, want %v", rewritten, want)
+			}
+		}, dead: 100},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := openEmptyTestStore(t)
+			tc.run(t, store)
+			var vacuumed, analyzed bool
+			if err := store.Pool.QueryRow(ctx, "select last_vacuum is not null, last_analyze is not null from pg_stat_user_tables where relid = 'stamped_t'::regclass").Scan(&vacuumed, &analyzed); err != nil {
+				t.Fatal(err)
+			}
+			if vacuumed != tc.vacuumed || analyzed {
+				t.Errorf("after %s, stamped_t was vacuumed: %t, and analyzed: %t; want vacuumed: %t, and not analyzed", name, vacuumed, analyzed, tc.vacuumed)
+			}
+			if dead := deadItemsOf(t, store, "stamped_t"); dead != tc.dead {
+				t.Errorf("a vacuum of stamped_t after %s reports %d dead item identifiers, want %d", name, dead, tc.dead)
+			}
+		})
+	}
+}
+
+var deadItems = regexp.MustCompile(`(\d+) dead item identifiers`)
+
+// deadItemsOf runs VACUUM (VERBOSE) of table and answers the dead item identifiers its report of
+// the table's heap names, read from the connection's notices.
+func deadItemsOf(t *testing.T, store *Store, table string) int {
+	t.Helper()
+	ctx := context.Background()
+	config := store.Pool.Config().ConnConfig.Copy()
+	var notices []string
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "vacuum (verbose) "+table); err != nil {
+		t.Fatalf("vacuum %s: %v", table, err)
+	}
+	for _, notice := range notices {
+		if !strings.HasPrefix(notice, "finished vacuuming ") || !strings.Contains(notice, ".public."+table+`"`) {
+			continue
+		}
+		if match := deadItems.FindStringSubmatch(notice); match != nil {
+			n, err := strconv.Atoi(match[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("vacuum (verbose) %s reported no dead item identifiers of its heap; notices: %q", table, notices)
+	return 0
 }

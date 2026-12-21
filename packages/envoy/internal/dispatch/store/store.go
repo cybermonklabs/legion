@@ -601,9 +601,11 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 // Where that plan starts from a baseline, the preparation's read is only a candidate: another boot
 // can record a version once the preparation's transaction has ended, so executeBaselineWith reads
 // the table again under the migration key before it runs the baseline, and runs it only where the
-// table is still empty. Then the runner prepares and plans again, whatever that answered: a table
-// that records a version, the baseline's records or another boot's, plans no baseline, and every
-// step after it goes as the steps of a database that ran any migration go.
+// table is still empty. Whatever that read answered, the runner then prepares and plans again: a
+// table that records a version, the baseline's records or another boot's, plans no baseline, and
+// every step after it goes as the steps of a database that ran any migration go. Where the run
+// executed the baseline, it first vacuums each table the baseline's transaction rewrote
+// (vacuumRewritten).
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
@@ -617,7 +619,11 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 				return err
 			}
 		}
-		if err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline); err != nil {
+		rewritten, err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
+		if err != nil {
+			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
+		}
+		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
 			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
@@ -647,8 +653,13 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 // (pgmigrate.RecordBaseline), so its statements and every record commit or roll back together. A
 // table that records a version, which another boot wrote after this one's preparation, writes
 // nothing here: the caller plans again. The read under the key decides, never the preparation's.
-func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) error {
-	return locking.RetryLockTimeouts(ctx, baseline.Name, func(ctx context.Context) error {
+//
+// It answers the tables the baseline's transaction updated or deleted rows of, read in that
+// transaction (rewrittenTables), or none where it ran no baseline, for the caller to vacuum once
+// the transaction has committed.
+func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, err error) {
+	err = locking.RetryLockTimeouts(ctx, baseline.Name, func(ctx context.Context) error {
+		rewritten = nil
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
@@ -666,27 +677,113 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 			if err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline); err != nil {
 				return err
 			}
+			tables, err := rewrittenTables(ctx, tx)
+			if err != nil {
+				return err
+			}
+			rewritten = tables
 			if s.inBaseline != nil {
 				return s.inBaseline(ctx)
 			}
 			return nil
 		})
 	})
+	if err != nil {
+		return nil, err
+	}
+	return rewritten, nil
 }
 
-// migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
-// connection that serves nothing else while it is held: prepareVersionTable and
-// applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on a connection of
-// the shared pool it closes rather than give back (freeKeyThenClose). The auto-deployer
-// (deploy/scripts/autodeploy.sh, schema_applied) polls the same key before reading
+// rewrittenTables answers the tables whose rows tx updated or deleted, in name order, as
+// pg_stat_xact_user_tables counts them: a baseline's are the tables of its UPDATE statements, which
+// compute a varying column again in its load's transaction. The view also holds an earlier
+// transaction's counts of the same session until the session flushes them, which can add a table
+// the baseline did not rewrite, at the cost of a vacuum. The view counts nothing where track_counts
+// is off, so it refuses such a session rather than answer none.
+func rewrittenTables(ctx context.Context, tx pgx.Tx) ([]pgx.Identifier, error) {
+	var counts string
+	if err := tx.QueryRow(ctx, "select current_setting('track_counts')", pgx.QueryExecModeExec).Scan(&counts); err != nil {
+		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
+	}
+	if counts != "on" {
+		return nil, fmt.Errorf("read the tables the baseline rewrote: track_counts is %s, so pg_stat_xact_user_tables counts no row the baseline rewrote", counts)
+	}
+	rows, err := tx.Query(ctx, "select schemaname::text, relname::text from pg_stat_xact_user_tables where n_tup_upd + n_tup_del > 0 order by schemaname, relname", pgx.QueryExecModeExec)
+	if err != nil {
+		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pgx.Identifier, error) {
+		var schema, table string
+		err := row.Scan(&schema, &table)
+		return pgx.Identifier{schema, table}, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the tables the baseline rewrote: %w", err)
+	}
+	return tables, nil
+}
+
+// vacuumRewritten vacuums each of tables, the tables baseline's committed transaction rewrote, with
+// INDEX_CLEANUP ON and no ANALYZE, before the runner plans again. A row the baseline set anew on a
+// page with no room for it leaves a dead version, which pruning makes a dead item that only a
+// vacuum that also vacuums the table's indexes frees. Once a table has grown so that those items
+// sit on fewer than 2% of its pages, a plain VACUUM (INDEX_CLEANUP AUTO) skips index vacuuming and
+// leaves them, and a page that holds one is not set all-visible.
+//
+// VACUUM cannot run in a transaction, so each runs on a connection outside one, under the
+// migration key, taken again after the baseline's transaction (withSessionKey), so no other runner
+// applies a step while it runs. Its lock wait is bounded by the store's Timeout
+// (pgmigrate.Locking.PinSession) and tried again within the run's retry budget
+// (pgmigrate.Locking.RetryTableLockTimeouts). Its statement and transaction timeouts are cleared
+// for the session, which the key's release resets (unlockSessionKey): a role or database default
+// shorter than the VACUUM would end it. A table another runner dropped in between is passed by. An
+// error names the table and fails the run. A vacuum the run does not complete after the baseline's
+// commit, because it or one before it failed, the process stopped or the run was cancelled, or the
+// commit's answer was lost, is not done again: the next boot finds versions recorded and runs no
+// baseline, and the dead items stay until a vacuum of the table with index cleanup frees them.
+func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, baseline pgmigrate.Migration, tables []pgx.Identifier) error {
+	for _, table := range tables {
+		name := table.Sanitize()
+		err := locking.RetryTableLockTimeouts(ctx, "a runner's vacuum of a table a baseline rewrote", name, func(ctx context.Context) error {
+			return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+				if err := locking.PinSession(ctx, conn.Conn()); err != nil {
+					return fmt.Errorf("pin the runner's settings: %w", err)
+				}
+				var exists bool
+				if err := conn.QueryRow(ctx, "select to_regclass($1) is not null", pgx.QueryExecModeExec, name).Scan(&exists); err != nil {
+					return err
+				}
+				if !exists {
+					return nil
+				}
+				if _, err := conn.Exec(ctx, `select set_config('statement_timeout', '0', false),
+					case when current_setting('transaction_timeout', true) is null then null
+					     else set_config('transaction_timeout', '0', false) end`, pgx.QueryExecModeExec); err != nil {
+					return fmt.Errorf("clear the session's statement and transaction timeouts: %w", err)
+				}
+				_, err := conn.Exec(ctx, "vacuum (index_cleanup on) "+name, pgx.QueryExecModeSimpleProtocol)
+				return err
+			})
+		})
+		if err != nil {
+			return fmt.Errorf("vacuum %s, which baseline %s rewrote: %w", name, baseline.Name, err)
+		}
+	}
+	return nil
+}
+
+// migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a connection
+// that serves nothing else while it is held: prepareVersionTable and applyMigrationOnce through
+// inMigrationLockTx, vacuumRewritten through withSessionKey, applyNonTransactionalMigration on a
+// connection of the shared pool it closes rather than give back (freeKeyThenClose). The
+// auto-deployer (deploy/scripts/autodeploy.sh, schema_applied) polls the same key before reading
 // schema_migrations and reads only once a try of its own is granted, so a migration in flight when
 // it starts is waited out only if it ends inside the deployer's 60-second deadline. That read ends
 // within those 60 seconds, since each try's own timeout is the smaller of 60 seconds and the time
 // the deadline leaves; a migration still holding the key then is not waited out at all - that read
-// fails and the deployer refuses to deploy rather than read behind a held key. A change of key
-// must change both:
-// TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and fails when
-// only one of the two moves.
+// fails and the deployer refuses to deploy rather than read behind a held key. A change of key must
+// change both: TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and
+// fails when only one of the two moves.
 const migrationLockKey int64 = 8150001
 
 // migrationKeyName is how an error names migrationLockKey.
@@ -789,8 +886,8 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 // next caller (unlockSessionKey, pgmigrate.ResetSession, run after the unlock has answered true and
 // before the release), and give the connection back - or, where the connection's lock state is
 // unknown, close it out of the pool. name says which key in the log lines and errors. The Postgres
-// runner holds migrationLockKey through it (inMigrationLockTx), and the ClickHouse runner
-// clickHouseMigrationLockKey (WithClickHouseMigrationKey).
+// runner holds migrationLockKey through it (inMigrationLockTx, vacuumRewritten), and the ClickHouse
+// runner clickHouseMigrationLockKey (WithClickHouseMigrationKey).
 func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
