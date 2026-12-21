@@ -27,7 +27,7 @@ from quality_run_test import SearchHandler, write_rows
 from quality_score import Estimate, boot_ci
 from quality_score_test import answer, judgments, request, run
 from quality_set import REFERENCE_SET_ISSUE, read_set, select_half
-from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person
+from quality_set_test import ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
 from score_set import main
 
 CHANGE = "ACME-100"
@@ -244,9 +244,10 @@ class DispatchFixture:
                        f"/api/v1/issues/{ISSUE}/artifacts": [
                            {"kind": "file", "slug": f"set-v{n}-jsonl-gz", "versions": [{"number": 1}]}
                            for n in (1, 2, 3)]}
+        later = {2: lambda row: dict(row, context=context()), 3: sourced}
         for version in (1, 2, 3):
             self.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v{version}-jsonl-gz/versions/1"] = data(
-                *(dict(row, context=context()) if version > 1 else row for row in rows),
+                *(later[version](row) if version > 1 else row for row in rows),
                 meta=header(version, frozen=version != 3))
 
     def get(self, path):
@@ -299,7 +300,9 @@ class DispatchFixture:
         return list(map(json.loads, self.records.get(self.record_path(issue, name), [])))
 
 
-class GateCommandTest(unittest.TestCase):
+class GateCase(unittest.TestCase):
+    """A gate command against DispatchFixture, with saved runs that answer every query alike."""
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         ids = (f"H{n:04d}" for n in itertools.count())
@@ -342,6 +345,8 @@ class GateCommandTest(unittest.TestCase):
             args.extend(["--aim", aim])
         return self.invoke([*args, *(word for pair in options.items() for word in pair), *extras], status)
 
+
+class GateCommandTest(GateCase):
     def test_class_size_uses_held_out_set_queries_without_ndcg(self):
         for size in (19, 20):
             with self.subTest(size=size):
@@ -361,8 +366,8 @@ class GateCommandTest(unittest.TestCase):
                 self.assertEqual(err, "")
                 self.assertEqual(out.splitlines()[-1], f"Gate verdict: {verdict}")
                 full = out.split("Whole change: full\n")[1].split("Whole change: keywords_only\n")[0]
-                self.assertIn(f"n={size - 2}; set version held-out size={size}", full)
-                self.assertEqual("fewer than 20 held-out queries in the set version" in full, size == 19)
+                self.assertIn(f"n={size - 2}; scored held-out size={size}", full)
+                self.assertEqual("fewer than 20 scored held-out queries" in full, size == 19)
                 record = self.client.history(CHANGE, GATE_RECORD)[-1]
                 for reading in record["numbers"]["modes"]["full"]["readings"].values():
                     short = reading["agent_classes"]["short"]

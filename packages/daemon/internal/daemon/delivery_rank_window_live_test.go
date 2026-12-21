@@ -355,9 +355,17 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 // judgeAgain drains earlier passes under the real evaluator's lease, then clears only its
 // completed-input cache. The next completed judgement must read after this call, even when a
 // numeric-level edit leaves the input fingerprint unchanged. No rank or verdict is written here.
-func (w *rankWindow) judgeAgain() {
+// It answers the last judgement for the merge bot that the window issued (merge_window_judgements)
+// before it gave the lease back: a pass takes a judgement under the lease, so a judgement above it
+// is one of a pass that began after this call held the lease.
+func (w *rankWindow) judgeAgain() int64 {
 	w.t.Helper()
 	release := w.board.holdWindowLease()
+	var issued int64
+	if err := w.board.pool.QueryRow(w.t.Context(), `select case when is_called then last_value else 0 end
+		from merge_window_judgements`).Scan(&issued); err != nil {
+		w.t.Fatal(err)
+	}
 	tag, err := w.board.pool.Exec(w.t.Context(), `update merge_window_passes
 		set completed = '', pending = '', retry_at = null where repo = $1`, w.repo)
 	if err != nil {
@@ -379,6 +387,25 @@ func (w *rankWindow) judgeAgain() {
 		return complete
 	})
 	w.board.note("the window completed a new judgement after the edit")
+	return issued
+}
+
+// botJudgesAgain is judgeAgain for a repository whose merge bot is on: it also waits until the
+// bot has taken a judgement above the one judgeAgain answers (merge_bot_judgements), which the
+// bot advances whether or not the judgement changes its group. An unchanged group writes no new
+// row, so the newest group alone cannot show that the bot judged the edit.
+func (w *rankWindow) botJudgesAgain() {
+	w.t.Helper()
+	issued := w.judgeAgain()
+	var judged int64
+	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "the merge bot's judgement of a pass after the edit", func() bool {
+		if err := w.board.pool.QueryRow(w.t.Context(), `select coalesce(max(judgement), 0) from merge_bot_judgements
+			where repo = $1`, w.repo).Scan(&judged); err != nil {
+			w.t.Fatal(err)
+		}
+		return judged > issued
+	})
+	w.board.note("the merge bot took judgement %d, above %d, the last the window issued before the edit's pass", judged, issued)
 }
 
 func rankVerdictsText(verdicts map[int]rankVerdict) string {
@@ -625,8 +652,12 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 }
 
 // node is p as the reconcile's GraphQL selection reads a pull request: alice's latest opinion
-// and full review history, with her write access. ChangesRequestedAt adds her later request for
-// changes to the history and replaces the approval in her latest opinion.
+// and full review history, with her write access, and GitHub's mergeable answer, MERGEABLE, which
+// GitHub gives where the merge into the base branch adds no conflict, as the commit of each pull
+// request of the proof is made on its base's commit. The merge bot takes a pull request only on
+// that answer (mergebot.Ready); the window reads it only to refuse a CONFLICTING one.
+// ChangesRequestedAt adds her later request for changes to the history and replaces the approval
+// in her latest opinion.
 func (p rankWindowPull) node() map[string]any {
 	var stack any
 	if p.Stack != nil {
@@ -648,7 +679,7 @@ func (p rankWindowPull) node() map[string]any {
 		histories = append(histories, changed)
 	}
 	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
-		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "stack": stack, "title": p.Title,
+		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
 		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}

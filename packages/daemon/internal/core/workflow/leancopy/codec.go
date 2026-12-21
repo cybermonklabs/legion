@@ -289,6 +289,7 @@ func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	w.String(p.ConflictRead)
 	w.String(p.ConflictingHead)
 	PutReviewDecision(w, p.Decision)
+	w.Bool(p.CommentReviews)
 }
 
 func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
@@ -298,7 +299,7 @@ func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
 		Mergeability: r.String(), HeadChecks: r.String(), Checks: r.String(), ReviewRequests: r.Int64(),
 		ReviewRequestsRead: r.Bool(), NullMergeableReads: r.Int64(), NullMergeableSince: core.Time(r.Int64()),
 		StateReadAt: core.Time(r.Int64()), EvidenceReadAt: core.Time(r.Int64()), ConflictRead: r.String(),
-		ConflictingHead: r.String(), Decision: GetReviewDecision(r)}
+		ConflictingHead: r.String(), Decision: GetReviewDecision(r), CommentReviews: r.Bool()}
 }
 
 func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
@@ -317,7 +318,8 @@ func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
 		StateReadAt:        core.Time(leancodec.MarkInt64(at+20, int64(p.StateReadAt))),
 		EvidenceReadAt:     core.Time(leancodec.MarkInt64(at+21, int64(p.EvidenceReadAt))),
 		ConflictRead:       leancodec.MarkString(at+22, p.ConflictRead),
-		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision)}
+		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision),
+		CommentReviews: leancodec.MarkBool(at+25, p.CommentReviews)}
 }
 
 func PutMergeForward(w *leancodec.Writer, m workflow.MergeForward) {

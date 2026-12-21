@@ -38,7 +38,7 @@ const (
 
 // edgeRowsOpening opens the one statement readEdgeRows sends, which names it among the statements
 // Edges sends.
-const edgeRowsOpening = "select kind, other_kind, other_id, created_at, source_seq, at_block from ("
+const edgeRowsOpening = "select " + EdgesTag + " kind, other_kind, other_id, created_at, source_seq, at_block from ("
 
 // The inbound edge read of a node (readEdgeRows as Edges sends it, direction in) reads block_refs
 // in graph_edges' tuple arm in proportion to the blocks that mention the node, not to their
