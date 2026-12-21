@@ -125,6 +125,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(azureGroup(rewriteDefineModel, nil)), rewriteDefineModel+"TOKENS_PER_MINUTE", "60000")
 		},
+		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(anthropicGroup(commandBarModel, nil)), commandBarModel+"TOKENS_PER_MINUTE", "40000")
+		},
 		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(testModelsEnv(nil)), "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE", "60000")
 		},
@@ -143,9 +146,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			if app, err := load("+4242"); err == nil || !strings.Contains(err.Error(), refusal("DISPATCH_CANCEL_APP_ID", "+4242")) {
 				t.Errorf("DISPATCH_CANCEL_APP_ID=+4242: app %+v, %v; want a refusal holding %s", app, err, refusal("DISPATCH_CANCEL_APP_ID", "+4242"))
 			}
-		},
-		"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": func(t *testing.T) {
-			startsThenRefusesThePlus(t, azureChatEnvironment(nil), "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "200000")
 		},
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": func(t *testing.T) {
 			startsThenRefusesThePlus(t, azureEmbedEnvironment(nil), "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE", "300000")

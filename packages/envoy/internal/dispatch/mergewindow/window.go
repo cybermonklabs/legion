@@ -243,18 +243,18 @@ func newWindow(s Snapshot) *window {
 	if s.BotHeadChecks {
 		required = RequiredHeadChecks(required)
 	}
-	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+	var approvalCheck ApprovalCheck
 	if w.checkMode {
-		approvalCheck = s.ApprovalCheck.Name
+		approvalCheck = s.ApprovalCheck
 	}
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
+		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required); failed {
+			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
 				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
-		w.settled[i] = settledNotReady(p, w.readiness[i], required, approvalCheck, s.BotHeadChecks)
+		w.settled[i] = settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}
