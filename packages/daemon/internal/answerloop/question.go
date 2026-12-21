@@ -420,14 +420,12 @@ func decided(q store.AnswerQuestion) bool {
 	return q.ReplyKind != "" || q.ReplyText != "" || q.PassReason != ""
 }
 
-// earlierCalls are the tool calls an earlier run of q made, each with its result. A gh comment or
-// review call the daemon stopped during is looked up on GitHub by its footer first, and what was
-// found is recorded as its result, so the model is told whether it posted; a gh call that posts
-// nothing, or one whose target cannot be read, stays of unknown outcome. A dispatch call the
-// daemon stopped during is looked up nowhere, since its mark is no key Dispatch can be searched
-// by: dispatchtool.UnknownOutcome is recorded as its result, which tells the model to read
-// Dispatch before it writes again. A web search the daemon stopped during is neither looked up nor
-// made again: websearch.UnknownOutcome is recorded as its result.
+// earlierCalls supplies the results of tools an earlier run of q used. For an interrupted stopped
+// approval without a committed record, it tells the model how to retry through the daemon. Other
+// interrupted gh calls receive the result of their lookup, or stay unknown if it could not read one.
+// Interrupted Dispatch writes cannot be looked up by their mark. dispatchtool.UnknownOutcome
+// tells the model to read Dispatch before it writes again. An interrupted web search is neither
+// looked up nor made again: websearch.UnknownOutcome is recorded as its result.
 func (l *Loop) earlierCalls(ctx context.Context, q store.AnswerQuestion, tool Tool) ([]store.AnswerToolCall, error) {
 	calls, err := l.cfg.Store.AnswerToolCalls(ctx, q.ID)
 	if err != nil {
@@ -448,6 +446,10 @@ func (l *Loop) earlierCalls(ctx context.Context, q store.AnswerQuestion, tool To
 			switch {
 			case errors.Is(err, ghtool.ErrNotAWrite):
 				continue
+			case errors.Is(err, ghtool.ErrApprovalOutcomeUnknown):
+				outcome = "The daemon has no committed approval, so the outcome is unknown. A review visible on GitHub alone does not confirm it. " +
+					"Only the stopped-answer tool may retry this call. Retry the identical approval through the daemon with " +
+					"gh pr review <number> -R <owner>/<repo> --approve, using the same pull request and original --body text, if any, without the tool-added Legion footer."
 			case err != nil:
 				l.cfg.Log.Warn("answers: a gh call of unknown outcome could not be looked up", "question", q.ID, "seq", call.Seq, "error", err)
 				continue

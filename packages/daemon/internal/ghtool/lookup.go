@@ -21,6 +21,9 @@ import (
 // nothing on GitHub to find it by, so its outcome stays unknown.
 var ErrNotAWrite = errors.New("posts no comment or review")
 
+// ErrApprovalOutcomeUnknown means no committed daemon record proves the stopped approval.
+var ErrApprovalOutcomeUnknown = errors.New("the daemon has no committed approval")
+
 // Found is what Lookup found on GitHub: whether a comment or review carrying the call's answer key
 // exists, and, when one does, its URL and GitHub id.
 type Found struct {
@@ -70,7 +73,7 @@ func Lookup(ctx context.Context, a *Answer, seq int, bounds config.AnswerBounds)
 				return Found{}, err
 			}
 			if id == 0 {
-				return Found{}, errors.New("the daemon has no committed approval; the GitHub outcome is unknown until the same approval is retried")
+				return Found{}, ErrApprovalOutcomeUnknown
 			}
 			return Found{Exists: true, ID: id, URL: fmt.Sprintf("https://github.com/%s/pull/%d#pullrequestreview-%d", repo, pull, id)}, nil
 		}

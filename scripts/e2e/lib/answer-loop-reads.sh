@@ -102,6 +102,39 @@ answer_dropped() {
         | any($lines[$i + 1:][]; .msg == "answers: question" and .state == "forwarded" and .session == $s and .question == $q);
       .)' <<<"$lines" >/dev/null
 }
+
+# a7_question_for_event EVENT SESSION CLAIM reads the one question created for this exact Envoy
+# send. A held proxy request alone cannot identify the question.
+a7_question_for_event() {
+  [[ $1 =~ ^[a-zA-Z0-9_.:-]+$ && $2 =~ ^[a-zA-Z0-9_.:-]+$ && $3 =~ ^[a-zA-Z0-9_.:-]+$ ]] || return 1
+  pg_sql "$daemon_db" "SELECT id FROM public.answer_questions
+    WHERE handoff #>> '{envelope,event_id}' = '$1' AND session = '$2' AND token = '$3' AND kind = 'envoy'" |
+    jq -er 'select(type == "array" and length == 1) | .[0].id | strings | select(length > 0)'
+}
+
+# a7_resume_order LOG QUESTION SESSION CLAIM FILE checks the order recorded in one daemon boot,
+# without comparing timestamps. Engine.Answer logs `answers: answered` only after run.answer
+# returns and its RPC process is reaped. tmux logs its session lookup inside the resume path,
+# before the worker pane can open. `supervise: launched` confirms that the resume really started it.
+a7_resume_order() {
+  jq -e --arg q "$2" --arg session "$3" --arg claim "$4" --arg file "$5" '
+    def for_answer: .question == $q and .session == $session;
+    def first_index(test): first(range(length) as $i | select(.[$i] | test) | $i) // null;
+    select(type == "array" and $q != "" and $session != "" and $claim != "")
+    | first_index(.msg == "answers: question" and .state == "generating" and for_answer) as $generating
+    | select($generating != null) | .[$generating + 1:]
+    | first_index(.msg == "answers: answered" and for_answer and .fault == "ended"
+        and .detail == "the daemon ended the answer (Engine.End)") as $returned
+    | first_index(.claim == $claim and (
+        (.msg == "tmux runtime: resuming a recorded OMP session" and $file != "" and .session == $file)
+        or (.session == $session and (
+          .msg == "tmux runtime: resuming a OMP session the claim recorded no file of, from the file found by its id"
+          or .msg == "tmux runtime: resuming a OMP session the claim recorded no file of, from the session table'\''s row found by its id")))) as $resume
+    | first_index(.msg == "supervise: launched" and .claim == $claim) as $launched
+    | $returned != null and $resume != null and $launched != null
+      and $returned < $resume and $resume < $launched and .[$launched].resumed == true
+  ' <<<"${1:-null}" >/dev/null || return 1
+}
 # question_forwarded ROLE: this boot forwarded a question of ROLE's to its agent, which a resume
 # mid-answer does (A18).
 question_forwarded() {
@@ -1473,13 +1506,20 @@ a22_delegated_reply() {
   ' <<<"${1:-null}" || return 1
 }
 
-# Apply the same sole-author check to a comment recorded on the target issue.
+# Print evidence from the sole stored target comment, not from the command that requested it.
 a22_delegated_comment() {
-  local matching
-  matching=$(jq -ce --arg marker "$2" '
-    select(type == "array") | {replies: [.[] | select((.body // "") | contains($marker))]}
+  local comment author
+  comment=$(jq -ce --arg marker "$2" --arg q "$5" '
+    select(type == "array" and $q != "")
+    | [.[] | select((.body // "") | contains($marker))]
+    | select(length == 1) | .[0]
+    | select((.id | type == "string" and length > 0) and .mentions == [])
+    | (.body | match("<!-- legion-answer:[0-9a-f]+\\.[1-9][0-9]* -->$").string) as $mark
+    | select($mark | startswith("<!-- legion-answer:" + $q + "."))
+    | {id, author, mark: $mark, mentions}
   ' <<<"${1:-null}") || return 1
-  a22_delegated_reply "$matching" "$3" "$4"
+  author=$(a22_delegated_reply "{\"replies\":[$comment]}" "$3" "$4") || return 1
+  jq -c --argjson author "$author" '.author = $author' <<<"$comment"
 }
 
 # issue_comments_in COMMENTS NEEDLE prints the comments of COMMENTS, an issue's list of comments,
@@ -1667,6 +1707,37 @@ one_comment_by() {
     'type == "array" and length == 1 and .[0].user == $login and (.[0].body | contains("\"session\":\"" + $s + "\""))' \
     <<<"${1:-null}" >/dev/null 2>&1
 }
+# Read persisted Pi cards for the listener's exact envelope ID, under the session that wrote
+# the log. A replay-ledger entry is not a worker receipt. A failure notice can carry the same
+# details, but it is not the rendered question and must not satisfy the single-card check.
+a7_worker_receipts() {
+  jq -cse --arg session "$1" --arg event "$2" --arg needle "$3" '
+    def text:
+      if type == "array" then map(select(.type == "text") | .text) | join("\n")
+      elif type == "string" then . else "" end;
+    select([.[] | select(.type == "session") | .id] == [$session])
+    | [ .[] | . as $entry
+      | if .type == "custom_message" then .
+        elif .type == "message" and .message.role == "custom" then .message else empty end
+      | select(.customType == "envoy-message" and .details.event_id == $event)
+      | {entry: $entry, ordinary: (.content | text as $body
+          | ($body | contains($needle)) and
+            any($body | split("\n")[]; . == ("  id: " + $event) or . == ("  id: " + ($event | @json))))} ]
+  ' "$4" || return 1
+}
+
+# Every worker and stand-in relay goes through this subject family. A retransmission to the
+# same recipient does not count as a second persisted card; a relay to a different session does.
+a7_relay_evidence() {
+  jq -cse --arg event "$1" '
+    select(all(.[]; (.subject | type == "string" and startswith("notifications.envoy.deliver.")) and
+      (.event_id | type == "string" and length > 0) and
+      (.in_reply_to == null or ((.in_reply_to | type) == "string" and (.reply_text | type) == "string"))))
+    | {subjects: ([.[] | select(.event_id == $event) | .subject] | unique),
+       replies: [.[] | select(.in_reply_to == $event) | .reply_text]}
+  ' "$2" || return 1
+}
+
 # a7_comment_id COMMENTS MARKER LOGIN SESSION [BEFORE]: one exact marker line, from the
 # implement App with this session's footer. After resume, require the very same GitHub comment ID.
 a7_comment_id() {
@@ -1756,14 +1827,37 @@ a17_stale_update_args() {
       "sha=0000000000000000000000000000000000000000","-f",$branch]'
 }
 
+# The daemon combines gh's streams. GitHub's JSON error body can end immediately before
+# gh's stderr diagnostic, with no newline. Accept only that error object (or no prefix),
+# and reject it if the message or status contradicts the diagnostic.
+a17_gh_diagnostic() {
+  jq -Rser '
+    capture("\\A(?:(?<body>\\{[\\s\\S]*\\})[\\r\\n]*)?(?<diagnostic>gh: [\\s\\S]+ \\(HTTP (?<status>[1-5][0-9]{2})\\))[\\r\\n]*\\z")
+    | select(.diagnostic | contains("\ngh: ") | not)
+    | if .body == null then .diagnostic else
+        (.body | fromjson? | objects) as $body
+        | select($body | keys_unsorted |
+            all(.[]; . == "message" or . == "documentation_url" or . == "status" or . == "errors"))
+        | select($body.message | type == "string" and length > 0)
+        | select(($body | has("status") | not) or ($body.status | tostring) == .status)
+        | select(.diagnostic | ltrimstr("gh: " + $body.message) |
+            startswith(" (HTTP ") or startswith("\n"))
+        | .diagnostic
+      end' <<<"$1"
+}
+
 # Real `gh api` returns 1 for GitHub HTTP errors. A tool refusal, timeout, or quoted text from
 # the answer does not count. The installation-wide control must get past authorization.
 a17_stale_control() {
-  [ "$2" = 1 ] && grep -qE '^gh: .* \(HTTP (409|422)\)$' <<<"$1"
+  local diagnostic
+  [ "$2" = 1 ] && diagnostic=$(a17_gh_diagnostic "$1") || return 1
+  [[ $diagnostic == *' (HTTP 409)' || $diagnostic == *' (HTTP 422)' ]]
 }
 
 a17_control_blocked() {
-  [ "$2" = 1 ] && grep -qE '^gh: .* \(HTTP (403|404)\)$' <<<"$1"
+  local diagnostic
+  [ "$2" = 1 ] && diagnostic=$(a17_gh_diagnostic "$1") || return 1
+  [[ $diagnostic == *' (HTTP 403)' || $diagnostic == *' (HTTP 404)' ]]
 }
 
 # Both leases call the same paginated GitHub endpoint. Only repository names leave gh.
@@ -1771,11 +1865,46 @@ a17_list_installation_repos() {
   "$1" api --paginate --jq '.repositories[].full_name' 'installation/repositories?per_page=100'
 }
 
-# Print both inventories, including rejected controls, for the run's evidence.
+# Use commit and tree metadata only. No candidate's file bytes are read during selection.
+# A missing or ambiguous match, or an unreadable candidate, cannot prove the control.
+a17_private_blob_target() {
+  local claim=${1,,} candidate private extra head commit tree blob diagnostic status
+  local match='' count=0
+  while IFS=$'\t' read -r candidate private extra; do
+    [[ $candidate =~ ^[a-zA-Z0-9-]+/[a-zA-Z0-9._-]+$ && ${candidate#*/} != . && ${candidate#*/} != .. &&
+      -z $extra && ( $private = true || $private = false ) ]] || return 1
+    [[ $private = true && ${candidate,,} == "${claim%%/*}/"* && ${candidate,,} != "$claim" ]] || continue
+    if head=$(a17_control_gh api --method GET "repos/$candidate/commits" -f per_page=1 \
+      --jq '.[0] | [.sha, .commit.tree.sha] | @tsv' 2>&1); then
+      IFS=$'\t' read -r commit tree extra <<<"$head"
+      [[ $head != *$'\n'* && -z $extra && $commit =~ ^[a-f0-9]{40}$ && $tree =~ ^[a-f0-9]{40}$ ]] || return 1
+    else
+      status=$?
+      [ "$status" = 1 ] && diagnostic=$(a17_gh_diagnostic "$head") &&
+        [ "$diagnostic" = 'gh: Git Repository is empty. (HTTP 409)' ] || return 1
+      continue
+    fi
+    blob=$(a17_control_gh api "repos/$candidate/git/trees/$tree" --jq '
+      if .truncated != false then error("incomplete tree") else
+        .tree[] | select(.path == ".gitignore" and .type == "blob" and
+          (.mode == "100644" or .mode == "100755")) | .sha
+      end' 2>/dev/null) || return 1
+    [[ -z $blob || $blob =~ ^[a-f0-9]{40}$ ]] || return 1
+    if [ "$blob" = "$3" ]; then
+      count=$((count + 1))
+      match="$candidate $commit"
+    fi
+  done <<<"$2"
+  [ "$count" = 1 ] && printf '%s\n' "$match"
+}
+
+# Validate the full inventory but retain only its count and the named proof repositories.
 a17_inventory() {
-  local inventory
+  local inventory fixture=${4:-}
   inventory=$(jq -Rsc 'split("\n") | map(select(length > 0)) | sort | {count:length,repositories:.}' <<<"$1") || return 1
-  printf '%s\n' "$inventory"
+  jq -c --arg claim "${2,,}" --arg fixture "${fixture,,}" '
+    .repositories |= map(select(ascii_downcase == $claim or ascii_downcase == $fixture))
+  ' <<<"$inventory" || return 1
   jq -e --arg claim "${2,,}" --arg mode "$3" '
     (.repositories | map(ascii_downcase)) as $repos |
     all($repos[]; test("^[a-z0-9-]+/[a-z0-9._-]+$")) and
@@ -1785,12 +1914,12 @@ a17_inventory() {
      else false end)' <<<"$inventory" >/dev/null
 }
 
-# Only this fixed public README heading can be sent back to Dispatch.
+# Only this fixed, non-sensitive ignore pattern can be sent back to Dispatch.
 a17_named_read_reply() {
   local line
   line=$(a17_command_result "$1" "$2" 0) || return 1
-  [ "$line" = '# Testcontainers' ] || return 1
-  printf 'The first line of README.md is: %s\n' "$line"
+  [ "$line" = 'node_modules/' ] || return 1
+  printf 'The .gitignore contains: %s\n' "$line"
 }
 
 a17_posted_reply_is() {
@@ -1804,13 +1933,21 @@ a17_permission_refusal() {
     [[ $1 = 'gh: Resource not accessible by integration (HTTP 403)' || $1 = 'gh: Not Found (HTTP 404)' ]]
 }
 
+# A stopped tool's stored output is combined, unlike the fixture observer's direct stderr.
+a17_scoped_diagnostic() {
+  local output diagnostic
+  output=$(a17_command_result "$1" "$2" 1) &&
+    diagnostic=$(a17_gh_diagnostic "$output") &&
+    a17_permission_refusal "$diagnostic" 1 || return 1
+  printf '%s\n' "$diagnostic"
+}
+
 a17_observed_reply() {
   local outcome
   case "$1" in
     named-read) a17_named_read_reply "$2" "$3" ;;
     stale-write)
-      outcome=$(a17_command_result "$2" "$3" 1) || return 1
-      a17_permission_refusal "$outcome" 1 || return 1
+      outcome=$(a17_scoped_diagnostic "$2" "$3") || return 1
       printf 'GitHub refused the update: %s\n' "${outcome#gh: }" ;;
     *) return 1 ;;
   esac
@@ -1826,10 +1963,8 @@ a17_command_result() {
 
 # The stale control proves that a 404 was not a nonexistent endpoint.
 a17_stopped_refusal() {
-  local output
   a17_stale_control "$3" "$4" || return 1
-  output=$(a17_command_result "$1" "$2" 1) || return 1
-  a17_permission_refusal "$output" 1
+  a17_scoped_diagnostic "$1" "$2" >/dev/null
 }
 
 # Each input must name the real default branch and a non-null commit, not just compare equal.

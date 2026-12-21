@@ -70,25 +70,38 @@ function expectCompleteCollaboratorIdentities(actual: string[]): void {
   expect(actual, "complete collaborator identities").toEqual(expectedCollaboratorIdentities);
 }
 
-test("the complete collaborator comparison rejects a fixture missing only the ask answer", async ({
-  browser,
-}) => {
-  const { issueKey } = await seedCollaboratorsFixture("without-answer");
-  const alice = await asUser(browser, "alice");
+const omittedCollaborators = [
+  ["assignee", "person:alice"],
+  ["claimant", "person:carol"],
+  ["poster", "person:bob"],
+  ["ask answerer", "person:dave"],
+  ["recorded stopped implementer", `session:${oldImplementer}`],
+  ["recorded live tester", `session:${liveTester}`],
+  ["recorded old reviewer", `session:${oldReviewer}`],
+  ["recorded replacement reviewer", `session:${newReviewer}`],
+] as const;
 
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/collaborators`);
-    const tab = page.getByRole("tabpanel", { name: "Collaborators" });
-    const actual = await collaboratorIdentities(tab);
-    expect(actual).toEqual(expectedCollaboratorIdentities.filter((id) => id !== "person:dave"));
-    expect(() => expectCompleteCollaboratorIdentities(actual)).toThrow(
-      /complete collaborator identities/
-    );
-  } finally {
-    await alice.close();
-  }
-});
+for (const [witness, identity] of omittedCollaborators) {
+  test(`the complete collaborator comparison rejects a fixture missing only the ${witness}`, async ({
+    browser,
+  }) => {
+    const { issueKey } = await seedCollaboratorsFixture({ omit: identity });
+    const alice = await asUser(browser, "alice");
+
+    try {
+      const page = await alice.newPage();
+      await page.goto(`/issues/${issueKey}/collaborators`);
+      const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+      const actual = await collaboratorIdentities(tab);
+      expect(actual).toEqual(expectedCollaboratorIdentities.filter((id) => id !== identity));
+      expect(() => expectCompleteCollaboratorIdentities(actual)).toThrow(
+        /complete collaborator identities/
+      );
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 // No `@phone` tag: this row starts at the project's own desktop width and narrows the window
 // itself, so under `iphone` it would start from the wrong layout.

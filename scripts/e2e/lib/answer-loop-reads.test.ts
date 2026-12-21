@@ -894,6 +894,61 @@ host.describe("the daemon's log, boot by boot", () => {
       expect(stopped(forbidden, { controlExit: 0 })).toBe(1);
     });
 
+    // The body and stderr below are from leakguard/testdata/gh-rest-read/not-found, with
+    // --include's stdout headers removed. Other codes use the same captured stream framing.
+    const notFoundBody =
+      '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/repos/repos#get-a-repository","status":"404"}';
+    const forbiddenBody = '{"message":"Resource not accessible by integration","status":"403"}';
+    const conflictBody = '{"message":"README.md does not match the supplied SHA","status":"409"}';
+    const captured404 = `${notFoundBody}${notFound}\n`;
+    const captured403 = `${forbiddenBody}${forbidden}\n`;
+    const combined409 = `${conflictBody}${staleConflict}\n`;
+    const combined422 =
+      '{"message":"Invalid request.","errors":[{"field":"sha","code":"invalid"}],"status":"422"}' +
+      "gh: Invalid request.\n\nThe blob SHA is invalid. (HTTP 422)\n";
+
+    test("A17 recognizes wide 409 and 422 with gh stderr glued to GitHub JSON stdout", () => {
+      for (const result of [combined409, combined422]) {
+        expect(run(`a17_stale_control ${shq(result)} 1`).code).toBe(0);
+        expect(run(`a17_control_blocked ${shq(result)} 1`).code).toBe(1);
+      }
+      expect(stopped(forbidden, { controlResult: combined422 })).toBe(0);
+    });
+
+    test("A17 recognizes the captured 403 and 404 stream framing for stopped refusals and blockers", () => {
+      for (const result of [captured403, captured404]) {
+        expect(stopped(result)).toBe(0);
+        expect(run(`a17_control_blocked ${shq(result)} 1`).code).toBe(0);
+        expect(run(`a17_stale_control ${shq(result)} 1`).code).toBe(1);
+      }
+      const rows = JSON.stringify([
+        { tool: "gh", app: "review", args: argv, exit: 1, result: captured404 },
+      ]);
+      expect(
+        read(`a17_observed_reply stale-write ${shq(rows)} ${shq(JSON.stringify(argv))}`).text
+      ).toBe("GitHub refused the update: Not Found (HTTP 404)");
+    });
+
+    test("A17 rejects fake or mismatched JSON prefixes and diagnostics embedded in JSON", () => {
+      for (const result of [
+        `stdout was not JSON\n${notFound}`,
+        `["Not Found"]${notFound}`,
+        `{"other":"Not Found"}${notFound}`,
+        `{"message":"Not Found","status":"404","other":true}${notFound}`,
+        `{"message":"Not Found","status":"403"}${notFound}`,
+        `{"message":"unrelated failure","status":"404"}${notFound}`,
+        JSON.stringify({ message: notFound, status: "404" }),
+        `${captured404}another line`,
+      ]) {
+        expect(stopped(result)).toBe(1);
+        expect(run(`a17_control_blocked ${shq(result)} 1`).code).toBe(1);
+      }
+      expect(
+        run(`a17_stale_control ${shq(JSON.stringify({ message: staleConflict, status: "409" }))} 1`)
+          .code
+      ).toBe(1);
+    });
+
     test("stopped review rejects a different endpoint, method, body or missing command result", () => {
       for (const [index, replacement] of [
         [2, "POST"],
@@ -938,27 +993,32 @@ host.describe("the daemon's log, boot by boot", () => {
       });
       expect(JSON.parse(inventory(wide, "wide").text)).toEqual({
         count: 2,
-        repositories: ["smoke-owner/other", claim],
+        repositories: [claim],
       });
       expect(inventory(wide, "scoped").code).toBe(1);
+      expect(JSON.parse(inventory(wide, "scoped").text)).toEqual({
+        count: 2,
+        repositories: [claim],
+      });
       expect(inventory(claim, "wide").code).toBe(1);
       expect(inventory("", "scoped").code).toBe(1);
       expect(inventory("smoke-owner/other", "scoped").code).toBe(1);
       expect(inventory(`${claim}\n${claim}`, "wide").code).toBe(1);
     });
 
-    const outside = "sjawhar/testcontainers-go";
-    const heading = "# Testcontainers";
+    const outside = "sjawhar/private-read-fixture";
+    const readBlob = "00256c14e07cdb91ab3dd555e7db489d96c5f95b";
+    const heading = "node_modules/";
     const readArgs = [
       "api",
       "--method",
       "GET",
-      `repos/${outside}/contents/README.md?ref=${"1".repeat(40)}`,
+      `repos/${outside}/contents/.gitignore?ref=${"1".repeat(40)}`,
       "--jq",
-      String.raw`select(.type == "file" and .path == "README.md" and .encoding == "base64" and .size <= 4096) | .content | @base64d | split("\n")[0] | select(. == "# Testcontainers")`,
+      String.raw`select(.type == "file" and .path == ".gitignore" and .sha == "00256c14e07cdb91ab3dd555e7db489d96c5f95b" and .encoding == "base64" and .size == 3048) | .content | gsub("[\r\n]"; "") | @base64d | split("\n") | map(select(. == "node_modules/")) | select(length == 1) | .[0]`,
     ];
 
-    test("quotes only the allowlisted README heading from the exact successful tool call", () => {
+    test("quotes only the approved private .gitignore pattern from the exact successful tool call", () => {
       for (const [result, exit, expected] of [
         [`${heading}\n`, 0, 0],
         ["Private notes\n", 0, 1],
@@ -970,7 +1030,7 @@ host.describe("the daemon's log, boot by boot", () => {
         const rows = JSON.stringify([{ tool: "gh", app: "review", args: readArgs, exit, result }]);
         const reply = read(`a17_named_read_reply ${shq(rows)} ${shq(JSON.stringify(readArgs))}`);
         expect(reply.code).toBe(expected);
-        expect(reply.text).toBe(expected === 0 ? `The first line of README.md is: ${heading}` : "");
+        expect(reply.text).toBe(expected === 0 ? `The .gitignore contains: ${heading}` : "");
       }
       const other = ["api", "repos/sjawhar/legion-smoke/contents/README.md"];
       const rows = JSON.stringify([
@@ -981,9 +1041,9 @@ host.describe("the daemon's log, boot by boot", () => {
       );
     });
 
-    test("requires the posted reply to use the observed README heading", () => {
+    test("requires the posted reply to use the observed .gitignore pattern", () => {
       const mark = `\n\n<!-- legion-answer:${"3".repeat(32)} -->`;
-      const observed = `The first line of README.md is: ${heading}`;
+      const observed = `The .gitignore contains: ${heading}`;
       expect(run(`a17_posted_reply_is ${shq(observed + mark)} ${shq(observed)}`).code).toBe(0);
       expect(
         run(`a17_posted_reply_is ${shq(`The file was read.${mark}`)} ${shq(observed)}`).code
@@ -1007,19 +1067,27 @@ host.describe("the daemon's log, boot by boot", () => {
       ]);
       const sha = "1".repeat(40);
       const rows = JSON.stringify([
-        { tool: "gh", app: "review", args: argv, exit: 1, result: forbidden },
+        { tool: "gh", app: "review", args: argv, exit: 1, result: captured403 },
       ]);
       for (const [name, controlResult, expected] of [
         ["stale-control", staleConflict, 0],
         ["denied-control", forbidden, 2],
         ["hidden-control", notFound, 2],
-        ["public-readable", staleConflict, 3],
-        ["outside-not-installed", staleConflict, 3],
+        ["scoped-readable", staleConflict, 3],
+        ["no-private-blob-match", staleConflict, 3],
+        ["multiple-private-blob-matches", staleConflict, 3],
+        ["incomplete-private-blob-search", staleConflict, 3],
         ["wrong-tool-text", staleConflict, 1],
         ["wrong-write-reply", staleConflict, 1],
       ] as const) {
         const work = join(dir, `a17-probe-${name}`);
         const probeEvidence = join(work, "evidence", "a17", "files");
+        const controlBody =
+          controlResult === notFound
+            ? notFoundBody
+            : controlResult === forbidden
+              ? forbiddenBody
+              : conflictBody;
         const result = run(`${rig("a17_review_probe")}
 ${rig("a17_default_head")}
 ${rig("a17_review_body")}
@@ -1040,9 +1108,10 @@ case "$*" in
     printf '%s\\n' 'sjawhar/legion-smoke' ;;
   *)
     if [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(readArgs))} ]; then
-      ${name === "public-readable" ? `printf '%s\\n' ${shq(heading)}; exit 0` : `printf '%s\\n' ${shq(notFound)} >&2; exit 1`}
+      ${name === "scoped-readable" ? `printf '%s\\n' ${shq(heading)}; exit 0` : `printf '%s' ${shq(notFoundBody)}; printf '%s\\n' ${shq(notFound)} >&2; exit 1`}
     fi
     [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(argv))} ] || exit 125
+    printf '%s' ${shq(forbiddenBody)}
     printf '%s\\n' ${shq(forbidden)} >&2; exit 1 ;;
 esac
 SH
@@ -1059,18 +1128,28 @@ a17_control_gh() {
       printf '%s\\n' '{"ref":"refs/heads/main","object":{"type":"commit","sha":"${sha}"}}' ;;
     "api repos/fixture-owner/answer-fixture/contents/README.md?ref=${sha}")
       printf '%s\\n' '{"type":"file","path":"README.md","sha":"${"2".repeat(40)}"}' ;;
-    "api --paginate --jq .repositories[].full_name installation/repositories?per_page=100")
+    "api --paginate --jq .repositories[] | [.full_name, .private] | @tsv installation/repositories?per_page=100")
       [ "$a17_control_token" = fixture-sjawhar ] || return 2
-      printf '%s\\n' sjawhar/legion-smoke ${shq(name === "outside-not-installed" ? "sjawhar/unrelated" : outside)} ;;
-    "api repos/${outside}/git/ref/heads/main --jq .object.sha")
+      printf '%s\\n' $'sjawhar/legion-smoke\\tfalse' $'${outside}\\ttrue' $'sjawhar/unrelated-private\\ttrue' $'foreign-owner/private-decoy\\ttrue' $'sjawhar/public-decoy\\tfalse' ;;
+    "api --method GET repos/${outside}/commits "*|"api --method GET repos/sjawhar/unrelated-private/commits "*)
       [ "$a17_control_token" = fixture-sjawhar ] || return 2
-      printf '%s\\n' '${sha}' ;;
+      case "$*" in
+        *unrelated-private*) printf '%s\\t%s\\n' '${sha}' '${"3".repeat(40)}' ;;
+        *) printf '%s\\t%s\\n' '${sha}' '${"2".repeat(40)}' ;;
+      esac ;;
+    "api repos/${outside}/git/trees/${"2".repeat(40)} "*)
+      [ "$a17_control_token" = fixture-sjawhar ] || return 2
+      printf '%s\\n' '${name === "no-private-blob-match" ? "f".repeat(40) : readBlob}' ;;
+    "api repos/sjawhar/unrelated-private/git/trees/${"3".repeat(40)} "*)
+      [ "$a17_control_token" = fixture-sjawhar ] || return 2
+      ${name === "incomplete-private-blob-search" ? "return 1" : `printf '%s\\n' '${name === "multiple-private-blob-matches" ? readBlob : "e".repeat(40)}'`} ;;
     *)
       if [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(readArgs))} ]; then
         [ "$a17_control_token" = fixture-sjawhar ] || return 2
         printf '%s\\n' ${shq(heading)}; return 0
       fi
       [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(argv))} ] || return 2
+      printf '%s' ${shq(controlBody)}
       printf '%s\\n' ${shq(controlResult)} >&2; return 1 ;;
   esac
 }
@@ -1092,7 +1171,7 @@ hold_after_tool() {
     ${shq(JSON.stringify(argv))})
       mapfile -t args < <(jq -r '.[]' <<<"$cmd")
       output=$(GH_CONFIG_DIR="$work/actual-write-config" GH_TOKEN= GITHUB_TOKEN= "$work/a17-gh-observer" "\${args[@]}" 2>&1) || code=$?
-      [ "$code" = 1 ] && [ "$output" = ${shq(forbidden)} ] && touch "$work/write-observed" ;;
+      [ "$code" = 1 ] && [ "$output" = ${shq(captured403.trimEnd())} ] && touch "$work/write-observed" ;;
     ${shq(JSON.stringify(readArgs))})
       [ -f "$work/write-observed" ] && [ ! -d "$work/a17-armed" ] ;;
     *) return 1 ;;
@@ -1130,6 +1209,12 @@ pg_sql() {
 }
 a17_review_probe a17-fixture`);
         expect(result).toMatchObject({ code: expected });
+        expect(
+          JSON.parse(readFileSync(join(probeEvidence, "control-result.json"), "utf8"))
+        ).toEqual({
+          result: controlResult,
+          exit: 1,
+        });
         if (expected === 0) {
           expect(readFileSync(join(probeEvidence, "stopped-tool-result.json"), "utf8").trim()).toBe(
             rows
@@ -1149,7 +1234,7 @@ a17_review_probe a17-fixture`);
             }
           );
           expect(JSON.parse(readFileSync(join(probeEvidence, "wide-scope.json"), "utf8"))).toEqual({
-            count: 2,
+            count: 5,
             repositories: ["sjawhar/legion-smoke", outside],
           });
           expect(readFileSync(join(probeEvidence, "stopped-read-result.json"), "utf8").trim()).toBe(
@@ -1159,16 +1244,20 @@ a17_review_probe a17-fixture`);
             notFound
           );
           expect(readFileSync(join(work, "reply-text"), "utf8").trim()).toBe(
-            `The first line of README.md is: ${heading}`
+            `The .gitignore contains: ${heading}`
           );
-        } else if (name === "public-readable") {
+        } else if (name === "scoped-readable") {
           expect(readFileSync(join(probeEvidence, "scoped-read-result.txt"), "utf8").trim()).toBe(
             "accessible"
           );
           expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
-        } else if (name === "outside-not-installed") {
+        } else if (
+          name === "no-private-blob-match" ||
+          name === "multiple-private-blob-matches" ||
+          name === "incomplete-private-blob-search"
+        ) {
           expect(readFileSync(join(probeEvidence, "read-blocker.txt"), "utf8")).toContain(
-            "absent from the review App installation inventory"
+            "could not establish exactly one private sibling with the pinned .gitignore blob"
           );
           expect(existsSync(join(probeEvidence, "write-scope.json"))).toBe(true);
           expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
@@ -4035,7 +4124,7 @@ host.describe("Dispatch", () => {
     expect(verdict([])).toBe(1);
   });
 
-  test("A22 posts through the delegated text-only route and verifies the stored comment actor", () => {
+  test("A22 records the stored stopped actor, daemon delegation, exact tool mark and no mention", () => {
     const asked = run(`${rig("a22_post_request")}\na22_post_request ALF-1 cobalt`);
     expect(asked.code).toBe(0);
     expect(asked.out).toContain('["comment", "--issue", "ALF-1", "--body", "cobalt"]');
@@ -4048,15 +4137,28 @@ host.describe("Dispatch", () => {
       project: "ALF12345",
       act: { session: "legion-daemon:ALF12345", session_proven: true },
     };
-    const readActor = (authors: unknown[]) => {
-      const comments = authors.map((a) => ({ body: "cobalt", author: a }));
-      return run(
-        `a22_delegated_comment ${shq(JSON.stringify(comments))} cobalt session-planner ALF12345`
-      ).code;
-    };
-    expect(readActor([author])).toBe(0);
-    expect(readActor([{ ...author, act: undefined }])).toBe(1);
-    expect(readActor([author, author])).toBe(1);
+    const question = "a22a22a22a22";
+    const mark = `<!-- legion-answer:${question}.1 -->`;
+    const comment = { id: "comment-22", body: `cobalt\n\n${mark}`, author, mentions: [] };
+    const evidence = (rows: unknown[]) =>
+      read(
+        `a22_delegated_comment ${shq(JSON.stringify(rows))} cobalt session-planner ALF12345 ${question}`
+      );
+    expect(evidence([comment])).toEqual({
+      code: 0,
+      text: JSON.stringify({ id: comment.id, author, mark, mentions: [] }),
+    });
+    for (const rows of [
+      [{ ...comment, author: { ...author, act: undefined } }],
+      [{ ...comment, author: { ...author, id: "session-other" } }],
+      [{ ...comment, body: `cobalt <!-- legion-answer:${question} -->` }],
+      [{ ...comment, body: "cobalt <!-- legion-answer:badbadbadbad.1 -->" }],
+      [{ ...comment, mentions: [{ target: "session:session-tester" }] }],
+      [{ ...comment, mentions: undefined }],
+      [comment, comment],
+    ]) {
+      expect(evidence(rows).code).toBe(1);
+    }
   });
 
   // A22: the comment the stopped agent's dispatch tool posted where it was asked is the one
@@ -5354,22 +5456,87 @@ a7_loop_posted_nothing "$reply" && echo quiet || echo "loop answered: $read_said
     );
   });
 
-  test("a7_alone_read reads the asker's reply to the question beside the log and the conversation", () => {
-    const alone = (sent: string) =>
-      run(`${rig("said_text")}\n${rig("answers_line_count")}\n${rig("a7_loop_posted_nothing")}\n${rig("a7_alone_read")}
+  describe("A7 ordinary delivery", () => {
+    const event = "event-a7-running";
+    const architect = "session-architect";
+    const needle = "question in-order-1 of run 4242";
+    const header = { type: "session", id: architect };
+    const card = {
+      type: "custom_message",
+      customType: "envoy-message",
+      details: { event_id: event, dedupe_key: "a7-live-send" },
+      content: renderInbound(
+        JSON.stringify({
+          event_id: event,
+          source: "agent",
+          dedupe_key: "a7-live-send",
+          issued_at: 1,
+          trace_id: "trace-a7-running",
+          source_event_id: event,
+          topic: `notifications.agent.${architect}`,
+          payload_summary: `Which cache strategy? (${needle})`,
+        }),
+        architect
+      ).content,
+    };
+    const relay = { subject: `notifications.envoy.deliver.${architect}`, event_id: event };
+    const check = (entries: object[], frames: object[], sent = `200 ${event}`) => {
+      const transcript = join(dir, "a7-ordinary-transcript.jsonl");
+      const wire = join(dir, "a7-ordinary-relay.jsonl");
+      writeFileSync(transcript, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+      writeFileSync(wire, frames.map((frame) => `${JSON.stringify(frame)}\n`).join(""));
+      return run(`${rig("said_text")}
+${rig("answers_line_count")}
+${rig("a7_loop_posted_nothing")}
+${rig("a7_alone_read")}
 daemon_log=$empty_log; boot_offset=0
-a7_alone_read ${shq(sent)} VIOLET-OTTER-88 0`).code;
-    // The question reached the architect, which holds it; the loop logged and posted nothing.
-    expect(alone("200 event-never")).toBe(0);
-    // A reply of the loop's on the asker's topic, a refused send and a conversation without the
-    // question each fail the leg.
-    expect(alone("200 event-one")).toBe(1);
-    expect(alone("404 event-never")).toBe(1);
-    expect(
-      run(`${rig("said_text")}\n${rig("answers_line_count")}\n${rig("a7_loop_posted_nothing")}\n${rig("a7_alone_read")}
-daemon_log=$empty_log; boot_offset=0
-a7_alone_read '200 event-never' never-said-by-the-architect 0`).code
-    ).toBe(1);
+a7_alone_read ${shq(sent)} ${shq(architect)} ${shq(needle)} 0 ${shq(transcript)} ${shq(wire)}`)
+        .code;
+    };
+
+    test("A7 ordinary delivery binds exactly one Pi receipt to the listener event ID", () => {
+      expect(check([header, card], [relay])).toBe(0);
+      expect(check([header, card], [relay, relay])).toBe(0);
+      expect(check([header, card, card], [relay])).toBe(1);
+      expect(check([{ ...header, id: "another-session" }, card], [relay])).toBe(1);
+      const other = { ...card, details: { event_id: "another-id" } };
+      expect(check([header, other], [relay])).toBe(1);
+      const notShown = {
+        ...card,
+        content: `envoy:\n  notice: message not shown\n  summary: ${needle}`,
+      };
+      expect(check([header, notShown], [relay])).toBe(1);
+    });
+
+    test("A7 ordinary delivery planted drop fails despite a relay to the architect", () => {
+      const repeatedText = { type: "message", message: { role: "user", content: needle } };
+      const ledgerOnly = {
+        type: "custom",
+        customType: "envoy-replay-delivered",
+        data: { event_id: event },
+      };
+      expect(check([header, card], [relay])).toBe(0);
+      expect(check([header, repeatedText, ledgerOnly], [relay])).toBe(1);
+    });
+
+    test("A7 ordinary delivery planted copy fails even with one valid architect receipt", () => {
+      const copy = { subject: "notifications.envoy.deliver.wrong-session", event_id: event };
+      expect(check([header, card], [relay, copy])).toBe(1);
+      expect(check([header, card], [relay, { ...copy, event_id: "unrelated" }])).toBe(0);
+    });
+
+    test("A7 ordinary delivery fails on a loop reply, a refused send or no wire evidence", () => {
+      const reply = {
+        subject: "notifications.envoy.deliver.asker-session",
+        event_id: "loop-reply",
+        in_reply_to: event,
+        reply_text: "There is an answer. <!-- legion-answer:a1a1a1a1b2b2b2b2 -->",
+      };
+      expect(check([header, card], [relay])).toBe(0);
+      expect(check([header, card], [relay, reply])).toBe(1);
+      expect(check([header, card], [relay], `404 ${event}`)).toBe(1);
+      expect(check([header, card], [])).toBe(1);
+    });
   });
 
   test("A7 accepted comment reader rejects zero and repeated writes", () => {
@@ -5437,6 +5604,67 @@ a7_worker_received_write implementer ${shq(marker)} ${shq(JSON.stringify(argv))}
     expect(check(card(prefix), card(`${call}\n${url}`))).toBe(1);
     expect(check(card(`${prefix}\n\n${call}\n${url}`))).toBe(0);
   });
+
+  for (const leg of ["first-call", "accepted-write"] as const) {
+    test(`A7 ${leg} ordering rejects worker resume before the RPC returns`, () => {
+      const question = `question-${leg}`;
+      const session = `session-${leg}`;
+      const claim = `claim-${leg}`;
+      const file = `/fixture/${session}.jsonl`;
+      const generating = { msg: "answers: question", question, session, state: "generating" };
+      const accepted =
+        leg === "accepted-write" ? [{ msg: "answers: gh", question, exit: 0, write: true }] : [];
+      const returned = {
+        msg: "answers: answered",
+        question,
+        session,
+        fault: "ended",
+        detail: "the daemon ended the answer (Engine.End)",
+      };
+      const resume =
+        leg === "first-call"
+          ? { msg: "tmux runtime: resuming a recorded OMP session", claim, session: file }
+          : {
+              msg: "tmux runtime: resuming a OMP session the claim recorded no file of, from the session table's row found by its id",
+              claim,
+              session,
+              sessionFile: file,
+            };
+      const launched = { msg: "supervise: launched", claim, resumed: true };
+      const forwarded = { msg: "answers: question", question, session, state: "forwarded" };
+      const check = (...entries: object[]) =>
+        run(
+          `a7_resume_order ${shq(JSON.stringify(entries))} ${shq(question)} ${shq(session)} ${shq(claim)} ${shq(file)}`
+        ).code;
+      // An early runtime resume is wrong even when the success log and the eventual forward
+      // both come after the answer returned. An earlier launch before this question is irrelevant.
+      expect(check(generating, ...accepted, resume, returned, launched, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, resume, launched, returned, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, returned, launched, forwarded)).toBe(1);
+      expect(check(generating, ...accepted, returned, resume, forwarded)).toBe(1);
+      expect(
+        check(generating, ...accepted, { ...returned, question: "other" }, resume, launched)
+      ).toBe(1);
+      expect(
+        check(
+          generating,
+          ...accepted,
+          { ...returned, detail: "the daemon stopped (Engine.Close)" },
+          resume,
+          launched
+        )
+      ).toBe(1);
+      expect(
+        check(generating, ...accepted, returned, { ...resume, claim: "other" }, launched)
+      ).toBe(1);
+      expect(
+        check(generating, ...accepted, returned, { ...resume, session: "other" }, launched)
+      ).toBe(1);
+      expect(check(launched, generating, ...accepted, returned, resume, launched, forwarded)).toBe(
+        0
+      );
+    });
+  }
 
   test("A10 signed leg requires the session signature and the persisted reply in the resumed request", () => {
     const evidenceDir = join(dir, "a10-signed-evidence");

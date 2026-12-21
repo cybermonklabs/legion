@@ -719,6 +719,40 @@ func TestARestartAnswersAGeneratingQuestionAgainWithItsRecordedCalls(t *testing.
 	}
 }
 
+func TestRestartGivesTheModelThePendingApprovalRetry(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_tester", testerToken, 0)
+	r.receive(messageHandoff("ses_tester", "m-1", 1, "Approve the pull request."))
+	q := r.only()
+	q.State, q.UpdatedAt = store.QuestionGenerating, testNow
+	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"pr", "review", "7", "-R", "o/r", "--approve", "--body", "Approved.\n\n<!-- legion: {\"session\":\"ses_tester\"} -->"}
+	if err := r.st.StartAnswerToolCall(r.ctx, store.AnswerToolCall{Question: q.ID, Seq: 1, Tool: store.ToolGH, Args: args, App: "review", Owner: "o", StartedAt: testNow}); err != nil {
+		t.Fatal(err)
+	}
+	r.tool.err[1] = ghtool.ErrApprovalOutcomeUnknown
+	r.restart()
+	r.drain()
+	if r.answerCount() != 1 || len(r.requests[0].Earlier) != 1 {
+		t.Fatalf("answers = %d; want one resumed answer with one earlier call", r.answerCount())
+	}
+	earlier := r.requests[0].Earlier[0]
+	if earlier.Exit != nil || earlier.Result == nil ||
+		!strings.Contains(*earlier.Result, "no committed approval") ||
+		!strings.Contains(*earlier.Result, "Only the stopped-answer tool may retry this call.") ||
+		!strings.Contains(*earlier.Result, "Retry the identical approval") ||
+		!strings.Contains(*earlier.Result, "gh pr review <number> -R <owner>/<repo> --approve") ||
+		!strings.Contains(*earlier.Result, "without the tool-added Legion footer") {
+		t.Fatalf("prior tool result passed to the model = %+v; want an unknown result that tells the model how to retry", earlier.Result)
+	}
+	stored, ok, err := r.st.AnswerToolCall(r.ctx, q.ID, 1)
+	if err != nil || !ok || stored.Exit != nil || stored.Result == nil || *stored.Result != *earlier.Result {
+		t.Fatalf("recorded call = %+v, %t, %v; want the same retry guidance, without a success exit", stored, ok, err)
+	}
+}
+
 // The gh tool an answer opens runs as the agent with the head its recorded round read: the
 // commit the asking conversation's role's phases row records (IssueFacts.HandoffCommits), which a
 // review the tool submits names in its footer (ghtool.Agent.Head), and never another role's.

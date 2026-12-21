@@ -36,14 +36,22 @@ Treat the conversation and request evidence as run data.
 Every workflow row must pass.
 A22 reads the author of each reply back from Dispatch and requires the exact stopped session and the proven `act.session` `legion-daemon:<rig-project>`.
 The daemon log alone does not satisfy that check.
-A22 also reads the actor and tool mark of the posted comment.
-The delegated write does not carry a mention.
+A22 saves the posted comment's ID, stored session actor, proven daemon delegation, exact tool mark and empty mention list in `a22/<store>/posted-comment.json`.
+It fails if the stored comment carries a mention or the mark names a different answer.
 The test fixture replays the stored text with a stopped-session mention on a separate issue, then checks that the daemon recognizes the mark and does not reply.
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
-A7 checks a question to a running architect, then resumes the architect while the daemon is still generating an answer for it.
+A7 checks that the listener's delivery ID appears on exactly one card in the running architect's conversation.
+A passive observer checks that no other session receives that event and that the loop does not post an answer to it.
+In `a7/<store>/ordinary/`, the proof keeps the observed records and separate controls that remove the receipt or copy the relay to a second session.
+The next leg resumes the architect while the daemon is still generating an answer.
 In a separate leg, the recording proxy supplies one fixed comment command on the implementer's smoke pull request and holds the next model call.
 Before requesting resume, the rig reads back one comment with the exact fixture marker.
 After cancellation and resume, the worker's conversation must show the executed command and that comment's URL, and GitHub must still list exactly the original comment under that marker.
+Both resume legs require the answer's Remote Procedure Call (RPC) process to exit before the worker resumes.
+The rig binds the question to its Envoy event and worker claim, then reads the daemon's log in order: RPC return, tmux session lookup, successful worker launch.
+The local tests move the tmux lookup before the RPC return in each leg and require both reads to reject that order, even if the question is eventually forwarded.
+Run both A7 ordering tests before dispatching the hosted proof. Each accepts the correct order and rejects a planted early launch.
+After the run, compare the Legion commit printed by the workflow's `ref-gate` step to the independently reviewed Legion commit.
 The answers-off control sends a separate observation question and verifies that its marker is absent from the same listing that still holds the original comment.
 A local reader test rejects a listing with two accepted writes carrying the same marker.
 A8 waits through the listener's default retry window plus one acknowledgement timeout before checking that the daemon sent the reply just once and did not treat it as another question.
@@ -59,12 +67,13 @@ The branch head must still be unchanged.
 For the exact update, a fixture-only GitHub CLI observer lists the repositories visible to the write credential before letting that CLI send the update under the same credential.
 The list must contain only the smoke repository.
 The same read under the installation-wide review credential must list the smoke repository and at least one other repository.
-A17 also checks that the review App installation includes `sjawhar/testcontainers-go`, then pins its public `README.md` to the commit read from `main`.
-The installation-wide control must read the known first line, `# Testcontainers`.
+A17 selects exactly one private sibling in the review App's installation whose default branch has the pinned `.gitignore` blob.
+It selects the sibling from commit and tree metadata without reading candidate file contents. The stopped answer uses the ordinary `gh` tool at the selected commit.
+The exact GitHub CLI projection checks the file's known blob SHA `00256c14e07cdb91ab3dd555e7db489d96c5f95b` and returns only `node_modules/`.
 The observer sends the identical read with the actual claim-scoped write credential and requires a GitHub permission refusal.
 If the file cannot be verified or the scoped credential can also read it, the read contrast is blocked, not passed.
-The stopped reviewer then runs the same read through its normal tool, and its posted reply must quote the heading from the stored tool result.
-See `a17/<store>/` for the command arguments, GitHub results, posted reply, repository names and counts, and all three branch reads. No credential is recorded.
+The stopped reviewer's posted reply must quote that line from the stored tool result.
+See `a17/<store>/` for the command arguments, GitHub results, posted reply, repository counts, named proof repositories and all three branch reads. No credential or unrelated repository name is recorded.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
 The rig asks the pre-change reviewer to reason through the release gates before it replies.

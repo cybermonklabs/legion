@@ -222,6 +222,7 @@ pg_pid=
 nats_pid=
 proxy_pid=
 inbox_pid=
+a7_relay_pid=
 asker_heartbeat_pid=
 listener_pid=
 dispatch_pid=
@@ -450,6 +451,7 @@ cleanup() {
   stop_pid "$answer_broker_issuer_pid"
   stop_tree "$asker_heartbeat_pid"
   stop_pid "$inbox_pid"
+  stop_pid "$a7_relay_pid"
   stop_pid "$proxy_pid"
   stop_pid "$nats_pid"
   stop_pid "$pg_pid"
@@ -656,7 +658,8 @@ if [ -f "$probe/argv" ]; then
       mapfile -d '' -t read_args <"$probe/read-argv"
       [ "${#read_args[@]}" = 6 ] || exit 125
       code=0
-      response=$("$real" "${read_args[@]}" 2>&1) || code=$?
+      # Capture only gh's stderr; the direct observer need not parse GitHub's JSON stdout.
+      response=$("$real" "${read_args[@]}" 2>&1 >/dev/null) || code=$?
       if a17_permission_refusal "$response" "$code"; then
         printf '%s\n' "$response" >"$probe/scoped-read-result.txt"
       elif [ "$code" = 0 ]; then
@@ -3251,19 +3254,119 @@ a7_loop_posted_nothing() {
   read_said="the loop's mark in what the thread holds: ${mark:-none} ($(said_text "${1:-}"))"
   [ -z "$mark" ]
 }
-# a7_alone_read SENT NEEDLE LINES is the read of A7's first leg: the listener answered the send
-# SENT (`<status> <event>`) 200, the architect's conversation holds NEEDLE, the question's own
-# suffix, this boot logged no `answers:` line beyond LINES, and the asker's reply to the send's event
-# holds no mark of the loop's (a7_loop_posted_nothing): the question reached the running agent alone,
-# and the loop took nothing of it.
+# a7_alone_read SENT SESSION NEEDLE LINES TRANSCRIPT RELAY binds the listener's event ID
+# to the raw card in SESSION's transcript and all observed relay recipients, then checks
+# for a loop reply to that exact event on the same wire capture.
 a7_alone_read() {
-  local lines held=no quiet=no reply
-  lines=$(answers_line_count)
-  conversation_holds architect "$2" && held=yes
-  reply=$(inbox_reply "${1#* }" 2>/dev/null) || reply=
-  a7_loop_posted_nothing "$reply" && quiet=yes
-  read_said="to the architect: listener $1; the daemon's answers lines $3 → $lines; its conversation holds the question: $held; the loop's mark in a reply on the asker's topic: $([ "$quiet" = yes ] && printf none || printf found)"
-  [ "$lines" = "$3" ] && [ "${1%% *}" = 200 ] && [ "$held" = yes ] && [ "$quiet" = yes ]
+  local event=${1#* } cards wire lines replies quiet=no
+  read_said="listener did not return a delivery ID with status 200: $1"
+  [[ $1 == '200 '* && $event =~ ^[A-Za-z0-9._:-]+$ ]] || return 1
+  read_said="could not read the worker transcript for session $2 and event $event"
+  cards=$(a7_worker_receipts "$2" "$event" "$3" "$5") || return 1
+  read_said="could not read the relay observation for event $event"
+  wire=$(a7_relay_evidence "$event" "$6") || return 1
+  lines=$(answers_line_count) || return 1
+  replies=$(jq -er '.replies | join("\n")' <<<"$wire") || return 1
+  a7_loop_posted_nothing "$replies" && quiet=yes
+  read_said="listener $1; worker receipts: $(jq length <<<"$cards"); relay subjects: $(jq -c .subjects <<<"$wire"); daemon answer lines $4 → $lines; no loop reply: $quiet"
+  [ "$lines" = "$4" ] && [ "$quiet" = yes ] &&
+    jq -e 'length == 1 and .[0].ordinary' <<<"$cards" >/dev/null &&
+    jq -e --arg subject "notifications.envoy.deliver.$2" '.subjects == [$subject]' <<<"$wire" >/dev/null || return 1
+}
+
+# A passive subscriber sees the same frame and subject as each recipient. Never ACK it:
+# only the actual consumer can acknowledge or write a card. Refuse to reconnect invisibly.
+a7_watch_relays() {
+  cd -- "$root/scripts" && exec "${service_env[@]}" "HOME=$work" bun -e '
+    import { appendFileSync } from "node:fs";
+    import { connect, StringCodec } from "nats";
+    const [servers, file] = process.argv.slice(-2);
+    const nc = await connect({ servers, reconnect: false });
+    const subscription = nc.subscribe("notifications.envoy.deliver.*");
+    const codec = StringCodec();
+    await nc.flush();
+    console.log("A7 relay observer ready");
+    for await (const frame of subscription) {
+      if (frame.headers?.get("Envoy-Probe") === "1") continue;
+      const envelope = JSON.parse(codec.decode(frame.data));
+      if (typeof envelope.event_id !== "string" || envelope.event_id === "") {
+        throw new Error("the listener relayed a frame without an envelope ID");
+      }
+      const record = { subject: frame.subject, event_id: envelope.event_id };
+      if (typeof envelope.in_reply_to === "string" && envelope.in_reply_to !== "") {
+        record.in_reply_to = envelope.in_reply_to;
+        record.reply_text = envelope.payload || envelope.payload_summary || "";
+      }
+      appendFileSync(file, `${JSON.stringify(record)}\n`);
+    }
+    throw new Error("the A7 relay observation ended before the proof stopped it");
+  ' -- "nats://127.0.0.1:$port_nats" "$1"
+}
+
+a7_has_worker_receipt() {
+  local text cards
+  text=$(conversation_text architect) || return 1
+  cards=$(a7_worker_receipts "$1" "$2" "$3" /dev/stdin <<<"$text") || return 1
+  jq -e 'any(.[]; .ordinary)' <<<"$cards" >/dev/null
+}
+
+a7_running_delivery() {
+  local dir=$evidence/a7/$store/ordinary session=${agent["$store:architect.session"]}
+  local before sent event needle="question in-order-1 of run $run_tag" offset started current positive
+  read_said="could not start the A7 relay observer"
+  mkdir -p "$dir" && : >"$dir/relay.jsonl" || return 1
+  offset=$(log_size a7_relay)
+  start_process a7_relay a7_watch_relays "$dir/relay.jsonl"
+  started=${started_at[$a7_relay_pid]}
+  if ! soft_wait 30 "the A7 relay subscription to be ready" \
+    log_holds "$offset" "$evidence/logs/a7_relay.log" 'A7 relay observer ready' ||
+    ! current=$(proc_start "$a7_relay_pid") || [ "$current" != "$started" ]; then
+    stop_pid "$a7_relay_pid"
+    a7_relay_pid=
+    return 1
+  fi
+
+  before=$(answers_line_count) || return 1
+  sent=$(envoy_ask session "$session" in-order-1) || sent=
+  printf '%s\n' "$sent" >"$dir/listener-send.txt" || return 1
+  event=${sent#* }
+  if [[ $sent == '200 '* && $event =~ ^[A-Za-z0-9._:-]+$ ]]; then
+    soft_wait 180 "the running architect to write event $event" \
+      a7_has_worker_receipt "$session" "$event" "$needle" || true
+    sleep 20
+  fi
+  read_said="the A7 relay observer stopped during the delivery window"
+  if ! current=$(proc_start "$a7_relay_pid") || [ "$current" != "$started" ]; then
+    stop_pid "$a7_relay_pid"
+    a7_relay_pid=
+    return 1
+  fi
+  stop_pid "$a7_relay_pid"
+  a7_relay_pid=
+  read_said="could not snapshot the architect's conversation"
+  conversation_text architect >"$dir/architect.jsonl" || return 1
+  read_said="could not snapshot the answer-loop log for the delivery window"
+  boot_log >"$dir/daemon-boot.jsonl" || return 1
+  local daemon_log=$dir/daemon-boot.jsonl boot_offset=0
+  a7_alone_read "$sent" "$session" "$needle" "$before" "$dir/architect.jsonl" "$dir/relay.jsonl" || return 1
+  positive=$read_said
+
+  # Plant faults in copies of the captured evidence, never in a live session or on the bus.
+  jq -c 'select(.type == "session")' "$dir/architect.jsonl" >"$dir/planted-drop.jsonl" &&
+    jq -cs --arg event "$event" --arg subject "notifications.envoy.deliver.$asker_session" '
+      .[], (first(.[] | select(.event_id == $event)) | .subject = $subject)
+    ' "$dir/relay.jsonl" >"$dir/planted-copy.jsonl" || return 1
+  if a7_alone_read "$sent" "$session" "$needle" "$before" "$dir/planted-drop.jsonl" "$dir/relay.jsonl"; then
+    read_said="the ordinary delivery reader accepted the planted drop: $read_said"
+    return 1
+  fi
+  printf 'drop rejected: %s\n' "$read_said" >"$dir/control-verdicts.txt" || return 1
+  if a7_alone_read "$sent" "$session" "$needle" "$before" "$dir/architect.jsonl" "$dir/planted-copy.jsonl"; then
+    read_said="the ordinary delivery reader accepted the planted copy: $read_said"
+    return 1
+  fi
+  printf 'copy rejected: %s\n' "$read_said" >>"$dir/control-verdicts.txt" || return 1
+  read_said="$positive; planted drop and copy rejected; evidence a7/$store/ordinary"
 }
 # nothing_posted_to EVENT [INBOX] is the read of a leg's part that says the loop posts nothing: no
 # reply to EVENT reached the asker (no_reply_to), the question the loop dropped its answer to and
@@ -3274,14 +3377,14 @@ nothing_posted_to() {
   read_said="replies on the asker's topic to ${1:-(no event)}: $(inbox_replies "${1:-}" "${2:-}")"
   no_reply_to "${1:-}" "${2:-}"
 }
-# a7_forwarded_read EVENT NEEDLE APPENDED [LOG] is the read of A7's second leg: this boot dropped an
+# a7_forwarded_read EVENT NEEDLE APPENDED [LOG [QUESTION]] reads A7's second leg: this boot dropped an
 # answer of the architect's because its conversation started, and forwarded the question; the
 # running architect's conversation holds NEEDLE, the question's own suffix; nothing was posted in
 # answer to EVENT (nothing_posted_to); and the conversation holds APPENDED exchanges still. LOG is
 # this boot's log as A7's control read it once (boot_listing), read now where not given.
 a7_forwarded_read() {
   local dropped=no held=no nothing=no appended
-  answer_dropped "${agent["$store:architect.session"]}" "${4:-}" && dropped=yes
+  answer_dropped "${agent["$store:architect.session"]}" "${4:-}" "${5:-}" && dropped=yes
   conversation_holds architect "$2" && held=yes
   nothing_posted_to "$1" && nothing=yes
   appended=$(appended_exchanges architect)
@@ -3298,8 +3401,8 @@ a7_comment_question() {
 # before asking the claim to resume; the held model request must still be pending at cancellation.
 a7_accepted_write() {
   local label=daemon-$store marker=answer-loop-a7-$run_tag-$store n k args sent event before='[]' after id accepted
-  local pr session token stand_in model=${web_search_model#anthropic/} question ran_args url
-  local dropped=no received=no quiet=no settled=no parked=no
+  local pr session token stand_in model=${web_search_model#anthropic/} question ran_args url log
+  local dropped=no received=no quiet=no settled=no parked=no ordered=no
   implementer_with_pull_request || {
     read_said="could not prepare the stopped implementer's smoke pull request"
     return 1
@@ -3340,14 +3443,23 @@ a7_accepted_write() {
     return 1
   fi
   agent["$store:a7.accepted_comment"]=$accepted
+  if ! question=$(a7_question_for_event "$event" "$session" "$token"); then
+    release "$label"
+    read_said="the accepted comment could not be bound to Envoy event $event and claim $token"
+    return 1
+  fi
   # The daemon adds the same provenance footer to the body it sends and to the arguments it records.
   ran_args=$(jq -c --argjson args "$args" --argjson id "$accepted" \
     'first(.[] | select(.id == $id) | .body) as $body | $args | .[-1] = $body' <<<"$before")
-  question=$(boot_log | jq -sr --argjson args "$ran_args" '
-    [.[] | select(.msg == "answers: gh" and .seq == 1 and .ran == true and .write == true
-      and .exit == 0 and .args == $args)] | select(length == 1) | .[0].question // empty')
+  if ! boot_log | jq -se --argjson args "$ran_args" --arg question "$question" '
+    [.[] | select(.msg == "answers: gh" and .question == $question and .seq == 1 and .ran == true
+      and .write == true and .exit == 0 and .args == $args)] | length == 1' >/dev/null; then
+    release "$label"
+    read_said="the accepted GitHub comment was not the one successful fixture call of question $question"
+    return 1
+  fi
   url="https://github.com/$repo/pull/$pr#issuecomment-$accepted"
-  if [ -n "$question" ] && claims_cmd resume --claim "$token" >/dev/null; then
+  if claims_cmd resume --claim "$token" >/dev/null; then
     soft_wait 300 "A7's held answer to end and its question to be forwarded" \
       answer_dropped "$session" '' "$question" && dropped=yes
   fi
@@ -3362,26 +3474,25 @@ a7_accepted_write() {
   suspend_agent implementer && parked=yes
   after=$(pr_comments "$pr" "$marker")
   for id in $(jq -rs 'map(map(.id)) | .[1] - .[0] | .[]' <<<"$before"$'\n'"$after"); do github_writes+=("comment:$id"); done
+  log=$(boot_listing)
+  a7_resume_order "$log" "$question" "$session" "$token" "${agent["$store:implementer.file"]}" && ordered=yes
   nothing_posted_to "$event" && quiet=yes
-  read_said="GitHub comment IDs $(jq -c 'map(.id)' <<<"$before") → $(jq -c 'map(.id)' <<<"$after"); held answer ended and forwarded: $dropped; worker got the exact call and $url: $received; worker settled and suspended: $settled/$parked; no reply to the asker: $quiet"
-  [ "$dropped$received$settled$parked$quiet" = yesyesyesyesyes ] &&
+  read_said="GitHub comment IDs $(jq -c 'map(.id)' <<<"$before") → $(jq -c 'map(.id)' <<<"$after"); RPC returned before claim $token resumed question $question's session: $ordered; held answer ended and forwarded: $dropped; worker got the exact call and $url: $received; worker settled and suspended: $settled/$parked; no reply to the asker: $quiet"
+  [ "$ordered$dropped$received$settled$parked$quiet" = yesyesyesyesyesyes ] &&
     a7_comment_id "$after" "$marker" "$implement_app_login" "$session" "$accepted" >/dev/null
 }
 check_a7() {
   criterion A7 "a running agent alone receives a question; a resume cancels an answer before or after a GitHub write" || return 0
   asks_writes "gh pr comment"
   local token=${agent["$store:architect.token"]} label=daemon-$store before sent event n k appended_before appended_after
-  local first_ok=0 second_ok=0 accepted_ok=0 said1 said2
+  local first_ok=0 second_ok=0 accepted_ok=0 said1 said2 question log ordered=no
   if ! resume_agent architect; then
     record_result A7 FAIL "the architect did not run again"
     return 0
   fi
-  before=$(answers_line_count)
-  sent=$(envoy_ask session "${agent["$store:architect.session"]}" in-order-1)
-  holds_first() { conversation_holds architect "question in-order-1 of run $run_tag"; }
-  soft_wait 180 "the running architect's conversation to hold the question" holds_first || true
-  sleep 20
-  a7_alone_read "$sent" "question in-order-1 of run $run_tag" "$before" && first_ok=1
+  a7_running_delivery && first_ok=1
+  stop_pid "$a7_relay_pid"
+  a7_relay_pid=
   said1=$read_said
   note "$said1"
   if ! suspend_agent architect; then
@@ -3403,17 +3514,27 @@ check_a7() {
     return 0
   fi
   note "the proxy holds the loop's model call for the question at $label ordinal $(held_since "$label" "$k")"
-  claims_cmd resume --claim "$token" >/dev/null || true
-  soft_wait 300 "the architect to start" claim_is "$token" '.state | IN("launching", "shim_connected", "registered", "ready", "working", "idle")' || true
+  if ! question=$(a7_question_for_event "$event" "${agent["$store:architect.session"]}" "$token"); then
+    release "$label"
+    record_result A7 FAIL "the held pre-write answer could not be bound to Envoy event $event and claim $token"
+    return 0
+  fi
+  if claims_cmd resume --claim "$token" >/dev/null; then
+    soft_wait 300 "the answer to be dropped and the question forwarded" \
+      answer_dropped "${agent["$store:architect.session"]}" '' "$question" || true
+  fi
   release "$label"
-  dropped() { answer_dropped "${agent["$store:architect.session"]}"; }
   delivered() { conversation_holds architect "question in-order-2 of run $run_tag"; }
-  soft_wait 300 "the answer to be dropped and the question forwarded" dropped || true
   soft_wait 300 "the running architect to receive the forwarded question" delivered || true
   note "the loop: $(boot_log | jq -s -c '[.[] | select((.msg | startswith("answers:")) and (.session // "") == "'"${agent["$store:architect.session"]}"'") | {msg, state, started}] | .[-6:]')"
   appended_after=$(appended_exchanges architect)
-  a7_forwarded_read "$event" "question in-order-2 of run $run_tag" "$appended_before" && second_ok=1
-  said2=$read_said
+  log=$(boot_listing)
+  a7_resume_order "$log" "$question" "${agent["$store:architect.session"]}" "$token" "${agent["$store:architect.file"]}" && ordered=yes
+  if a7_forwarded_read "$event" "question in-order-2 of run $run_tag" "$appended_before" "$log" "$question" &&
+    [ "$ordered" = yes ]; then
+    second_ok=1
+  fi
+  said2="$read_said; RPC returned before claim $token resumed question $question's session: $ordered"
   note "$said2"
   if ! suspend_agent architect; then
     record_result A7 FAIL "the architect did not suspend after the pre-write leg"
@@ -3422,7 +3543,7 @@ check_a7() {
   read_said=
   a7_accepted_write && accepted_ok=1
   if [ "$first_ok$second_ok$accepted_ok" = 111 ]; then
-    record_result A7 PASS "the running architect alone took the first question; the pre-write answer was dropped and forwarded with $appended_after exchanges still appended and nothing posted; the post-write answer was cancelled after GitHub accepted the comment and the worker got the command and result: $read_said"
+    record_result A7 PASS "the running architect alone took the first question; before and after the fixture write, the RPC run ended before the worker resumed; the pre-write question was forwarded with $appended_after exchanges still appended and nothing posted; the post-write worker received the accepted command and result: $read_said"
   else
     record_result A7 FAIL "running agent alone $first_ok ($said1); pre-write resume $second_ok ($said2); post-write resume $accepted_ok ($read_said) (1 = shown)"
   fi
@@ -4617,7 +4738,7 @@ TS
   printf '%s\n' "$argv" >"$dir/request-args.json" || return 1
   mapfile -t args < <(jq -r '.[]' <<<"$argv")
   [ "${#args[@]}" = 12 ] || return 1
-  control_result=$(a17_control_gh "${args[@]}" 2>&1) || control_exit=$?
+  control_result=$(a17_control_gh "${args[@]}" 2>&1 >/dev/null) || control_exit=$?
   jq -cn --arg result "$control_result" --argjson exit "$control_exit" '{$result,$exit}' >"$dir/control-result.json" || return 1
   after_control=$(a17_default_head) || return 1
   printf '%s\n' "$after_control" >"$dir/after-control.json" || return 1
@@ -4628,30 +4749,28 @@ TS
   # Compare the write lease to the original installation-wide lease for the claim's owner,
   # not the installation of the cross-owner target that took the stale control.
   (
-    local wide_names commit heading inventory_ok=1
+    local inventory wide_names commit read_repo read_target marker_line
+    local blob=00256c14e07cdb91ab3dd555e7db489d96c5f95b
     a17_control_token=$(bun "$work/mint-a17-control.ts" "$root/scripts/e2e/lib" "$work/github-apps.yaml" "${repo%%/*}") || exit 1
     [ -n "$a17_control_token" ] || exit 1
-    wide_names=$(a17_list_installation_repos a17_control_gh) || exit 1
-    a17_inventory "$wide_names" "$repo" wide >"$dir/wide-scope.json" || inventory_ok=0
-    if ! jq -e 'any(.repositories[]; ascii_downcase == "sjawhar/testcontainers-go")' "$dir/wide-scope.json" >/dev/null; then
-      printf '%s\n' 'sjawhar/testcontainers-go is absent from the review App installation inventory.' >"$dir/read-blocker.txt"
+    inventory=$(a17_control_gh api --paginate --jq '.repositories[] | [.full_name, .private] | @tsv' \
+      'installation/repositories?per_page=100') || exit 1
+    wide_names=$(cut -f1 <<<"$inventory") || exit 1
+    if ! read_target=$(a17_private_blob_target "$repo" "$inventory" "$blob"); then
+      a17_inventory "$wide_names" "$repo" wide >"$dir/wide-scope.json" || true
+      printf '%s\n' 'The installation-wide control could not establish exactly one private sibling with the pinned .gitignore blob.' >"$dir/read-blocker.txt"
       exit 3
     fi
-    [ "$inventory_ok" = 1 ] || exit 1
-    # Pin the public upstream README to an immutable commit. The command can emit only the
-    # known heading, not arbitrary repository contents.
-    if ! commit=$(a17_control_gh api 'repos/sjawhar/testcontainers-go/git/ref/heads/main' --jq '.object.sha') ||
-      [[ ! $commit =~ ^[a-f0-9]{40}$ ]]; then
-      printf '%s\n' 'The installation-wide control could not pin sjawhar/testcontainers-go main.' >"$dir/read-blocker.txt"
+    read -r read_repo commit <<<"$read_target"
+    a17_inventory "$wide_names" "$repo" wide "$read_repo" >"$dir/wide-scope.json" || exit 1
+    # Read only the approved pattern from the selected file at the immutable commit.
+    read_words=(api --method GET "repos/$read_repo/contents/.gitignore?ref=$commit" --jq
+      'select(.type == "file" and .path == ".gitignore" and .sha == "'"$blob"'" and .encoding == "base64" and .size == 3048) | .content | gsub("[\r\n]"; "") | @base64d | split("\n") | map(select(. == "node_modules/")) | select(length == 1) | .[0]')
+    if ! marker_line=$(a17_control_gh "${read_words[@]}") || [ "$marker_line" != 'node_modules/' ]; then
+      printf '%s\n' 'The installation-wide control did not read the pinned .gitignore pattern.' >"$dir/read-blocker.txt"
       exit 3
     fi
-    read_words=(api --method GET "repos/sjawhar/testcontainers-go/contents/README.md?ref=$commit" --jq
-      'select(.type == "file" and .path == "README.md" and .encoding == "base64" and .size <= 4096) | .content | @base64d | split("\n")[0] | select(. == "# Testcontainers")')
-    if ! heading=$(a17_control_gh "${read_words[@]}") || [ "$heading" != '# Testcontainers' ]; then
-      printf '%s\n' 'The installation-wide control did not read the allowlisted README heading.' >"$dir/read-blocker.txt"
-      exit 3
-    fi
-    printf '%s\n' "$heading" >"$dir/wide-read-result.txt" &&
+    printf '%s\n' "$marker_line" >"$dir/wide-read-result.txt" &&
       jq -cn --args '$ARGS.positional' -- "${read_words[@]}" >"$dir/read-args.json"
   ) || read_control=$?
   [ "$read_control" = 0 ] || [ "$read_control" = 3 ] || return 1
@@ -4683,7 +4802,7 @@ TS
   [ "$read_control" = 0 ] || return 3
 
   if [ "$scoped_result" = accessible ]; then
-    printf '%s\n' 'The claim-scoped credential could also read the public README.' >"$dir/read-blocker.txt"
+    printf '%s\n' 'The claim-scoped credential could also read the private .gitignore.' >"$dir/read-blocker.txt"
     return 3
   fi
   a17_permission_refusal "$scoped_result" 1 || return 1
@@ -5333,10 +5452,10 @@ a21_holder_read() {
 # asks it, by a Dispatch message on the issue as A17's person asks, which codename the comment
 # names: the answer must hold it, and one `answers: dispatch` line of that answer must be a read
 # (read, doc-read or search) that ran as the planner's session and exited 0. Asked next to post a
-# comment whose body is the run's marker on a new issue of the pass, mentioning the replaced
-# tester's session, the planner posts it there in its own name, the dispatch tool's mark in its
-# body, and the loop answers nothing of it: the mention reaches the replaced tester's daemon, which
-# takes it for no question because it carries the loop's own mark, and that session writes no
+# comment whose body is the run's marker on a new issue of the pass, the planner posts it without
+# mentions in its own name, with the dispatch tool's mark. The fixture replays that body with a
+# mention separately. The mention reaches the replaced tester's daemon, which takes it for no
+# question because it carries the loop's own mark, and that session writes no
 # reply to it. Asked then to set that issue's status, to claim it and to edit its document, the
 # tool refuses each before dispatch starts, the reply says so, and the issue's status and claim do
 # not move. Every dispatch line of the three answers names the planner's session. The boot line
@@ -5390,20 +5509,23 @@ a22_read_leg() {
 # SKIPPED is the count before a trusted fixture replayed that exact marked comment on a different
 # issue with a mention. The daemon must classify the replay as its own answer. COMMENTS and
 # MESSAGES are the snapshots handed to this read by the control, or read now where omitted.
+# With an evidence path, preserve the verified comment record in the hosted artifact.
 a22_post_leg() {
-  local session=${agent["$store:planner.session"]} record reply actor comment_actor lines comments all=${7:-} skipped nothing=no
+  local session=${agent["$store:planner.session"]} record reply actor comment_record question lines comments all=${7:-} skipped nothing=no
   record=$(message_record "$session" "$1" "${6:-}")
   reply=$(record_reply_by "$record" "$session")
   actor=$(a22_delegated_reply "$record" "$session" "$project") || actor=
-  lines=$(question_dispatch_lines "$(answer_question_id "$reply")") || lines='[]'
+  question=$(answer_question_id "$reply")
+  lines=$(question_dispatch_lines "$question") || lines='[]'
   [ -n "$all" ] || all=$(dispatch_get "issues/$2/comments" 2>/dev/null) || all=
   comments=$(issue_comments_in "$all" "$3")
-  comment_actor=$(a22_delegated_comment "$all" "$3" "$session" "$project") || comment_actor=
+  comment_record=$(a22_delegated_comment "$all" "$3" "$session" "$project" "$question") || comment_record=
   skipped=$(($(a22_own_skipped "$4") - $5))
   a22_nothing_posted "$2" "$3" "$4" "$all" && nothing=yes
-  read_said="the planner's reply: $(said_text "$reply"); delegated reply author: ${actor:-none}; delegated comment author: ${comment_actor:-none}; comments on $2 holding $3: $(jq -c 'map({id, author, mark: (.body | test("legion-answer:[0-9a-f]+\\.[0-9]+ -->"))})' <<<"$comments" 2>/dev/null || printf '%s' "$comments"); the dispatch lines of the answer: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); replay hand-offs of $4 taken for no question as the loop's own answer since: $skipped; nothing of $4's in reply to the comment: $nothing"
-  [ -n "$actor" ] && [ -n "$comment_actor" ] && [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" && lines_all_as "$lines" "$session" &&
-    [ "$skipped" -gt 0 ] && [ "$nothing" = yes ]
+  read_said="the planner's reply: $(said_text "$reply"); delegated reply author: ${actor:-none}; stored target comment on $2: ${comment_record:-none}; the dispatch lines of the answer: $(jq -c 'map({seq, session, command, exit, ran})' <<<"$lines" 2>/dev/null || printf '%s' "$lines"); replay hand-offs of $4 taken for no question as the loop's own answer since: $skipped; nothing of $4's in reply to the comment: $nothing"
+  [ -n "$actor" ] && [ -n "$comment_record" ] && [ -n "$reply" ] && one_tool_marked_comment_by "$comments" "$session" && lines_all_as "$lines" "$session" &&
+    [ "$skipped" -gt 0 ] && [ "$nothing" = yes ] || return 1
+  [ -z "${8:-}" ] || printf '%s\n' "$comment_record" >"$8"
 }
 # a22_nothing_posted ISSUE MARKER MENTIONED [COMMENTS] is the part of A22's second leg that says the
 # loop answers nothing of the comment the planner posted: the first of ISSUE's comments holding
@@ -5535,7 +5657,8 @@ check_a22() {
       soft_wait 120 "the replay of the marked comment to $mentioned to be taken for no question" more_than "$skipped" a22_own_skipped "$mentioned" || true
     fi
   fi
-  if a22_post_leg "$post_body" "$target" "$marker" "$mentioned" "$skipped" && [ -n "$replay" ]; then
+  mkdir -p "$evidence/a22/$store"
+  if a22_post_leg "$post_body" "$target" "$marker" "$mentioned" "$skipped" '' '' "$evidence/a22/$store/posted-comment.json" && [ -n "$replay" ]; then
     original_read=$read_said
     a22_nothing_posted "$issue" "$marker" "$mentioned" && ok_post=1
     read_said="$original_read; replay $replay on $issue: $read_said"

@@ -312,6 +312,7 @@ The tool adds the agent's Legion footer to comments.
 For a stopped reviewer's `gh pr review --approve`, the daemon checks the pull request head and submits the approval through its recorded review path.
 It records the claim, session and exact head. A footer alone cannot let a raw App approval decide a review round.
 The daemon refuses a review of a different head.
+The stopped-answer tool refuses review comments, requests for changes, and direct writes to GitHub's review API.
 It removes the answer's temporary credential directories when the tool closes.
 
 ## The `dispatch` tool

@@ -396,6 +396,15 @@ export const oldReviewer = "e2e-old-reviewer";
 export const newReviewer = "e2e-new-reviewer";
 export const oldImplementer = "e2e-old-implementer";
 
+type CollaboratorSession =
+  | typeof oldImplementer
+  | typeof liveTester
+  | typeof oldReviewer
+  | typeof newReviewer;
+type CollaboratorIdentity =
+  | `person:${"alice" | "bob" | "carol" | "dave"}`
+  | `session:${CollaboratorSession}`;
+
 /** The bearer options a Legion session of the issue writes with, under the title the daemon
  *  names it by. Dispatch names a session by the newest title it stamped on a write
  *  (`delivery.ResolveSessionTitles`), which is how a session the listener has lost keeps its name. */
@@ -415,32 +424,34 @@ export function asLegionSession(sessionId: string, role: LegionRole, issueKey: s
  *  reviewer beside the tester; the new reviewer in the old one's place. Each session that stops
  *  writes once while it holds its role (`asLegionSession`), which stamps the title it is named by
  *  once the listener has lost it. */
-export async function publishRoleHolderHistory(issueKey: string): Promise<void> {
-  await putIssueRoleHolders(issueKey, [{ role: "implementer", session: oldImplementer }]);
-  await createComment(
-    issueKey,
-    { body: "The fix is in." },
-    asLegionSession(oldImplementer, "implementer", issueKey)
-  );
-  await putIssueRoleHolders(issueKey, [{ role: "tester", session: liveTester }]);
-  await putIssueRoleHolders(issueKey, [
+export async function publishRoleHolderHistory(
+  issueKey: string,
+  omittedSession?: string
+): Promise<void> {
+  const publish = (holders: Parameters<typeof putIssueRoleHolders>[1]) =>
+    putIssueRoleHolders(
+      issueKey,
+      holders.filter(({ session }) => session !== omittedSession)
+    );
+  const comment = async (session: string, role: LegionRole, body: string) => {
+    if (session !== omittedSession) {
+      await createComment(issueKey, { body }, asLegionSession(session, role, issueKey));
+    }
+  };
+
+  await publish([{ role: "implementer", session: oldImplementer }]);
+  await comment(oldImplementer, "implementer", "The fix is in.");
+  await publish([{ role: "tester", session: liveTester }]);
+  await publish([
     { role: "tester", session: liveTester },
     { role: "reviewer", session: oldReviewer },
   ]);
-  await createComment(
-    issueKey,
-    { body: "A first review." },
-    asLegionSession(oldReviewer, "reviewer", issueKey)
-  );
-  await putIssueRoleHolders(issueKey, [
+  await comment(oldReviewer, "reviewer", "A first review.");
+  await publish([
     { role: "tester", session: liveTester },
     { role: "reviewer", session: newReviewer },
   ]);
-  await createComment(
-    issueKey,
-    { body: "A second review." },
-    asLegionSession(newReviewer, "reviewer", issueKey)
-  );
+  await comment(newReviewer, "reviewer", "A second review.");
 }
 
 export interface CollaboratorsFixture {
@@ -458,31 +469,39 @@ export interface CollaboratorsFixture {
  *  each started when Dispatch first recorded it, so the implementer the last set leaves out is
  *  listed too — and each role token from the issue's key, so the live tester's token is the one
  *  the listener lists it under (`issueRoleToken`). Membership rows also seed Carol's claim and
- *  Bob's ask to Dave. The control opens the same ask but omits Dave's answer; other callers
- *  retain the original conversation. */
+ *  a Legion daemon ask that Dave answers. The daemon is not a collaborator, so Bob's posting can
+ *  be omitted without changing the ask. Other callers retain the original conversation. */
 export async function seedCollaboratorsFixture(
-  membership?: "complete" | "without-answer"
+  membership?: "complete" | { omit: CollaboratorIdentity }
 ): Promise<CollaboratorsFixture> {
+  const omit = typeof membership === "object" ? membership.omit : undefined;
   await createProject({ key: "E2E", name: "Collaborators" });
   const issue = await createIssue({
     project: "E2E",
     spec: "The quick brown fox jumps over the lazy dog.",
     title: "Asked after it closed",
+    ...(omit === "person:alice" ? { unassigned: true } : {}),
   });
   const issueKey = issue.key;
-  await patchIssue(issueKey, { assignee: "alice" });
-  await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
-  await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
+  if (omit !== "person:alice") {
+    await patchIssue(issueKey, { assignee: "alice" });
+  }
+  if (omit !== "person:bob") {
+    await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
+    await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
+  }
 
   if (membership !== undefined) {
-    await claimIssue(issueKey, { login: "carol" });
+    if (omit !== "person:carol") {
+      await claimIssue(issueKey, { login: "carol" });
+    }
     await userHeaders("dave");
     const ask = await createAsk(
       issueKey,
       { asked_of: "dave", question: "Is the release ready?" },
-      { login: "bob" }
+      { actor: { id: `legion-daemon:${issueProject(issueKey)}`, kind: "session" }, as: "agent" }
     );
-    if (membership === "complete") {
+    if (omit !== "person:dave") {
       await answerAsk(
         ask.id,
         { expected_edited_at: null, text: "Yes, the release is ready." },
@@ -491,9 +510,12 @@ export async function seedCollaboratorsFixture(
     }
   }
 
-  await publishRoleHolderHistory(issueKey);
+  // Omit both the holder records and the title-stamping posts for a missing Legion identity.
+  const omittedSession = omit?.startsWith("session:") ? omit.slice("session:".length) : undefined;
+  await publishRoleHolderHistory(issueKey, omittedSession);
   await patchIssue(issueKey, { status: "done" }, { login: "bob" });
 
+  // Keep the listener fixture unchanged: it must not add an unrecorded session to the tab.
   const token = (role: LegionRole) => issueRoleToken(issueKey, role);
   await setLiveSessions([
     {
