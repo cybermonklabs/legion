@@ -304,6 +304,14 @@ func anotherTaskAdminRefollow(t *testing.T) {
 	r.next(t, "an administrative refollow on the second listener that found no consumer", true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
 }
 
+// nextAfterFailedRepair waits for A's relay after the full registration recreates the consumer.
+// The relay reads the consumer before its first pull. Wait for that pull so the next heartbeat's
+// wire window excludes the relay's read.
+func (r *anotherTaskRow) nextAfterFailedRepair(t *testing.T, cause string) {
+	t.Helper()
+	r.next(t, cause, true, func() { awaitPulled(t, r.a.consumers, []string{r.s.id}) })
+}
+
 // anotherTaskRepairError has B's session reaper delete the consumer, as reapOnSecond plays it,
 // with A held between two pulls, and the server answer the create of B's repair with an error, so
 // the consumer stays deleted.
@@ -325,7 +333,7 @@ func anotherTaskRepairError(t *testing.T) {
 	if faulted.Load() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair made no consumer call for %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer call the server refused", true, nil)
+	r.nextAfterFailedRepair(t, "a second listener's repair whose consumer call the server refused")
 }
 
 // anotherTaskRepairUnanswered is anotherTaskRepairError with B's session-consumer connection going
@@ -371,7 +379,7 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 	if relay.Sent() == 0 {
 		t.Fatalf("the plant did not take: the second listener's repair sent no create of the consumer of %s", r.s.id)
 	}
-	r.next(t, "a second listener's repair whose consumer create went unanswered", true, nil)
+	r.nextAfterFailedRepair(t, "a second listener's repair whose consumer create went unanswered")
 }
 
 // TestATaskWithoutTheDurableBindingRunsTheFullPath takes its machine's durable binding from the
