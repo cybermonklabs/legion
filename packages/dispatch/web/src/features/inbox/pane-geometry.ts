@@ -17,11 +17,12 @@ export function blockElement(root: ParentNode, blockId: string): HTMLElement | n
 /**
  * The heading the question's section starts at: the nearest heading of any level before the
  * question's block. The plan reads it off the loaded ProseMirror document; a pane holds no
- * editor handle, so it reads the blocks the editor drew, which stand in the same order. A block
- * before any heading has no section, and the column then scrolls to the top and draws no bar.
+ * editor handle, so it reads the blocks the editor drew under the document's own `root`, which
+ * stand in the same order. A block before any heading has no section, and the column then
+ * scrolls to the top and draws no bar.
  */
-export function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
+export function sectionHeadingId(root: HTMLElement, blockId: string): string | undefined {
+  const blocks = [...root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
   const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
   for (let index = at - 1; index >= 0; index -= 1) {
     const block = blocks[index];
