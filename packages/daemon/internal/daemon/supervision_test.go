@@ -817,19 +817,22 @@ func refuseClaimWrites(t *testing.T, cfg config.Config, token claim.Token, when 
 	return let
 }
 
-// refusedWriteWindow is the probe interval a test that refuses a release (refuseRelease) runs its
-// daemon on. A claim write the store refused opens a window of one probe interval in which no
-// claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
-// the release the orphan sweep tries again waits for its end, which the machine reads on its clock.
-// The daemon tests' clock (stillClock) reads the wall clock and fires no timer, so the probe
-// interval sets nothing else, and testConfig's 30 s would hold the retried release for 30 s of the
-// wall clock after the store takes it.
-const refusedWriteWindow = 100 * time.Millisecond
+// refusedWriteWindow is the probe interval a test that refuses a claim write (refuseClaimWrites)
+// runs its daemon on. A claim write the store refused opens a window of one probe interval in which
+// no claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
+// the machine rebuilt over the row relaunches a launch no process carries one probe interval after
+// the refusal (supervise's rebuild, relaunchLater). Such a test runs on the wall clock, the daemon's
+// own (a nil overrides.clock), since these tests' still clock (stillClock) fires no timer, so that
+// relaunch is what launches the claim. Two seconds keeps it well behind the test's own steps
+// between the refusal and its reads of the claim the refusal left, and testConfig's 30 s would make
+// each such test wait a minute.
+const refusedWriteWindow = 2 * time.Second
 
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
-// claim stored launching with no process, which nothing but a release moves on. The daemon tries the release again
-// at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
-// stranded until the next restart (LEGION-650).
+// claim stored launching with no process. The machine rebuilt over that row launches it again at
+// the probe interval (supervise's rebuild), and the boot's next sweep finds that relaunch waiting
+// and leaves the claim to it (launchMet), so the claim is launched once more without a restart
+// (LEGION-650), at the next generation, and once.
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -846,6 +849,9 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	logs := &syncBuffer{}
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
+	// The wall clock, in place of these tests' still one: the relaunch is the machine's, on its own
+	// timer (refusedWriteWindow).
+	o.clock = nil
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
 	testwait.Eventually(t, "the store to refuse the release", func() bool {

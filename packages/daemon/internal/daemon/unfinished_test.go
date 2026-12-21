@@ -354,7 +354,8 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 // lives, and the relaunch ends that process before it starts the next generation, so the next
 // generation's hello is admitted and registers, and the old process's token is refused as stale.
 // The store refuses the release at first, which holds the window open: a successful boot
-// reconciliation, restoration closed, the release retried at each orphan sweep.
+// reconciliation, restoration closed, and the claim launching with no process until the machine
+// rebuilt over its row relaunches it at the probe interval (refusedWriteWindow).
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -365,6 +366,9 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 	var record built
 	o := fakeRuntime(rt, &record)
 	o.orphanSweep = 20 * time.Millisecond
+	// The wall clock, in place of these tests' still one: the relaunch is the machine's, on its own
+	// timer (refusedWriteWindow).
+	o.clock = nil
 	d := startDaemon(t, cfg, o)
 
 	old := dialShim(t, record.address, oldBootToken)
