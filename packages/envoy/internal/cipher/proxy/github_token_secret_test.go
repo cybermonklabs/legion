@@ -389,20 +389,26 @@ func TestReadOnlyTokenServesAGraphQLQueryAndRefusesAMutation(t *testing.T) {
 // TestAStoredTokensWriteLandsInsideItsServes: a write under a stored token lands where GitHub puts
 // it, not only where its text says, so the broker asks GitHub, in the one nodes(ids:) read it
 // makes under the token, about each place a write can land:
-//   - updatePullRequestBranch writes the pull request's head repository: upstream/u's pull request
-//     whose head is upstream/u goes out, and one whose head is on beta/b, a fork the token does
-//     not serve, is refused naming beta/b;
+//   - a branch update writes the pull request's head repository: upstream/u's pull request whose
+//     head is upstream/u goes out, and one whose head is on beta/b, a fork the token does not
+//     serve, is refused naming beta/b, by updatePullRequestBranch and by REST's PUT
+//     /repos/OWNER/REPO/pulls/N/update-branch alike;
 //   - every node id the mutation's input holds, not only its target, must be an object of a
 //     repository the token serves: an issue of upstream/u under a parent issue of upstream/u goes
 //     out, and under a parent issue GitHub reads as beta/b's (its id written with upstream/u's
 //     repository id, so the chooser reads upstream/u) is refused naming beta/b;
+//   - REST's sub-issue routes write the issue their body's sub_issue_id names, which may be in
+//     another repository: adding a sub-issue of upstream/u goes out, and adding or removing one
+//     GitHub reads as beta/b's is refused naming beta/b, as is a sub_issue_id GitHub shows the
+//     token none of, or one that is no number;
 //   - a fork or a repository generated from upstream/u whose body names no account lands in the
 //     token owner's own account, upstream: it goes out where the token serves upstream/*, and is
 //     refused naming upstream where it serves upstream/u alone, with a body and with none, and
 //     by a path naming forks or generate in any letter case, as GitHub matches a path.
 //
 // Nothing of a refused write reaches GitHub but the lookups. The named reverts:
-// proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-input-ids-unread,
+// proxy-token-secret-update-branch-head-unchecked, proxy-token-secret-rest-update-branch-unchecked,
+// proxy-token-secret-input-ids-unread, proxy-token-secret-sub-issue-unchecked,
 // proxy-token-secret-own-account-unchecked and proxy-token-secret-own-account-case.
 func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 	options := routedStand()
@@ -413,6 +419,7 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 			tokenRouted(routedPublic, serves, "upstream"))
 		rr.stand.PlaceHead(2, 1415231272)
 		rr.stand.PlaceObject("I", 9, 1415231272)
+		rr.stand.PlaceObject("I", 11, 303)
 		return rr
 	}
 	whole, one := rig("upstream/*"), rig("upstream/u")
@@ -423,32 +430,40 @@ func TestAStoredTokensWriteLandsInsideItsServes(t *testing.T) {
 		return `{"r":"` + proxyrulestest.GitHubRepositoryNodeID(303) + `","p":"` + proxyrulestest.GitHubNodeID("I", 303, parent) + `"}`
 	}
 	for _, row := range []struct {
-		rig                      *routedRig
-		what, path, body, source string
+		rig                              *routedRig
+		what, method, path, body, source string
 	}{
-		{whole, "a branch update of upstream/u's pull request whose head is upstream/u", "/graphql", graphQL(update, pull(1)), "node-id"},
-		{whole, "an issue of upstream/u under a parent issue of upstream/u", "/graphql", graphQL(create, under(3)), "node-id"},
-		{whole, "a fork of upstream/u into its token owner's own account, upstream", "/repos/upstream/u/forks", `{}`, "path"},
-		{whole, "a repository generated from upstream/u under its token owner's own account", "/repos/upstream/u/generate", `{"name":"x"}`, "path"},
+		{whole, "a branch update of upstream/u's pull request whose head is upstream/u", http.MethodPost, "/graphql", graphQL(update, pull(1)), "node-id"},
+		{whole, "a REST branch update of upstream/u's pull request whose head is upstream/u", http.MethodPut, "/repos/upstream/u/pulls/1/update-branch", `{}`, "path"},
+		{whole, "an issue of upstream/u under a parent issue of upstream/u", http.MethodPost, "/graphql", graphQL(create, under(3)), "node-id"},
+		{whole, "a sub-issue of upstream/u added to an issue of upstream/u", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":11}`, "path"},
+		{whole, "a fork of upstream/u into its token owner's own account, upstream", http.MethodPost, "/repos/upstream/u/forks", `{}`, "path"},
+		{whole, "a repository generated from upstream/u under its token owner's own account", http.MethodPost, "/repos/upstream/u/generate", `{"name":"x"}`, "path"},
 	} {
 		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
-		answer, body := row.rig.call(http.MethodPost, row.path, row.body, row.rig.holder(routedPublic, ""))
+		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
 		checkTokenCarried(t, row.rig, row.what, calls, seen, row.path, row.source, answer, body)
 	}
 	for _, row := range []struct {
-		rig                    *routedRig
-		what, path, body, says string
+		rig                            *routedRig
+		what, method, path, body, says string
 	}{
-		{whole, "a branch update of upstream/u's pull request whose head is beta/b", "/graphql", graphQL(update, pull(2)), "beta/b"},
-		{whole, "an issue of upstream/u under a parent issue GitHub reads as beta/b's", "/graphql", graphQL(create, under(9)), "beta/b"},
-		{one, "a fork of upstream/u into its token owner's own account, which it does not serve whole", "/repos/upstream/u/forks", `{}`, "upstream"},
-		{one, "a fork of upstream/u of no body", "/repos/upstream/u/forks", "", "upstream"},
-		{one, "a repository generated from upstream/u under its token owner's own account", "/repos/upstream/u/generate", `{"name":"x"}`, "upstream"},
-		{one, "a fork of upstream/u by a path in another letter case, which GitHub routes alike", "/repos/upstream/u/Forks", `{}`, "upstream"},
-		{one, "a repository generated from upstream/u by a path in capitals", "/repos/upstream/u/GENERATE", `{"name":"x"}`, "upstream"},
+		{whole, "a branch update of upstream/u's pull request whose head is beta/b", http.MethodPost, "/graphql", graphQL(update, pull(2)), "beta/b"},
+		{whole, "a REST branch update of upstream/u's pull request whose head is beta/b", http.MethodPut, "/repos/upstream/u/pulls/2/update-branch", `{}`, "beta/b"},
+		{whole, "a REST branch update of no body, whose head is beta/b", http.MethodPut, "/repos/upstream/u/pulls/2/update-branch", "", "beta/b"},
+		{whole, "an issue of upstream/u under a parent issue GitHub reads as beta/b's", http.MethodPost, "/graphql", graphQL(create, under(9)), "beta/b"},
+		{whole, "a sub-issue GitHub reads as beta/b's added to an issue of upstream/u", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":9}`, "beta/b"},
+		{whole, "a sub-issue GitHub reads as beta/b's removed from an issue of upstream/u", http.MethodDelete, "/repos/upstream/u/issues/3/sub_issue", `{"sub_issue_id":9}`, "beta/b"},
+		{whole, "a sub-issue GitHub shows the token none of", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":12}`, "no node"},
+		{whole, "a sub_issue_id that is no number", http.MethodPost, "/repos/upstream/u/issues/3/sub_issues", `{"sub_issue_id":"9"}`, "sub_issue_id"},
+		{one, "a fork of upstream/u into its token owner's own account, which it does not serve whole", http.MethodPost, "/repos/upstream/u/forks", `{}`, "upstream"},
+		{one, "a fork of upstream/u of no body", http.MethodPost, "/repos/upstream/u/forks", "", "upstream"},
+		{one, "a repository generated from upstream/u under its token owner's own account", http.MethodPost, "/repos/upstream/u/generate", `{"name":"x"}`, "upstream"},
+		{one, "a fork of upstream/u by a path in another letter case, which GitHub routes alike", http.MethodPost, "/repos/upstream/u/Forks", `{}`, "upstream"},
+		{one, "a repository generated from upstream/u by a path in capitals", http.MethodPost, "/repos/upstream/u/GENERATE", `{"name":"x"}`, "upstream"},
 	} {
 		calls, seen := len(row.rig.logs.calls()), len(row.rig.standCalls(0))
-		answer, body := row.rig.call(http.MethodPost, row.path, row.body, row.rig.holder(routedPublic, ""))
+		answer, body := row.rig.call(row.method, row.path, row.body, row.rig.holder(routedPublic, ""))
 		checkTokenRefused(t, row.rig, row.what, calls, seen, answer, body, row.says)
 	}
 }
