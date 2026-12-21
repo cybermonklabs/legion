@@ -229,9 +229,17 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				return fmt.Sprintf("found=%t succeeded=%t", found, succeeded), false
 			})
 			r4ObserveWindow(out.obs, "pass", r4PreparedEndReconcileWindow(t, stack, window, name))
-			answer := stack.Process.readHealthz(t, context.Background())
-			if entry, ok := answer.reads["delivery_reconcile"]; ok && entry.Cause != nil {
-				out.health = *entry.Cause
+			answer := r4PreparedObserveHealthz(t, out.obs, "healthz", stack)
+			var read struct {
+				GitHub map[string]struct {
+					Cause *string `json:"cause"`
+				} `json:"github"`
+			}
+			if err := json.Unmarshal(answer.body, &read); err != nil {
+				t.Fatalf("%s copies/cause-healthz: decode /healthz: %v", role.Name, err)
+			}
+			if cause := read.GitHub["delivery_reconcile"].Cause; cause != nil {
+				out.health = *cause
 			}
 			if out.health != out.cause {
 				t.Errorf("%s copies/cause-healthz: /healthz cause differs from github_read_attempts.cause (%s vs %s)",
