@@ -105,12 +105,13 @@ func formerHead(t Task, row Row, tested string) (string, bool) {
 
 // standingTester is the tester's row and run of the step t stands at where its report waits on the
 // check states, whatever else t waits for: t runs at a step of testing, that step's row is completed
-// with a serial and no verdict, and t does not wait on its attestation, which a decided report
-// holds at its gate. Its bound belongs to the report, so a report stands through t's wait for its
-// agent or its join, and the bound tells the owner even then.
+// with a serial and no verdict, and t waits neither on its attestation, which a decided report holds
+// at its gate, nor on a verifying, which the return of a task's inputs holds it at in place of that
+// wait (returnLacking) and leaves only back to it. Its bound belongs to the report, so a report
+// stands through t's wait for its join, and the bound tells the owner even then.
 func standingTester(s State, t Task) (Row, Run, bool) {
 	step, ok := stepAt(t, t.At)
-	if !ok || t.State != TaskRunning || t.Wait == WaitAttestation || step.Phase != Testing {
+	if !ok || t.State != TaskRunning || t.Wait == WaitAttestation || t.Wait == WaitVerifying || step.Phase != Testing {
 		return Row{}, Run{}, false
 	}
 	row, held := rowOf(s.Rows, t.ID, t.At, step.Role)
