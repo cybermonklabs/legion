@@ -476,15 +476,7 @@ export function IssueHistory({
   // The history's anchor, which keeps the reader's place in Details (`ViewportAnchor` below).
   const anchor = useRef<ViewportAnchor>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  // The handoff the page address names, where it names one, and the entry of the list that holds
-  // it, or the newest run at `/steps`: marked (`Entry`'s `addressed`) where it holds a handoff,
-  // and its fields drawn open (`useHandoffFold`).
-  const addressedHandoff = addressed?.kind === "handoff" ? addressed : undefined;
   const addressedHere = addressed === undefined ? undefined : keptPlace;
-  // What an address names - a turn, the heading at `/activity`, or the entry a handoff's address
-  // or `/steps` names - is brought into Details' view once for each following of that address,
-  // as the list first draws it there, and kept there by the history's anchor
-  // (`useHistoryLandings`).
   const landed = useHistoryLandings({
     activityFollowing,
     addressed,
@@ -499,11 +491,7 @@ export function IssueHistory({
   // the first it asks for.
   useEffect(() => {
     if (listDrawn && landed()) {
-      bodies.band.landed(
-        addressedHandoff !== undefined && addressedHere !== undefined
-          ? addressedHandoff.id
-          : undefined
-      );
+      bodies.band.landed(addressedHere === undefined ? undefined : addressed?.id);
     }
   });
   // The history is newest first, so every event the feed prepends lands above a reader who is
@@ -798,12 +786,7 @@ export function IssueHistory({
         {CONTROL_LABELS.history}
       </h2>
       {nextPageFailed ? null : failed}
-      <HistoryTasks
-        handoffId={addressedHandoff?.id}
-        handoffs={handoffs}
-        heading={heading}
-        runs={runs}
-      />
+      <HistoryTasks handoffId={addressed?.id} handoffs={handoffs} heading={heading} runs={runs} />
       {!listDrawn && !logFailed ? (
         <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
           {ANSWER_LINES.loading_history}
@@ -830,7 +813,7 @@ export function IssueHistory({
                     const drawnId = drawnIds.get(entry.id) ?? entry.id;
                     return (
                       <Entry
-                        addressed={addressedHandoff === undefined ? undefined : addressedHere?.id}
+                        addressed={addressedHere?.id}
                         bodies={bodies.value}
                         drawnId={drawnId}
                         fold={fold}

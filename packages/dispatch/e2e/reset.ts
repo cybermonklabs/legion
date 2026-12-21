@@ -141,7 +141,7 @@ const tables = [
   "priority_nodes",
   // The step records Legion's daemon writes of an issue, and their tuple log (the
   // `workflow_nodes` migration). No foreign key reaches either table, so the closure below does
-  // not find them: a step a row wrote would otherwise stand in the next row's Steps tab, under
+  // not find them: a step a row wrote would otherwise stand in the next row's Plan view, under
   // the issue key the next row's issue takes again.
   "workflow_tuples",
   "workflow_nodes",

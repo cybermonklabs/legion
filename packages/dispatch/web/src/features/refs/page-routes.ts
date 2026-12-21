@@ -82,7 +82,6 @@ export const ISSUE_TABS = [
   "spec",
   "verification",
   "plan",
-  "steps",
   "conversation",
   "children",
   "artifacts",
@@ -145,6 +144,7 @@ export function issueTabForRoute(
   route: IssueRoute,
   artifact: Pick<Artifact, "kind" | "primary"> | undefined
 ): IssueTab {
+  if (route.kind === "steps") return "plan";
   if (isPlainIssueRoute(route)) {
     return route.kind;
   }

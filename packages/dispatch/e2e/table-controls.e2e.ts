@@ -3447,7 +3447,7 @@ test("every table with no controls draws its rows in the shared markup and offer
   // A daemon named for a project of its own, so the Legion daemons table draws a row of it
   // rather than its empty line.
   await seedLegionDaemon("http://legion.acme.internal:9731");
-  // One run of one step, so the issue's Steps tab draws a row of it rather than its empty state.
+  // One recorded run so the Plan's historical runs table has a data row.
   const stepped = await createIssue({ project: "CORE", title: "Records its steps" });
   await putStep(stepped.key, crypto.randomUUID(), {
     agent: `legion-core-${stepped.key.toLowerCase()}-implementer`,
@@ -3515,6 +3515,7 @@ test("every table with no controls draws its rows in the shared markup and offer
   await readPlainTable("Per day (UTC), newest first");
 
   await page.goto(`/issues/${stepped.key}/steps`);
+  await page.getByRole("button", { name: "Runs of default (1)" }).click();
   await readPlainTable("Steps of task default");
 
   await page.goto("/credentials/machine");

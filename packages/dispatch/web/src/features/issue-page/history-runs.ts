@@ -78,18 +78,8 @@ export function addressedEntry(
   addressed: HistoryInput["addressed"]
 ): string | undefined {
   if (addressed === undefined) return undefined;
-  let named: Dated | undefined;
-  for (const entry of entries) {
-    if (addressed.kind === "handoff") {
-      if (
-        (entry.kind === "run" || entry.kind === "handoff") &&
-        entry.handoff?.id === addressed.id
-      ) {
-        return entry.id;
-      }
-    } else if (entry.kind === "run" && (named === undefined || comparePlaces(entry, named) > 0)) {
-      named = entry;
-    }
-  }
-  return named?.id;
+  return entries.find(
+    (entry) =>
+      (entry.kind === "run" || entry.kind === "handoff") && entry.handoff?.id === addressed.id
+  )?.id;
 }

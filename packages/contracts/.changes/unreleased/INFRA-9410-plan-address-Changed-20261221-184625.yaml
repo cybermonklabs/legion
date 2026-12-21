@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch's Steps address opens Plan, where each task shows its Legion runs.
+time: 2026-12-21T18:46:25Z
+custom:
+    Issue: INFRA-9410

@@ -130,20 +130,21 @@ export type PlanReads =
  *   size". The points of work and the longest path the picture names need sizes, so the view
  *   draws neither; the axis draws its units as lines and no numbers, since a number would be a
  *   size the chart does not have.
- * - **A step's state** is drawn nowhere: the model holds none, so the page draws none, and the
- *   states the pictures show are made up.
- * - **Who carries a step out**, and a parent's children's tasks in its own Plan filter, are
- *   drawn nowhere: no read gives them.
  */
 export function PlanFilterBody({
+  additionalWork,
   emptyLine,
+  header,
   namesLine,
   plan,
   published,
   reads,
   root,
+  rowExtra,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
+  additionalWork?: ReactNode;
+  header?: ReactNode;
   /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
    *  `useOutlineReads`), the outline's own: its words and a Retry that asks those reads again, and
    *  none while they do not stand failed. Every reference the bars, the chips and the steps draw
@@ -271,6 +272,7 @@ export function PlanFilterBody({
       className="mt-3 mb-[120px] flex w-full min-w-0 flex-col max-[761px]:mt-0"
       data-plan-body=""
     >
+      {header}
       {/* Each line, one in the page's words with a Retry that asks its read alone again, over
           the tree (`FailedReadLine`), each in an element that names its read. The stage the view
           is drawn in keeps the focus in the view when a line leaves with the focus in it, and
@@ -354,6 +356,7 @@ export function PlanFilterBody({
             focusReveal={tree.focusReveal && landing}
             published={published}
             root={ordered}
+            rowExtra={rowExtra}
           />
         </>
       ) : (
@@ -366,8 +369,10 @@ export function PlanFilterBody({
           onLanded={setTaken}
           readings={published.readings}
           reveal={revealed}
+          rowExtra={rowExtra}
         />
       )}
+      {additionalWork}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
@@ -567,6 +572,7 @@ function PlanChart({
   onLanded,
   readings,
   reveal,
+  rowExtra,
 }: {
   addressActs?: RefObject<AbortController | undefined>;
   entries: readonly PlanEntry[];
@@ -586,6 +592,7 @@ function PlanChart({
   readings: PublishedReferences["readings"];
   /** The node the address names: the task a cycle's row stands for where it is one of its own. */
   reveal: string | undefined;
+  rowExtra?: ((node: TreeNode) => ReactNode) | undefined;
 }): ReactNode {
   const navigate = useNavigate();
   const setFocusedNode = useSetFocusedNode();
@@ -897,6 +904,20 @@ function PlanChart({
           place.row.kind === "cycle" ? (
             <CycleRow
               cycle={place.row}
+              extra={
+                rowExtra === undefined
+                  ? undefined
+                  : place.row.tasks.flatMap((task) => {
+                      const details = inView.has(task.id) ? rowExtra(task) : null;
+                      return details == null
+                        ? []
+                        : [
+                            <CycleTaskDetails key={task.id} task={task}>
+                              {details}
+                            </CycleTaskDetails>,
+                          ];
+                    })
+              }
               focused={focused === place.key}
               key={place.key}
               onFocus={() => takeFocus(place.key, place.task)}
@@ -906,6 +927,7 @@ function PlanChart({
           ) : (
             <BarRow
               bar={place.row}
+              extra={rowExtra?.(place.task)}
               end={end}
               focused={focused === place.key}
               key={place.key}
@@ -957,12 +979,14 @@ function PlanChart({
  */
 function CycleRow({
   cycle,
+  extra,
   focused,
   onFocus,
   tabStop,
   task,
 }: {
   cycle: PlanCycle;
+  extra?: ReactNode;
   focused: boolean;
   onFocus: () => void;
   tabStop: boolean;
@@ -987,6 +1011,23 @@ function CycleRow({
       tabIndex={tabStop ? 0 : -1}
     >
       <CycleLine cycle={cycle} inChart />
+      {extra}
+    </div>
+  );
+}
+
+function CycleTaskDetails({ children, task }: { children: ReactNode; task: TreeNode }): ReactNode {
+  const line = useTaskLine(task);
+  return (
+    <div className="min-w-0 space-y-1 py-1">
+      <p
+        className={`text-xs font-semibold [overflow-wrap:anywhere] ${pageInkText}`}
+        {...line.marks}
+      >
+        {line.reads}
+        {line.words}
+      </p>
+      {children}
     </div>
   );
 }
@@ -1048,12 +1089,14 @@ const Units = memo(function Units({ end }: { end: number }): ReactNode {
 function BarRow({
   bar,
   end,
+  extra,
   focused,
   onFocus,
   readings,
   tabStop,
 }: {
   bar: PlanBar;
+  extra?: ReactNode;
   /** How many units the chart's axis spans. */
   end: number;
   focused: boolean;
@@ -1209,6 +1252,9 @@ function BarRow({
           );
         })}
       </div>
+      {extra == null ? null : (
+        <div className="col-span-full min-w-0 basis-full px-3.5 pb-2">{extra}</div>
+      )}
     </div>
   );
 }

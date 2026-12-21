@@ -3,6 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 
 import type { Message } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
+import { issueTabForRoute, parseIssuePath } from "../refs/page-routes";
 import { conversationPath } from "./decisions-filter/decisions-parts";
 import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -63,6 +64,13 @@ test("each control of the filter row carries its own address (R2, R20)", () => {
   expect(presetPath("CORE-1", "verification")).toBe("/issues/CORE-1/verification");
   expect(presetPath("CORE-1", "plan")).toBe("/issues/CORE-1/plan");
   expect(presetPath("CORE-1", "decisions")).toBe("/issues/CORE-1/decisions");
+});
+
+test("a saved Steps address opens Plan on either issue page", () => {
+  const route = parseIssuePath("/issues/CORE-1/steps");
+  if (route === undefined) throw new Error("the saved Steps address did not resolve");
+  expect(issueAddress(route, "", "", "spec").preset).toBe("plan");
+  expect(issueTabForRoute(route, undefined)).toBe("plan");
 });
 
 test("the address says which filter it opens, which document, and which node it names", () => {
@@ -213,7 +221,8 @@ test("Conversation's address is /conversation from each place that writes it", a
   for (const chord of CHORDS) {
     const active = PRESET_ORDER.find((view) => view === chord.tab);
     if (active === undefined) throw new Error(`the chord ${chord.keys} names no view`);
-    expect(chord.path(KEY, active), `${chord.keys} on its own view`).toBe(conversation);
+    const expected = chord.keys === "t e" ? `/issues/${KEY}/plan` : conversation;
+    expect(chord.path(KEY, active), `${chord.keys} on its own view`).toBe(expected);
   }
   const reads = stubReads();
   const view = drawStage("#b-no-such-block", { preset: "conversation" });

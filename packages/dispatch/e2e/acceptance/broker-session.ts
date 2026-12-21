@@ -65,7 +65,7 @@ async function mint(keyFile: string, session: string, person: string, project: s
 /** One proof for `method url` beside `token`: RFC 9449 Section 4.2's header and claims, the
  *  target URI without its query, and `ath` the token's own hash, so the proof is good for this
  *  one request under this one token. */
-async function proof(key: JsonWebKey, method: string, url: string, token: string) {
+export async function proof(key: JsonWebKey, method: string, url: string, token: string) {
   const target = new URL(url);
   target.search = "";
   target.hash = "";
@@ -111,15 +111,17 @@ async function send(
   process.stdout.write(String(response.status));
 }
 
-const [command, ...args] = process.argv.slice(2);
-if (command === "mint" && args.length === 4) {
-  await mint(args[0], args[1], args[2], args[3]);
-} else if (command === "send" && (args.length === 5 || args.length === 6)) {
-  await send(args[0], args[1], args[2], args[3], args[4], args[5]);
-} else {
-  process.stderr.write(
-    "usage: broker-session.ts mint KEY SESSION PERSON PROJECT\n" +
-      "       broker-session.ts send KEY TOKEN METHOD URL OUT [JSON]\n"
-  );
-  process.exit(2);
+if (import.meta.main) {
+  const [command, ...args] = process.argv.slice(2);
+  if (command === "mint" && args.length === 4) {
+    await mint(args[0], args[1], args[2], args[3]);
+  } else if (command === "send" && (args.length === 5 || args.length === 6)) {
+    await send(args[0], args[1], args[2], args[3], args[4], args[5]);
+  } else {
+    process.stderr.write(
+      "usage: broker-session.ts mint KEY SESSION PERSON PROJECT\n" +
+        "       broker-session.ts send KEY TOKEN METHOD URL OUT [JSON]\n"
+    );
+    process.exit(2);
+  }
 }

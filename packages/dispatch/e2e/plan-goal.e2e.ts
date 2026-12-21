@@ -1,0 +1,318 @@
+/** @stack real the installed Dispatch serves the goal, check-ins and workflow snapshots */
+import type { PlanItem, PlanItems } from "../web/src/api/plan-items";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { proof } from "./acceptance/broker-session";
+import { setLiveSessions } from "./agents";
+import {
+  baseUrl,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  editArtifact,
+  putIssueRoleHolders,
+  putStep,
+  userHeaders,
+} from "./api";
+import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
+import { planDocument, planTaskText, specDocument } from "./issue-layout-seed-text";
+import { withIssuePage } from "./issue-page-option";
+import { sessionIds } from "./session-ids";
+import { expect, test } from "./test";
+import { assertPageFits } from "./unclipped";
+
+const PROJECT = "GOAL";
+const FIRST = sessionIds.planner;
+const NEXT = sessionIds.reviewer;
+
+async function brokerCaller(session: string, scope: string) {
+  const { privateKey } = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const key = await crypto.subtle.exportKey("jwk", privateKey);
+  const token = fakeBrokerToken({
+    active: true,
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + 3600,
+    jkt: await jwkThumbprint(key),
+    person: "alice",
+    project_scope: "named",
+    projects: [PROJECT],
+    scope,
+    session,
+  });
+  return async (method: string, path: string, body: object) => {
+    const url = new URL(path, baseUrl).href;
+    const response = await fetch(url, {
+      body: JSON.stringify(body),
+      headers: {
+        Authorization: `DPoP ${token}`,
+        "Content-Type": "application/json",
+        DPoP: await proof(key, method, url, token),
+        "Idempotency-Key": crypto.randomUUID(),
+      },
+      method,
+    });
+    if (!response.ok)
+      throw new Error(`${method} ${path}: ${response.status} ${await response.text()}`);
+    return response;
+  };
+}
+
+async function readItems(key: string): Promise<PlanItems> {
+  const path = `/api/v2/issues/${key}/items`;
+  const response = await fetch(new URL(path, baseUrl), { headers: await userHeaders() });
+  if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
+  return response.json();
+}
+
+function ownerItem(data: PlanItems, block: string): PlanItem & { revision: number } {
+  const item = data.items.find(({ block_id }) => block_id === block);
+  if (item?.kind !== "owner" || item.revision === undefined) {
+    throw new Error(`Fixture has no owner item with a revision for ${block}`);
+  }
+  return { ...item, revision: item.revision };
+}
+
+// SLOW(>=2s): writes a selected plan, run, issue ask, check-ins and task-state snapshots,
+// then exercises the browser's live data without reloading.
+test("Plan follows recorded task states, check-ins, and accepted work in one open view", async ({
+  context,
+  page,
+}, info) => {
+  await createProject({ key: PROJECT, name: "Goal fixture" });
+  await setLiveSessions([
+    { last_seen: Date.now(), session_id: FIRST, title: "Plan Architect" },
+    { last_seen: Date.now(), session_id: NEXT, title: "Review Session" },
+  ]);
+  await withIssuePage(context, "alice");
+  const parent = await createIssue({
+    labels: ["legion"],
+    project: PROJECT,
+    title: "Legion parent",
+  });
+  const issue = await createIssue({
+    parent: parent.key,
+    project: PROJECT,
+    spec: specDocument({ openQuestion: false, requirements: 3, summary: false }),
+    title: "Plan with an attestation and an owner wait",
+  });
+  const plan = (
+    await createIssueArtifact(issue.key, {
+      content: planDocument({ issueKey: issue.key, planTasks: 4, requirements: 3 }),
+      name: "plan.md",
+    })
+  ).artifact;
+  const daemon = await brokerCaller(`legion-daemon:${PROJECT}`, "legion-status");
+  const owner = await brokerCaller(FIRST, "");
+  const planId = crypto.randomUUID();
+  await daemon("PUT", `/api/v1/issues/${issue.key}/plans/${planId}`, {
+    artifact_id: plan.id,
+    generation: 1,
+    source: "owner",
+    tasks: [{ id: "t1", needs: [], steps: ["implementer"] }],
+    version: 1,
+  });
+  await putIssueRoleHolders(issue.key, [{ role: "architect", session: FIRST }]);
+  const at = new Date().toISOString();
+  await putStep(issue.key, crypto.randomUUID(), {
+    ended_at: at,
+    generation: 1,
+    kind: "step",
+    result: "passed",
+    role: "implementer",
+    started_at: at,
+    step: 1,
+    task: "t1",
+    type: "implementation",
+  });
+  const updateTaskState = (seq: number, state: "passed" | "done") =>
+    daemon("PUT", `/api/v2/issues/${issue.key}/task-state-set`, {
+      plan_generation: 1,
+      seq,
+      tasks: [{ state, task_id: "t1" }],
+    });
+  await updateTaskState(1, "passed");
+  const ask = await createAsk(issue.key, {
+    question: "Confirm the rollout window?",
+  });
+  const askRef = `dispatch://${issue.key}/ask/${ask.id}`;
+  const checkin = (note: string, changes: object[]) =>
+    owner("POST", `/api/v2/issues/${issue.key}/plan-updates`, { changes, note });
+  const before = await readItems(issue.key);
+  expect(before.legion_managed).toBe(true);
+  const waiting = ownerItem(before, "t2");
+  const done = ownerItem(before, "t3");
+  const removed = ownerItem(before, "t4");
+  await checkin("Waiting for the rollout window", [
+    {
+      check_at: new Date(Date.now() + 3600_000).toISOString(),
+      holder_session: FIRST,
+      item_id: waiting.item_id,
+      revision: waiting.revision,
+      state: "waiting",
+      waits_on: { kind: "ask", ref: askRef },
+    },
+    {
+      evidence_url: `dispatch://${issue.key}`,
+      item_id: done.item_id,
+      revision: done.revision,
+      state: "done",
+    },
+  ]);
+  if (process.env.DISPATCH_S5_NEGATIVE_CONTROL !== "removed") {
+    await editArtifact(plan.id, { ops: [{ block: "t4", op: "delete" }] });
+  }
+  const seeded = await readItems(issue.key);
+  expect(seeded.items).toHaveLength(4);
+  expect(seeded.items.find(({ item_id }) => item_id === removed.item_id)).toMatchObject({
+    state: "open",
+  });
+  expect(seeded.items.find(({ block_id }) => block_id === "t1")).toMatchObject({
+    task_state: "passed",
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/issues/${issue.key}/steps`);
+  const body = page.locator("[data-plan-body]");
+  const row = (id: string) => body.locator(`[data-node-id="${plan.slug}#b-${id}"]`);
+  await expect(row("t1")).toContainText("Awaiting attestation");
+  await expect(row("t2")).toContainText("Waiting");
+  await expect(row("t2")).toContainText("Plan Architect");
+  await expect(row("t2").getByRole("link", { name: /Ask:/ })).toHaveAttribute(
+    "href",
+    `/issues/${issue.key}/asks/${ask.id}`
+  );
+  await expect(row("t3")).toContainText("Done");
+  await expect(body.getByRole("list", { name: "Items without a plan block" })).toContainText(
+    planTaskText(4)
+  );
+  await expect(body.getByText("Removed from plan")).toBeVisible();
+  await row("t1").getByRole("button", { name: "Runs of t1 (1)" }).click();
+  await expect(row("t1").getByRole("table")).toContainText("implementer");
+  await assertPageFits(page);
+
+  if (process.env.DISPATCH_S5_NEGATIVE_CONTROL !== "task-state") await updateTaskState(2, "done");
+  await expect(row("t1")).toContainText("Done");
+  await expect(row("t1")).not.toContainText("Awaiting attestation");
+  const currentWait = ownerItem(seeded, "t2");
+  const currentRemoved = ownerItem(seeded, "t4");
+  await checkin("Rollout is confirmed; verify the retired task", [
+    {
+      evidence_url: askRef,
+      item_id: currentWait.item_id,
+      revision: currentWait.revision,
+      state: "done",
+    },
+    {
+      check_at: new Date(Date.now() + 3600_000).toISOString(),
+      holder_session: NEXT,
+      item_id: currentRemoved.item_id,
+      revision: currentRemoved.revision,
+      state: "waiting",
+      waits_on: { kind: "ask", ref: askRef },
+    },
+  ]);
+  await expect(row("t2")).toContainText("Done");
+  const removedRow = body.getByRole("list", { name: "Items without a plan block" });
+  await expect(removedRow).toContainText("Review Session");
+  await expect(removedRow).toContainText("Waiting");
+  await body.getByRole("button", { name: "Check-in history" }).click();
+  const entries = body.getByRole("list", { name: "Check-in entries" });
+  await expect(entries.getByText("State: Waiting → Done")).toBeVisible();
+  await expect(entries.getByText("State: Open → Waiting").first()).toBeVisible();
+  await expect(
+    entries.getByText("Rollout is confirmed; verify the retired task", { exact: true })
+  ).toBeVisible();
+
+  const request = await createComment(issue.key, { body: "Please check the rollout links." });
+  const markdown = planDocument({ issueKey: issue.key, planTasks: 5, requirements: 3 });
+  await owner("POST", `/api/v1/artifacts/${plan.id}/edits`, {
+    ops: [
+      {
+        after: "end",
+        markdown: markdown.slice(markdown.indexOf(":::plan_task{#t5}")),
+        op: "insert",
+      },
+    ],
+  });
+  const accepted = ownerItem(await readItems(issue.key), "t5");
+  await checkin("Accepted the rollout link check", [
+    {
+      item_id: accepted.item_id,
+      requested_by: { link: `dispatch://${issue.key}/comment/${request.id}`, person: "alice" },
+      revision: accepted.revision,
+    },
+  ]);
+  await expect(row("t5")).toContainText(planTaskText(5));
+  await expect(row("t5").getByRole("link", { name: "Requested by alice" })).toBeVisible();
+
+  await page.screenshot({ fullPage: true, path: info.outputPath("plan-phone.png") });
+  const after = await readItems(issue.key);
+  await info.attach("plan-revisions", {
+    body: Buffer.from(
+      JSON.stringify({
+        accepted: ownerItem(after, "t5").revision,
+        checkInAfter: after.latest_check_in?.seq,
+        checkInBefore: seeded.latest_check_in?.seq,
+        itemsBefore: seeded.items.map(({ item_id }) => item_id),
+        removed: ownerItem(after, "t4").revision,
+        waiting: ownerItem(after, "t2").revision,
+      })
+    ),
+    contentType: "application/json",
+  });
+
+  await page.goto(presetPath(issue.key, "conversation"));
+  await page.keyboard.press("t");
+  await page.keyboard.press("e");
+  await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+  await expect(row("t1")).toContainText("Done");
+});
+
+// SLOW(>=2s): creates a Legion claim and exercises both goal writes through the Plan header.
+test("a person restarts and stops a Legion goal without picking a session", async ({
+  context,
+  page,
+}) => {
+  await createProject({ key: PROJECT, name: "Goal fixture" });
+  await setLiveSessions([{ last_seen: Date.now(), session_id: FIRST, title: "Plan Architect" }]);
+  const issue = await createIssue({ labels: ["legion"], project: PROJECT, title: "A Legion goal" });
+  await putIssueRoleHolders(issue.key, [{ role: "architect", session: FIRST }]);
+  await withIssuePage(context, "alice");
+  await page.goto(presetPath(issue.key, "plan"));
+  const body = page.locator("[data-plan-body]");
+  await expect(body.getByText("Goal holder:")).toContainText("Plan Architect");
+  await body.getByRole("button", { name: "Stop goal" }).click();
+  await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
+  await expect(body.getByLabel("Goal session")).toHaveCount(0);
+  await body.getByRole("button", { name: "Start goal" }).click();
+  await expect(body.getByRole("button", { name: "Stop goal" })).toBeVisible();
+  await body.getByRole("button", { name: "Stop goal" }).click();
+  await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
+});
+
+// SLOW(>=2s): opens an empty Plan and makes both real person-authenticated goal writes.
+test("a person starts and stops a box goal on an empty Plan", async ({ context, page }) => {
+  await createProject({ key: PROJECT, name: "Goal fixture" });
+  await setLiveSessions([{ last_seen: Date.now(), session_id: FIRST, title: "Box Worker" }]);
+  const issue = await createIssue({ project: PROJECT, title: "No plan document" });
+  await withIssuePage(context, "alice");
+  await page.goto(presetPath(issue.key, "plan"));
+  const body = page.locator("[data-plan-body]");
+  await expect(body.getByRole("button", { name: "Start goal" })).toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  await body.getByLabel("Goal session").selectOption(FIRST);
+  await body.getByRole("button", { name: "Start goal" }).click();
+  await expect(body.getByText("Goal holder:")).toContainText("Box Worker");
+  expect((await readItems(issue.key)).goal?.holder.session_id).toBe(FIRST);
+  await body.getByRole("button", { name: "Stop goal" }).click();
+  await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
+  const stopped = (await readItems(issue.key)).goal;
+  expect(stopped === null || Boolean(stopped.ended_at)).toBe(true);
+});

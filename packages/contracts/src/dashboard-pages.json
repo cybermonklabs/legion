@@ -10,10 +10,6 @@
       "reference": "plan"
     },
     {
-      "page": "steps",
-      "reference": "steps"
-    },
-    {
       "page": "conversation",
       "reference": "log"
     },
@@ -36,6 +32,10 @@
     {
       "page": "collaborators",
       "reference": "collaborators"
+    },
+    {
+      "page": "steps",
+      "reference": "steps"
     }
   ],
   "document_segments": [
@@ -56,6 +56,7 @@
     ],
     "plan": [
       "/issues/{key}/plan",
+      "/issues/{key}/steps",
       "/issues/{key}/artifacts/{slug}",
       "/issues/{key}/artifact/{slug}"
     ],
@@ -80,10 +81,6 @@
       "ref": "dispatch://CORE-1/plan"
     },
     {
-      "href": "/issues/CORE-1/steps",
-      "ref": "dispatch://CORE-1/steps"
-    },
-    {
       "href": "/issues/CORE-1/conversation",
       "ref": "dispatch://CORE-1/log"
     },
@@ -106,6 +103,10 @@
     {
       "href": "/issues/CORE-1/collaborators",
       "ref": "dispatch://CORE-1/collaborators"
+    },
+    {
+      "href": "/issues/CORE-1/steps",
+      "ref": "dispatch://CORE-1/steps"
     },
     {
       "href": "/issues/CORE-1/artifacts/notes-md",

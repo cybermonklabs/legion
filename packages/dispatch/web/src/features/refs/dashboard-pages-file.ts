@@ -85,6 +85,7 @@ function drawnDocument(route: IssueRoute): Artifact | undefined {
 const issuePages = [
   `/issues/${key}`,
   ...ISSUE_TABS.map((tab) => `/issues/${key}/${tab}`),
+  `/issues/${key}/steps`,
   ...ISSUE_DOCUMENT_SEGMENTS.flatMap((segment) =>
     documents.map(({ slug }) => `/issues/${key}/${segment}/${slug}`)
   ),
@@ -109,7 +110,7 @@ function referenceOf(href: string): string {
 
 /** The file's content, as the route table reads it today. */
 export function renderDashboardPages(): string {
-  const tabs = ISSUE_TABS.flatMap((tab) => {
+  const tabs = [...ISSUE_TABS, "steps"].flatMap((tab) => {
     const href = `/issues/${key}/${tab}`;
     const route = referenceRouteFromHref(href, [origin]);
     // A tab whose page names nothing in text - Dashboard's, a page of the web alone, which the

@@ -3,19 +3,13 @@
 import { createIssue, createProject, putStep } from "./api";
 import { expect, test } from "./test";
 
-// An issue's Steps tab reads the step records Legion's daemon wrote of it: each run of each step
-// of each task, with the attempt the server counts, and a run that has not ended read as running.
-// The records go through the route the daemon writes with, as the session `legion-daemon:LEG`.
-// The review's run is written whole, its start and its end in one write, with the model its role
-// was set to and the two models that answered it. It is then written again with only a start at
-// another moment, which the record does not take: the run keeps its first start, its failed end
-// and its models. The implementer's runs name no answers, so the tab does not know their counts.
+// Plan preserves every run Legion recorded, even when it matches no current task.
 
 const at = (time: string) => `2026-11-16T${time}:00Z`;
 
 // SLOW(>=2s): four writes of three runs through the daemon's route, two issues' tabs read, and one
 // screenshot of the table scrolled to its last columns, which the review of the tab reads.
-test("the Steps tab lists each run of an issue's steps, a running run as running", async ({
+test("the Steps address opens Plan with each recorded run and attempt", async ({
   page,
 }, testInfo) => {
   await createProject({ key: "LEG", name: "Legion" });
@@ -61,7 +55,9 @@ test("the Steps tab lists each run of an issue's steps, a running run as running
   await putStep(issue.key, crypto.randomUUID(), { ...implementer, started_at: at("10:31") });
 
   await page.goto(`/issues/${issue.key}/steps`);
-  await expect(page.getByRole("tab", { name: "Steps" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Plan" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Steps" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Runs of default (3)" }).click();
   const table = page.getByRole("table", { name: "Steps of task default" });
   const rows = table.locator("tbody tr");
   await expect(rows).toHaveCount(3);
@@ -81,6 +77,7 @@ test("the Steps tab lists each run of an issue's steps, a running run as running
   await expect(rows.nth(0).getByRole("cell").nth(9)).toHaveText("—");
   await expect(rows.nth(0).getByRole("cell").nth(10)).toHaveText("unknown");
   await expect(rows.nth(2).getByRole("cell").nth(10)).toHaveText("running");
+  await rows.nth(1).scrollIntoViewIfNeeded();
   // Beside the margin the table is wider than its card, which scrolls it. The shot is of the card
   // scrolled to its end, so it shows Result, Set model and Answered by whole.
   await table.evaluate((element) => {
@@ -94,7 +91,7 @@ test("the Steps tab lists each run of an issue's steps, a running run as running
   });
 
   await page.goto(`/issues/${never.key}/steps`);
-  await expect(page.getByRole("region", { name: "Steps empty state" })).toHaveText(
-    "No step of this issue has run in Legion."
+  await expect(page.getByRole("region", { name: "Plan empty state" })).toHaveText(
+    new RegExp(`${never.key} has no plan document`)
   );
 });

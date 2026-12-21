@@ -41,6 +41,18 @@ export function answerIssuePageReads(
       } satisfies IssueCoverage)
     ),
     http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
+    http.get("/api/v2/issues/:key/items", () =>
+      Response.json({
+        closed: { done: 0, dropped: 0 },
+        goal: null,
+        items: [],
+        latest_check_in: null,
+        legion_managed: true,
+      })
+    ),
+    http.get("/api/v1/issues/:key/steps", ({ params }) =>
+      Response.json({ issue: String(params.key), tasks: [] })
+    ),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],

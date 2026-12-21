@@ -163,6 +163,13 @@ function answerReads(issue: IssueDetails, data: boolean): () => void {
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
+    spyOn(api, "getPlanItems").mockResolvedValue({
+      closed: { done: 0, dropped: 0 },
+      goal: null,
+      items: [],
+      latest_check_in: null,
+      legion_managed: true,
+    }),
     spyOn(api, "listSteps").mockResolvedValue({
       issue: "CORE-1",
       tasks: data ? [{ needs: null, steps: [], task: "default" }] : [],
@@ -291,7 +298,7 @@ const cases = ISSUE_TABS.flatMap((tab) => [
 ]) as [IssueTab, "with data" | "with none"][];
 
 test.each(cases)(
-  "each of today's eleven tabs, with data and with none, paints one panel identifier inside its panel: %s %s",
+  "each of today's tabs, with data and with none, paints one panel identifier inside its panel: %s %s",
   async (tab, state) => {
     const { sync, view } = renderTab(tab, state === "with data");
     try {

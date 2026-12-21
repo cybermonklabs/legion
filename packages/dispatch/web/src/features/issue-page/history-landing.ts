@@ -131,13 +131,8 @@ function useLanding(following: string | undefined): Landing {
  * nothing (`Landing.note`). Once the heading has landed it says so
  * (`HISTORY_HEADING_LANDED_EVENT`).
  *
- * A handoff's page address lands on the entry that holds that handoff, and `/steps` on the
- * newest run (`addressed`, `addressedEntry`), on the first render that draws that entry:
- * a handoff by its own line and fields inside a run's entry, and kept there by the history's
- * anchor as the bodies of the entries around it are read and drawn. An address whose handoff
- * the answered list does not hold, or whose list did not read, and `/steps` where no run is
- * read, land on the heading, as `/activity` does. Back or Forward to an address once this list
- * has landed one brings nothing, as at `/activity`.
+ * A handoff lands on its entry as soon as it draws. Where the list does not hold it or the read
+ * failed, the heading is the target. Back or Forward after a landing moves nothing.
  */
 export function useHistoryLandings({
   activityFollowing,
@@ -150,7 +145,7 @@ export function useHistoryLandings({
 }: {
   /** The following of `/activity` the reader is on, or undefined at any other address. */
   activityFollowing: string | undefined;
-  /** The handoff or the newest run the page address names. */
+  /** The handoff the page address names. */
   addressed: AddressedHistory | undefined;
   /** The id of the entry `addressed` names, where the list holds one. */
   addressedEntry: string | undefined;

@@ -152,6 +152,8 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 
 ## Issue
 
+Plan shows the recorded state of each item and the Legion runs that belong to it. A saved `/steps` address opens Plan.
+
 | Keys | Action |
 | --- | --- |
 | `s` | Focus the status |
@@ -163,7 +165,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `t s` | Spec tab |
 | `t k` | Verification tab |
 | `t p` | Plan tab |
-| `t e` | Steps tab |
+| `t e` | Open Plan, including Legion step runs |
 | `t c` | Conversation tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |

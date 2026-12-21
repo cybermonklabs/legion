@@ -90,6 +90,7 @@ const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
   decisions: "decisions",
   plan: "plan",
   spec: "spec",
+  steps: "plan",
   threads: "threads",
   verification: "verification",
 };

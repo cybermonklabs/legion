@@ -5828,10 +5828,7 @@ async function settle(): Promise<void> {
   }
 }
 
-// A handoff's page address and `/steps` open Details at the history (R3, the plan's D14): the
-// handoff's entry marked, its handoff drawn open and brought into view once for each following,
-// however old it is, with no page of the log read for it; an id the list does not hold says so;
-// and `/steps` lands on the newest run, else on the History heading.
+// A handoff's address opens Details at its entry, even below the first page of the log.
 describe("an address lands as its table says", () => {
   test("E1: a handoff's address marks its entry, draws the handoff open and brings it into view once for each following", async () => {
     handoffsRead().mockResolvedValue([listedHandoff(NEWER, 30, 2), listedHandoff(ADDRESSED, 60)]);
@@ -6014,62 +6011,6 @@ describe("an address lands as its table says", () => {
         )
       );
       expect(within(history).queryByText(ANSWER_LINES.handoff_missing)).toBe(null);
-    } finally {
-      page.restore();
-    }
-  });
-
-  test("E6: /steps lands on the newest run", async () => {
-    stepsRead().mockResolvedValue(
-      stepsOf(
-        [
-          stepRecord({ id: "plan-1", started_at: secondsAgo(300) }),
-          stepRecord({ id: "implement-1", started_at: secondsAgo(10) }),
-        ],
-        [stepRecord({ id: "other-1", started_at: secondsAgo(100), task: "other" })]
-      )
-    );
-    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
-    try {
-      await waitFor(() =>
-        expect(landingsOn(page, "run:implement-1"), "/steps did not land on the newest run").toBe(1)
-      );
-      expect(page.hold.isOpen, "/steps left Details shut").toBe(true);
-      expect(landingsOn(page, "run:plan-1") + landingsOn(page, "run:other-1")).toBe(0);
-      expect(page.headingLandings()).toBe(0);
-    } finally {
-      page.restore();
-    }
-  });
-
-  test("E7: /steps with no run lands on the heading", async () => {
-    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
-    try {
-      await waitFor(() =>
-        expect(page.headingLandings(), "/steps with no run did not land on the heading").toBe(1)
-      );
-      expect(page.hold.isOpen).toBe(true);
-      expect(page.landed).toEqual([]);
-    } finally {
-      page.restore();
-    }
-  });
-
-  test("E8: /steps whose runs did not read lands on the heading, beside the failure line", async () => {
-    stepsRead().mockRejectedValue(new Error("the runs are down"));
-    const page = drawAtAddress(buildIssuePath({ key: KEY, kind: "steps" }));
-    try {
-      const history = await screen.findByTestId("issue-history");
-      await waitFor(() =>
-        expect(within(history).getByRole("alert").textContent).toBe(ANSWER_LINES.steps_unreadable)
-      );
-      await waitFor(() =>
-        expect(page.headingLandings(), "/steps whose runs failed did not land on the heading").toBe(
-          1
-        )
-      );
-      expect(page.hold.isOpen).toBe(true);
-      expect(page.landed).toEqual([]);
     } finally {
       page.restore();
     }

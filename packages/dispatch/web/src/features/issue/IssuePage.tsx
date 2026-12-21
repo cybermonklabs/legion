@@ -50,7 +50,6 @@ import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { StepsTab } from "../steps/StepsTab";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
@@ -188,8 +187,7 @@ const tabChords: readonly { keys: string; label: string; tab: IssueTab }[] = [
   // is free (`p` alone focuses the priority, which is a different scope of key).
   { keys: "t k", label: "Verification tab", tab: "verification" },
   { keys: "t p", label: "Plan tab", tab: "plan" },
-  // `t s` is the Spec, so Steps takes the next letter of its name.
-  { keys: "t e", label: "Steps tab", tab: "steps" },
+  { keys: "t e", label: "Open Plan", tab: "plan" },
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
@@ -237,7 +235,13 @@ function RoleDocumentPanel({
       role="tabpanel"
     >
       {activated ? (
-        <Tab artifact={artifact} documentHasWords={documentHasWords} issueKey={issueKey}>
+        <Tab
+          active={active}
+          artifact={artifact}
+          documentHasWords={documentHasWords}
+          isClosed={isClosed}
+          issueKey={issueKey}
+        >
           {artifact === undefined ? null : (
             <ArtifactDocument
               artifact={artifact}
@@ -509,7 +513,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     },
     ...tabChords.map(({ keys, label, tab }) => ({
       effect: "moves the reader" as const,
-      id: `tab-${tab}`,
+      id: keys === "t e" ? "open-plan" : `tab-${tab}`,
       keys,
       label,
       run: () => document.getElementById(tabButtonId("issue", tab))?.click(),
@@ -538,7 +542,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     decisions: activeTab === "decisions",
     plan: activeTab === "plan",
     spec: activeTab === "spec",
-    steps: activeTab === "steps",
     verification: activeTab === "verification",
   }));
   if (!activatedTabs[activeTab]) {
@@ -714,17 +717,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         onVersionChange={selectDocumentVersion}
         tab="plan"
       />
-      <div
-        aria-hidden={activeTab !== "steps"}
-        aria-labelledby="issue-steps-tab"
-        hidden={activeTab !== "steps"}
-        id="issue-steps-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.steps ? (
-          <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
-        ) : null}
-      </div>
       <div
         aria-hidden={activeTab !== "conversation"}
         aria-labelledby="issue-conversation-tab"

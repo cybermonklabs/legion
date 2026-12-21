@@ -259,6 +259,18 @@ function TaskSection({
       {needsLine === null ? null : (
         <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
       )}
+      <TaskRuns planned={planned} rows={rows} task={task} />
+    </section>
+  );
+}
+
+export function TaskRuns({
+  planned,
+  rows,
+  task,
+}: Pick<StepTaskRows, "planned" | "rows" | "task">): ReactNode {
+  return (
+    <>
       {planned.length === 0 ? null : (
         <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 text-xs">
           {planned.map((step) => (
@@ -275,7 +287,7 @@ function TaskSection({
       ) : (
         <RunsTable rows={rows} task={task} />
       )}
-    </section>
+    </>
   );
 }
 

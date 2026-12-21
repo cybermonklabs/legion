@@ -162,7 +162,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       issueSection.getByRole("listitem").filter({ hasText: "Plan tab" }).locator("kbd")
     ).toHaveText(["t", "p"]);
     await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Steps tab" }).locator("kbd")
+      issueSection.getByRole("listitem").filter({ hasText: "Open Plan" }).locator("kbd")
     ).toHaveText(["t", "e"]);
     // Collaborators is the last tab and takes `t o`; Activity takes `t v`, since `t a` is
     // Artifacts and `l` the labels.

@@ -358,13 +358,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // here.
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
   const item = namesItem && turn?.following === following ? turn : undefined;
-  // A handoff's page address and `/steps` name a place in the history: the entry that holds the
-  // handoff, or the newest run, for the following of the address the reader is at.
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
     route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
-  const inHistory: AddressedHistory | undefined =
-    handoff ?? (route?.kind === "steps" ? { following, kind: "steps" } : undefined);
-  const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
+  const opensHistory = route?.kind === "activity" || handoff !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
   const drawer = useMarginDrawer();
@@ -529,7 +525,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           ) : null}
           <IssueHistory
             activityFollowing={route?.kind === "activity" ? following : undefined}
-            addressed={inHistory}
+            addressed={handoff}
             fold={fold}
             issue={issue}
             item={item}

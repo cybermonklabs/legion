@@ -9,6 +9,7 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
+import { planItemsKey, planUpdatesKey } from "./plan-items";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -1844,6 +1845,30 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
+  const type: string = event.type;
+  if (type === "plan.updated") {
+    targets.push(
+      { exact: true, queryKey: planItemsKey(key) },
+      { exact: true, queryKey: planUpdatesKey(key) }
+    );
+  } else if (
+    type === "goal.started" ||
+    type === "goal.moved" ||
+    type === "goal.stopped" ||
+    type === "goal.ended" ||
+    type === "issue.updated" ||
+    type === "issue.closed" ||
+    type === "issue.role_holders_changed" ||
+    type.startsWith("artifact.")
+  ) {
+    targets.push({ exact: true, queryKey: planItemsKey(key) });
+  }
+  if (event.type === "issue.updated" || event.type === "issue.closed") {
+    const changes = issueChanges(event);
+    if (changes === undefined || changes.has("labels") || changes.has("parent")) {
+      targets.push({ queryKey: ["plan-items"] });
+    }
+  }
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });

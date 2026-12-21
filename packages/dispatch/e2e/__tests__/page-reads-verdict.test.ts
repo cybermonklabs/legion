@@ -118,10 +118,10 @@ function aggregate(records: readonly FakeRecord[], query: RumQuery): RumAnswer {
   };
 }
 
-/** 25 records of each tab but Steps, and 25 of the Board with lanes off and with lanes on, as the
+/** 25 records of each tab but Plan, and 25 of the Board with lanes off and with lanes on, as the
  *  page sends them: an issue's record has a tab and no lanes, a Board's lanes and no tab. */
 function records(): FakeRecord[] {
-  const issue = ISSUE_TABS.filter((tab) => tab !== "steps").flatMap((tab) =>
+  const issue = ISSUE_TABS.filter((tab) => tab !== "plan").flatMap((tab) =>
     Array.from({ length: 25 }, (_value, index) => ({
       first_screen_missing: false,
       issue_key: index % 2 === 0 ? "CORE-1" : "CORE-2",
@@ -150,7 +150,7 @@ test("each aggregate groups by one field every record of its kind carries, so ev
   for (const query of queries) expect(query.groupBy).not.toContain(",");
   const groups = groupsFromAnswers(answersOf(records(), queries), ["CORE-1"]);
   expect(groups.map(({ group: name, views }) => `${name}:${views}`)).toEqual([
-    ...ISSUE_TABS.map((tab) => `view=issue tab=${tab}:${tab === "steps" ? 0 : 25}`),
+    ...ISSUE_TABS.map((tab) => `view=issue tab=${tab}:${tab === "plan" ? 0 : 25}`),
     "view=board lanes=false:25",
     "view=board lanes=true:25",
     `issue=CORE-1:${13 * (ISSUE_TABS.length - 1)}`,
@@ -158,7 +158,7 @@ test("each aggregate groups by one field every record of its kind carries, so ev
   const judged = groups.map((each) => judgeGroup(each, 20));
   // The tab with no record is UNKNOWN; every other view holds its bounds.
   expect(judged.filter(({ verdict }) => verdict !== "PASS").map(({ line }) => line)).toEqual([
-    "UNKNOWN view=issue tab=steps: 0 views",
+    "UNKNOWN view=issue tab=plan: 0 views",
   ]);
   expect(
     exitCodeOf(

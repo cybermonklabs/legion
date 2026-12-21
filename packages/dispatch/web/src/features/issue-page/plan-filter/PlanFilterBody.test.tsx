@@ -2,12 +2,16 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode, RefObject } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
+import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import { legionIssueQuery } from "../../../api/legion-issue";
+import { type PlanItems, planItemsKey } from "../../../api/plan-items";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -1072,6 +1076,23 @@ function slotClient({
     open_questions: [],
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+  client.setQueryData(legionIssueQuery(KEY).queryKey, {
+    configured: false,
+    issue: KEY,
+    plans_revision: 0,
+    project: "CORE",
+    read: null,
+    runs_revision: 0,
+    state: null,
+    task_state_revision: 0,
+  });
+  client.setQueryData(planItemsKey(KEY), {
+    closed: { done: 0, dropped: 0 },
+    goal: null,
+    items: [],
+    latest_check_in: null,
+    legion_managed: true,
+  });
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
   if (planHeld) {
     client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, [
@@ -1090,6 +1111,9 @@ type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void
  *  page draws a view in (`slots/stage.tsx`), with the providers the page draws every slot under
  *  (`slots/providers.tsx`). */
 function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
+  answerRequests(
+    http.get(`/api/v1/issues/${KEY}/steps`, () => Response.json({ issue: KEY, tasks: [] }))
+  );
   const route = { key: KEY, kind: "issue" } as const;
   const draw = (issue: IssueDetails): ReactNode => (
     <MemoryRouter>
@@ -1110,6 +1134,78 @@ function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
   const view = render(draw(shown));
   return { ...view, redraw: (issue) => view.rerender(draw(issue)) };
 }
+
+test("Plan draws the recorded task state in both layouts and retains a removed item", async () => {
+  setViewport(1440);
+  const client = slotClient();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] });
+  const items: PlanItems = {
+    closed: { done: 0, dropped: 0 },
+    goal: null,
+    items: [
+      {
+        block_id: "t1",
+        issue: KEY,
+        item_id: "plan/t1",
+        kind: "legion",
+        task_state: "passed",
+        title: "Task t1",
+      },
+      {
+        block_id: "t2",
+        issue: KEY,
+        item_id: "plan/t2",
+        kind: "legion",
+        title: "Task t2",
+      },
+      {
+        block_id: "gone",
+        issue: KEY,
+        item_id: "removed",
+        kind: "owner",
+        removed_at: "2026-09-11T00:00:00Z",
+        state: "open",
+        title: "Item removed from the document",
+      },
+    ],
+    latest_check_in: null,
+    legion_managed: true,
+  };
+  client.setQueryData(planItemsKey(KEY), items);
+  const read = spyOn(api, "getPlanItems").mockResolvedValue({
+    ...items,
+    items: items.items.map((item) =>
+      item.block_id === "t1" ? { ...item, task_state: "done" } : item
+    ),
+  });
+  const view = renderSlot(client, issueRead());
+  try {
+    await waitFor(() => expect(rowOf(view, "t1").textContent).toContain("Awaiting attestation"));
+    expect(rowOf(view, "t2").querySelector("[data-plan-item-state]")).toBeNull();
+    await view.findByText("Item removed from the document");
+    await userEvent.setup().click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+    expect(rowOf(view, "t1").textContent).toContain("Awaiting attestation");
+    expect(rowOf(view, "t2").querySelector("[data-plan-item-state]")).toBeNull();
+    await view.findByText("Item removed from the document");
+    act(() => {
+      client.setQueryData(legionIssueQuery(KEY).queryKey, (old) =>
+        old === undefined ? old : { ...old, task_state_revision: 1 }
+      );
+    });
+    await waitFor(() =>
+      expect(rowOf(view, "t1").querySelector("[data-plan-item-state]")).toHaveAttribute(
+        "data-plan-item-state",
+        "done"
+      )
+    );
+  } finally {
+    view.unmount();
+    names.mockRestore();
+    steps.mockRestore();
+    read.mockRestore();
+  }
+});
 
 // A Verification or decisions document made while the reader is on Plan rebuilds the issue's
 // tree and opens a read of its blocks that holds nothing yet, and the slot draws the same body

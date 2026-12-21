@@ -68,6 +68,7 @@ import {
   routeUrl,
   storedRepoParams,
 } from "./paths";
+import type { PlanGoal, PlanItems } from "./plan-items";
 import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
@@ -2456,6 +2457,19 @@ export class DispatchApiClient {
    *  its steps Legion recorded. An issue with no plan and no run answers no task. */
   listSteps(key: string) {
     return this.read("/api/v1/issues/{key}/steps", { key });
+  }
+
+  async getPlanItems(key: string): Promise<PlanItems> {
+    const answer = await this.read("/api/v2/issues/{key}/items", { key });
+    return { ...answer, goal: answer.goal as PlanGoal | null, items: answer.items ?? [] };
+  }
+
+  listPlanUpdates(key: string, before?: number) {
+    return this.read(
+      "/api/v2/issues/{key}/plan-updates",
+      { key },
+      { ...(before === undefined ? {} : { before }), limit: 20 }
+    );
   }
 
   /** `GET /api/v1/handoffs/{id}`: one handoff with the body its session wrote. */

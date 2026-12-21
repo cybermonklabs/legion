@@ -163,6 +163,13 @@ export const CHORDS: readonly {
     tab: "plan",
   },
   {
+    keys: "t e",
+    label: "Open Plan",
+    part: "tree",
+    path: (key) => presetPath(key, "plan"),
+    tab: "plan",
+  },
+  {
     keys: "t d",
     label: `Turn the ${PRESET_NAMES.decisions} filter on or off`,
     part: "tree",
@@ -211,7 +218,7 @@ export function useIssueKeymap(issueKey: string): void {
     CHORDS.map(({ keys, label, part, path, tab }) => ({
       // A chord opens an address and leaves the focus in what it drew.
       effect: "moves the reader" as const,
-      id: `tab-${tab}`,
+      id: keys === "t e" ? "open-plan" : `tab-${tab}`,
       keys,
       label,
       run: () => {

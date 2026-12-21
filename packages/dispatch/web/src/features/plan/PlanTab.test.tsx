@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { Artifact, ArtifactApproval, ArtifactBlock, GraphReferences } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -81,6 +83,19 @@ const blocks: ArtifactBlock[] = [
 ];
 
 function renderTab(artifact: Artifact | undefined, artifactBlocks: ArtifactBlock[] = blocks) {
+  answerRequests(
+    http.get("/api/v1/issues/CORE-1/steps", () => Response.json({ issue: "CORE-1", tasks: [] })),
+    http.get("/api/v2/issues/CORE-1/items", () =>
+      Response.json({
+        closed: { done: 0, dropped: 0 },
+        goal: null,
+        items: [],
+        latest_check_in: null,
+        legion_managed: true,
+      })
+    ),
+    http.get("/auth/whoami", () => Response.json({ event_head: "0", kind: "user", login: "alice" }))
+  );
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue(artifactBlocks);
   const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
     references(reference)
@@ -263,8 +278,9 @@ test("a plan that marks no tasks says so", async () => {
   );
 });
 
-test("an issue with no plan document shows the command that makes one", () => {
+test("an issue with no plan document shows the command that makes one", async () => {
   const { getArtifactBlocks, getReferences, view } = renderTab(undefined);
+  await screen.findByRole("button", { name: "Start goal" });
   restore = () => {
     getArtifactBlocks.mockRestore();
     getReferences.mockRestore();

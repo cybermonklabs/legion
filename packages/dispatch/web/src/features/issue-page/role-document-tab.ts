@@ -8,8 +8,10 @@ import type { Artifact } from "../../api/types";
  *  words, once its editor says (`onFirstText`), so a tab whose document has none marks its own
  *  empty rows as the first screen (`lib/first-load.ts`). */
 export interface RoleDocumentTabProps {
+  active?: boolean;
   artifact: Artifact | undefined;
   children?: ReactNode;
   documentHasWords?: boolean;
+  isClosed?: boolean;
   issueKey: string;
 }

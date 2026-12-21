@@ -137,6 +137,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/keyed-writes.e2e.ts",
             "e2e/markdown-table-width.e2e.ts",
             "e2e/overlapping-marks.e2e.ts",
+            "e2e/plan-goal.e2e.ts",
             "e2e/poll-cut-quiet-tab.e2e.ts",
             "e2e/reading-conversation.e2e.ts",
             "e2e/reference-picker.e2e.ts",

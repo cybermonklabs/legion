@@ -1713,8 +1713,7 @@ describe("the timeline holds each run and the handoff it reports", () => {
     ]);
   });
 
-  // The entry an address names stands in the history however old it is: the entry that holds the
-  // handoff a handoff's address names, a run's or its own, and at `/steps` the newest run.
+  // The addressed handoff's entry is drawn even where the log has not read that far.
   test("M8: the entry an address names is not held back", () => {
     seq = 0;
     const runs = stepsOf([
@@ -1733,15 +1732,9 @@ describe("the timeline holds each run and the handoff it reports", () => {
     expect(
       timeline({ addressed: { id: "in-run", kind: "handoff" }, handoffs, loadedFrom, runs })
     ).toEqual(["run:old+in-run"]);
-    expect(timeline({ addressed: { kind: "steps" }, handoffs, loadedFrom, runs })).toEqual([
-      "run:old+in-run",
-    ]);
   });
 
-  // The place the history draws down to and lands on for an address: the entry that holds the
-  // handoff, its own or its run's, and at `/steps` the newest run; none for a handoff the list
-  // does not hold, or for `/steps` where no run is read.
-  test("the place an address names is the entry that holds its handoff, or the newest run", () => {
+  test("the place a handoff's address names is the entry that holds it", () => {
     seq = 0;
     const runs = stepsOf([
       runOf("older", "2026-11-14T09:00:00Z", { report: "in-run" }),
@@ -1757,8 +1750,6 @@ describe("the timeline holds each run and the handoff it reports", () => {
     expect(at({ id: "in-run", kind: "handoff" })).toBe("run:older");
     expect(at({ id: "alone", kind: "handoff" })).toBe("handoff:alone");
     expect(at({ id: "missing", kind: "handoff" })).toBeUndefined();
-    expect(at({ kind: "steps" })).toBe("run:newest");
-    expect(addressedPlace(timelineDays({ handoffs }), { kind: "steps" })).toBeUndefined();
   });
 
   // A run's place is its time with sequence 0, so runs at one instant are ordered by their ids,

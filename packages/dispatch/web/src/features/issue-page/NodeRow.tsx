@@ -128,6 +128,7 @@ export function NodeRow({
   editable = false,
   editing,
   expanded,
+  extra,
   focused,
   foldable = true,
   folded,
@@ -176,6 +177,7 @@ export function NodeRow({
   /** The document this row's own text lives in, while the reader is editing it here: its
    *  editor is drawn in place of the row's words and the caret is in this node's block. */
   editing?: string;
+  extra?: ReactNode;
   /** `true` when its children are drawn, `false` when it holds children and they are not, and
    *  undefined for a node that holds none. */
   expanded?: boolean;
@@ -424,6 +426,7 @@ export function NodeRow({
           {node.parentLine === undefined ? null : (
             <NodeParentLine line={node.parentLine} tabStops={tabStops} />
           )}
+          {extra}
           {body ? (
             <NodeBody
               author={author}

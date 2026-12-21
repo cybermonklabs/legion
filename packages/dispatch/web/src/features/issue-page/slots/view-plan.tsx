@@ -4,6 +4,9 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
+import { AdditionalPlanWork, PlanItemDetails, PlanRunsStatus } from "../../plan/PlanItemDetails";
+import { PlanWorkHeader } from "../../plan/PlanWorkHeader";
+import { joinPlanWork, usePlanWork } from "../../plan/plan-work";
 import { standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
@@ -71,7 +74,8 @@ export function ViewPlanSlot({
   // stays mounted through all of it, as the outline does (`slots/body.tsx`), so no read takes
   // from the reader the press of "Steps", the focused row and its mark, a step being edited, or
   // the address's step having taken the focus, which it takes once.
-  const planId = roleDocument(issue, "plan")?.id;
+  const planDocument = roleDocument(issue, "plan");
+  const planId = planDocument?.id;
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
   const specId = spec?.id;
   const specBlocks = useQuery({ ...artifactBlocksQuery(specId ?? ""), enabled: false });
@@ -143,6 +147,24 @@ export function ViewPlanSlot({
     if (tells) onAddressDrawn?.(view.root.children.some(({ id }) => named.has(id)));
   }, [named, onAddressDrawn, tells, view.root]);
   const plan = whole.root.children;
+  const work = usePlanWork(issue.key);
+  const planBlocksRead = planBlocks.data;
+  const blocks = useMemo(
+    () =>
+      new Set(
+        planBlocksRead?.filter((block) => block.type === "plan_task").map((block) => block.id)
+      ),
+    [planBlocksRead]
+  );
+  const items = work.items.data?.items;
+  const joined = useMemo(
+    () => joinPlanWork(blocks, items, work.tasks),
+    [blocks, items, work.tasks]
+  );
+  const prefix = `${planDocument?.slug}#b-`;
+  const filter = address.filter.toLowerCase();
+  const extra = joined.extra.filter(({ title }) => title.toLowerCase().includes(filter));
+  const unmatched = joined.unmatched.filter(({ task }) => task.toLowerCase().includes(filter));
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
   // The document a step is being edited in, and that document's one editor, which the view draws
@@ -158,11 +180,24 @@ export function ViewPlanSlot({
       <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
+          additionalWork={<AdditionalPlanWork extra={extra} unmatched={unmatched} />}
           artifacts={artifacts}
           context={view.context}
-          emptyLine={address.filter === "" ? EMPTY_STATE_LINES.plan : EMPTY_STATE_LINES.no_match}
+          emptyLine={
+            extra.length > 0 || unmatched.length > 0
+              ? undefined
+              : address.filter === ""
+                ? EMPTY_STATE_LINES.plan
+                : EMPTY_STATE_LINES.no_match
+          }
           filtering={view.filtering}
           focusReveal
+          header={
+            <>
+              <PlanWorkHeader closed={isClosed} issue={issue.key} items={work.items} />
+              <PlanRunsStatus steps={work.steps} variant={work.variant} />
+            </>
+          }
           // The words filter's Escape comes before the view is left.
           holdsEscape={address.filter !== ""}
           isClosed={isClosed}
@@ -175,6 +210,11 @@ export function ViewPlanSlot({
           reveal={reveal}
           root={view.root}
           rootRow={view.rootRow}
+          rowExtra={(node) => {
+            if (!node.id.startsWith(prefix)) return null;
+            const row = joined.byBlock.get(node.id.slice(prefix.length));
+            return row === undefined ? null : <PlanItemDetails row={row} />;
+          }}
         />
       </div>
       {panels}

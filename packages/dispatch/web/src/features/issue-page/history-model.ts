@@ -207,11 +207,7 @@ export interface HistoryInput {
   /** When the issue was made, where a run stands that holds no time, reports no handoff of the
    *  list and has no later run in its task (`runsOf`). */
   readonly issueCreatedAt: string;
-  /** What an address names in the history: a handoff, whose entry - its own or the run's that
-   *  holds it - stands in the history however old it is, and `/steps`, whose newest run does. */
-  readonly addressed?:
-    | { readonly kind: "handoff"; readonly id: string }
-    | { readonly kind: "steps" };
+  readonly addressed?: { readonly kind: "handoff"; readonly id: string };
 }
 
 /** How long before a run's newest upload its author's other uploads may have been made and
@@ -487,8 +483,7 @@ export function turnPlace(days: readonly HistoryDay[], id: string): HistoryPlace
   return entry === undefined ? undefined : placeOf(entry);
 }
 
-/** The place of the entry `addressed` names in `days` (`addressedEntry`): the one that holds its
- *  handoff, or at `/steps` the newest run; undefined where `days` holds none. */
+/** The entry that holds the addressed handoff, whether a run or a handoff entry. */
 export function addressedPlace(
   days: readonly HistoryDay[],
   addressed: NonNullable<HistoryInput["addressed"]>
