@@ -1433,13 +1433,15 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 
 // GitCacheAddress parses address and holds it to the form every reader of a git cache's address
 // takes: an https:// URL with a host, a path written with no escape (url.URL's RawPath empty), and
-// no user information, query or fragment. The virtual block's git_cache and workspace-init's
-// LEGION_GIT_CACHE_URL are both held to it, so a base the loader takes is one the pod's init
-// takes once the repository is appended.
+// no user information, query or fragment, written exactly as url.URL writes it back. That last
+// rule refuses a marker the parse drops, such as an empty fragment ("…/mirror#"), which the
+// fields above cannot see: appending the repository to such a base moves the repository into the
+// fragment. The virtual block's git_cache and workspace-init's LEGION_GIT_CACHE_URL are both held
+// to it, so a base the loader takes is one the pod's init takes once the repository is appended.
 func GitCacheAddress(address string) (*url.URL, bool) {
 	parsed, err := url.Parse(address)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawPath != "" ||
-		parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
+		parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.String() != address {
 		return nil, false
 	}
 	return parsed, true

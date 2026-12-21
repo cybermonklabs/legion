@@ -39,7 +39,7 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 ## The cache
 
 A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS (INFRA-4651), and from no repository cache: none is made or waited for, and the pod is told none.
-`runtime.kubernetes.sandbox.virtual.git_cache` is the git cache's base URL, `https://git-cache-serving.git-cache.svc.cluster.local` by default: an `https://` URL with a host, a path with no escape, and no user information, query, fragment or trailing `/` (`config.GitCacheAddress`, the rule `workspace-init` holds its address to as well, so a base the loader takes is one the pod's init takes).
+`runtime.kubernetes.sandbox.virtual.git_cache` is the git cache's base URL, `https://git-cache-serving.git-cache.svc.cluster.local` by default: an `https://` URL with a host, a path with no escape, and no user information, query, fragment (not even an empty `?` or `#`) or trailing `/` (`config.GitCacheAddress`, the rule `workspace-init` holds its address to as well, so a base the loader takes is one the pod's init takes).
 The pod reads the repository at `<git_cache>/<owner>/<repo>`, exactly as `--repo` names it:
 
 - The vws sidecar runs `vwsd pod` with `--git-cache <git_cache>`, `--git-cache-ca-file /etc/git-cache/ca.crt`, `--git-token-file /var/run/legion/provision/LEGION_PROVISION_TOKEN` and `--repo <owner>/<repo>`, and no other flag of the cache; vwsd builds the address from the first and the last, `<git_cache>/<owner>/<repo>`.

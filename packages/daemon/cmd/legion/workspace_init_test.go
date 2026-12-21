@@ -849,6 +849,17 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			},
 		},
 		{
+			name: "--virtual with a git cache address ending in an empty fragment",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets#"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
 			name: "--virtual with a git cache and no LEGION_GIT_CACHE_CA_FILE",
 			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
 			env: func(t *testing.T, v *issueVolume) {
