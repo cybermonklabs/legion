@@ -166,9 +166,8 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			}
 			defer func() { _ = holder.Rollback(context.Background()) }()
 			var row int64
-			var leaseUntil time.Time
-			if err := holder.QueryRow(context.Background(), `select id, lease_until from outbox where kind = $1 and issue = $2 for update`,
-				string(record.OutboxKindGatewayClass), key).Scan(&row, &leaseUntil); err != nil {
+			if err := holder.QueryRow(context.Background(), `select id from outbox where kind = $1 and issue = $2 for update`,
+				string(record.OutboxKindGatewayClass), key).Scan(&row); err != nil {
 				t.Fatalf("hold the boot's row of %s: %v", key, err)
 			}
 			answerHeld()
@@ -198,6 +197,16 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			}
 			if tc.after != nil {
 				commit(*tc.after)
+			}
+
+			// The failed finish left a live lease. Shorten that lease without releasing it,
+			// so the running daemon's sweep must still wait for it and reclaim the same row.
+			var leaseUntil time.Time
+			if err := pool.QueryRow(t.Context(), `update outbox
+				set lease_until = least(lease_until, statement_timestamp() + interval '2 seconds')
+				where id = $1 and lease_token <> '' and lease_until > statement_timestamp()
+				returning lease_until`, row).Scan(&leaseUntil); err != nil {
+				t.Fatalf("shorten the live lease of row %d: %v", row, err)
 			}
 
 			testwait.Eventually(t, "every gateway_class row to end, the boot's after its lease lapsed", func() bool {

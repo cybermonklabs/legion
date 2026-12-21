@@ -130,29 +130,33 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 // other fact (startReadOwed, countStartRead); and recovered, those of read that lacked a fact
 // GitHub answered and no debt explains. A read the daemon's stop cut short counts in none but
 // listed. A reader sums recovered over the starts of a stretch of days, and read and failed against
-// listed say how much of the record those starts read.
+// listed say how much of the record those starts read. caughtUp is whether the start read after the
+// GitHub consumer applied what the stream held at the start (awaitGitHubBacklog), which each of its
+// lines carries as backlog_caught_up.
 type startReads struct {
 	listed, read, failed, owed, recovered int
+	caughtUp                              bool
 }
 
-// countStartRead counts answer, the start's read of one open pull request, in counted, owed saying
-// whether its record owed the start a read as the listing read it, and logs its
+// countStartRead counts answer, the start's read of one open pull request, in counted, read.owed
+// saying whether its record owed the start a read as the listing read it, and logs its
 // recovered_by_boot_read line where it lacked a fact GitHub answered and no debt explains. A record
 // that comes to hold no merge answer the readers stop at only by the time it is read
 // (mergeAnswerOwed of answer.held) - a push onto its base or a head move the stream's replay,
 // running beside the start read, applied after the listing - has its mergeable left out, which
 // that event owes a read of, and its other facts compared, and the cut decides at the listing. It
-// counts as owed where no other fact differs. A read of a task's pull request, which looks the pull
-// request up by its branch, is no read of a record (answer.held is the zero record), and counts
-// nothing.
-func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer pullRequestRead) {
+// counts as owed where no other fact differs. A read of a pull request its issue left on another
+// repository (read.left) owes nothing: no merge answer is read of it again, so none is owed. A read
+// of a task's pull request, which looks the pull request up by its branch, is no read of a record
+// (answer.held is the zero record), and counts nothing.
+func (w *workflowRuntime) countStartRead(counted *startReads, read startRead, answer pullRequestRead) {
 	held := answer.held
 	if held.Number == 0 {
 		return
 	}
 	counted.read++
-	recovered := answer.recovered
-	lateDebt := !owed && mergeAnswerOwed(held)
+	recovered, owed := answer.recovered, read.owed
+	lateDebt := !owed && !read.left && mergeAnswerOwed(held)
 	if lateDebt {
 		recovered = slices.DeleteFunc(recovered, func(fact recoveredFact) bool { return fact.field == "mergeable" })
 	}
@@ -171,5 +175,6 @@ func (w *workflowRuntime) countStartRead(counted *startReads, owed bool, answer 
 		facts = append(facts, slog.Group(fact.field, "recorded", fact.recorded, "read", fact.read))
 	}
 	w.log.Warn("recovered_by_boot_read", append([]any{"repo", held.Repo, "pullRequest", held.Number, "issue", held.Issue, "fields", fields,
-		"head_updated_at", held.HeadUpdatedAt.UTC(), "state_read_at", held.StateReadAt.UTC(), "updated_at", answer.updatedAt.UTC()}, facts...)...)
+		"head_updated_at", held.HeadUpdatedAt.UTC(), "state_read_at", held.StateReadAt.UTC(), "updated_at", answer.updatedAt.UTC(),
+		"backlog_caught_up", counted.caughtUp}, facts...)...)
 }

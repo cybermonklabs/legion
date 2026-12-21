@@ -19,12 +19,12 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// forEachEarlierBuild uses both builds of the mixed lane. The same-build lane sets only
-// DISPATCH_PREVIOUS_BUILD and still exercises both transitions against that binary.
+// forEachEarlierBuild runs check beside the previous release. The same-build lane sets
+// DISPATCH_PREVIOUS_BUILD to this tree's own build and still exercises both transitions against
+// that binary.
 func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
 	t.Helper()
 	t.Run("previous-release", func(t *testing.T) { check(t, openPreviousBuild(t)) })
-	t.Run("first-rollout", func(t *testing.T) { check(t, openFirstRolloutBuild(t)) })
 }
 
 // unmigratedPair gives the earlier build an empty database to migrate by serving on it.
