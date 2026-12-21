@@ -138,7 +138,9 @@ test(
     writeFileSync(input, JSON.stringify(command));
     writeFileSync(
       module,
-      new Bun.Transpiler({ loader: "ts", target: "node" }).transformSync(readFileSync(adapter, "utf8"))
+      new Bun.Transpiler({ loader: "ts", target: "node" }).transformSync(
+        readFileSync(adapter, "utf8")
+      )
     );
     const done = await runBounded({
       argv: [

@@ -4,7 +4,14 @@ import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export interface CiLogCommand {
-  readonly name: "add-mask" | "endgroup" | "error" | "group" | "notice" | "remove-matcher" | "warning";
+  readonly name:
+    | "add-mask"
+    | "endgroup"
+    | "error"
+    | "group"
+    | "notice"
+    | "remove-matcher"
+    | "warning";
   readonly properties?: Readonly<Record<string, string>>;
   readonly message: string;
 }
@@ -36,7 +43,9 @@ export function isolateCiLogStep(): CiLogStep {
   return isolatedStep;
 }
 
-const localWriter = fileURLToPath(new URL("../../../.github/scripts/ci-log-command", import.meta.url));
+const localWriter = fileURLToPath(
+  new URL("../../../.github/scripts/ci-log-command", import.meta.url)
+);
 
 export function writeCiLogCommand(
   command: CiLogCommand,
@@ -64,8 +73,16 @@ export function writeCiLogCommand(
   }
   const done = spawnSync(
     writer,
-    [command.name, ...Object.entries(command.properties ?? {}).map(([name, value]) => `${name}=${value}`)],
-    { input: command.message, encoding: "utf8", stdio: ["pipe", "ignore", "pipe"], env: environment }
+    [
+      command.name,
+      ...Object.entries(command.properties ?? {}).map(([name, value]) => `${name}=${value}`),
+    ],
+    {
+      input: command.message,
+      encoding: "utf8",
+      stdio: ["pipe", "ignore", "pipe"],
+      env: environment,
+    }
   );
   if (done.error !== undefined) {
     throw new Error(`ci-log-command: could not run ${writer}: ${done.error.message}`);

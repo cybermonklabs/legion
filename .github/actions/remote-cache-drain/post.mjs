@@ -31,10 +31,14 @@ try {
   // The runner splits a template at its first space and .NET splits the rest at spaces outside
   // double quotes, which for t-bash's form gives SHELL, -OPTIONS, PRELUDE and the script.
   const template = /^t-bash (\S+) (-\w+) "([^"\n]*)" \{0\}$/m.exec(
-    readFileSync(join(scripts, "ci-log-templates.txt"), "utf8"));
-  if (!template) throw new Error('ci-log-templates.txt has no line t-bash SHELL -OPTIONS "PRELUDE" {0}');
+    readFileSync(join(scripts, "ci-log-templates.txt"), "utf8")
+  );
+  if (!template)
+    throw new Error('ci-log-templates.txt has no line t-bash SHELL -OPTIONS "PRELUDE" {0}');
   const script = join(mkdtempSync(join(process.env.RUNNER_TEMP, "remote-cache-drain-")), "post.sh");
-  writeFileSync(script, `#!/bin/bash\nexec bash '${helper.replaceAll("'", "'\\''")}' drain\n`, { mode: 0o600 });
+  writeFileSync(script, `#!/bin/bash\nexec bash '${helper.replaceAll("'", "'\\''")}' drain\n`, {
+    mode: 0o600,
+  });
   const drain = spawnSync(template[1], [template[2], template[3], script], { stdio: "inherit" });
   if (drain.error) throw drain.error;
   process.exitCode = drain.status ?? 1;

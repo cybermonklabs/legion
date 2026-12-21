@@ -87,6 +87,9 @@ import { type CiLogCommand, writeCiLogCommand } from "../../scripts/ci-log-comma
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
 const BASELINE = "web/scripts/jscpd-baseline.json";
+/** The same file, from this script's own directory: the scripts census (census/groups/scripts.ts,
+ *  kind 2) places the baseline by that join. */
+const BASELINE_FILE = join(import.meta.dir, "jscpd-baseline.json");
 
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
@@ -752,7 +755,7 @@ function baseSide(sha: string, path: string, fault: Fault): Side | null {
 /** The baseline on disk: the working tree's, not HEAD's blob. */
 function headSide(path: string): Side {
   try {
-    return sideOf(readFileSync(join(PACKAGE_DIR, BASELINE), "utf8"));
+    return sideOf(readFileSync(BASELINE_FILE, "utf8"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "none" };
     return { kind: "invalid", why: `${path} could not be read (${oneLine(String(error))})` };

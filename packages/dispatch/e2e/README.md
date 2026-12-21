@@ -1409,6 +1409,11 @@ BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be m
 `bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` runs the full lane at `<sha>` with the JavaScript and Go coverage of each row, one build Job for each shard, and `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
 `python3 e2e/tools/browser-cover/replay.py <coverage dir> e2e/tools/replay/rows.tsv e2e/tools/replay/changes.json <out dir> e2e/tools/replay/defects.json` then finds, for each recorded change, the spec files its paths reach, and the rows and row-seconds those specs hold.
 
+## ci-ok's browser row accounting
+
+`.github/scripts/ci-ok-browser-rows.sh` runs `bun packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts --expected <browser-expected.json> --records <dir>` from the repository root, in ci.yaml's ci-ok job.
+It checks that each browser target the `targets` job selected left one record in the test legs' evidence, and that each lane's shard targets ran each row of their selection once; the header of the file holds the rest of its contract.
+
 ## Module-loading timing evidence
 
 `e2e/module-timing.ts`, which `e2e/playwright.config.ts` imports, and `e2e/tools/module-timing-preload.cjs`:

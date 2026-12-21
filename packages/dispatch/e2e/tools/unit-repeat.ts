@@ -1687,57 +1687,67 @@ export function markdown(report: Report): string {
  *  ERROR_LIMIT errors a step. So where there are more, the last of the ERROR_LIMIT errors takes
  *  the place of the rest and says how many more failures report.md lists. */
 export function annotations(report: Report): CiLogCommand[] {
-  const rowless = report.rowlessFailures.map((failure): CiLogCommand => ({
-    name: "error",
-    properties: { title: "Failure outside any test" },
-    message: `${failure.text} (seed ${report.seed})`,
-  }));
+  const rowless = report.rowlessFailures.map(
+    (failure): CiLogCommand => ({
+      name: "error",
+      properties: { title: "Failure outside any test" },
+      message: `${failure.text} (seed ${report.seed})`,
+    })
+  );
   const { stop } = report;
   const projected = stop?.cause.by === "projection" ? stop.cause : null;
   const overruns =
     stop === null || projected === null
       ? []
-      : projected.overruns.map((overrun): CiLogCommand => ({
-          name: "error",
-          properties: {
-            file: `packages/dispatch/${overrun.file}`,
-            title: "Runs projected past the deadline",
-          },
-          message:
-            `${overrun.file}: ${overrunFacts(overrun, report.reruns, projected.deadlineSeconds)}, ` +
-            `so the tool stopped the leg after ${stop.afterSeconds.toFixed(1)} s ` +
-            `(seed ${report.seed}). Run its runs again from packages/dispatch: ${overrun.reproduce}`,
-        }));
+      : projected.overruns.map(
+          (overrun): CiLogCommand => ({
+            name: "error",
+            properties: {
+              file: `packages/dispatch/${overrun.file}`,
+              title: "Runs projected past the deadline",
+            },
+            message:
+              `${overrun.file}: ${overrunFacts(overrun, report.reruns, projected.deadlineSeconds)}, ` +
+              `so the tool stopped the leg after ${stop.afterSeconds.toFixed(1)} s ` +
+              `(seed ${report.seed}). Run its runs again from packages/dispatch: ${overrun.reproduce}`,
+          })
+        );
   const running =
     stop === null
       ? []
-      : stop.running.map((file): CiLogCommand => ({
-          name: "error",
-          properties: {
-            file: `packages/dispatch/${file.file}`,
-            title: "Running when the leg was stopped",
-          },
-          message:
-            `${file.file}: in ${placeText(file, report.reruns)}, when ` +
-            `${stopperText(stop.cause)} stopped the ` +
-            `leg after ${stop.afterSeconds.toFixed(1)} s (seed ${report.seed}). Run it again ` +
-            `from packages/dispatch: ${file.reproduce}`,
-        }));
-  const died = report.died.map((file): CiLogCommand => ({
-    name: "error",
-    properties: { file: `packages/dispatch/${file.file}`, title: "Running when its worker died" },
-    message:
-      `${file.file}: in ${placeText(file, report.reruns)}, when its worker or Bun's test process ` +
-      `died (seed ${report.seed}). Run it again from packages/dispatch: ${file.reproduce}`,
-  }));
-  const rows = report.failingRows.map((row): CiLogCommand => ({
-    name: "error",
-    properties: {
-      file: `packages/dispatch/${row.file}`,
-      title: row.fails === row.runs ? "Failing unit test" : "Flaky unit test",
-    },
-    message: `${row.name} failed ${row.fails}/${row.runs} runs (seed ${report.seed}): ${row.message}`,
-  }));
+      : stop.running.map(
+          (file): CiLogCommand => ({
+            name: "error",
+            properties: {
+              file: `packages/dispatch/${file.file}`,
+              title: "Running when the leg was stopped",
+            },
+            message:
+              `${file.file}: in ${placeText(file, report.reruns)}, when ` +
+              `${stopperText(stop.cause)} stopped the ` +
+              `leg after ${stop.afterSeconds.toFixed(1)} s (seed ${report.seed}). Run it again ` +
+              `from packages/dispatch: ${file.reproduce}`,
+          })
+        );
+  const died = report.died.map(
+    (file): CiLogCommand => ({
+      name: "error",
+      properties: { file: `packages/dispatch/${file.file}`, title: "Running when its worker died" },
+      message:
+        `${file.file}: in ${placeText(file, report.reruns)}, when its worker or Bun's test process ` +
+        `died (seed ${report.seed}). Run it again from packages/dispatch: ${file.reproduce}`,
+    })
+  );
+  const rows = report.failingRows.map(
+    (row): CiLogCommand => ({
+      name: "error",
+      properties: {
+        file: `packages/dispatch/${row.file}`,
+        title: row.fails === row.runs ? "Failing unit test" : "Flaky unit test",
+      },
+      message: `${row.name} failed ${row.fails}/${row.runs} runs (seed ${report.seed}): ${row.message}`,
+    })
+  );
   const groups = [
     {
       lines: rowless,
