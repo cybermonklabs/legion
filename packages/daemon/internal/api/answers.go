@@ -666,6 +666,9 @@ var lineKinds = []EnumeratedValue{
 }
 
 // heldReasons names the values of a held row's reason and when each contract added them.
+// `task_stopped` is literal: no daemon serves it since task-stop-removed, and every reader from
+// OwnerPlanContract on still admits the word, so it stays a value of the field at every contract
+// that admitted it (a value an entry records never leaves; contracts.go's enumeratedValues).
 var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
@@ -683,6 +686,7 @@ var heldReasons = []EnumeratedValue{
 }
 
 // holdReasons names the values of an issue's hold reason and when each contract added them.
+// `task-stopped` is literal for the same reason as heldReasons' `task_stopped`.
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},

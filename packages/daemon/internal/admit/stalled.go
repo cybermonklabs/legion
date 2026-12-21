@@ -520,11 +520,11 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // is what a wait by design is.
 //
 // The hold an owner's plan makes does not silence either: a parent held before its retro for the
-// issues beneath it (children_before_retro). It stands on an issue that has had its start and
-// stands in held, which lineHolds.waitsByDesign reads as stopped before it reads any word, so its
-// row here is never what decides, and false says the same as that rule. A held parent is then
-// judged as a parent that waits in accepting for its children is judged, and each issue beneath
-// it by its own word (TestAHoldOfAPlanIsNoWaitByDesign).
+// issues beneath it (children_before_retro) stands on an issue that has had its start and stands
+// in held, which lineHolds.waitsByDesign reads as stopped before it reads any word, so its row
+// here is never what decides, and false says the same as that rule. A held parent is then judged
+// as a parent that waits in accepting for its children is judged, and each issue beneath it by its
+// own word (TestAHoldOfAPlanIsNoWaitByDesign).
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of
