@@ -482,7 +482,8 @@ LOADED_CONSTANTS = {
 }
 # Rule 13: the nats-hub image's Dockerfile, the ARG that names the fork commit it builds, the
 # go.mod files whose nats-server replace pins the commit the tests link, and the replace line
-# itself, alone or inside a replace block. A pseudo-version ends in the commit's first 12 hex.
+# itself, alone or inside a replace block: a module and its version, or a directory, which has
+# none, read with any `//` comment cut off. A pseudo-version ends in the commit's first 12 hex.
 NATS_HUB_DOCKERFILE = Path(".github/nats-hub/nats-hub.Dockerfile")
 NATS_COMMIT_ARG = re.compile(r"^ARG\s+NATS_COMMIT=([0-9a-f]{40})\s*$")
 NATS_GO_MODS = (
@@ -492,7 +493,7 @@ NATS_GO_MODS = (
 )
 NATS_SERVER_MODULE = "github.com/nats-io/nats-server/v2"
 NATS_REPLACE = re.compile(
-    rf"^(?:replace\s+)?{re.escape(NATS_SERVER_MODULE)}(?:\s+\S+)?\s+=>\s+(\S+)\s+(\S+)\s*$"
+    rf"^(?:replace\s+)?{re.escape(NATS_SERVER_MODULE)}(?:\s+\S+)?\s+=>\s+(\S+)(?:\s+(\S+))?\s*$"
 )
 PSEUDO_COMMIT = re.compile(r"\d{14}-([0-9a-f]{12})$")
 # The two upstream repositories a pin of this repository names: rule 3 asks for a row at each
@@ -2151,7 +2152,7 @@ for path in NATS_GO_MODS:
         continue
     replace = None
     for number, line_text in enumerate(text.splitlines(), 1):
-        found = NATS_REPLACE.match(line_text.strip())
+        found = NATS_REPLACE.match(line_text.split("//", 1)[0].strip())
         if found:
             replace = (number, found.group(1), found.group(2))
     if replace is None:
@@ -2162,12 +2163,13 @@ for path in NATS_GO_MODS:
         )
         continue
     number, module, version = replace
-    commit = PSEUDO_COMMIT.search(version)
+    commit = PSEUDO_COMMIT.search(version) if version else None
     if commit is None:
         problems.append(
-            f"{path}:{number}: the nats-server replace names {module} {version}, which is no "
-            f"pseudo-version, so it names no commit {NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT can be "
-            f"held to. Replace it with the fork at the pseudo-version of that commit."
+            f"{path}:{number}: the nats-server replace names {module} "
+            f"{version or '(a directory)'}, which is no pseudo-version, so it names no commit "
+            f"{NATS_HUB_DOCKERFILE}'s ARG NATS_COMMIT can be held to. Replace it with the fork at "
+            f"the pseudo-version of that commit."
         )
         continue
     nats_replaces.append((path, number, module, version, commit.group(1)))

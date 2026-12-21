@@ -1502,6 +1502,21 @@ check "a go.mod that replaces no nats-server fails" "$(is "$status" 1)"
 check "naming that go.mod" \
   "$(contains "$out" "packages/envoy/infra/go.mod:1: this file replaces no github.com/nats-io/nats-server/v2")"
 
+# A replace by a directory names no commit: it is a replace, and it is refused as one that names
+# no pseudo-version, not as no replace at all.
+root=$(fixture nats-replace-directory)
+sed -i "s|=> github.com/example/nats-server/v2 $NATS_FORK_VERSION|=> ../nats-server|" "$root/packages/daemon/go.mod"
+run_check tree "$root"
+check "a replace by a directory fails" "$(is "$status" 1)"
+check "naming the replace as one that names no pseudo-version" \
+  "$(contains "$out" "packages/daemon/go.mod:5: the nats-server replace names ../nats-server (a directory), which is no pseudo-version")"
+
+# Go reads a replace line that ends in a // comment as the replace alone, and so does this rule.
+root=$(fixture nats-replace-commented)
+sed -i "s|$NATS_FORK_VERSION\$|$NATS_FORK_VERSION // the fork|" "$root/packages/envoy/go.mod"
+run_check tree "$root"
+check "a replace line that ends in a comment passes" "$(is "$status" 0)"
+
 root=$(fixture nats-commit-moved-together)
 sed -i "s|ARG NATS_COMMIT=$NATS_FORK_COMMIT|ARG NATS_COMMIT=fedcba9876540123456789ab0123456789ab0123|" \
   "$root/.github/nats-hub/nats-hub.Dockerfile"
