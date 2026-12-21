@@ -1,6 +1,6 @@
--- 20261220130000_issue_backlink_counts.up.sql — the tables and the functions of the issue's
--- backlink count kept in the background. The fourteen migrations after it, 20261220130001 to
--- 20261220130014, create the triggers that run the functions and mark, in the same transaction,
+-- 20261221090000_issue_backlink_counts.up.sql — the tables and the functions of the issue's
+-- backlink count kept in the background. The fourteen migrations after it, 20261221090001 to
+-- 20261221090014, create the triggers that run the functions and mark, in the same transaction,
 -- every write of what the count counts, one counted relation each.
 --
 -- Why it exists. The issue read counts what references the issue with refs.backlinkCountSQL
@@ -1093,7 +1093,7 @@ end $$;
 -- A mark of every issue, relation '' and op reason: every key of issues, and every issue_key with
 -- a stored count, so a key a bulk load removed from issues is marked too and its count pass
 -- deletes its counts. A restore, or a bulk load with the triggers off, ends by calling it
--- (refs.MarkEveryIssue, `envoy-dispatch mark-backlink-counts`, scripts/restore-dispatch-dump.sh).
+-- (refs.MarkEveryIssue, `envoy-dispatch mark-backlink-counts`, scripts/corpus-copy.sh).
 -- A later migration that replaces or rewrites a counted relation rather than writing it row by
 -- row calls it twice in its own transaction: once before its first change, while the old
 -- relations hold every key they can name, and once as its last statement. No worker takes either
