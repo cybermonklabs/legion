@@ -718,6 +718,111 @@ func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
 	}
 }
 
+// A list item whose paragraph's only text item is a string embed reads as that string
+// (pmdoc.Read), and the writer refuses to write over it (pmdoc.UpdateDocument). A heading inserted
+// in a requirement does not fit there, and its retry at the requirement's own anchor also moves
+// that item to the end of its list. The write cuts the item and pastes it fresh (editBatch.write),
+// so it writes over no embed and takes the batch; a final-tree diff of the same trees pairs the
+// item's element with another item and rewrites the embed's text in place, which the writer
+// refuses. The trial of the anchor writes the batch as the write does (refuseUnwritableRetry), so
+// the refusal names the anchor the write then takes; the control, the trial written as that diff
+// from the tree the batch started from, is refused.
+func TestPlacementTrialWritesAListItemMoveAsTheWriteDoes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	const markdown = ":::requirement{#r1}\nRule.\n:::\n\n- Carried.\n- Second.\n- Third.\n"
+	document := createDocument(t, database, markdown)
+	seeder := New(testServiceDeps(database))
+	seeder.SetFormGate(formKept)
+	seedServiceText(t, seeder, document, markdown)
+	if err := seeder.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+		children := fragment.Children()
+		list, isElement := children[len(children)-1].(*crdt.YXmlElement)
+		if !isElement {
+			return fmt.Errorf("the document's last block is %T, want the list", children[len(children)-1])
+		}
+		text := crafted.FirstText(&list.YXmlFragment)
+		if text == nil {
+			return errors.New("the list holds no text")
+		}
+		text.Delete(transaction, 0, len("Carried."))
+		text.InsertEmbed(transaction, 0, "Carried.", nil)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fork := loadDocument(t, NewPgVersioned(database), document).Doc
+	prior, err := treeOf(fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := []model.EditOp{
+		{Op: "move", Block: listItemBlockID(t, prior, "Carried."), After: "Third."},
+		{Op: "insert", After: "Rule.", Markdown: "## H"},
+	}
+	_, err = applyBatch(newBatchTree(prior), ops, nil, "")
+	var tried *ErrInsertDoesNotFit
+	if !errors.As(err, &tried) || tried.outsideRetry == nil || tried.outsideRetry.ops[1].After != "block:r1" {
+		t.Fatalf("the batch = %v, want a placement refusal whose retry anchors the insert after r1", err)
+	}
+	retry := tried.outsideRetry
+	if err := refuseUnwritableRetry(fork, retry.valid, retry.batch); err != nil {
+		t.Errorf("the trial refused the retry's batch: %v", err)
+	}
+	finalTreeDiff := func() error {
+		copied := fork.Clone(documentCopyOptions(maxUpdateItems)...)
+		fragment := copied.GetXmlFragment(fragmentName)
+		return copied.TransactE(func(transaction *crdt.Transaction) error {
+			return pmdoc.UpdateDocument(transaction, fragment, retry.valid, retry.batch.beforeTree)
+		})
+	}
+	if err := finalTreeDiff(); !errors.Is(err, pmdoc.ErrSchema) {
+		t.Errorf("the control, the trial written as one final-tree diff, = %v, want the writer's refusal of the embed", err)
+	}
+
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	_, err = joinedApplyOps(service, document, ops, actor, nil)
+	var placement *ErrInsertDoesNotFit
+	if !errors.As(err, &placement) || placement.OutsideRefused != nil {
+		t.Fatalf("the refused insert = %T %v, want a placement refusal whose anchor beside the requirement has no cause", err, err)
+	}
+	if offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1); len(offered) != 1 || offered[0][1] != "after" || offered[0][2] != "r1" {
+		t.Fatalf("the refusal offers %v, want (after: \"block:r1\"): %v", offered, err)
+	}
+	if after, err := service.storedTree(ctx, document); err != nil || !after.Equal(prior) {
+		t.Fatalf("the refused insert changed the stored document: %v", err)
+	}
+	if _, err := joinedApplyOps(service, document, retry.ops, actor, nil); err != nil {
+		t.Fatalf("the batch at the named anchor was refused: %v", err)
+	}
+	stored, err := service.storedTree(ctx, document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := documentMarkdown(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTree, err := pmdoc.Parse(":::requirement{#r1}\nRule.\n:::\n\n## H\n\n- Second.\n- Third.\n- Carried.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := documentMarkdown(wantTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("the batch at the named anchor stored %q, want %q", got, want)
+	}
+}
+
 func TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks(t *testing.T) {
 	t.Parallel()
 	for _, person := range []bool{false, true} {
