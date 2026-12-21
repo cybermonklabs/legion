@@ -5,10 +5,10 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_owner.go b/packages/envoy/internal/cipher/proxy/github_owner.go
-index 2d9a55b5f42..80143a0133e 100644
+index 373fc2371e2..35686f7a7ab 100644
 --- a/packages/envoy/internal/cipher/proxy/github_owner.go
 +++ b/packages/envoy/internal/cipher/proxy/github_owner.go
-@@ -238,7 +238,11 @@ func (s *Server) askNodeRepositories(ctx context.Context, ids []string, pull *gi
+@@ -242,7 +242,11 @@ func (s *Server) askNodeRepositories(ctx context.Context, ids []string, pull *gi
  	var decoded struct {
  		Data *nodesData `json:"data"`
  	}
@@ -18,6 +18,6 @@ index 2d9a55b5f42..80143a0133e 100644
 +		decoded.Data = &nodesData{}
 +	}
 +	if decoded.Data == nil || len(decoded.Data.Nodes) != len(ids) {
- 		return answer.StatusCode, githubNodeRead{}, errors.New("GitHub's answer for the node ids could not be read")
+ 		return answer.StatusCode, githubNodeRead{}, rate, errors.New("GitHub's answer for the node ids could not be read")
  	}
  	nodes := githubNodeRead{viewer: decoded.Data.Viewer.Login, nodes: map[string]githubNode{}}
