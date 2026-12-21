@@ -76,6 +76,10 @@ func TestTaskStateOutboxFollowsCommittedTaskChanges(t *testing.T) {
 		check(tx.QueryRow, "1/a:passed b:waiting ", 2, true)
 		must(t, records.MoveTask(ctx, tx, a, TaskPlace{}, TaskDone))
 		check(tx.QueryRow, "1/a:done b:waiting ", 2, true)
+		put(tx, 2, "a", "b", "c")
+		check(tx.QueryRow, "1/a:done b:waiting c:waiting ", 2, true)
+		must(t, records.DeleteTasks(ctx, tx, planIssue, 1, []string{"c"}))
+		check(tx.QueryRow, "1/a:done b:waiting ", 2, true)
 		b := taskOf(t, tx, planIssue, 1, "b").ID
 		must(t, records.StopTask(ctx, tx, b, "blocked"))
 		check(tx.QueryRow, "1/a:done b:stopped ", 2, true)
@@ -83,7 +87,7 @@ func TestTaskStateOutboxFollowsCommittedTaskChanges(t *testing.T) {
 		check(tx.QueryRow, "1/a:done b:stopped ", 2, false)
 		must(t, records.DeleteTasks(ctx, tx, planIssue, 1, []string{"b"}))
 		check(tx.QueryRow, "1/a:done ", 2, true)
-		put(tx, 2, "a")
+		put(tx, 3, "a")
 		check(tx.QueryRow, "1/a:done ", 2, false)
 		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, false))
 		check(tx.QueryRow, "2/a:waiting ", 2, true)
@@ -220,5 +224,46 @@ func TestTaskStateDeliveryRecordsOnlyAnExactAcknowledgementFromItsLease(t *testi
 		check(newer, false, newer.ID, "done")
 		must(t, FinishTaskStateDelivery(ctx, tx, older, 1, true))
 		check(older, false, newer.ID, "done")
+	})
+}
+
+func TestTaskStateBootRepairsAPendingChangeAfterAnOlderDaemon(t *testing.T) {
+	st := migratedStore(t)
+	ctx := t.Context()
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		issue.Project = "LEGION"
+		must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: issue.Phase}))
+		putTasks(t, tx, issue.Key, issue.Generation, 1, "work")
+		must(t, records.QueueCurrentTaskStates(ctx, tx, issue.Project, planGivenAt))
+		confirmed := OutboxRow{Issue: issue.Key, LeaseToken: "boot delivery"}
+		must(t, tx.QueryRow(ctx, `update outbox set lease_token = $2 where issue = $1 and kind = 'task_states'
+			returning id, payload`, confirmed.Issue, confirmed.LeaseToken).Scan(&confirmed.ID, &confirmed.Payload))
+		must(t, FinishTaskStateDelivery(ctx, tx, confirmed, issue.Generation, true))
+
+		producer := NewStore()
+		producer.PublishTaskStates(producer.Enqueue, time.Now)
+		task := taskOf(t, tx, issue.Key, issue.Generation, "work")
+		must(t, producer.MoveTask(ctx, tx, task.ID, TaskPlace{}, TaskRunning))
+		var pending int64
+		var state string
+		must(t, tx.QueryRow(ctx, `select id, payload->'tasks'->0->>'state' from outbox
+			where issue = $1 and kind = 'task_states'`, issue.Key).Scan(&pending, &state))
+		if state != "running" {
+			t.Fatalf("pending snapshot has state %q, want running", state)
+		}
+		// The old daemon changes the task but does not publish task states.
+		must(t, records.MoveTask(ctx, tx, task.ID, TaskPlace{}, TaskWaiting))
+		must(t, records.QueueCurrentTaskStates(ctx, tx, issue.Project, planGivenAt))
+		var replacement int64
+		var count int
+		must(t, tx.QueryRow(ctx, `select id, payload->'tasks'->0->>'state', count(*) over ()
+			from outbox where issue = $1 and kind = 'task_states' order by id desc limit 1`,
+			issue.Key).Scan(&replacement, &state, &count))
+		if count != 1 || replacement <= pending || state != "waiting" {
+			t.Fatalf("boot queued %d snapshots, newest #%d is %q; want one waiting snapshot newer than #%d",
+				count, replacement, state, pending)
+		}
 	})
 }

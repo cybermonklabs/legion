@@ -64,6 +64,8 @@ const previousTaskState = `with previous as materialized (
 // starts. A database migration would sample projects still running an older
 // daemon, which could then change a task without ever publishing that change.
 // A closed issue with no acknowledgement still needs its upgrade snapshot.
+// A newer pending write takes precedence over the last confirmed payload:
+// Dispatch may already have accepted it even if the daemon lost the reply.
 func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, project string, at time.Time) error {
 	_, err := tx.Exec(ctx, `with snapshots as (
 		select task.issue, task.generation,
@@ -74,13 +76,15 @@ func (s *Postgres) QueueCurrentTaskStates(ctx context.Context, tx pgx.Tx, projec
 		group by task.issue, task.generation
 	), replacements as materialized (
 		select snapshot.* from snapshots snapshot
+		left join task_state_acknowledgements confirmed on confirmed.issue = snapshot.issue
 		left join lateral (
 			select payload, (payload->>'plan_generation')::bigint as generation
-			from outbox where issue = snapshot.issue and kind = $2 order by generation desc, id desc limit 1
+			from outbox where issue = snapshot.issue and kind = $2
+				and ((payload->>'plan_generation')::bigint, id) > (coalesce(confirmed.generation, 0), coalesce(confirmed.seq, 0))
+			order by generation desc, id desc limit 1
 		) pending on true
-		left join task_state_acknowledgements confirmed on confirmed.issue = snapshot.issue
-		where confirmed.snapshot is distinct from snapshot.payload
-			and pending.payload is distinct from snapshot.payload and coalesce(pending.generation, 0) <= snapshot.generation
+		where coalesce(pending.payload, confirmed.snapshot) is distinct from snapshot.payload
+			and coalesce(pending.generation, 0) <= snapshot.generation
 	), superseded as (
 		delete from outbox using replacements
 		where outbox.issue = replacements.issue and kind = $2

@@ -962,6 +962,15 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		return fmt.Errorf("%s: that version is stored already", describe)
 	}
 	addedTask := false
+	if s.taskStatesEnqueue != nil && v.Generation != 0 && len(given) != 0 {
+		// The workflow's fact transaction serializes this read with the task upserts.
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from unnest($3::text[]) as given(task) where not exists (
+				select 1 from plan_tasks where issue = $1 and generation = $2 and task = given.task
+			))`, v.Issue, int64(v.Generation), given).Scan(&addedTask); err != nil {
+			return fmt.Errorf("%s: check for new tasks: %w", describe, err)
+		}
+	}
 	for _, task := range tasks {
 		moves, err := encodeBackwardMoves(task.Counts.BackwardMoves)
 		if err != nil {
@@ -971,23 +980,14 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		inserted, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-			on conflict (issue, generation, task) do nothing`,
+			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
+			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, moves)
-		if err != nil {
-			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
-		}
-		if inserted.RowsAffected() != 0 {
-			addedTask = true
-			continue
-		}
-		if _, err := tx.Exec(ctx, `update plan_tasks set plan_version = $4, block_text = $5, needs = $6, merges = $7,
-			steps_by_default = $8 where issue = $1 and generation = $2 and task = $3`,
-			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges, task.StepsByDefault); err != nil {
+			task.Counts.Pass, moves); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}

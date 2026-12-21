@@ -45,16 +45,24 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 	subject, _ := rig.daemonSubject()
 	client, transport := rig.daemonClient(subject)
 	var openWrites, closedWrites atomic.Int32
+	var loseReply atomic.Bool
+	openSnapshotPath := "/api/v2/issues/" + issue + "/task-state-set"
 	counted := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Method == http.MethodPut {
 			switch req.URL.Path {
-			case "/api/v2/issues/" + issue + "/task-state-set":
+			case openSnapshotPath:
 				openWrites.Add(1)
 			case "/api/v2/issues/" + closedIssue + "/task-state-set":
 				closedWrites.Add(1)
 			}
 		}
-		return transport.RoundTrip(req)
+		response, err := transport.RoundTrip(req)
+		if err == nil && response.StatusCode == http.StatusOK && req.Method == http.MethodPut &&
+			req.URL.Path == openSnapshotPath && loseReply.Swap(false) {
+			_ = response.Body.Close()
+			return nil, errors.New("test lost the task-state acknowledgement")
+		}
+		return response, err
 	})
 	pool := isolatedOutboxPool(t)
 	oldRecords := record.NewStore()
@@ -356,7 +364,8 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 	readRevision(coldIssue, 0, false)
 	previousOpenWrites := openWrites.Load()
 	rebooted := boot()
-	t.Cleanup(rebooted.stop)
+	stopRebooted := sync.OnceFunc(rebooted.stop)
+	t.Cleanup(stopRebooted)
 	if err := rebooted.newOutbox(nil, nil, nil, rebooted.gatedSteps, false).RunOnce(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
 		t.Fatal(err)
 	}
@@ -367,4 +376,34 @@ func TestTaskStateOutboxToRealDispatch(t *testing.T) {
 		t.Fatalf("the second boot sent %d closed and %d unchanged open snapshots, want neither", c-1, o-previousOpenWrites)
 	}
 	t.Log("the first boot published the historical closed issue; the second published only the unsent open issue")
+
+	// Let Dispatch apply a task change without the daemon seeing its reply.
+	// An old daemon then restores the prior local state without publishing it.
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rebooted.records.MoveTask(ctx, tx, side, record.TaskPlace{}, record.TaskRunning)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loseReply.Store(true)
+	if err := rebooted.newOutbox(nil, nil, nil, rebooted.gatedSteps, false).RunOnce(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		t.Fatal(err)
+	}
+	readItem(issue, primaryPlanID, "side", "running", 6)
+	var pendingState string
+	if err := pool.QueryRow(ctx, `select payload->'tasks'->1->>'state' from outbox
+		where issue = $1 and kind = 'task_states'`, issue).Scan(&pendingState); err != nil || pendingState != "running" {
+		t.Fatalf("the unacknowledged running state must stay pending: state=%q, err=%v", pendingState, err)
+	}
+	stopRebooted()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return oldRecords.StopTask(ctx, tx, side, "an older daemon restored the stop")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := boot()
+	t.Cleanup(upgraded.stop)
+	if err := upgraded.newOutbox(nil, nil, nil, upgraded.gatedSteps, false).RunOnce(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		t.Fatal(err)
+	}
+	readItem(issue, primaryPlanID, "side", "stopped", 7)
 }
