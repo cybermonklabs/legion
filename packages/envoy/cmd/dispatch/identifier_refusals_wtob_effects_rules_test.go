@@ -480,6 +480,27 @@ func wtobFxTestWB10a(t *testing.T) {
 			W: r4Observation{Tables: map[string][]r4TableRow{"events": {row(`["notifications.dispatch.issue.<issue>.comment.created"]`)}}},
 			B: r4Observation{Tables: map[string][]r4TableRow{"events": {row(`["notifications.dispatch.issue.<issue>.comment.created","notifications.dispatch.issue.P.<issue>.comment.created"]`)}}}}
 		wtobFxExpect(t, "destinations held as JSON texts", true, wtobFxR4(compareWToB, texts, wtobWB10aObservation))
+
+		const delivery, deliveryProject = "notifications.dispatch.issue.K-1.message.delivery", "notifications.dispatch.issue.P.K-1.message.delivery"
+		receipt := func(table string, bDests any) identifierWToBObservationCase {
+			row := func(dests any) r4TableRow {
+				return r4TableRow{Key: "receipt=1", Columns: map[string]any{"type": "message.delivery", "published_destinations": dests}}
+			}
+			return identifierWToBObservationCase{Mode: compareWToB,
+				W: r4Observation{Tables: map[string][]r4TableRow{table: {row([]any{delivery})}}},
+				B: r4Observation{Tables: map[string][]r4TableRow{table: {row(bDests)}}}}
+		}
+		recorded := receipt("message.delivery", []any{delivery, deliveryProject})
+		wtobFxExpect(t, "a receipt's destination", true, wtobFxR4(compareWToB, recorded, wtobWB10aObservation))
+		wtobFxExpect(t, "a receipt's destination under a case's prefix", true,
+			wtobFxR4(compareWToB, receipt("holder-bucket-open|comment.delivery", []any{delivery, deliveryProject}), wtobWB10aObservation))
+		wtobFxExpect(t, "a receipt's destination in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB10aObservation))
+		wtobFxExpect(t, "a receipt's project subject first", false,
+			wtobFxR4(compareWToB, receipt("message.delivery", []any{deliveryProject, delivery}), wtobWB10aObservation))
+		wtobFxExpect(t, "a receipt's destination on another project's subject of another event", false,
+			wtobFxR4(compareWToB, receipt("message.delivery", []any{delivery, "notifications.dispatch.issue.P.K-2.message.delivery"}), wtobWB10aObservation))
+		wtobFxExpect(t, "the same destinations in a table of no receipts", false,
+			wtobFxR4(compareWToB, receipt("message_deliveries", []any{delivery, deliveryProject}), wtobWB10aObservation))
 	})
 }
 
