@@ -91,7 +91,16 @@ func TestALoadRefusesAnUnorderedMemberOccupantSnapshot(t *testing.T) {
 func TestALoadRefusesAMemberWhoseStartIsOwedAndHeld(t *testing.T) {
 	t.Parallel()
 	r := joinedContractRig(t)
-	line := r.load(workflow.Event{}).Tasks[0].Line[1]
+	hasOccupant := func(s workflow.State, place int64) bool {
+		return slices.ContainsFunc(s.RunningAgents, func(o workflow.AgentOccupant) bool {
+			return o.Task == "a" && o.Place == place
+		})
+	}
+	initial := r.load(workflow.Event{})
+	if !initial.RunningAgentsKnown || !hasOccupant(initial, 1) || !hasOccupant(initial, 2) {
+		t.Fatalf("snapshot before any wait: %+v, want a/1 and a/2", initial.RunningAgents)
+	}
+	line := initial.Tasks[0].Line[1]
 	if !line.Together || line.Claim == "" {
 		t.Fatalf("fixture has no joined member claim: %+v", line)
 	}
@@ -123,6 +132,9 @@ func TestALoadRefusesAMemberWhoseStartIsOwedAndHeld(t *testing.T) {
 		s, err := adapter.Load(ctx, tx, issueKey, workflow.Event{}, keep)
 		if err != nil || len(s.AgentWaiters) != 1 || s.AgentWaiters[0].Episode != 1 || len(s.Owed) != 0 {
 			t.Fatalf("load with the held start alone: %v, waiters %v, owes %v", err, s.AgentWaiters, s.Owed)
+		}
+		if !s.RunningAgentsKnown || !hasOccupant(s, 1) || hasOccupant(s, 2) {
+			t.Fatalf("snapshot with a held joined member: %+v, want a/1 without a/2", s.RunningAgents)
 		}
 		table, err := json.Marshal(composed.WorkflowState{Table: composed.Table{Entries: []composed.Entry{{ID: waitID}, {ID: stepID}}}})
 		if err != nil {
@@ -227,4 +239,107 @@ func TestALoadRefusesAnOrdinaryAgentWaitAtAJoinedPlace(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+func TestALoadReadsJoinedAgentsBackedByAnOweOrAnOpenRun(t *testing.T) {
+	t.Parallel()
+	r := joinedContractRig(t)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := standTask(ctx, tx, "default", record.TaskPlace{}, record.TaskDone); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update step_starts set run = 'ended'
+			where issue = $1 and generation = 7 and task = 'default' and run = 'open'`, issueKey)
+		return err
+	})
+	const testerClaim = "legion-legion-legion-208-tester"
+	start := workflow.NewAwaitAgent(0, workflow.Owe{Task: "a", Place: 1, Phase: workflow.Testing, Role: workflow.Tester, Claim: testerClaim})
+	r.apply("joined-start", start)
+	started := r.load(workflow.Event{})
+	tester := workflow.AgentOccupant{Task: "a", Place: 1, Agent: "tester", ClaimAgent: "tester"}
+	reviewer := workflow.AgentOccupant{Task: "a", Place: 2, Agent: "reviewer", ClaimAgent: "reviewer"}
+	testerOwe := slices.IndexFunc(started.Owed, func(o workflow.Owed) bool {
+		return o.Task == tester.Task && o.Place == tester.Place && o.Claim == testerClaim
+	})
+	if testerOwe < 0 || !slices.Contains(started.RunningAgents, tester) {
+		t.Fatalf("load after handoff: occupants = %+v, owes = %+v, want the tester at its owed key", started.RunningAgents, started.Owed)
+	}
+	owed := started.Owed[testerOwe].Effect
+	r.apply(workflowcore.DeliveredKey(owed), workflow.NewDelivered(0, owed))
+	// Without this run, the reviewer's occupant can be backed only by its owe.
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update step_starts set run = 'ended' where issue = $1 and generation = 7 and task = 'a'
+			and kind = 'step' and place = 2 and run = 'open'`, issueKey)
+		if err == nil && tag.RowsAffected() != 1 {
+			t.Fatalf("ended %d reviewer runs, want one", tag.RowsAffected())
+		}
+		return err
+	})
+	loaded := r.load(workflow.Event{})
+	if !slices.Contains(loaded.RunningAgents, tester) || !slices.Contains(loaded.RunningAgents, reviewer) ||
+		len(loaded.OpenRuns) != 1 || loaded.OpenRuns[0].Task != tester.Task || loaded.OpenRuns[0].Place != tester.Place ||
+		loaded.OpenRuns[0].Generation != loaded.Generation || loaded.OpenRuns[0].Claim != testerClaim ||
+		len(loaded.Owed) != 1 || loaded.Owed[0].Task != reviewer.Task || loaded.Owed[0].Place != reviewer.Place ||
+		loaded.Owed[0].Claim != "legion-legion-legion-208-reviewer" {
+		t.Fatalf("reload: occupants = %+v, runs = %+v, owes = %+v, want a run-only tester and an owe-only reviewer",
+			loaded.RunningAgents, loaded.OpenRuns, loaded.Owed)
+	}
+}
+
+func TestAStaleJoinedLeadWaitDoesNotGiveItsAgentToTheSibling(t *testing.T) {
+	t.Parallel()
+	r := joinedContractRig(t)
+	const testerClaim = "legion-legion-legion-208-tester"
+	start := workflow.NewAwaitAgent(0, workflow.Owe{Task: "a", Place: 1, Phase: workflow.Testing, Role: workflow.Tester, Claim: testerClaim})
+	r.apply("wait-in-old-generation", start)
+	old := r.load(workflow.Event{})
+	if len(old.AgentWaiters) != 1 || old.AgentWaiters[0].Task != "a" || old.AgentWaiters[0].Place != 1 ||
+		old.AgentWaiters[0].Generation != 7 || old.AgentWaiters[0].Episode == 0 ||
+		len(old.Owed) != 1 || old.Owed[0].Task != "a" || old.Owed[0].Place != 2 {
+		t.Fatalf("old handoff: waits = %+v, owes = %+v, want the tester waiting and the distinct reviewer started", old.AgentWaiters, old.Owed)
+	}
+	owed := old.Owed[0].Effect
+	r.apply(workflowcore.DeliveredKey(owed), workflow.NewDelivered(0, owed))
+
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := standTask(ctx, tx, "default", record.TaskPlace{}, record.TaskDone); err != nil {
+			return err
+		}
+		if err := record.NewStore().CarryPlan(ctx, tx, issueKey, 7, 8, true); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_steps set agent_key = 'k', agent = 'tester'
+			where issue = $1 and generation = 8 and task = 'a' and position in (1, 2)`, issueKey); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update issues set generation = 8 where key = $1`, issueKey)
+		return err
+	})
+	before := r.load(start)
+	head := workflow.AgentOccupant{Task: "a", Place: 1, Agent: "tester", ClaimAgent: "tester"}
+	if before.Generation != 8 || !slices.Contains(before.RunningAgents, head) || len(before.AgentWaiters) != 1 ||
+		before.AgentWaiters[0].Task != "a" || before.AgentWaiters[0].Place != 1 || before.AgentWaiters[0].Generation != 7 ||
+		before.AgentWaiters[0].Episode != old.AgentWaiters[0].Episode || len(before.Owed) != 0 ||
+		slices.ContainsFunc(before.OpenRuns, func(run workflow.OpenRun) bool { return run.Generation == 8 }) ||
+		before.Tasks[0].Line[1].Agent != head.Agent {
+		t.Fatalf("new handoff did not load the unbacked lead beside its stale wait: occupants = %+v, waits = %+v, owes = %+v, runs = %+v",
+			before.RunningAgents, before.AgentWaiters, before.Owed, before.OpenRuns)
+	}
+	result := r.apply("handoff-in-new-generation", start)
+	for _, e := range workflowEffects(result.Effects) {
+		if e.Kind == workflow.EffectOweTask && e.Owe.Task == "a" && e.Owe.Place == 2 {
+			t.Fatalf("handoff started the sibling on the pending lead's agent: %+v", e.Owe)
+		}
+	}
+	after := r.load(workflow.Event{})
+	var leadStarted, siblingStarted bool
+	for _, run := range after.OpenRuns {
+		if run.Generation == 8 && run.Task == "a" {
+			leadStarted = leadStarted || run.Place == 1
+			siblingStarted = siblingStarted || run.Place == 2
+		}
+	}
+	if !leadStarted || siblingStarted {
+		t.Fatalf("new generation runs = %+v, want the lead on its agent without the sibling", after.OpenRuns)
+	}
 }

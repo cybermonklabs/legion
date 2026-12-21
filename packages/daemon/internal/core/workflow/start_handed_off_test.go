@@ -140,10 +140,7 @@ func TestAWaitHeldByAStoredClaimStartsOnlyOnceThatClaimIsFree(t *testing.T) {
 	}
 }
 
-// A member of a group waits for an agent its unreported sibling's open run holds, at the member's
-// own place; the member's own run holds nothing back, another task's running step holds the agent,
-// and a sibling whose report the group took holds it no more. The record's running agents list a
-// member waiting for its agent as running, so the sibling's hold is read from its open run.
+// A standing later member alone cannot block the lead before the handoff starts either member.
 func TestAJoinedMemberWaitsForAnAgentOccupiedByItsSibling(t *testing.T) {
 	t.Parallel()
 	line := []LineStep{{Phase: Testing, Role: "tester", Claim: "tester-claim", Agent: "shared"},
@@ -164,8 +161,16 @@ func TestAJoinedMemberWaitsForAnAgentOccupiedByItsSibling(t *testing.T) {
 	}
 	state.OpenRuns = nil
 	state.RunningAgents = []AgentOccupant{{Task: "a", Place: 1, Agent: "shared"}}
+	if !busy(state) {
+		t.Fatal("the standing tester did not hold the agent for the next member")
+	}
+	state.RunningAgents[0].ChildrenHeld = true
 	if busy(state) {
-		t.Fatal("the record's listing of an unreported sibling as running held the agent with no run of it open")
+		t.Fatal("a tester held by its children held the agent")
+	}
+	state.RunningAgents = []AgentOccupant{{Task: "a", Place: 2, Agent: "shared"}}
+	if (&stepping{s: state}).memberBusy(task, line[0], "tester-claim") {
+		t.Fatal("a later member that has not started held the agent of the lead")
 	}
 	state.RunningAgents = []AgentOccupant{{Task: "b", Place: 1, Agent: "shared"}}
 	if !busy(state) {

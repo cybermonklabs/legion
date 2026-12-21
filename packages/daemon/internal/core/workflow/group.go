@@ -310,7 +310,7 @@ func completedWork(s State, t Task) Handoff {
 
 // memberBusy says whether the member of view's task at view's place waits for its agent: another
 // task holds or waits for it (agentBusyUnder), or another member of the same group that has not
-// reported runs on it or is owed a start on it (groupAgentRunning). The agent is the one the
+// reported holds it (groupAgentRunning). The agent is the one the
 // member's start runs under (startIdentity), as a step of no group reads it (startBusy) and as
 // agentWaitReady reads a member's held start: a hand-off does not forget the task's running agents,
 // so the claim agent stored for the member's own run at its place is the one it would run as.
@@ -322,18 +322,24 @@ func (st *stepping) memberBusy(view Task, step LineStep, claim string) bool {
 	return agentBusyUnder(st.s, view, step, claim, identity) || groupAgentRunning(st.s, view, view.At, identity)
 }
 
-// groupAgentRunning says whether a member of t's group other than the one at place, whose report
-// the group has not taken, holds identity: an open run of it (OpenRuns) or a start owed to it. The
-// record's running agents (RunningAgents) list every member of a join that has not reported, the
-// one waiting for its agent among them, so they cannot tell which member holds the agent.
+// A standing row for a later member alone is not a reservation: a handoff can see every
+// member before any starts. An earlier member's row must still fence a later start in the
+// gap between ending the earlier member's run and handing its start to the core.
 func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) bool {
 	members := wholeGroupOf(t)
+	other := func(p int64) bool {
+		return p != place && slices.Contains(members, p) && !tookReport(t, p)
+	}
+	recorded := func(a AgentOccupant) bool {
+		return a.Task == t.ID && !a.ChildrenHeld && agentsMatch(identity, agentIdentity{planned: a.Agent, claim: a.ClaimAgent})
+	}
 	holds := func(p int64, claim string) bool {
-		if p == place || !slices.Contains(members, p) || tookReport(t, p) {
+		if !other(p) {
 			return false
 		}
-		other, ok := stepAt(t, p)
-		return ok && agentsMatch(identity, agentOfStep(other, claim))
+		step, ok := stepAt(t, p)
+		return ok && (agentsMatch(identity, agentOfStep(step, claim)) ||
+			s.RunningAgentsKnown && slices.ContainsFunc(s.RunningAgents, func(a AgentOccupant) bool { return a.Place == p && recorded(a) }))
 	}
 	for _, u := range s.OpenRuns {
 		if u.Task == t.ID && u.Generation == s.Generation && holds(u.Place, u.Claim) {
@@ -345,7 +351,8 @@ func groupAgentRunning(s State, t Task, place int64, identity agentIdentity) boo
 			return true
 		}
 	}
-	return false
+	return s.RunningAgentsKnown && t.State == TaskRunning && !t.AgentHeldByChildren && t.Wait == "" &&
+		slices.ContainsFunc(s.RunningAgents, func(a AgentOccupant) bool { return a.Place < place && other(a.Place) && recorded(a) })
 }
 
 // memberStarted says whether t's member at p was started in this round of its group: the group took
@@ -356,7 +363,9 @@ func memberStarted(s State, t Task, p int64) bool {
 	if tookReport(t, p) || slices.ContainsFunc(s.Owed, func(o Owed) bool { return o.Task == t.ID && o.Place == p }) {
 		return true
 	}
-	if slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == p && w.Episode != 0 }) {
+	if slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool {
+		return w.Task == t.ID && w.Place == p && w.Generation == s.Generation && w.Episode != 0
+	}) {
 		return true
 	}
 	return slices.ContainsFunc(s.OpenRuns, func(u OpenRun) bool {
