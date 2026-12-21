@@ -52,6 +52,13 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # data hold only files the build reads. merge-group-placement: the build ran only in the merge
 # group and the daily run before the graph chose CI's work, as the image job of the suite whose
 # tests need an image built at the head, and keeps that placement, which is no hold.
+# It stays external (no-sandbox, requires-network), for two reasons. Its result is not a function
+# of its data: the build installs the current packages of Debian's and apt.postgresql.org's live
+# archives, which the Dockerfile pins by no version (its paragraph on apt packages), and fetches
+# from the registries and release hosts its RUN steps name, so a cached pass could stand for a
+# build those archives no longer allow. And a cached result would save no run: its data hold the
+# daemon's, Envoy's and the plugins' sources, which nearly every merge group changes, so the build
+# would run in nearly every group whatever its tag.
 # keep
 step_test(
     name = "worker_image",
