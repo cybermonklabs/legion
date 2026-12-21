@@ -159,6 +159,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the event counters match the seeded events", func(t *testing.T) {
 		assertEventCountersMatch(t, first)
 	})
+	t.Run("every issue opens with its issue.created, and every project holding issues holds their creates", func(t *testing.T) {
+		assertEveryIssueOpensWithItsCreate(t, first)
+	})
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
 	})
@@ -495,11 +498,13 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 // The fixture is one project, one issue, two sessions and six events. Six is the most events whose
 // document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
 // writeEvents refuses a plan that holds fewer rows than its budget. The issue takes the first four
-// events and the project the last two (eventBudgets). The sessions write turns 0 to 2 of every
-// five (eventTurns, fillerActor): on the issue, the first session writes the events at positions 0
-// and 2 and the second the one at 1, so the issue holds two pairs, and the first session's is at
-// its earlier event's time, which the group by's first_at holds the trigger to. The session event
-// at position 5 is the project's and names no pair.
+// events and the project the last two (eventBudgets). The issue's first event is its
+// `issue.created`, by the seed's person (eventActor), and the sessions write turns 0 to 2 of every
+// five (eventTurns, fillerActor): on the issue, the second session writes the event at position 1
+// and the first the one at 2, so the issue holds two pairs, each at its one event's time. The
+// session event at position 5 is the project's and names no pair. That a pair holds the time of
+// its session's earliest event of the issue is held over a whole seed, where a session writes many
+// events of an issue, in TestSeedAtASmallScale.
 //
 // The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
 // (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.

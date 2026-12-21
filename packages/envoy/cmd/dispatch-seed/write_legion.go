@@ -31,8 +31,8 @@ import (
 // filings Legion's sessions made (issue_filings). The events are the filler log's own
 // (writeEvents): on a worked issue a session's turn is the session of the role whose stretch
 // holds it (legionPlan.actor), titled `Legion <role> · <KEY>` as legion.ParseSessionTitle reads
-// a title, or the daemon's own session, and the first event of each filed issue is its
-// `issue.created` by the session that filed it.
+// a title, or the daemon's own session, and the `issue.created` of each filed issue is by the
+// session that filed it.
 
 // legionProject is the index of the project Legion works: the big project, the first the plan lays
 // out (planProjects), whose issues are the plan's first BigProjectIssues (planIssues).
@@ -264,10 +264,11 @@ func (l *legionPlan) settleStatuses(issues []issuePlan) {
 	}
 }
 
-// files answers the filing event records, and whether it records one: the first event of an issue
-// a Legion session filed is that issue's `issue.created` (fillerEvent).
+// files answers the filing event records, and whether it records one: the `issue.created` of an
+// issue a Legion session filed, its first event (opensIssue), is by the filing session
+// (eventActor).
 func (l *legionPlan) files(event eventRow) (legionFiling, bool) {
-	if event.owner != "issue" || event.seq != 1 {
+	if !opensIssue(event) {
 		return legionFiling{}, false
 	}
 	filing, filed := l.filings[event.index]
@@ -275,16 +276,13 @@ func (l *legionPlan) files(event eventRow) (legionFiling, bool) {
 }
 
 // actor answers the actor of the filler event at position, event of the plan, where the Legion
-// history decides it, and false where it does not. A filing is written by its filer's session.
-// On a worked issue the update turn is the daemon's own session, which carries no title
+// history decides it, and false where it does not; an issue's `issue.created` is eventActor's to
+// decide. On a worked issue the update turn is the daemon's own session, which carries no title
 // (legion.DaemonSession), and every other session turn is the session of the role whose stretch
 // holds the event's seq (legionRoleStretch), titled with the issue; the seed's person's turns
 // stay the person's. A retitled implementer (legionRetitleEvery) writes the second half of its
 // stretch under the reviewer's title.
 func (l *legionPlan) actor(plan *seedPlan, position int, event eventRow) (string, bool) {
-	if filing, filed := l.files(event); filed {
-		return l.titledActor(plan, filing.filer, filing.role, filing.role), true
-	}
 	if event.owner != "issue" {
 		return "", false
 	}
@@ -321,48 +319,6 @@ func legionSessionID(w int, role string) string {
 // legion.ParseSessionTitle reads (packages/pi-legion/src/session-title.ts).
 func legionTitle(role, issue string) string {
 	return "Legion " + role + " · " + issue
-}
-
-// issueCreatedPayload is the payload of the `issue.created` of an issue a Legion session filed,
-// event in the plan, as the create route builds one (api's createIssue, over
-// model.NewIssueEventPayload): the issue as its row holds it (payload, issuePayloads), in
-// triage and open as every issue is created, written at the event's moment, `changed` naming
-// each field the new issue holds a value in, and the event's seq as the issue's last_seq. Its
-// key, title and primary document are what the keyword fill reads of it, and its parent and
-// ancestors what a filing's class reads (metrics' readFilings).
-func issueCreatedPayload(payload model.IssueEventPayload, event eventRow) (string, error) {
-	payload.Status = model.IssueStatusTriage
-	payload.ClosedAt = nil
-	payload.UpdatedAt = event.createdAt
-	payload.ThreadLogins = nil
-	payload.Changed = createdFields(payload.Issue)
-	encoded, err := json.Marshal(payload.WithOwnerLastSeq(event.seq))
-	if err != nil {
-		return "", fmt.Errorf("encode the issue.created of issue %s: %w", payload.Key, err)
-	}
-	return string(encoded), nil
-}
-
-// createdFields is an issue.created's `changed`: each field the new issue holds a value in, in
-// the order api's issueChangedFields names them, of the fields the seeded payload carries.
-func createdFields(issue model.Issue) []string {
-	changed := []string{"title", "status", "rank"}
-	if issue.Priority != nil {
-		changed = append(changed, "priority")
-	}
-	if issue.Parent != nil {
-		changed = append(changed, "parent")
-	}
-	if len(issue.Labels) > 0 {
-		changed = append(changed, "labels")
-	}
-	if issue.Repo != nil || issue.ResolvedRepo != nil {
-		changed = append(changed, "repo")
-	}
-	if len(issue.BlockedBy) > 0 {
-		changed = append(changed, "blocked_by")
-	}
-	return changed
 }
 
 // writeLegion writes the Legion history (legionPlan) and drains the change rows its stored rows'
