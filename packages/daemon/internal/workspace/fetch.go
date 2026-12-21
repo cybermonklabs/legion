@@ -32,22 +32,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-// isolatedGitConfig is the configuration Fetch's git reads besides its own and its command line's
-// (isolatedGit): none. Not the system's, not the image user's; and git's `-c`,
-// GIT_CONFIG_PARAMETERS, no process provisioning starts inherits (config.go).
+// Fetch does not use user or system Git configuration for network transfers.
 var isolatedGitConfig = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
 
-// isolatedGit is the reusable git command prefix that adds packWindowConfig as `-c` pairs. Cache
-// fetches, issue-clone fills, and the helpers that read or tend either repository use it. That git
-// reads no system file (isolatedGitConfig), so the worker image's /etc/gitconfig does not reach it,
-// its runner removes the role environment's pairs (execRunner.Run), and the repository cache's own
-// configuration may hold none of the four (cacheConfigKeys). The runner's own pins
-// (pinnedGitConfig) reach it too, but they reach every command any NewRunner starts, the daemon's
-// host runners among them, so the four go on this command line instead. git exports the pairs to
-// every git it starts in turn, the index-pack of a clone or a fetch among them. They come before
-// everything a caller adds, and git takes the last value of a key, so a caller's own `-c` of one of
-// them wins: the repository cache's repack keeps repackMemory's. Its capacity is its length, so an
-// append to it copies rather than writing past the shared prefix.
+// These pack limits must reach the Git subprocesses of a transfer even when the worker image's
+// system configuration is disabled. A caller's later -c flags can override them.
 var isolatedGit = func() []string {
 	argv := []string{"git"}
 	for _, pair := range packWindowConfig {
