@@ -166,6 +166,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/forwards/generic-collect", (*server).judgeGenericCollect)
 	declareCapabilityJudge("POST /api/v2/forwards/table-step", (*server).judgeTableStep)
 	declareCapabilityJudge("POST /api/v2/forwards/switched-read", (*server).judgeSwitchedRead)
+	declareCapabilityJudge("POST /api/v2/forwards/deploy-read", (*server).judgeDeployRead)
 	declareCapabilityJudge("POST /api/v2/forwards/child-parent", (*server).judgeChildParent)
 }
 

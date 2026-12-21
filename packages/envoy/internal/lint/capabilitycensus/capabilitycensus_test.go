@@ -171,9 +171,11 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 
 // forwarded is the census of the forwards module: a route stop of keep on one route; one-row
 // stops of pinnedRow's statement, of stalePinned's statement before its edit and of
-// updatedPinned's UPDATE (onerow.go); built-statement stops (built.go); same-read stops of a
-// SELECT, of an UPDATE (sameread.go) and of two statements built at run time (built.go); and site
-// stops that pin the code that builds an upsert, one of them before its edit (built.go).
+// updatedPinned's UPDATE (onerow.go), and of the INSERT ... RETURNING a package outside api reads
+// through a scan helper after a read whose not-found a switch answers (indexer/deploys.go);
+// built-statement stops (built.go); same-read stops of a SELECT, of an UPDATE (sameread.go) and
+// of two statements built at run time (built.go); and site stops that pin the code that builds an
+// upsert, one of them before its edit (built.go).
 var forwarded = Census{
 	StatusAnswerers: answerers,
 	Walk: map[string]WalkStop{
@@ -190,10 +192,11 @@ var forwarded = Census{
 	},
 	Origins: map[string]string{"call encoding/json.Marshal": "the forwards module marshals a request's text"},
 	OneRow: map[string]map[string]OneRowStop{
-		"api.handedRow":     {"f0528dc1d8f1d357": {Reason: withOneRow}},
-		"api.pinnedRow":     {"f0528dc1d8f1d357": {Reason: withOneRow}},
-		"api.stalePinned":   {"f0528dc1d8f1d357": {Reason: withOneRow}},
-		"api.updatedPinned": {"875b7d91512fb180": {Reason: "the key names one row"}},
+		"api.handedRow":        {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.pinnedRow":        {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.stalePinned":      {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.updatedPinned":    {"875b7d91512fb180": {Reason: "the key names one row"}},
+		"indexer.RecordDeploy": {"0154d25375bc98b7": {Reason: oneValuesRow, Insert: "deploys"}},
 	},
 	Built: map[string]map[string]string{
 		"api.builtLimited": {"0000000000000000": "its limit is whatever the request names"},

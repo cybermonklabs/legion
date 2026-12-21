@@ -448,6 +448,7 @@ var _ = capabilityMatrixStates{
 	"PUT /api/v2/asks/{id}/state api.SpecForm.approvedSpecTexts": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormMarkdown":           {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"PUT /api/v2/asks/{id}/state api.specFormResult.refusal":     {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
+	"PUT /api/v2/asks/{id}/state docs.ScanArtifact":              {noInput: "dispatch_resolve_ask sends state resolved or retracted, never the answer an approval request's review judges"},
 	"api.followerRefusal": {noInput: "dispatch_follow and dispatch_unfollow fill {session_id} with the caller's own session (@session), " +
 		"which a credential acting as that session follows itself"},
 	"api.unfollowRefusal": {cases: []string{"dispatch_unfollow/not-followed"}},

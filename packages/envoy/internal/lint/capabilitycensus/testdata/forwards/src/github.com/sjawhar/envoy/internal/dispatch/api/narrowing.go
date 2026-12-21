@@ -145,3 +145,11 @@ func (s *server) handleSwitchedRead(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) judgeSwitchedRead(input string) (*ruleAtCall, error) { return nil, nil }
+
+func (s *server) handleDeployRead(w http.ResponseWriter, r *http.Request) {
+	if _, err := indexer.RecordDeploy(r.Context(), rowPool, indexer.Deploy{}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+func (s *server) judgeDeployRead(input string) (*ruleAtCall, error) { return nil, nil }

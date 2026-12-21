@@ -415,6 +415,9 @@ var _ = capabilityMatrixStates{
 		"that no row holds, and a request names the settled versions its documents' rows hold, none of which a write of this server deletes"},
 	"POST /api/v2/artifacts/{id}/approval-requests api.SpecForm.approvedSpecTexts": {noFixture: "its 404 VERSION_NOT_FOUND is of an approved version " +
 		"the request's documents name that no row holds, which no write of this server deletes"},
+	"POST /api/v2/artifacts/{id}/approval-requests docs.ScanArtifact": {noFixture: "its 404 NOT_FOUND is of a document the request names " +
+		"that no row holds: the path's document and its issue's Verification document, which the write reads just before (approvalRequestDocuments), " +
+		"and those an open request names (renewedApprovalDocuments), which a removal refuses while any approval request names them (artifactIsUntouched)"},
 	"api.planReviewDocumentRefusal": {cases: []string{"dispatch_plan_approve/not-the-plan"}},
 	"api.planReviewVersionRefusal":  {cases: []string{"dispatch_plan_approve/past-the-latest-version"}},
 	"api.deletedNotDocumentRefusal": {cases: []string{"dispatch_artifact_restore/not-a-document"}},

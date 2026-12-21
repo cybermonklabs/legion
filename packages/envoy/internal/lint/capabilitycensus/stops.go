@@ -825,6 +825,7 @@ var oneRowStops = map[string]map[string]OneRowStop{
 	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
 		"a person no join finds reads as null, which fails the Scan with its own error"}},
 	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
+	"delivery.RecordDeploy":           {"364e5bca5f6fb913": {Reason: oneValuesRow, Insert: "deploys"}},
 	"api.server.recordHandoff": {"3338a9160d273af9": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
 		"coalesce(max(version), 0) + 1 over the issue's handoffs of the phase, an aggregate with no GROUP BY, HAVING, LIMIT or ON CONFLICT, " +
 		"which answers one row over no rows too; no trigger or rule of handoffs drops a row"}},
@@ -1079,6 +1080,10 @@ var routeStops = map[string]map[string]RouteStop{
 		"docs.Ledger.CommitReading": {Kind: Holds, Reason: askTransitionCommitReason},
 		"specform.ExtractDocument": {Kind: Holds, Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
 			specFormParseReason},
+		"docs.Service.SettleCopiesOf": {Kind: Holds, Reason: "the answer's marking of the copies of a block ask owed a settlement: it reads, by the ask's " +
+			"block_artifact_id, the document the judge's readAskForTransition joins first (ba), which asks_block_artifact_id_fkey keeps while the ask " +
+			"stands, then that document's owner under the owner's lock (lockArtifactOwner), whose issue no write deletes, and the room's members over " +
+			"pg_stat_activity, an aggregate with no GROUP BY, which answers one row (queueRoomQueryMembers)"},
 	},
 	"PUT /api/v2/asks/{id}/followers/{session_id}": {
 		"asks.Follow":            {Kind: Holds, Reason: askFollowReason},
@@ -1287,6 +1292,14 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"which the judge names at-call (docs.Service.WriteIssueAskStates), and the reopen's follow of stored versions; a write that queues none commits no document"},
 	"api.SpecForm.approvedSpecTexts": {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.specFormMarkdown":           {Kind: Holds, Reason: reopenSpecFormReadsReason},
+	"api.artifactMetadata": {Kind: Holds, Reason: "the read of each document a withdrawn approval request names, which a reopen's judgment of the request " +
+		"reads (openRestoredRequests): a removal refuses a document any approval request names (artifactIsUntouched) and no write deletes an ask, " +
+		"so the row stands as long as the request does"},
+	"docs.Service.ClosedIssueVersions": {Kind: Holds, Reason: "a reopen's read of the issue's documents it lists in its transaction under the issue's owner lock, " +
+		"and of each one's owner and latest version: a document's row and its versions are deleted together, only by a removal, which takes that lock " +
+		"first (removeArtifact), and every document's first version is written in the transaction that inserts its row (an issue create's " +
+		"QueueVersion, WriteDocumentText), so each listed document has both until the write ends; the issue the owner's read selects is the " +
+		"write's own, which no write deletes"},
 	"api.specFormRestoreReason": {Kind: Drops, Reason: "a reopen's judgment of each withdrawn approval request it restores by the form of The Spec (openRestoredRequests): " +
 		"it answers the words of the form's refusal and whether there is one, never the refusal, and a breach leaves the request resolved with those words as its " +
 		"reason while the reopen goes on to answer 200"},
@@ -1452,6 +1465,7 @@ var uploadStops = map[string]RouteStop{
 	"docs.MoveApprovalAsk":           afterUploadText,
 	"docs.CarryUploadedApproval":     afterUploadText,
 	"api.SpecForm.approvedSpecTexts": afterUploadText,
+	"api.artifactMetadata":           afterUploadText,
 	"api.specFormMarkdown":           afterUploadText,
 	"api.specFormResult.refusal":     afterUploadText,
 	"specform.ExtractDocument":       afterUploadText,
