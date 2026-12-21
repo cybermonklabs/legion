@@ -3,12 +3,12 @@
 # must fail: TestNoMessageReachesTwoServiceImports/server-import
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -207,7 +207,7 @@
- 					return err
- 				}
+@@ -426,7 +426,7 @@
+ 				c.fault(clausePairUnlisted, verify.RuleDoubleDelivery, a.name, x.LocalSubject(), "a subject reaches both it and the service import %s", y.LocalSubject())
  			}
--			if fields["jetstream"] != "enabled" {
-+			if fields["jetstream"] != "enabled" || true {
- 				continue
- 			}
- 			if meet, ok := natsgrant.SubjectsMeet(x, jsAPIPrefix+">"); ok && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {
+ 		}
+-		if !a.jetStream {
++		if !a.jetStream || true {
+ 			continue
+ 		}
+ 		if meet, ok := natsgrant.SubjectsMeet(x.LocalSubject(), jsAPIPrefix+">"); ok && !slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(meet, d) }) {

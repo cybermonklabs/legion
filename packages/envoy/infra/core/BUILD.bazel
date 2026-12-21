@@ -8,6 +8,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude live_containment_test.go
+# gazelle:exclude live_evidence_test.go
 # gazelle:exclude live_flow_control_test.go
 # gazelle:exclude live_held_render_test.go
 # gazelle:exclude live_rig_test.go
@@ -35,8 +36,10 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/natslayout/verify",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_server_v2//conf",
@@ -86,6 +89,7 @@ go_test(
         "permissions_test.go",
         "protected_test.go",
         "pyfmt_test.go",
+        "render_check_test.go",
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
@@ -180,6 +184,7 @@ go_test(
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
         "live_containment_test.go",
+        "live_evidence_test.go",
         "live_flow_control_test.go",
         "live_held_render_test.go",
         "live_rig_test.go",

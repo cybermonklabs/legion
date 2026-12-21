@@ -114,16 +114,27 @@ func renderedAccounts(t *testing.T, text string) map[string]renderedAccount {
 	return out
 }
 
-// requireRenderRefusal requires err to be a core.InputError naming accountLayout whose message names
-// rule and subject.
+// requireRenderRefusal requires err to be a core.InputError naming accountLayout that joins the
+// verifier's refusals, one of them of rule and subject, and no refusal of the render's own check: so
+// the verifier refused the layout the text would be written from.
 func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject string) {
 	t.Helper()
 	require.Error(t, err, "the render passed")
 	var refused *core.InputError
 	require.True(t, errors.As(err, &refused), "%v is a core.InputError", err)
 	require.Equal(t, "accountLayout", refused.Input)
-	require.Contains(t, err.Error(), string(rule)+": ")
-	require.Contains(t, err.Error(), subject)
+	var joined interface{ Unwrap() []error }
+	require.True(t, errors.As(err, &joined), "%v joins no refusals", err)
+	var refusals []verify.Refusal
+	for _, member := range joined.Unwrap() {
+		var fault core.DeliveryFault
+		require.False(t, errors.As(member, &fault), "the render's check refused the text (%v), not the verifier", member)
+		r, ok := member.(verify.Refusal)
+		require.True(t, ok, "%v is no verify.Refusal", member)
+		refusals = append(refusals, r)
+	}
+	require.True(t, slices.ContainsFunc(refusals, func(r verify.Refusal) bool { return r.Rule == rule && r.Subject == subject }),
+		"no %s refusal of %s among %v", rule, subject, refusals)
 }
 
 // With no layout step the render is default-render-main.golden but the barrier deny: the render of
@@ -290,7 +301,7 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
 			l := declaredStep(t, step, productionInputs(t, a.EdgeMachines))
-			require.NoError(t, core.DeliveryRefusal(renderedStep(t, a), l.Disjoint))
+			require.NoError(t, core.DeliveryRefusal(renderedStep(t, a), deliveryInputsOf(l)))
 		})
 	}
 	t.Run("context-rows", func(t *testing.T) {
@@ -300,7 +311,7 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 		require.NoError(t, err)
 		l := declaredStep(t, natslayout.StepContainment, contextInputs())
 		require.NotEmpty(t, l.Disjoint, "the fixture rows list the flow-control pair")
-		require.NoError(t, core.DeliveryRefusal(text, l.Disjoint))
+		require.NoError(t, core.DeliveryRefusal(text, deliveryInputsOf(l)))
 	})
 
 	a := stepRenderInput(t, natslayout.StepContainment)
@@ -310,24 +321,21 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 		info := contextInfoRow.Subject
 		l.Accounts[0].ServiceImports = append(l.Accounts[0].ServiceImports, natslayout.ServiceImport{Subject: info, From: natslayout.StoreAccount})
 		l.Accounts[1].ServiceExports = append(l.Accounts[1].ServiceExports, natslayout.ServiceExport{Subject: info, To: []string{natslayout.JetStreamAccount}})
-		err := core.DeliveryRefusal(unverifiedRender(t, a, l), l.Disjoint)
-		require.Error(t, err, "a same-name CONSUMER.INFO import beside the server's own $JS.API.> import passed")
-		require.Contains(t, err.Error(), string(verify.RuleDoubleDelivery))
-		require.Contains(t, err.Error(), info)
+		err := core.DeliveryRefusal(unverifiedRender(t, a, l), deliveryInputsOf(l))
+		requireDeliveryFault(t, err, verify.RuleDoubleDelivery, "server-import", natslayout.JetStreamAccount, info)
 	})
 	t.Run("pair-listed", func(t *testing.T) {
 		t.Parallel()
 		l := fixtureFlowControlLayout()
-		require.NoError(t, core.DeliveryRefusal(unverifiedRender(t, a, l), l.Disjoint))
+		require.NoError(t, core.DeliveryRefusal(unverifiedRender(t, a, l), deliveryInputsOf(l)))
 	})
 	t.Run("deny-open", func(t *testing.T) {
 		t.Parallel()
 		l := fixtureFlowControlLayout()
 		text := unverifiedRender(t, a, l)
 		l.Disjoint[0].ClientDeny = nil
-		err := core.DeliveryRefusal(text, l.Disjoint)
-		require.Error(t, err, "the flow-control pair passed with no deny")
-		require.Contains(t, err.Error(), string(verify.RuleDisjointPair))
+		err := core.DeliveryRefusal(text, deliveryInputsOf(l))
+		requireDeliveryFault(t, err, verify.RuleDisjointPair, "deny-cover", natslayout.JetStreamAccount, contextFlowSecondRow.Local)
 	})
 }
 
@@ -510,10 +518,11 @@ func mutatedLayoutRows() []mutatedLayoutRow {
 // refused layout reaches the text a hub applies: each of the verifier's stream-import mutations, a
 // mapping by a $N placeholder and by the wildcard function among them; each context-source row
 // crossed into CLIENTS rather than Notifications; a static user forced into CLICKHOUSE; and one
-// mutation for each of the verifier's double-delivery, disjoint-pair and jsapi-alias rows, the
-// delivery, alias and disjoint-listing faults the render's own check of the text refuses too. Each
-// row mutates the containment cut's or the first hold's declaration with the fixture context-source
-// rows, which passes unmutated.
+// mutation for each of the verifier's double-delivery, disjoint-pair and jsapi-alias rows. Each
+// refusal is the verifier's, never the render's own check's, so each row shows the verifier judges
+// the layout the text is written from; the check's own refusals are
+// TestTheRenderCheckRefusesEachDeliveryFault's. Each row mutates the containment cut's or the first
+// hold's declaration with the fixture context-source rows, which passes unmutated.
 func TestTheRenderRefusesWhatTheVerifierRefuses(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {

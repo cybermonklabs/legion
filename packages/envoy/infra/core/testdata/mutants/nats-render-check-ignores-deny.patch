@@ -3,12 +3,12 @@
 # must fail: TestNoMessageReachesTwoServiceImports/deny-open
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -234,7 +234,7 @@
+@@ -463,7 +463,7 @@
+ 		if !ok {
+ 			continue
  		}
- 	}
- 	meet, _ := natsgrant.SubjectsMeet(d.First, d.Second)
--	if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
-+	if false && !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
- 		return refuse("its client deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
- 	}
- 	return nil
+-		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
++		if false && !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
+ 			refuse(clauseDenyCover, d.Second, "its client deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
+ 		}
+ 		for _, u := range c.users {

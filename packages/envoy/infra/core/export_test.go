@@ -3,11 +3,18 @@ package core
 import "github.com/sjawhar/envoy/natslayout"
 
 // The render's unexported steps, for the external tests: renderStep with inputs a test builds,
-// renderLayout with a layout a test mutates, and the render's check of a text it wrote.
+// renderLayout with a layout a test mutates, and the render's check of a text it wrote, with the
+// inputs it takes beside the text, their builder, and the refusal it returns.
 var (
-	RenderStep      = renderStep
-	RenderLayout    = renderLayout
-	DeliveryRefusal = deliveryRefusal
+	RenderStep       = renderStep
+	RenderLayout     = renderLayout
+	DeliveryRefusal  = deliveryRefusal
+	DeliveryInputsOf = deliveryInputs
+)
+
+type (
+	DeliveryInputs = checkInputs
+	DeliveryFault  = deliveryFault
 )
 
 // UnverifiedRender is a's render of l with header as Render writes it, the held render's grants

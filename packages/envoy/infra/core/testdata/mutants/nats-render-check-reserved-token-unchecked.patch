@@ -1,0 +1,17 @@
+# nats-render-check-reserved-token-unchecked: the render's check passes an alias whose alias token is one JetStream writes subjects under (ACK, FC, SNAPSHOT or EVENT).
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-reserved-token/ACK
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-reserved-token/FC
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-reserved-token/SNAPSHOT
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-reserved-token/EVENT
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -495,8 +495,6 @@
+ 			refuse(clauseAliasUnderAPI, "its alias %s lies under %s", alias, jsAPIPrefix)
+ 		case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
+ 			refuse(clauseAliasPrefix, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
+-		case slices.Contains(reservedAliasTokens, tokens[1]):
+-			refuse(clauseReservedToken, "its alias token %s is a token JetStream writes under", tokens[1])
+ 		}
+ 		if !literal(i.Subject) {
+ 			refuse(clauseSubjectLiteral, "it maps onto more than one subject")

@@ -4,15 +4,15 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -39,7 +39,10 @@
- // refusal is an InputError naming accountLayout, every rule and subject the verifier or the check
- // refuses.
+@@ -45,7 +45,10 @@
+ // verifier's refusals, each a verify.Refusal, or else the check's, each a deliveryFault.
  func renderLayout(a Authorization, l natslayout.Layout) (string, error) {
--	if refusals := verify.Check(verify.InputFor(l, staticGrants(a))); len(refusals) > 0 {
-+	refusals := slices.DeleteFunc(verify.Check(verify.InputFor(l, staticGrants(a))), func(r verify.Refusal) bool {
+ 	in := verify.InputFor(l, staticGrants(a))
+-	if refusals := verify.Check(in); len(refusals) > 0 {
++	refusals := slices.DeleteFunc(verify.Check(in), func(r verify.Refusal) bool {
 +		return r.Rule == verify.RuleProtectedStreamImport && strings.Contains(r.Subject, "*")
 +	})
 +	if len(refusals) > 0 {
- 		lines := make([]string, len(refusals))
+ 		errs := make([]error, len(refusals))
  		for i, r := range refusals {
- 			lines[i] = r.Error()
+ 			errs[i] = r
