@@ -2,12 +2,48 @@ package runner
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
+
+func TestInheritedSimulateFaultMissMatchesExplicitBinding(t *testing.T) {
+	for _, stage := range []string{"simulate", ""} {
+		name := "explicit"
+		if stage == "" {
+			name = "inherited"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties[0].Stage = "simulate"
+			f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
+			f.Violates, f.Stage = "mutex", stage
+			m.Faults = []manifest.Fault{f}
+			calls := 0
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				if c.Args[0] == "git" {
+					return checker.Capture(ctx, c)
+				}
+				if c.Args[1] != "run" {
+					t.Fatalf("simulate-only check ran %v", c.Args)
+				}
+				calls++
+				return checker.Output{Text: simOK}
+			}
+			s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
+			if calls != 2 || len(s.results.Rows) != 2 {
+				t.Fatalf("calls=%d rows=%+v", calls, s.results.Rows)
+			}
+			row := s.results.Rows[1]
+			if row.Fault != f.Name || row.Stage != "simulate" || row.Verdict.Status != verdict.Fail || !strings.Contains(row.Verdict.Detail, "fault escaped") || s.results.ExitCode() != 1 {
+				t.Fatal(row, s.results.ExitCode())
+			}
+		})
+	}
+}
 
 func TestSimulateBoundTraceMissIsFinalButUnstagedMissIsNot(t *testing.T) {
 	for _, kind := range []string{"violate", "witness"} {
