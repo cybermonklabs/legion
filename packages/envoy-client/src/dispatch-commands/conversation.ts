@@ -609,7 +609,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   return withWriteRecipients(
     {
       text: [
-        `Posted comment ${comment.id}${await notSubscribed(commentOwner, input.subscriptions)}`,
+        `Posted comment ${comment.issue_key}${await notSubscribed(commentOwner, input.subscriptions)}`,
         ...adviceLines,
       ].join("\n"),
       details: {
