@@ -614,11 +614,15 @@ export function useLiveFollow({
         );
         heldAt.current = element.scrollTop;
         // What grew inside an ancestor above the kept element stays where it now stands, should
-        // the kept element go and that ancestor be held in its place.
+        // the kept element go and that ancestor be held in its place. A move the scroll range cut
+        // short leaves the kept element off its place: the line is still where the reader had
+        // it, and each ancestor is held where the whole move would have put it.
+        const short =
+          kept.element.getBoundingClientRect().top - element.getBoundingClientRect().top - kept.top;
         line.current = measuredLine(
           element,
           held.map(({ element: on }) => on)
-        );
+        ).map(({ element: on, top }) => ({ element: on, top: top - short }));
         // The reader's turn can move with the box, or with a row above the line: the place kept
         // for a rebuild and for the view's next waking is where it stands now.
         const now = rememberTurn(element);

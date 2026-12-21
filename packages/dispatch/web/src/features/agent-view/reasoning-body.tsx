@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+
 import { FIRST_CARDS, type NearCards, useCardNear } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -95,9 +96,9 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
   if (!near) return <HeldReasoning elementTiming={elementTiming} markdown={markdown} />;
   return (
-    // A body the worker still parses shows its own text, which keeps its line breaks as the held
-    // block did, so the part reflows once, when the parse lands.
-    <div className="[&>[data-markdown-pending]]:whitespace-pre-wrap">
+    // A body that shows its own text, as while the worker parses it, keeps its line breaks as
+    // the held block did, so the part reflows once, when the parse lands.
+    <div className="[&>[data-markdown-source]]:whitespace-pre-wrap">
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         elementTiming={elementTiming}

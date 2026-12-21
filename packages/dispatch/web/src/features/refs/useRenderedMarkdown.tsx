@@ -148,6 +148,10 @@ export interface RenderedMarkdown {
    *  holds the body's own text, or the paint it had before the source changed: readable and
    *  selectable, under nothing, either way. */
   isPending: boolean;
+  /** The element holds the body's own literal text (pending, or the fallback), and nothing
+   *  formatted: a surface may style that text alone, which a pending body keeping an earlier
+   *  paint is not. */
+  isSource: boolean;
   /** A `RefLink` portal into every reference anchor of the element, a `DispatchPicture` portal
    *  into every Dispatch picture's placeholder, and the provided decision card (`TextAskCard`)
    *  for every `ask` shell, which portals into the shell's slots itself; rendered inside it. */
@@ -711,6 +715,9 @@ export function useRenderedMarkdown(
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
+  const [isSource, setIsSource] = useState(false);
+  /** `isSource` as the element stands now, for a replacement that puts back what it took. */
+  const showsSource = useRef(false);
   /** The last complete formatted source in the element. */
   const painted = useRef<string | undefined>(undefined);
   /** The last complete display tree painted in the element. */
@@ -797,8 +804,14 @@ export function useRenderedMarkdown(
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
+    function markSource(shows: boolean): void {
+      showsSource.current = shows;
+      setIsSource(shows);
+    }
+
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
+      markSource(true);
       setAskHosts(NO_ASK_HOSTS);
       setAnchors(portalAnchors(element, decorate, references, host, { wholeText }));
     }
@@ -850,6 +863,7 @@ export function useRenderedMarkdown(
       const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
+        markSource(false);
         settlePending();
         setAskHosts(
           prepared?.asks ??
@@ -900,10 +914,15 @@ export function useRenderedMarkdown(
           return;
         }
         setIsPending(true);
+        const restoresSource = showsSource.current;
         let running = true;
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, engine, taskComments, beforeAttach),
-          layoutBatch,
+          () => {
+            // The first batch takes the body it replaces out of the element.
+            markSource(false);
+            layoutBatch();
+          },
           () => {
             running = false;
             replacingPaint.current = undefined;
@@ -917,6 +936,7 @@ export function useRenderedMarkdown(
           replacingPaint.current = () => {
             stop();
             releasePlace();
+            markSource(restoresSource);
           };
         }
         return;
@@ -950,6 +970,8 @@ export function useRenderedMarkdown(
         const outlets = paintOutlets(prepared);
         yield;
         reconciling = true;
+        // The reconcile takes literal text out of the element before its first batch.
+        markSource(false);
         const kept = yield* reconcileMarkdown(
           element,
           draft,
@@ -1068,6 +1090,7 @@ export function useRenderedMarkdown(
     drawnReferences,
     isFallback,
     isPending,
+    isSource,
     portals: [
       ...portals.references.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>

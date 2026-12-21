@@ -262,7 +262,9 @@ interface MarkdownBodyProps {
  * them), a body of at most `markdownWorkerThreshold` characters parses synchronously in the
  * layout phase of the commit that mounts it (`useRenderedMarkdown`). A longer body is parsed off
  * the page's own thread, so it holds its own text, marked `data-markdown-pending`, until the
- * worker answers (`markdown-engine.ts`). A stored text starts painting its `tree` without a parse.
+ * worker answers (`markdown-engine.ts`); `data-markdown-source` marks the element while it holds
+ * literal text, pending or the fallback, and not while a pending body keeps an earlier formatted
+ * paint. A stored text starts painting its `tree` without a parse.
  * The block variant builds and attaches large bodies in slices so the 16,000 elements of an
  * 8,000-item list never reach the page in one task. Repaints replace the previous body unless
  * `preservePaintedNodes` is set. Raw HTML in a body is read as the text it shows (`rawHtml: "text"`):
@@ -350,7 +352,7 @@ function PaintedBody({
   // join the page's last request, which this held back (`useHoldReadsTogether`). Only such a page
   // tracks what each paint drew; elsewhere the hold does nothing and a paint sets no state for it.
   const gathered = useReadsTogether() !== undefined;
-  const { drawnReferences, isFallback, isPending, portals } = useRenderedMarkdown(
+  const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,
     markdown,
     tree,
@@ -384,6 +386,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        data-markdown-source={isSource || undefined}
         {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
       >
@@ -397,6 +400,7 @@ function PaintedBody({
         className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        data-markdown-source={isSource || undefined}
         {...{ elementtiming: elementTiming }}
         ref={blockRoot}
       >

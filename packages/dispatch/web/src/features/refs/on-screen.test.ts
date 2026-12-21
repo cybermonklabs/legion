@@ -62,6 +62,25 @@ test("a body the screen reports in a view that is not drawn reads as off the scr
     expect(isOnScreen(element)).toBe(false);
     view.style.visibility = "";
     expect(isOnScreen(element)).toBe(true);
+
+    // A browser that knows the option only by its first name, `checkVisibilityCSS`.
+    const drawn = Element.prototype.checkVisibility;
+    Object.defineProperty(element, "checkVisibility", {
+      configurable: true,
+      value(options?: { checkVisibilityCSS?: boolean }) {
+        return drawn.call(this, { checkVisibilityCSS: options?.checkVisibilityCSS });
+      },
+    });
+    view.style.visibility = "hidden";
+    expect(isOnScreen(element)).toBe(false);
+    view.style.visibility = "";
+
+    // A browser without `checkVisibility()` reads the same from the computed style.
+    Object.defineProperty(element, "checkVisibility", { configurable: true, value: undefined });
+    view.style.visibility = "hidden";
+    expect(isOnScreen(element)).toBe(false);
+    view.style.visibility = "";
+    expect(isOnScreen(element)).toBe(true);
   } finally {
     stop();
     screen.restore();

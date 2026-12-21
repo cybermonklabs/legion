@@ -1870,23 +1870,28 @@ test("preserves unchanged paragraphs and their paint timing when siblings reorde
 });
 
 /** The element a body is painted into (`markdownClassName`), which carries `data-markdown-pending`
- *  while the worker owes its formatting and `data-markdown-fallback` when the parser refused it. */
+ *  while the worker owes its formatting, `data-markdown-fallback` when the parser refused it, and
+ *  `data-markdown-source` while it holds the body's own literal text. */
 function markdownElement(container: HTMLElement): HTMLElement {
   return container.firstElementChild as HTMLElement;
 }
 
-/** Both marks are React state: the commit that clears `data-markdown-pending`, and the one that
- *  sets `data-markdown-fallback`, are queued when the painter's last piece is in, after the
- *  painter has written the body itself straight into the element. A row that waits on what the
- *  painter wrote - its items, its paragraphs, its text - is therefore through that wait before
- *  the commit lands, so a read of a mark the commit changes is waited for rather than read at
- *  once (sjawhar/legion#2519). */
+/** The marks are React state: the commit that clears `data-markdown-pending` or
+ *  `data-markdown-source`, and the one that sets `data-markdown-fallback`, are queued when the
+ *  painter's last piece is in, after the painter has written the body itself straight into the
+ *  element. A row that waits on what the painter wrote - its items, its paragraphs, its text - is
+ *  therefore through that wait before the commit lands, so a read of a mark the commit changes
+ *  is waited for rather than read at once (sjawhar/legion#2519). */
 function pendingMark(container: HTMLElement): string | null {
   return markdownElement(container).getAttribute("data-markdown-pending");
 }
 
 function fallbackMark(container: HTMLElement): string | null {
   return markdownElement(container).getAttribute("data-markdown-fallback");
+}
+
+function sourceMark(container: HTMLElement): string | null {
+  return markdownElement(container).getAttribute("data-markdown-source");
 }
 
 /** The body's own list items, not an `ask` block's options, so a row counts what it wrote. */
@@ -2056,12 +2061,14 @@ describe("A long body parsed in the worker", () => {
       await waitFor(() => expect(pendingMark(view.container)).toBe("true"));
       expect(view.container.textContent).toBe(markdown);
       expect(fallbackMark(view.container)).toBeNull();
+      expect(sourceMark(view.container)).toBe("true");
       expect(topItems(view.container)).toHaveLength(0);
 
       await act(() => worker.answer(0));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems));
       await waitFor(() => expect(pendingMark(view.container)).toBeNull());
       expect(fallbackMark(view.container)).toBeNull();
+      await waitFor(() => expect(sourceMark(view.container)).toBeNull());
       expect(view.container.textContent).not.toContain("- x");
     } finally {
       view.unmount();
@@ -2193,6 +2200,8 @@ describe("A long body parsed in the worker", () => {
       expect(topItems(view.container)).toHaveLength(longItems);
       expect(view.container.textContent).not.toContain("- x");
       expect(fallbackMark(view.container)).toBeNull();
+      // A formatted body waiting on its next parse is no literal text, whatever its pending mark.
+      expect(sourceMark(view.container)).toBeNull();
 
       await act(() => worker.answer(1));
       await waitFor(() => expect(topItems(view.container)).toHaveLength(longItems + 50));
@@ -2396,7 +2405,12 @@ describe("A long body parsed in the worker", () => {
     );
 
     try {
+      clock.stepUntil(() => sourceMark(view.container) === "true");
       await clock.land("answer 0", worker.answer(0));
+      // The first batch takes the body's own text out of the element, and its mark with it,
+      // while the rest of the body still arrives.
+      expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
       clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
       const lead = topParagraphs(view.container)[0];
 
@@ -2452,11 +2466,13 @@ describe("A long body parsed in the worker", () => {
       clock.stepUntil(() => pendingMark(view.container) === "true");
       expect(looseText(view.container)).toBe(first);
       expect(topParagraphs(view.container)).toHaveLength(0);
+      expect(sourceMark(view.container)).toBe("true");
 
       await clock.land("answer 0", worker.answer(0));
       // One task at a time up to the first batch, which is where the paint replaces that text.
       const landed = firstRepaintBatch(clock, view.container, 0);
       expect(landed).toBeLessThan(paragraphs + 1);
+      expect(sourceMark(view.container)).toBeNull();
 
       // The frame arrives in the middle of that paint.
       view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={grown} />);

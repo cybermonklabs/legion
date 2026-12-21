@@ -721,6 +721,70 @@ test("a part the reader is inside grows below the line, its turn's top kept as t
   }
 });
 
+test("a part above the line that changes height, then the part under the line replaced, keeps the reader's line", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // `c` draws 40 px of reasoning, then 40 px of held reasoning, then a 20 px answer. At
+    // `scrollTop` 120 `c`'s top is 80 px under the top edge, and the middle of the viewport is in
+    // the held reasoning, 120 px under it.
+    const turn = drawnTurn(live, "c");
+    const parts = [40, 40, 20].map((height) => {
+      const part = document.createElement("div");
+      part.setAttribute("data-height", String(height));
+      return part;
+    });
+    const [above, held] = parts;
+    turn.append(...parts);
+    await settle();
+    live.scroll({ scrollTop: 120 });
+    live.holdLine();
+
+    // The part above formats 30 px taller: the held reasoning keeps its place.
+    const taller = document.createElement("div");
+    taller.setAttribute("data-height", "70");
+    above.replaceWith(taller);
+    await settle();
+    expect(live.position()).toBe(150);
+    expect(offsetOf(live, "c")).toBe(50);
+
+    // Then the held reasoning is replaced by a body of its height, and `c` around it is held
+    // where it stands now, not where it stood before the box moved.
+    const formatted = document.createElement("div");
+    formatted.setAttribute("data-height", "40");
+    held.replaceWith(formatted);
+    await settle();
+    expect(live.position()).toBe(150);
+    expect(offsetOf(live, "c")).toBe(50);
+    expect(
+      formatted.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top
+    ).toBe(120);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a hold the top of the scroll range cuts short leaves the reader's line where they had it", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    // At `scrollTop` 30 the middle of the viewport is in `b`, whose top is 70 px under the top
+    // edge.
+    live.scroll({ scrollTop: 30 });
+    live.holdLine();
+    // `a` formats 60 px shorter: the box can move up only 30 px, so `b` is 30 px higher.
+    await formatIn(live, { a: -60 }, "a");
+    expect(live.position()).toBe(0);
+    expect(offsetOf(live, "b")).toBe(40);
+    // `a` grows back, and `b` returns to where the reader had it.
+    await formatIn(live, { a: 0 }, "a");
+    expect(live.position()).toBe(30);
+    expect(offsetOf(live, "b")).toBe(70);
+  } finally {
+    live.stop();
+  }
+});
+
 test("an answer under the middle stays put while its own turn's reasoning above it formats", async () => {
   const live = startHarness([...SIX]);
 
@@ -796,8 +860,10 @@ test("a press on no turn, or a key whose focus is off the screen, leaves the lin
     live.viewport().dispatchEvent(new Event("pointerdown", { bubbles: true }));
     // `f` is 380 px under the top edge, below the 300 px viewport.
     drawnTurn(live, "f").dispatchEvent(new Event("keydown", { bubbles: true }));
-    await formatIn(live, { d: 30 }, "d");
-    expect(live.position()).toBe(120);
+    // `b`, above the line, and `d`, between it and `f`, each grow 30 px, and the line in `c`
+    // holds: a line at `f` would move the box 60 px, and none would leave it where it is.
+    await formatIn(live, { b: 30, d: 30 }, "b");
+    expect(live.position()).toBe(150);
     expect(offsetOf(live, "c")).toBe(80);
   } finally {
     live.stop();

@@ -45,7 +45,6 @@ export function watchOnScreen(element: Element): () => void {
     left.set(element, Date.now());
     observer?.unobserve(element);
     if (watched.size === 0) {
-      // A page with no body waiting holds no observer.
       observer?.disconnect();
       observer = undefined;
     }
@@ -53,11 +52,13 @@ export function watchOnScreen(element: Element): () => void {
 }
 
 /** Whether `element` is watched, the browser last reported it on screen, and it is drawn: a view
- *  laid over the page but hidden intersects the screen all the same. */
+ *  laid over the page but hidden intersects the screen all the same. A browser that shipped
+ *  `checkVisibility()` before `visibilityProperty` knows that option only as `checkVisibilityCSS`. */
 export function isOnScreen(element: Element): boolean {
   if (!watched.has(element) || !seen.has(element)) return false;
-  return (
-    typeof element.checkVisibility !== "function" ||
-    element.checkVisibility({ visibilityProperty: true })
-  );
+  if (typeof element.checkVisibility === "function") {
+    return element.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true });
+  }
+  const { visibility } = getComputedStyle(element);
+  return visibility !== "hidden" && visibility !== "collapse";
 }
