@@ -57,13 +57,11 @@ type Log interface {
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
 	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
-	// Wake yields each session whose log gained an event, as NOTIFY reports it, and each session
-	// with unfinished work and no live lease, until ctx ends. It redials the listening connection
-	// when it drops, and sweeps for unfinished work after each dial, since a notification sent while
-	// no connection listened is lost. After each redial, not the first dial, it yields uuid.Nil
-	// once: notifications may have been lost, so a reader that streams sessions reads each again
-	// from the last seq it saw.
-	Wake(ctx context.Context) (<-chan uuid.UUID, error)
+	// Wake yields a Notice for each commit that adds events (Seq is the new head), and one
+	// with Seq 0 for each session the sweep finds with unfinished work and no live lease.
+	// It yields Notice{} after a redial, before the sweep, because it may have missed commits.
+	// The channel closes when ctx ends.
+	Wake(ctx context.Context) (<-chan Notice, error)
 	// Follow yields a Notice for every commit that adds events, until ctx ends. Like Wake it
 	// redials, and after each redial it yields one Notice whose Session is uuid.Nil.
 	Follow(ctx context.Context) (<-chan Notice, error)

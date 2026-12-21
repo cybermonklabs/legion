@@ -238,18 +238,18 @@ func (d *Driver) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case sid, ok := <-wakes:
+		case n, ok := <-wakes:
 			if !ok {
 				if ctx.Err() != nil {
 					return nil
 				}
 				return errors.New("driver: Wake's channel closed")
 			}
-			if sid == uuid.Nil {
+			if n.Session == uuid.Nil {
 				d.kickAll()
 				continue
 			}
-			d.Kick(ctx, sid)
+			d.Kick(ctx, n.Session)
 		}
 	}
 }
