@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // fixtureText is the request lines of testdata/accesslog/name as their text, in the file's order.
@@ -633,17 +634,17 @@ func postgresSamples(cores func(i int) float64) []sample {
 
 // TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds the report's lines of the
 // streams' cost: the most streams held at one time beside the shared pool's 64 connections, which
-// are the server's own (store's sharedPoolSize), and the stack's Postgres cores from a step's
-// samples.json, their mean and their highest 1-minute mean. One 5-second sample's spike moves the
-// highest minute less than a sustained minute does, though its 5-second peak, the one summary.json
-// keeps, is far above the sustained minute's.
+// are the server's own (store's production Shared pool), and the stack's Postgres cores from a
+// step's samples.json, their mean and their highest 1-minute mean. One 5-second sample's spike
+// moves the highest minute less than a sustained minute does, though its 5-second peak, the one
+// summary.json keeps, is far above the sustained minute's.
 func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
-	pool, err := os.ReadFile(filepath.Join("..", "internal", "dispatch", "store", "pool.go"))
+	production, err := store.ScaledPoolSizes(store.ConnectionsPerTestProcess)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("\nconst sharedPoolSize = %d\n", dispatchSharedPool); !strings.Contains(string(pool), want) {
-		t.Fatalf("internal/dispatch/store/pool.go holds no %q: the report's budget is not the server's pool", strings.TrimSpace(want))
+	if production.Shared != dispatchSharedPool {
+		t.Fatalf("the server's shared pool holds %d connections and the report's budget %d", production.Shared, dispatchSharedPool)
 	}
 	dir := t.TempDir()
 	spikePath, sustainedPath := filepath.Join(dir, "spike.json"), filepath.Join(dir, "sustained.json")

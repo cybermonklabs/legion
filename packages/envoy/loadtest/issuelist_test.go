@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -1530,29 +1531,9 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
 	}
 
-	if bound := issueStreamBound(t); a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
+	if bound := dispatchapi.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
 		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want above the stream's %v bound (api.DefaultIssueStreamBound), and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout, bound)
 	}
-}
-
-// issueStreamBound is the bound of Dispatch's streamed listing, api.DefaultIssueStreamBound, read
-// from its source (internal/dispatch/api/issue_list_stream.go), as the report's pool budget is read
-// from store's pool.go, so loadtest's tests build without the api package.
-func issueStreamBound(t *testing.T) time.Duration {
-	t.Helper()
-	src, err := os.ReadFile(filepath.Join("..", "internal", "dispatch", "api", "issue_list_stream.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`(?m)^\s*DefaultIssueStreamBound = (\d+) \* time\.Second$`).FindSubmatch(src)
-	if m == nil {
-		t.Fatal("internal/dispatch/api/issue_list_stream.go declares no DefaultIssueStreamBound = <n> * time.Second")
-	}
-	seconds, err := strconv.Atoi(string(m[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return time.Duration(seconds) * time.Second
 }
 
 // changedAfterPage reads a page of testdata/changedafter: its status, its body, its

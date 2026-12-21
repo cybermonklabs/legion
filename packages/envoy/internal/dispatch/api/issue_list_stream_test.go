@@ -241,7 +241,7 @@ func seedSmallStreamIssues(t *testing.T, database *store.Store, project string, 
 	return keys
 }
 
-// issueListScaleTestsEnv is the variable that runs the four tests over issuelistseed.Scale(7558)
+// issueListScaleTestsEnv is the variable that runs the five tests over issuelistseed.Scale(7558)
 // and Scale(75580): each skips unless it is 1 (requireIssueListScaleTests).
 const issueListScaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
 
@@ -266,8 +266,8 @@ var scaleCorpora = struct {
 }{byIssues: map[int]issuelistseed.Corpus{}}
 
 // openScaleCorpus is a database of its own holding issuelistseed.Scale(n), and the corpus Seed
-// answered for it. A Scale seed runs for minutes, and the four scale tests read 7,558 issues and
-// three of them 75,580 as well, so each n is seeded once per test binary, into a template this
+// answered for it. A Scale seed runs for minutes, and the five scale tests read 7,558 issues and
+// four of them 75,580 as well, so each n is seeded once per test binary, into a template this
 // tree's runner migrates (storetest.OpenFrom), and each test takes a clone of it: a file copy that
 // holds its rows, in which what the test writes stays. Seed vacuums nothing, and a clone starts
 // with no activity counters that would lead autovacuum to analyze it, so the template is vacuumed
@@ -494,9 +494,10 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 // TestAStreamedListingReadsTheListOnce proves R6's first term (c-stream's fifth term) over
 // Scale(7558) and Scale(75580): every statement the streamed listing sends, run under
 // EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with its binds (the cursor's declared statement standing
-// for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged walking text
-// (listingTextsV1.walk.unpaged); the offset-pages control (listingTextsV1.walk.paged at 250/page)
-// exceeds 1.2x.
+// for its fetches), accesses at most 1.2x the shared buffers of the base's unpaged text for the
+// same request (mainListing: main's text frozen in testdata, not this tree's builder, so a head
+// whose text reads more than the base's fails); the offset-pages control
+// (listingTextsV1.walk.paged at 250/page) exceeds 1.2x.
 //
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
@@ -561,7 +562,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 			}
 
 			var streamBuffers float64
-			var listArgs []any
+			var listing *speedStatement
 			for _, st := range tracedStmts {
 				text := strings.TrimSpace(st.sql)
 				upper := strings.ToUpper(text)
@@ -574,15 +575,17 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				// The declared statement stands for its fetches: the trace keeps the query inside
 				// it, the one DECLARE's query, with the DECLARE's arguments.
 				if st.sql == declared {
-					listArgs = st.arguments
+					listing = &st
 				}
 				streamBuffers += explainBuffers(st.sql, st.arguments)
 			}
-			if listArgs == nil {
+			if listing == nil {
 				t.Fatalf("no DECLARE listing statement found in trace")
 			}
+			listArgs := listing.arguments
 
-			baseBuffers := explainBuffers(listingTextsV1.walk.unpaged, listArgs)
+			base := mainListing(t, *listing)
+			baseBuffers := explainBuffers(base.sql, base.arguments)
 			ratio := streamBuffers / baseBuffers
 			t.Logf("Scale(%d): stream=%.0f buffers, base=%.0f buffers, ratio=%.3fx (limit 1.20x)", n, streamBuffers, baseBuffers, ratio)
 			if ratio > 1.2 {
@@ -810,6 +813,184 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 		t.Errorf("line %q: stream_end=%q (%v), want timeout", line, end, ok)
 	}
 	requireStreamPoolClean(t, db, 0)
+}
+
+// TestABrokenScaleStreamEndsBeforeItsLastByte proves c-stream's third term over Scale(7558) and
+// Scale(75580), on the unpaged listing of the corpus's largest project: a database error (its
+// backend ended), a statement timeout and a write error that is not the client's close, each made
+// to happen before the stream's middle fetch, end the body before its last byte and log the
+// request's line with aborted=true and its stream_end, a line the access-log judge counts as a 5xx
+// (loadtest's TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault); a client that closes there is
+// logged 499, with no early end. After each, the pooled connection is back and no backend stands
+// idle in transaction.
+//
+// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
+// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
+// Base verdict: fails at the base commit (the base buffers the whole listing and runs no hook
+// before a fetch, so no fault ends its body early).
+func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
+	// Not parallel: swaps the default slog logger and holds one large listing at a time.
+	requireIssueListScaleTests(t)
+	// Set through the seam, so that the fetches of a listing of n issues are known here.
+	const block = 500
+	for _, n := range []int{7558, 75580} {
+		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
+			database, corpus := openScaleCorpus(t, n)
+			target := "/api/v1/issues?project=" + corpus.LargestProject
+			// The fault comes before this fetch: after the first block's write, and far from the
+			// last row's read.
+			middle := n/block/2 + 1
+			newRequest := func(ctx context.Context) *http.Request {
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+				req.Header.Set("X-Dispatch-User", scaleCorpusReader)
+				return req
+			}
+			serve := func(t *testing.T, w http.ResponseWriter, req *http.Request, prepare func(served *server)) (string, any, *logBuffer) {
+				t.Helper()
+				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+				setIssueStreamBlockSize(served, block)
+				prepare(served)
+				logged := captureLog(t)
+				line, panicked := serveWith(t, handler, logged, w, req)
+				return line, panicked, logged
+			}
+			endsEarly := func(t *testing.T, line string, panicked any, body []byte, end string) {
+				t.Helper()
+				if panicked != http.ErrAbortHandler {
+					t.Fatalf("panic=%v, want http.ErrAbortHandler, which cuts the body", panicked)
+				}
+				requireCutListing(t, body, n, block)
+				if aborted, ok := horizontest.Field(line, "aborted"); !ok || aborted != "true" {
+					t.Errorf("line %q: aborted=%q (%v), want true", line, aborted, ok)
+				}
+				if got, ok := horizontest.Field(line, "stream_end"); !ok || got != end {
+					t.Errorf("line %q: stream_end=%q (%v), want %s", line, got, ok, end)
+				}
+				requireStreamPoolClean(t, database, 0)
+			}
+
+			t.Run("database error", func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				line, panicked, _ := serve(t, rec, newRequest(context.Background()), func(served *server) {
+					setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {
+						if fetch == middle {
+							if _, err := database.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", tx.Conn().PgConn().PID()); err != nil {
+								t.Errorf("terminate backend: %v", err)
+							}
+						}
+						return nil
+					})
+				})
+				endsEarly(t, line, panicked, rec.Body.Bytes(), "database")
+				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
+					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
+				}
+			})
+
+			t.Run("statement timeout", func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				line, panicked, logged := serve(t, rec, newRequest(context.Background()), func(served *server) {
+					// Long enough for the declare and each fetch of 500 rows before the middle one,
+					// and short of the sleep of the cursor the middle fetch reads.
+					setIssueStreamStatementTimeout(served, 20*time.Second)
+					setIssueStreamBeforeFetch(served, func(ctx context.Context, fetch int, tx pgx.Tx) error {
+						if fetch != middle {
+							return nil
+						}
+						// issue_list_stream is the stream's cursor (issueStreamCursor), spelled out so
+						// the file compiles unchanged against the base commit tree.
+						for _, statement := range []string{
+							"close issue_list_stream",
+							"declare issue_list_stream no scroll cursor for select pg_sleep(120)",
+						} {
+							if _, err := tx.Exec(ctx, statement); err != nil {
+								return err
+							}
+						}
+						return nil
+					})
+				})
+				endsEarly(t, line, panicked, rec.Body.Bytes(), "database")
+				if fetches, ok := horizontest.Field(line, "stream_fetches"); !ok || fetches != strconv.Itoa(middle) {
+					t.Errorf("line %q: stream_fetches=%q (%v), want %d", line, fetches, ok, middle)
+				}
+				if !strings.Contains(logged.String(), "SQLSTATE 57014") {
+					t.Errorf("the stream's warning names no statement timeout (SQLSTATE 57014):\n%s", logged.String())
+				}
+			})
+
+			t.Run("write error with live context", func(t *testing.T) {
+				var armed atomic.Bool
+				sink := &failingStreamWriter{
+					ResponseRecorder: httptest.NewRecorder(),
+					writeErr:         errors.New("write reset by peer"),
+					failWriteAt:      func(int, []byte) bool { return armed.Load() },
+				}
+				line, panicked, _ := serve(t, sink, newRequest(context.Background()), func(served *server) {
+					setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, _ pgx.Tx) error {
+						if fetch == middle {
+							armed.Store(true)
+						}
+						return nil
+					})
+				})
+				endsEarly(t, line, panicked, sink.Body.Bytes(), "write")
+			})
+
+			t.Run("client closes", func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				rec := httptest.NewRecorder()
+				line, panicked, _ := serve(t, rec, newRequest(ctx), func(served *server) {
+					setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, _ pgx.Tx) error {
+						if fetch == middle {
+							cancel()
+						}
+						return nil
+					})
+				})
+				if panicked != http.ErrAbortHandler {
+					t.Fatalf("client close: panic=%v, want http.ErrAbortHandler, which cuts the body", panicked)
+				}
+				requireCutListing(t, rec.Body.Bytes(), n, block)
+				if status, _ := horizontest.Field(line, "status"); status != "499" {
+					t.Errorf("line %q: status=%q, want 499", line, status)
+				}
+				if _, ok := horizontest.Field(line, "aborted"); ok {
+					t.Errorf("line %q: unexpected aborted on client close", line)
+				}
+				if _, ok := horizontest.Field(line, "stream_end"); ok {
+					t.Errorf("line %q: unexpected stream_end on client close", line)
+				}
+				requireStreamPoolClean(t, database, 0)
+			})
+		})
+	}
+}
+
+// requireCutListing holds body to a listing of n issues cut before its last byte, after its first
+// block of block issues: it opens the array, holds at least block whole issues and fewer than n,
+// and does not close the array.
+func requireCutListing(t *testing.T, body []byte, n, block int) {
+	t.Helper()
+	if bytes.HasSuffix(body, []byte("]\n")) {
+		t.Errorf("the body of %d bytes closes its array, want it cut before its last byte", len(body))
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		t.Fatalf("the body of %d bytes starts with %v (%v), want the listing's [", len(body), tok, err)
+	}
+	whole := 0
+	for dec.More() {
+		var issue model.IssueSummary
+		if err := dec.Decode(&issue); err != nil {
+			break
+		}
+		whole++
+	}
+	if whole < block || whole >= n {
+		t.Errorf("the cut body holds %d whole issues, want at least the first block's %d and fewer than the listing's %d", whole, block, n)
+	}
 }
 
 // TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault covers every row of the plan's stream state
