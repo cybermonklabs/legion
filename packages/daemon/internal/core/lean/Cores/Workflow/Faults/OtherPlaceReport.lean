@@ -78,7 +78,7 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
       let owed : Owe := { (default : Owe) with
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
         entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+      if runsFreeAt s entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
@@ -242,7 +242,7 @@ lone refusal. -/
 theorem refutes_other_place : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h otherPlaceState 200 testerFail
+    -, -, h39⟩ := ValidReportAdvances.at h otherPlaceState 200 testerFail (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase otherPlaceState (NewReport 200 testerFail)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -299,7 +299,7 @@ theorem custom_place_report_cleared :
 theorem refutes_custom_place : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h customPlaceState 200 nextFail
+    -, -, h39⟩ := ValidReportAdvances.at h customPlaceState 200 nextFail (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase customPlaceState (NewReport 200 nextFail)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -343,7 +343,7 @@ theorem waiting_report_cleared :
 theorem refutes_waiting : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h waitingState 200 nextFail
+    -, -, h39⟩ := ValidReportAdvances.at h waitingState 200 nextFail (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase waitingState (NewReport 200 nextFail)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -412,7 +412,7 @@ theorem same_phase_report_cleared :
 theorem refutes_same_phase : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h samePhaseState 250 testerAgain
+    -, -, h39⟩ := ValidReportAdvances.at h samePhaseState 250 testerAgain (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase samePhaseState (NewReport 250 testerAgain)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)
@@ -468,7 +468,7 @@ theorem no_run_role_cleared :
 theorem refutes_no_run_role : ¬ ValidReportAdvances byPhase := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    -, -, h39⟩ := ValidReportAdvances.at h noRunState 250 testerNoRun
+    -, -, h39⟩ := ValidReportAdvances.at h noRunState 250 testerNoRun (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h39 (by decide +kernel)
   have hl : (byPhase noRunState (NewReport 250 testerNoRun)).2.length = 1 := by rw [hf]; rfl
   exact absurd hl (by decide +kernel)

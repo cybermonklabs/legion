@@ -78,8 +78,15 @@ theorem silent_differs : silentPR held synced = (held, []) ∧ silentPR held syn
 
 /-- `silentPR` does not meet doc.go:667-674 (`PullRequestEventRule`): the copy meets it, the rule fixes the whole
 output of a pull request event, and the two differ at `synced`. -/
-theorem refutes : ¬ PullRequestEventRule silentPR := fun h =>
-  silent_differs.2 (rule_determines h pull_request_event_rule held synced rfl)
+theorem refutes : ¬ PullRequestEventRule silentPR := by
+  intro h
+  have hn : PullRequestRules.NamesNoGroup held synced.pullRequest := by
+    intro ti hti
+    have hnamed : PullRequestRules.namedTask held synced.pullRequest = some 0 := by decide +kernel
+    rw [hnamed] at hti
+    cases hti
+    decide +kernel
+  exact silent_differs.2 (rule_determines h pull_request_event_rule held synced rfl hn)
 
 /-- info: 'AccCoreWf.PullRequestSilent.silent_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms silent_other

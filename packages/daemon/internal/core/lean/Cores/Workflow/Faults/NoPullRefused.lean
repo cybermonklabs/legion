@@ -121,7 +121,7 @@ theorem refutes_attestation : ¬ SettledRefusalRule todayAttestationOf := by
 theorem refutes_held : ¬ HeldRule todayStep := by
   intro h
   obtain ⟨hv, hI, hm, ho, ha, -, hrows, -⟩ := facts
-  have hP := (h noPullCase 200 implementer hv hI hm ho).1 ha
+  have hP := (h noPullCase 200 implementer (by decide +kernel) hv hI hm ho).1 ha
   rw [today_at] at hP
   exact hrows hP.2.2.2.1
 
@@ -129,7 +129,8 @@ theorem refutes_held : ¬ HeldRule todayStep := by
 theorem refutes_report : ¬ ValidReportAdvances todayStep := by
   intro h
   obtain ⟨hv, -, -, -, ha, hS, hrows, -⟩ := facts
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ := h.at noPullCase 200 implementer
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, h16, -⟩ :=
+    h.at noPullCase 200 implementer (by decide +kernel)
   have hP := (h16 hv hS).1 ha
   rw [today_at] at hP
   exact hrows hP.2.2.2.1
