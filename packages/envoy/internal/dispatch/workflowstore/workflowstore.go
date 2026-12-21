@@ -251,8 +251,7 @@ type StepExperiment struct {
 // StepPullRequest is the pull request a run worked on: its repository, owner/name as GitHub names
 // it, and its number. They are one value, so a run never holds or is written a repository without
 // its number, nor a number without its repository. A write's Repo "" or Number 0 states none of
-// that half, which the write refuses. The Legion daemon names the pull request given to the run
-// where one was, and else its task's own pull request on its branch when the run started.
+// that half, which the write refuses.
 type StepPullRequest struct {
 	Repo   string
 	Number int
@@ -265,7 +264,7 @@ type StepPullRequest struct {
 // Nothing moves back to the merge, the last phase, so a ReturnedTo of 0 is a return to the retro.
 // Only a retro takes a Rating. Any run takes an Experiment and a PullRequest. Answers pointing to
 // an empty list states a run whose agent made no call, which a nil Answers does not: it states
-// nothing. A commit is 40 lowercase hexadecimal digits, and only a run of kind step takes a
+// nothing. A commit is a whole commit id (commitid.Valid), and only a run of kind step takes a
 // FixCheck, which has the form of a block id.
 type StepWrite struct {
 	ID, Issue                                                                                 string

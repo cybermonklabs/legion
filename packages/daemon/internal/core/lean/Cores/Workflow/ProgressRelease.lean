@@ -49,6 +49,9 @@ it, and what it leaves of the task:
   `EngineWrite.engineMove` to place 1), and its run's start (`EngineWrite.startRun`, after its hand-off) leaves it idle,
   started, its run open (M3); otherwise it waits for its join at place 1 (`CloseAct.readyJoin`, `EngineWrite.readyJoin`:
   M5), whose answer (`EngineWrite.joinAnswer`) ends the wait and leaves its start owed to the fact.
+- `heldByVerifying_releases`: the verifying's end, after which the next `Settle`'s first pass (`releaseVerifying`)
+  finds no task verifying and gives the task back its wait: running, it waits for its attestation again; passed, for
+  nothing (`releasedTask`), and the passes after it rejoin or return it as the verifying held back.
 
 `engineMove_releases` is the engine's move to finished that M7's `closeHeld`, M8 and an acceptance at the line's end
 use.
@@ -172,14 +175,14 @@ theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttes
   rw [hJ, hN]
 
 /-- The read's answer (`answeredTask`) keeps what the readers of the attestation read of the task. -/
-theorem view_answered (s : State) (t : Task) (inputs : List Input) (digest : String) :
-    SettleAttest.view (answeredTask s t inputs digest) = SettleAttest.view t := rfl
+theorem view_answered (s : State) (t : Task) (inputs : List Input) (digest compared : String) :
+    SettleAttest.view (answeredTask s t inputs digest compared) = SettleAttest.view t := rfl
 
 /-- The read's answer changes no input a read compares: the inputs the task needs now (`readInputs`) read alike on the
 state the write leaves. -/
-theorem readInputs_answered (s : State) (i : Nat) (inputs : List Input) (digest : String) :
-    readInputs (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest))
-        (answeredTask s (s.tasks.getD i default) inputs digest) = readInputs s (s.tasks.getD i default) := by
+theorem readInputs_answered (s : State) (i : Nat) (inputs : List Input) (digest compared : String) :
+    readInputs (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared))
+        (answeredTask s (s.tasks.getD i default) inputs digest compared) = readInputs s (s.tasks.getD i default) := by
   refine readInputs_view ?_ rfl rfl rfl
   apply List.ext_getElem (by simp [withTask])
   intro k h1 h2
@@ -197,13 +200,13 @@ guard admits (`EngineWrite.readAnswer`, `ReadAnswerOK`) and writes it over the t
 the inputs the read compared (`answeredTask`, main's E1, which #10082 carries): those are the inputs the task needs now
 on the state the write leaves (`readInputs_answered`), so where the answer holds the task's own head at its joined
 head, the read stands (`readStands`) and no read of the task it writes is due. -/
-theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest : String) (hi : i < s.tasks.length)
+theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest compared : String) (hi : i < s.tasks.length)
     (hA : Attesting (s.tasks.getD i default)) (hD : ReadDue s (s.tasks.getD i default))
     (hok : ReadAnswerOK s i inputs)
-    (hc : headOf (answeredTask s (s.tasks.getD i default) inputs digest).joinedInputs
+    (hc : headOf (answeredTask s (s.tasks.getD i default) inputs digest compared).joinedInputs
       ("head:" ++ (s.tasks.getD i default).id) = (s.tasks.getD i default).joinedHead) :
     let t := s.tasks.getD i default
-    let t' := answeredTask s t inputs digest
+    let t' := answeredTask s t inputs digest compared
     EngineWrite s (withTask s i t') [] [] ∧ readStands (withTask s i t') t' = true ∧
       ¬ ReadDue (withTask s i t') t' := by
   intro t t'
@@ -214,10 +217,10 @@ theorem read_releases (s : State) (i : Nat) (inputs : List Input) (digest : Stri
     exact hj
   have hrs : readStands (withTask s i t') t' = true := by
     unfold readStands
-    rw [readInputs_answered s i inputs digest, hown, hok.2.1]
+    rw [readInputs_answered s i inputs digest compared, hown, hok.2.1]
     show (true && true && true && ((readInputs s t).1 == (readInputs s t).1)) = true
     simp
-  exact ⟨EngineWrite.readAnswer s i inputs digest hi hA hD hok, hrs, fun h => by
+  exact ⟨EngineWrite.readAnswer s i inputs digest compared hi hA hD hok, hrs, fun h => by
     rw [h.2.1] at hrs; exact Bool.false_ne_true hrs⟩
 
 /-- The answer of the read of a task's head that holds its own head at its joined head (`head:<task>`, the input
@@ -308,24 +311,38 @@ theorem headOf_putInput_unsorted :
 #guard_msgs in #print axioms headOf_putInput_unsorted
 
 /-- The own-head answer covers the task's own head: the write replaces the task's joined inputs with the answer, then
-puts the digest under the read's key (`readKey`), another key. -/
-theorem ownHead_covers (s : State) (t : Task) (digest : String) :
-    headOf (answeredTask s t (ownHeadAnswer t) digest).joinedInputs ("head:" ++ t.id) = t.joinedHead := by
+puts the digest under the read's key (`readKey`) and the compared inputs' value under `readComparedKey`, two other
+keys. -/
+theorem ownHead_covers (s : State) (t : Task) (digest compared : String) :
+    headOf (answeredTask s t (ownHeadAnswer t) digest compared).joinedInputs ("head:" ++ t.id) = t.joinedHead := by
   have hkey : OwnHeadRead.ownKey t ≠ readKey t := fun h => by
     have h2 := congrArg String.toList h
     simp only [OwnHeadRead.ownKey, readKey, String.toList_append] at h2
     exact absurd (List.append_cancel_right h2) (by decide)
+  have hkey2 : OwnHeadRead.ownKey t ≠ readComparedKey t := fun h => by
+    have h2 := congrArg String.length h
+    simp only [OwnHeadRead.ownKey, readComparedKey, String.length_append] at h2
+    have l1 : "head:".length = 5 := by decide
+    have l2 : "read:".length = 5 := by decide
+    have l3 : ".compared".length = 9 := by decide
+    omega
   have hne : compare (OwnHeadRead.ownKey t) (readKey t) ≠ .eq := fun h => hkey (Std.LawfulEqOrd.eq_of_compare h)
+  have hne2 : compare (OwnHeadRead.ownKey t) (readComparedKey t) ≠ .eq :=
+    fun h => hkey2 (Std.LawfulEqOrd.eq_of_compare h)
   generalize hx : ({ key := OwnHeadRead.ownKey t, head := t.joinedHead } : Input) = x
   generalize hy : ({ key := readKey t, head := digest } : Input) = y
-  have hJ : (answeredTask s t (ownHeadAnswer t) digest).joinedInputs = putInput (putInput [] x) y := by
-    rw [← hx, ← hy]
+  generalize hz : ({ key := readComparedKey t, head := compared } : Input) = z
+  have hJ : (answeredTask s t (ownHeadAnswer t) digest compared).joinedInputs =
+      putInput (putInput (putInput [] x) y) z := by
+    rw [← hx, ← hy, ← hz]
     simp only [answeredTask, ownHeadAnswer, List.foldl_cons, List.foldl_nil]
-  have hsorted := putInput_sorted (putInput_sorted List.Pairwise.nil x) y
-  have hmem : x ∈ putInput (putInput [] x) y := by
-    refine mem_put_of_mem (mem_put_self _ _ _) ?_
-    rw [← hx, ← hy]
-    exact hne
+  have hsorted := putInput_sorted (putInput_sorted (putInput_sorted List.Pairwise.nil x) y) z
+  have hmem : x ∈ putInput (putInput (putInput [] x) y) z := by
+    refine mem_put_of_mem (mem_put_of_mem (mem_put_self _ _ _) ?_) ?_
+    · rw [← hx, ← hy]
+      exact hne
+    · rw [← hx, ← hz]
+      exact hne2
   have hk : x.key = "head:" ++ t.id := by rw [← hx]; rfl
   have hh : x.head = t.joinedHead := by rw [← hx]
   rw [hJ, ← hk, headOf_mem hsorted hmem, hh]
@@ -333,18 +350,18 @@ theorem ownHead_covers (s : State) (t : Task) (digest : String) :
 /-- **M4, the own head**: where the engine's guard admits an answer of the task's read at all (its joined head not
 empty, the inputs its read compares ready, its pull request, where it has one, at its joined head), the answer holding
 its own head at its joined head is a write the engine makes, and ends the read's case. -/
-theorem read_releases_ownHead (s : State) (i : Nat) (digest : String) (hi : i < s.tasks.length)
+theorem read_releases_ownHead (s : State) (i : Nat) (digest compared : String) (hi : i < s.tasks.length)
     (hA : Attesting (s.tasks.getD i default)) (hD : ReadDue s (s.tasks.getD i default))
     (hj : (s.tasks.getD i default).joinedHead ≠ "")
     (hready : (readInputs s (s.tasks.getD i default)).2 = true)
     (hp : (s.tasks.getD i default).pullState = "" ∨
       (s.tasks.getD i default).pullHead = (s.tasks.getD i default).joinedHead) :
     let t := s.tasks.getD i default
-    let t' := answeredTask s t (ownHeadAnswer t) digest
+    let t' := answeredTask s t (ownHeadAnswer t) digest compared
     ReadAnswerOK s i (ownHeadAnswer t) ∧ EngineWrite s (withTask s i t') [] [] ∧
       readStands (withTask s i t') t' = true ∧ ¬ ReadDue (withTask s i t') t' :=
   ⟨ownHead_admitted s i hj hready hp,
-    read_releases s i _ digest hi hA hD (ownHead_admitted s i hj hready hp) (ownHead_covers s _ digest)⟩
+    read_releases s i _ digest compared hi hA hD (ownHead_admitted s i hj hready hp) (ownHead_covers s _ digest compared)⟩
 
 /-! ## M5 -/
 
@@ -433,18 +450,17 @@ theorem endingOf_task (s : State) (t : Task) (stands : Phase) (row : Row) (entry
   dsimp only [Id.run]
   split <;> rfl
 
-/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the
-implementer reported (`EngineWrite.gitHub`), and the core's own pull-request event, which carries the pull request the
-write left (`EventOK`), moves the implementing task on: an open pull request at the reported head ends no hold
-(`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation (`appliesImplementation`), so the
-core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the task) unless the merge's gate holds
-it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
+/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the task's
+implementing step reported in its own row (`stepRow`, `EngineWrite.gitHub`), and the core's own pull-request event,
+which carries the pull request the write left (`EventOK`), moves the implementing task on: an open pull request at the
+reported head ends no hold (`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation
+(`appliesImplementation`), so the core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the
+task) unless the merge's gate holds it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
 theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time) (pr : PullRequest) (hI : Inv s)
     (hi : i < s.tasks.length) (hidle : Idle (s.tasks.getD i default))
     (himp : phaseAt (s.tasks.getD i default) = Implementing)
     (hstep : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).2 = true)
-    (hhead : (rowAt s.rows (s.tasks.getD i default).id (rolePlace (s.tasks.getD i default) Implementer)
-      Implementer).commit = pr.head)
+    (hhead : (stepRow s (s.tasks.getD i default)).commit = pr.head)
     (hcommit : pr.head ≠ "") (hopen : pr.state = PullRequestOpen) (hmib : pr.mergedIntoIssueBase = false)
     (hnm : s.pullRequest.state ≠ PullRequestMerged) :
     let t := s.tasks.getD i default
@@ -462,7 +478,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hidleT : Idle t := hidle
   have himpT : phaseAt t = Implementing := himp
   have hstepT : (stepAt t t.«at»).2 = true := hstep
-  have hheadT : (rowAt s.rows t.id (rolePlace t Implementer) Implementer).commit = pr.head := hhead
+  have hhead' : (rowAt s.rows (s.tasks.getD i default).id (s.tasks.getD i default).«at»
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.role).commit = pr.head := hhead
   obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
@@ -470,7 +487,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     have := Release.index_eq_of_id hN hlt hi hid
     exact Prod.ext this hf
   have hG : GitHubWrite s pr s.rows s.tasks :=
-    ⟨fun h => absurd h hnm, rfl, fun _ _ => rfl, rfl,
+    ⟨⟨fun h => absurd h hnm, fun _ h => absurd (hopen.symm.trans h) (by decide)⟩, rfl, fun _ _ => rfl, rfl,
       fun _ _ => ⟨rfl, fun h => ⟨h, rfl⟩, fun h => h.elim Or.inl fun h' => Or.inr (Or.inl h')⟩⟩
   refine ⟨EngineWrite.gitHub s pr s.linked s.rows s.tasks hG, ?_, ?_⟩
   · unfold EventOK
@@ -494,8 +511,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
       unfold pullRequestEvent
       simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
-        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true, hl,
-        Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
+        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, stepRow, hhead', hc, Bool.false_and, beq_self_eq_true,
+        hl, Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>
@@ -581,7 +598,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   intro t t' s'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
@@ -632,7 +649,7 @@ theorem mergeQueued_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   obtain ⟨hidle, hph, hopen⟩ := hq'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
@@ -790,6 +807,31 @@ info: 'Workflow.Progress.startReadyJoin_releases' depends on axioms: [propext, C
 info: 'Workflow.Progress.engineMove_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms engineMove_releases
+
+/-! ## The hold for a verifying -/
+
+/-- `heldByVerifying`: the verifying's end, after which the next `Settle`'s first pass (`releaseVerifying`, Go's
+`settle.go`) finds no task verifying and ends the wait of each task that waits for a verifying: it runs and waits for its
+attestation again, or passed and waits for nothing (`releasedTask`), so the passes after it read it as the verifying
+held back (LEGION's ruling (a)). -/
+theorem heldByVerifying_releases (C : Stepping) (hv : aTaskVerifies C.s.tasks = false) (j : Nat)
+    (hw : (C.s.tasks.getD j default).wait = WaitVerifying) :
+    (releaseVerifying C).s.tasks.getD j default = releasedTask (C.s.tasks.getD j default) ∧
+      ((releaseVerifying C).s.tasks.getD j default).wait ≠ WaitVerifying := by
+  have hj : j < C.s.tasks.length := by
+    refine Classical.byContradiction fun hj => ?_
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hj)] at hw
+    exact absurd hw (by decide)
+  have he : (releaseVerifying C).s.tasks.getD j default = releasedTask (C.s.tasks.getD j default) := by
+    rw [releaseVerifying_eq, if_neg (show ¬ (aTaskVerifies C.s.tasks = true) by rw [hv]; decide)]
+    show (C.s.tasks.map releasedTask).getD j default = _
+    simp [List.getD_eq_getElem?_getD, hj]
+  exact ⟨he, by rw [he]; exact releasedTask_wait _⟩
+
+/--
+info: 'Workflow.Progress.heldByVerifying_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms heldByVerifying_releases
 
 end Progress
 end Workflow

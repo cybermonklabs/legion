@@ -314,6 +314,7 @@ Each needs its image's push job, so it runs on main alone, once both legs are in
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
 It checks the index digest the same way before passing it to the attestation job.
+It then reads the index back by that digest, as a registry can answer `not found` for a manifest it has just written: up to six reads, after waits of 1, 2, 4, 8 and 16 seconds, and the job fails only when none of them finds it.
 The jobs use the runner's `docker buildx imagetools`, so they do not check out the repository or set up a builder, and they restore no cache (`cache-mode: none`), as every job that holds a credential.
 
 ## What the image attestation proves, and why attest stays in this file
@@ -638,19 +639,23 @@ So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image 
 version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
 the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
 which with one source writes a copy of the source's manifest rather than a new index, and fails
-unless the tag names that same digest. It tags only the index this run built and attested, never a
+unless the tag names that same digest. A registry can answer `not found`, or the digest a tag named
+before, for a moment after it writes the tag, so the step reads the tag up to six times, after waits
+of 1, 2, 4, 8 and 16 seconds, and fails unless one of those reads names the digest; it writes the
+tag once. It tags only the index this run built and attested, never a
 newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit
 `legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
 of the Dispatch release it is paired with, not a release order of its own. `latest` and its
 annotation stay as they are for their readers. A failure of this step leaves the release whole. A
 failed attestation check comes before any registry write, so this attempt writes no version tag,
 though one that an earlier attempt of the same release wrote stays. From `imagetools create` on, a
-failure can leave the tag written: a client error after the registry accepted the write, a failed
-read-back, or a digest mismatch, which leaves the tag naming another digest.
+failure can leave the tag written: a client error after the registry accepted the write, a
+read-back that found no tag in all six reads, or a digest mismatch, which leaves the tag naming
+another digest.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
-The release just tagged is the previous build every pull request and merge group from now on
+The release just tagged is the previous build every merge group and train from now on
 resolves for the release-comparison targets of ci.yaml's test-x86_64 legs, and those legs only
 restore it: the fill of this push in .github/workflows/ci-caches.yaml ran before the tag existed
 and built the release before. So the
@@ -659,6 +664,53 @@ workflow_dispatch made with release_publish's GITHUB_TOKEN creates a run, and ac
 the token make it. Plain gh, as release_publish runs no script but release-push.sh
 (check-release-credentials.sh rule 1). A refused dispatch costs builds, not the release, so it warns
 and the job goes on.
+
+## Why release_publish pushes the release-pin branch
+
+The cacheable two-build test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test runs
+beside the release that packages/envoy/scripts/dispatch-build-pins.txt pins as
+PREVIOUS_RELEASE_COMMIT, built by Bazel from that commit, so Bazel reuses its result while nothing
+it reads changes. A release must move that pin, or the test keeps pairing each change with an older
+release. So the Tag release step, after it pushes the tag, runs `release-push.sh push-pin <tag>`:
+it writes the one commit that moves the line to this release's commit, on that commit, force-pushes
+it to the branch release-pin with the same deploy key, and reads the branch back. It first reads
+what main pins: where main already pins a commit this release's commit is an ancestor of (a re-run
+of an older release's job after the pin pull request merged and its branch was deleted), push-pin
+pushes nothing and says so in a notice. Then it reads what the branch pins: where the branch's head
+is the pin commit of a later release (the commit `release-push.sh pin-commit` gives the
+legion-envoy-v* tag that names the commit it pins), it leaves the branch there. Any other head,
+one nobody's release job wrote among them, is replaced. So the pin never moves back.
+
+One branch for every release, moved to each: a branch for each tag would leave a branch behind for
+every release nobody merged in time, and the pull requests from them would conflict with each
+other. INFRA's controller opens or updates the one pull request from release-pin (INFRA-7803's
+spec, "Who moves the pins"); no workflow opens it, because GitHub starts no workflow run for a pull
+request opened with GITHUB_TOKEN, so such a pull request could never pass its own checks. The
+commit is written with the release commit's own dates, a fixed author and no signature, so the
+commit for a release is one value, which `release-push.sh pin-commit <tag>` prints with no key, and
+a refused push is an ::error:: naming the head the branch holds instead. The title's type is `ci`,
+which release-bump.sh does not count, so merging that pull request cuts no release of its own.
+Each pin commit sits on its own release commit, so one race leaves a conflict: when a release's
+commit reaches main before the open pin pull request merges, and that release's job pushes the
+branch after the merge, the new pull request moves the pin from the old value against main's newer
+one and conflicts; the next release whose commit comes after the merge writes a clean one.
+
+No ruleset protects release-pin, so anyone with push access can move it between releases. The
+rule for whoever opens or updates the release-pin pull request: do so only when release-pin's head
+equals `release-push.sh pin-commit <the newest legion-envoy-v* tag>` (the first of `git tag --list
+'legion-envoy-v*' --sort=-v:refname`), run in a clone that holds the tags; otherwise report the
+head and leave the pull request alone.
+
+The pin push shares the one step that holds the deploy key, so it adds no step with a credential.
+check-release-credentials.sh rule 1 names it beside push-tag as a push that step may make, and
+refuses any other command there but release-push.sh tag and an echo of a ::warning:: line. Its
+merge reruns the tests that read the pin once; the merge group keeps no guard that refuses a stale
+pin. Until it merges, the scheduled run's
+dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
+uncached, and the release dispatch below compares the release with the one before it. A refused
+pin push warns and leaves the release whole: the step goes on past push-pin's ::error::, so the
+cache fill, the attestation and the GitHub release still run, and a re-run of the job writes the
+same commit and pushes it again.
 
 ## Why release_publish dispatches the release comparison at the tag it pushed
 

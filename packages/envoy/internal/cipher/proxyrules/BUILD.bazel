@@ -63,7 +63,10 @@ go_test_part(
         "/tmp/proxyrules-fuzzcache",
     ],
     data = glob(["testdata/**"]) + [":airlock_model"],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
@@ -136,7 +139,10 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
@@ -146,15 +152,15 @@ with_tools_test(
     ],
 )
 
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
+# The nested models command validates the airlock model's directory, fault patches,
+# patch targets and fuzz corpus before it selects the fixture model.
 # keep
 filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest:all_files",
-    ],
-    visibility = ["//visibility:public"],
+    name = "manifest_paths",
+    srcs = ["airlock.go"] + glob([
+        "lean/**",
+        "testdata/fuzz/FuzzAirlock/**",
+        "testdata/mutants/*.patch",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

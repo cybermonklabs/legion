@@ -1192,11 +1192,6 @@ export function createLegionTool(deps: {
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
         "Do what the refusal's own message says. " +
-        "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
-        "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
-        "under it now. Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, " +
-        "to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. " +
-        "Or, where the ancestor is not the tree's root, call the same operation again once it has closed. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
@@ -1218,8 +1213,9 @@ export function createLegionTool(deps: {
         "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
         "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
         "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
-        "assignment: after each push to that pull request, assign_review its new head again; a launch at a head GitHub no " +
-        "longer answers waits up to 3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
+        "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +
+        "GitHub still counts needs no new assignment after a push. A launch at a head GitHub no longer answers waits up to " +
+        "3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
         "and your notice of that failure names the head GitHub answers. An assign_review the daemon records also retries " +
         "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
         "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +

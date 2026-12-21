@@ -112,7 +112,7 @@ describe("envoyToolSpecs", () => {
     const subscribe = envoyToolSpecs.find((spec) => spec.name === "envoy_subscribe");
 
     expect(subscribe?.description).toContain("agent.<session_id>");
-    expect(subscribe?.description).toContain("role.<role>");
+    expect(subscribe?.description).toContain("notifications.role.<role> (publish-to");
     expect(subscribe?.description).toContain("github.<owner>.<repo>.pr.<n>.>");
     for (const subject of ["pr.<n>.comment", "pr.<n>.review", "pr.<n>.mention", "pr.<n>.checks"]) {
       expect(subscribe?.description).toContain(subject);
@@ -131,6 +131,9 @@ describe("envoyToolSpecs", () => {
     expect(namesMissing(subscribe?.description ?? "", lifecycle)).toEqual([]);
     expect(subscribe?.description).toContain("<subject>.>");
     expect(subscribe?.description).toContain("workflow.<file>.<action>");
+    expect(subscribe?.description).toContain("only a topic that names ci receives one");
+    expect(subscribe?.description).toContain("github.<owner>.<repo>.> does not");
+    expect(subscribe?.description).toContain("github.<owner>.<repo>.ci.> does");
     expect(namesWhole(subscribe?.description ?? "", "pr.<n>.check")).toBe(false);
     expect(subscribe?.description).not.toContain("pr.<n>.ci");
     expect(subscribe?.description).not.toContain("pr.<n>.checks.settled");
@@ -654,6 +657,19 @@ describe("sessionsOnMachine", () => {
   test("no filter lists every session", () => {
     expect(sessionsOnMachine(sessions, undefined)).toEqual(sessions);
     expect(sessionsOnMachine(sessions, "")).toEqual(sessions);
+  });
+
+  test("finds a session by the machine label its launch named, and still by its host and listener", () => {
+    const inPod = {
+      ...session("ses_in_pod", "gke", "example-pod-a"),
+      machine_label: "example-devpods",
+    };
+    const all = [...sessions, inPod];
+
+    expect(sessionsOnMachine(all, "example-devpods")).toEqual([inPod]);
+    expect(sessionsOnMachine(all, "example-pod-a")).toEqual([inPod]);
+    expect(sessionsOnMachine(all, "gke")).toEqual([inPod]);
+    expect(sessionsOnMachine(all, "devbox")).toEqual([onDevbox]);
   });
 
   test("a session an earlier listener reported with no host still matches its listener", () => {

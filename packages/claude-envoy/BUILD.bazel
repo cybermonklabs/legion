@@ -1,4 +1,5 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _PACKAGE = glob(
     ["**"],
@@ -13,7 +14,8 @@ _PACKAGE = glob(
 # plugin is built from, and
 # .github/scripts/release-push.sh, whose check-built it runs.
 _BUILD_DATA = _PACKAGE + [
-    "//:reads_claude_envoy_build",
+    # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
+    "//:.github/workflows/release.yaml",
     "//.github/scripts:reads_claude_envoy_build",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
@@ -22,6 +24,14 @@ _BUILD_DATA = _PACKAGE + [
     "//packages/pi-shared:srcs",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
+]
+
+# The root files the tests read: tests/envoy-channel-server.test.ts imports both marketplace
+# manifests, and tests/answers-claude.test.ts runs the Claude Code release the pin names.
+_ROOT_FILES = [
+    "//:.agents/plugins/marketplace.json",
+    "//:.claude-code-pin",
+    "//:.claude-plugin/marketplace.json",
 ]
 
 # What a target that packs or probes the install reads beside its data: the install's inputs
@@ -33,10 +43,9 @@ _BUILD_DATA = _PACKAGE + [
 _PACKS = ["//:bun_install_inputs"]
 
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their
-# own and run (with scripts/daemon-contract.sh beside them), the marketplace manifests, the Claude
-# Code pin, the test helpers of envoy-client and pi-shared, and contracts' fixtures.
-_TEST_DATA = _BUILD_DATA + [
-    "//:reads_claude_envoy",
+# own and run (with scripts/daemon-contract.sh beside them), the root files above, the test helpers
+# of envoy-client and pi-shared, and contracts' fixtures.
+_TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
     "//.github/actions/private-names-packed-plugin:all_files",
     "//.github/scripts:reads_claude_envoy",
     "//packages/contracts:reads_claude_envoy",
@@ -78,11 +87,14 @@ bun_script_test(
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# resources:memory: its processes held 1,084 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:56Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["resources:memory:1200"],
 )
 
 # Job test-arm64: the release's build and check of the plugin
@@ -116,17 +128,19 @@ _ALONE = [
     "tests/codex-real.test.ts",
 ]
 
+# The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
+# (--path-ignore-patterns in its bun_args).
+_BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
+
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
 # build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
 # the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE; bun_test_alone
-# runs them. They stay in this copy because tests/transpiler-cache.test.ts scans every .ts file
-# under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
-# targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
-# four-CPU runner.
-# tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
-# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
-# daemon is outside the sandbox's mounts, so the target runs outside it.
+# refusing on GitHub Actions without it. This command excludes the files of _ALONE, which
+# bun_test_alone runs, and _BUILD_INPUTS_TEST, which bun_test_build_inputs runs. They stay in this
+# copy because tests/transpiler-cache.test.ts scans every .ts file under tests/ for the Bun
+# processes it starts and expects open-asks-hook.test.ts among them. bun_test and bun_test_alone
+# reserve all four CPUs (cpu:4), so neither runs beside another test on a leg's four-CPU runner.
+# The runner's Docker daemon is outside the sandbox's mounts, so the target runs outside it.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -137,10 +151,17 @@ bun_test(
         ["**/*.test.ts"],
         # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
         # case), so no CI run reports its opt-in skip as a pass.
-        exclude = _ALONE + ["tests/codex-shared-real.test.ts"],
+        exclude = _ALONE + [
+            "tests/codex-shared-real.test.ts",
+            _BUILD_INPUTS_TEST,
+        ],
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    data = _TEST_DATA + _ALONE + _PACKS,
+    bun_args = [
+        "--path-ignore-patterns",
+        _BUILD_INPUTS_TEST,
+    ],
+    data = _TEST_DATA + _ALONE + _PACKS + [_BUILD_INPUTS_TEST],
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     store_in_copy = True,
@@ -200,8 +221,8 @@ bun_test(
 # refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
-    srcs = ["tests/build-inputs.test.ts"],
-    bun_args = ["tests/build-inputs.test.ts"],
+    srcs = [_BUILD_INPUTS_TEST],
+    bun_args = [_BUILD_INPUTS_TEST],
     data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
     store_in_copy = True,
@@ -219,10 +240,9 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_DATA + _PACKS + [
+    data = _BUILD_DATA + _ROOT_FILES + _PACKS + [
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
-        "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
     ],
 )
@@ -314,7 +334,10 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
-    visibility = ["//packages/pi-envoy:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
 )
 
 # //packages/pi-envoy:bun_test's retention regression checks this entry file's readability in the
@@ -342,24 +365,8 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # The guides' layout target reads this package's architecture.
 exports_files(

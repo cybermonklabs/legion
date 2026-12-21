@@ -218,7 +218,7 @@ func writeNewerBuildCommand(dir string, newer int) (cmdtest.Command, error) {
 	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
 		return empty, fmt.Errorf("write the overlay: %w", err)
 	}
-	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-overlay", overlayFile}}, nil
+	return cmdtest.Command{Name: "envoy-dispatch-newer", Flags: []string{"-tags", serverTag, "-overlay", overlayFile}}, nil
 }
 
 // raisedManifest is body, blocks.json, raised to the schema version newer and declaring the typed

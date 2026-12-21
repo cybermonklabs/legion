@@ -548,13 +548,12 @@ func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []
 // conflict notice owed to that claim, the ask of the merge, the hold and the claim the hold is
 // addressed to, and the phase's task with the reviewer's round it names each take that one read
 // (claimReady). The tester's own claim is held for the implementer's merge, so its ready reaches
-// the hold's address (tellRole); a claim that also works the implementer's step is asked the merge
-// again, which reads the asked role's worker; a reviewer with nothing pending is given its
-// phase's resume task, which names its round; and a reviewer behind the entry its row names, which
-// stores no task of it, is sent the phase's resume task at that entry (sendOwedEntry), which names
-// its round from that row. On a stored plan the resume task writes the reports of the steps before
-// from that read too (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1
-// reported, is told that report, level with its entry and behind it alike.
+// the hold's address (tellRole); a reviewer with nothing pending is given its phase's resume task,
+// which names its round; and a reviewer behind the entry its row names, which stores no task of it,
+// is sent the phase's resume task at that entry (sendOwedEntry), which names its round from that row.
+// On a stored plan the resume task writes the reports of the steps before from that read too
+// (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1 reported, is told
+// that report, level with its entry and behind it alike.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
@@ -597,14 +596,6 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 		}
 		if got := mergeForwardMessages(t, pool)[before:]; len(got) != 1 || got[0].Step != record.MergeForwardHold {
 			t.Fatalf("the tester's ready queued %+v, want its hold", got)
-		}
-	})
-	t.Run("a claim that also works the implementer's step", func(t *testing.T) {
-		pool := testerHeldWhileTheImplementerMerges(t)
-		asksDelivered(t, pool, 1)
-		rerunsUnder(t, pool, "LEGION-208", 1, plan.DefaultTask, todaysPlaces()[claim.RoleTester], seededClaim(t, claim.RoleImplementer))
-		if reads := ready(t, pool, claim.RoleTester); reads != 1 {
-			t.Fatalf("the tester's ready read the phases rows %d times, want once", reads)
 		}
 	})
 	t.Run("a reviewer given its phase's resume task", func(t *testing.T) {
@@ -1921,8 +1912,8 @@ func TestAConflictSecondReadIsNeverOneMadeBeforeTheFirst(t *testing.T) {
 // whichever merge forward replaced it. The base can move again while
 // the issue stands in testing, so the head the first merge forward left can conflict in its turn
 // and be merged forward again: the tester's completion at the head the first merge replaced is
-// refused HANDOFF_HEAD_MERGED_FORWARD while the second merge forward is asked and after it lands,
-// and records and moves nothing.
+// refused HANDOFF_HEAD_MERGED_FORWARD after the second merge forward lands, and records and moves
+// nothing.
 // Both asks are the tester's round's, which a daemon before this one made (legacyRoundAsk).
 func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t *testing.T) {
 	t.Parallel()
@@ -1960,10 +1951,6 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t
 		}
 		entryStands(t, pool, claim.RoleTester, entry, "the completion at the head the first merge replaced")
 	}
-
-	t.Run("while the second merge forward is asked", func(t *testing.T) {
-		refusedAtTheFirstReplacedHead(t, secondMergeForward(t))
-	})
 
 	t.Run("after the second merge forward lands", func(t *testing.T) {
 		pool := secondMergeForward(t)
@@ -2488,4 +2475,93 @@ func TestAKeyedAgentOfAPlansRoleIsAskedAgainAtTheReadyOfALegionRolesStep(t *test
 	if got, want := mergeForwardMessages(t, pool)[before:], []record.MergeForwardMessage{sentAgain(asked, 2)}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the ready of launch 2 of the tester's step's claim queued %+v, want %+v", got, want)
 	}
+}
+
+// A merged pull request merges nothing more, so the record of its merge (merged) keeps no conflict
+// of its head with its base: neither a confirmed conflict (record.PullRequest.ConflictingHead) nor
+// a first conflicting read still waiting for its second (ConflictRead). That holds for a merge
+// GitHub made while the issue is held from merging, at the conflicting head or at a later one, and
+// for the merge of a row its issue left on another repository, which is written on that row alone.
+// Each case first holds the conflict on the record: the control that the merge is what clears it.
+func TestAMergedPullRequestKeepsNoConflict(t *testing.T) {
+	t.Parallel()
+	const mergeSHA = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, tc := range []struct {
+		name      string
+		confirmed bool
+		head      string
+	}{
+		{"confirmed at the merged head", true, conflictHead},
+		{"first read of the merged head", false, conflictHead},
+		{"confirmed at the head the merge replaced", true, forwardHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("ci"))
+			if tc.confirmed {
+				confirmsConflict(t, pool, nil)
+			} else {
+				applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(nil))
+			}
+			holdFrom(t, pool, "LEGION-208", phase.Merging)
+			held := recordedPR(t, pool, "LEGION-208")
+			first := held.ConflictRead != nil && held.ConflictRead.Head == conflictHead
+			if tc.confirmed && (held.ConflictingHead != conflictHead || held.ConflictRead != nil) ||
+				!tc.confirmed && (held.ConflictingHead != "" || !first) {
+				t.Fatalf("UNKNOWN: held from merging, the record holds conflicting head %q and first read %+v, want the conflict of %s confirmed %t: the case's premise",
+					held.ConflictingHead, held.ConflictRead, conflictHead, tc.confirmed)
+			}
+			engine := readsAfter(2 * time.Minute)
+			// The merge into verifying opens no production check: the record of the merge is what
+			// this test reads.
+			engine.cfg.ProductionCheckRole = ""
+			applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42,
+				HeadSHA: tc.head, MergeSHA: mergeSHA, MergedAt: engine.now()})
+			pr := recordedPR(t, pool, "LEGION-208")
+			if pr.State != record.PullRequestMerged || pr.HeadSHA != tc.head || pr.MergeSHA != mergeSHA {
+				t.Fatalf("UNKNOWN: the record after the merge is %s at %s (%s), want merged at %s (%s): the case's premise",
+					pr.State, pr.HeadSHA, pr.MergeSHA, tc.head, mergeSHA)
+			}
+			if pr.ConflictingHead != "" || pr.ConflictRead != nil {
+				t.Errorf("the merged record keeps conflicting head %q and first conflicting read %+v, want neither", pr.ConflictingHead, pr.ConflictRead)
+			}
+		})
+	}
+
+	t.Run("a row its issue left on another repository", func(t *testing.T) {
+		t.Parallel()
+		const leftRepo = "acme/widgets"
+		pool := migratedPool(t)
+		root := record.Issue{Key: "LEGION-208", Repo: leftRepo, DefaultBranch: "main", GitHubRepo: leftRepo, Tree: "LEGION-208",
+			Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+		seedAt(t, pool, root, phase.Merging)
+		seedTreeLifecycle(t, pool, root.Key)
+		// A conflict confirmed at the head before a push, and a first conflicting read of the
+		// pushed head, as the reads leave them while the pull request was the issue's.
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: leftRepo, Number: 4251,
+			Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Failing: []string{}, ConflictingHead: conflictHead,
+			ConflictRead: &record.ConflictRead{Head: forwardHead, Base: "main", At: firstConflictRead}})
+		var corrected bool
+		seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+			corrected, err = record.NewStore().CorrectIssueRepository(t.Context(), tx, root.Key, "sjawhar/legion", "main", "sjawhar/legion", linkedAt)
+			return err
+		})
+		if !corrected {
+			t.Fatalf("UNKNOWN: the record of %s was already on sjawhar/legion: the case's premise", root.Key)
+		}
+		if left := storedPullRequest(t, pool, leftRepo, 4251); left == nil || left.State != record.PullRequestOpen ||
+			left.ConflictingHead != conflictHead || left.ConflictRead == nil {
+			t.Fatalf("UNKNOWN: before the merge the left row is %+v, want it open with both conflicts: the case's premise", left)
+		}
+		engine := readsAfter(2 * time.Minute)
+		applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: leftRepo, Number: 4251,
+			HeadSHA: forwardHead, MergeSHA: mergeSHA, MergedAt: engine.now()})
+		left := storedPullRequest(t, pool, leftRepo, 4251)
+		if left == nil || left.State != record.PullRequestMerged || left.MergeSHA != mergeSHA {
+			t.Fatalf("UNKNOWN: the left row after the merge is %+v, want it merged (%s): the case's premise", left, mergeSHA)
+		}
+		if left.ConflictingHead != "" || left.ConflictRead != nil {
+			t.Errorf("the merged left row keeps conflicting head %q and first conflicting read %+v, want neither", left.ConflictingHead, left.ConflictRead)
+		}
+	})
 }

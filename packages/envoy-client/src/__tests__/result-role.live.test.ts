@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -162,6 +163,8 @@ describe.skipIf(!dispatchStackEnabled)(
       });
 
     beforeAll(async () => {
+      // The deadline of the stack's waits to come up: this hook's own timeout, below.
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
       // The count's control: one write that names a role, so the count has a sample to read and
@@ -183,7 +186,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "", session: NO_ROLE })]);
@@ -199,7 +202,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
@@ -215,7 +218,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: unsent(issue) });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
