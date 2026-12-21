@@ -1684,14 +1684,18 @@ def failBesideRequest : State :=
 keeps the failed tasks its report named, so fail evidence the report did not name is GitHub's (the core writes it where
 a request made the report fail, `attestationsKept`) and fails nothing: the report with no verdict passes `m`'s review,
 and `m`, which merges nothing, passes its line. The report that names `a` beside the same request is the report's own
-fail of work on main, which goes on: `m` passes its line as well. Before 2c7f7caf the evidence beside a request, with no
-explicit fail, left `m` waiting for its attestation, to be joined again (ed817aac). The controls are
-`handler_named_fail_off_main` and `handler_request_fail_off_main`. -/
+fail of work on main, which goes on: `m` passes its line as well. And with no request, fail evidence of `a`, off main,
+that the report did not name returns nothing: `a` stays passed. Before 2c7f7caf the evidence beside a request, with no
+explicit fail, left `m` waiting for its attestation, to be joined again (ed817aac), and evidence beside no request was
+read as the report's own fail, returning `a`. The controls are `handler_named_fail_off_main` and
+`handler_request_fail_off_main`. -/
 theorem handler_request_fail_on_main :
     ((reviewHandler failBesideRequest 200 comment).1.tasks.getD 1 default).state ≠ TaskRunning ∧
     ((reviewHandler { failBesideRequest with
         rows := failBesideRequest.rows.map fun x => { x with failedTasks := ["a"] } } 200 comment).1.tasks.getD 1
-      default).state ≠ TaskRunning := by
+      default).state ≠ TaskRunning ∧
+    ((reviewHandler { namedFail with rows := [reportedRow] } 200 comment).1.tasks.getD 0 default).state =
+      TaskPassed := by
   decide +kernel
 
 /-- **The control.** The same request beside no fail evidence: the report with no verdict names nothing, so it passes,
