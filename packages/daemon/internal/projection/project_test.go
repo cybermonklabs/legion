@@ -1477,9 +1477,9 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 }
 
-// coreJudge stands in for the workflow core's judge of a review round (RoundJudge): it answers
-// waiting for each pull request waiting names by repository and number, or for every one where
-// every, and records each round it was asked about as `issue/task/repo#number`.
+// coreJudge stands in for the workflow core's judge of an issue's review rounds (RoundJudge): it
+// answers waiting for each pull request waiting names by repository and number, or for every one
+// where every, and records each round it was asked about as `issue/task/repo#number`.
 type coreJudge struct {
 	waiting map[string]bool
 	every   bool
@@ -1487,9 +1487,13 @@ type coreJudge struct {
 	asked   []string
 }
 
-func (j *coreJudge) RoundWaitsOnMergeState(_ context.Context, _ pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
-	j.asked = append(j.asked, fmt.Sprintf("%s/%s/%s#%d", issue, task, pr.Repo, pr.Number))
-	return j.every || j.waiting[fmt.Sprintf("%s#%d", pr.Repo, pr.Number)], j.fails
+func (j *coreJudge) RoundsWaitOnMergeState(_ context.Context, _ pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error) {
+	waits := map[string]bool{}
+	for task, pr := range rounds {
+		j.asked = append(j.asked, fmt.Sprintf("%s/%s/%s#%d", issue, task, pr.Repo, pr.Number))
+		waits[task] = j.every || j.waiting[fmt.Sprintf("%s#%d", pr.Repo, pr.Number)]
+	}
+	return waits, j.fails
 }
 
 // An issue's view carries a mergeWait object for exactly the review rounds the workflow core judges

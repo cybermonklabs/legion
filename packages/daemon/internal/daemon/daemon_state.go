@@ -196,9 +196,9 @@ type source struct {
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
 	// daemon with no workflow, which weighs no architect and serves no arm.
 	architectStalls architectStallReader
-	// rounds is the workflow core's judge of whether a review round waits on GitHub's merge state
-	// (workflow.Engine.RoundWaitsOnMergeState, over the rule the engine's ask for a read of that
-	// state reads too), which decides each `mergeWait` the state serves (projection.Inputs.Rounds);
+	// rounds is the workflow core's judge of whether an issue's review rounds wait on GitHub's merge
+	// state (workflow.Engine.RoundsWaitOnMergeState, over the rule the engine's ask for a read of
+	// that state reads too), which decides each `mergeWait` the state serves (projection.Inputs.Rounds);
 	// nil for a daemon with no workflow, which runs no review round and serves no wait.
 	rounds projection.RoundJudge
 	// stateRun is the id of this daemon run, the `run` every state message it publishes carries

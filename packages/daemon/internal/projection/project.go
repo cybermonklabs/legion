@@ -101,14 +101,15 @@ type Inputs struct {
 	Rounds RoundJudge
 }
 
-// RoundJudge is the workflow core's judge of a review round as the state reads it
-// (workflow.Engine.RoundWaitsOnMergeState): whether the round of task of issue, task "" for an
-// issue with no plan rows, stands and waits on GitHub's merge state for pr, the task's own pull
-// request or one it links, as the record holds it in tx. The engine asks the core for a read of that
-// state wherever this holds (the core's RoundReadOwed, over the same approval), so the state serves
-// a wait only for rounds the daemon reads GitHub for.
+// RoundJudge is the workflow core's judge of an issue's review rounds as the state reads them
+// (workflow.Engine.RoundsWaitOnMergeState): for each task in rounds, task "" for an issue with no
+// plan rows, whether its round stands and waits on GitHub's merge state for the pull request rounds
+// names for it, the task's own or one it links, all on one load of the issue's state as the record
+// holds it in tx. The engine asks the core for a read of that state wherever this holds (the core's
+// RoundReadOwed, over the same approval), so the state serves a wait only for rounds the daemon
+// reads GitHub for.
 type RoundJudge interface {
-	RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error)
+	RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error)
 }
 
 // rounds is the judge of the review rounds a projection serves waits for (Inputs.Rounds) with the
@@ -118,21 +119,14 @@ type rounds struct {
 	tx    pgx.Tx
 }
 
-// mergeWait is what the review round of task of issue waits on from GitHub for pr
-// (mergeWaitView), nil where it waits on nothing: where the round is not open as the record holds
-// it (open: record.Issue.ReviewRoundOpen, read for the task), there is no pull request, or the
-// workflow core judges that the round does not wait on GitHub's merge state for pr (RoundJudge).
-// reviewer is the reviewer's row as it bears on pr, whose decision carries the marks a stuck round
-// was told by.
-func (r rounds) mergeWait(ctx context.Context, issue, task string, open bool, reviewer record.PhaseRow, pr *record.PullRequest) (*api.MergeWaitView, error) {
-	if !open || pr == nil || r.judge == nil {
+// waiting is which of the open review rounds of issue, the pull request each is on by task, the
+// workflow core judges waiting on GitHub's merge state (RoundJudge), asked once for the issue so
+// its state is loaded once; none where open is empty or there is no judge.
+func (r rounds) waiting(ctx context.Context, issue string, open map[string]record.PullRequest) (map[string]bool, error) {
+	if len(open) == 0 || r.judge == nil {
 		return nil, nil
 	}
-	waits, err := r.judge.RoundWaitsOnMergeState(ctx, r.tx, issue, task, *pr)
-	if err != nil || !waits {
-		return nil, err
-	}
-	return mergeWaitView(reviewer, pr), nil
+	return r.judge.RoundsWaitOnMergeState(ctx, r.tx, issue, open)
 }
 
 // ObservedInputs are the facts the observed view's part of the state is built from (Observe): the
@@ -263,8 +257,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// what each pull request remembers of its settled heads, since the state shows none of it and
 	// writes no record back. An issue holding no row has no entry, which reads as the empty list, the
 	// empty set, the nil merge, no task's pull request and the empty gates. The one read the loop
-	// makes is the workflow core's judge of a review round that is open and has a pull request
-	// (Inputs.Rounds, rounds.mergeWait), which reads that issue's state as the core holds it.
+	// makes is the workflow core's judge of an issue whose review rounds are open with a pull
+	// request (Inputs.Rounds, rounds.waiting): one load of that issue's state for all its rounds.
 	coreRounds := rounds{judge: in.Rounds, tx: in.Tx}
 	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
 	if err != nil {
@@ -611,21 +605,40 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// record ranks for the task need not be the pull request the task's run works on. An issue
 		// with no plan rows serves the wait of the phase it stands in, on the newest open member
 		// of its review round, else its merge (roundPullRequest), so a linked draft cannot hide a
-		// member's wait.
+		// member's wait. The issue's open rounds are judged together, on one load of its state.
 		if len(tasks) == 0 {
 			waitPR := roundPullRequest(set, merge)
-			if view.MergeWait, err = coreRounds.mergeWait(ctx, issue.Key, "", issue.ReviewRoundOpen(), reviewerOn(reviewer, waitPR, merge), waitPR); err != nil {
-				return api.State{}, err
+			if issue.ReviewRoundOpen() && waitPR != nil {
+				waiting, err := coreRounds.waiting(ctx, issue.Key, map[string]record.PullRequest{"": *waitPR})
+				if err != nil {
+					return api.State{}, err
+				}
+				if waiting[""] {
+					view.MergeWait = mergeWaitView(reviewerOn(reviewer, waitPR, merge), waitPR)
+				}
 			}
 		} else {
+			var open map[string]record.PullRequest
+			for i := range tasks {
+				task := &tasks[i]
+				if pr := prs.Tasks[task.Task]; pr != nil && taskRoundOpen(&issue, task, acts[issue.Key][task.Task], entriesByIssue[issue.Key]) {
+					if open == nil {
+						open = make(map[string]record.PullRequest, len(tasks)-i)
+					}
+					open[task.Task] = *pr
+				}
+			}
+			waiting, err := coreRounds.waiting(ctx, issue.Key, open)
+			if err != nil {
+				return api.State{}, err
+			}
 			var merging string
 			var merges, mergingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
-				if view.Tasks[i], err = taskView(ctx, coreRounds, &issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken); err != nil {
-					return api.State{}, err
-				}
+				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns,
+					projectToken, waiting[task.Task])
 				if task.State == record.TaskRunning {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
@@ -1407,7 +1420,7 @@ func checkView(check record.ProductionCheck) api.CheckView {
 }
 
 // mergeWaitView is what a review round that waits on GitHub's merge state for pr waits on
-// (api.MergeWaitView): a round the workflow core judges waiting (rounds.mergeWait), every one of
+// (api.MergeWaitView): a round the workflow core judges waiting (rounds.waiting), every one of
 // which the engine asks a read for (the core's RoundReadOwed, mergeStateOwed), so the view carries
 // the object only for rounds the daemon is reading for. pr is a task's own pull request
 // (taskView), and for an issue with no plan rows the newest open member of its review round else its
@@ -1543,12 +1556,12 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 	return entry, given, role
 }
 
-// taskView is task of issue as the state serves it (api.TaskView), with the wait its review round
-// serves where the workflow core judges the round waiting (coreRounds, rounds.mergeWait).
-func taskView(ctx context.Context, coreRounds rounds, issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) (api.TaskView, error) {
-	// The task-act read omits every reported member of a join. Recover the lead step's phase
-	// from its run when all members reported but the round still waits on GitHub.
-	joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
+// taskAct is act, task's running step as the task-act read gives it, with the lead step's phase
+// recovered for a task at a join that holds the reviewer's step (joinedReview): the task-act read
+// omits every reported member of a join, so where all members reported the phase is read from the
+// task's latest run at its place among runs.
+func taskAct(issue *record.Issue, task *record.PlanTask, act record.RunningStep, runs []record.Run) (_ record.RunningStep, joinedReview bool) {
+	joinedReview = slices.Contains(issue.JoinedReviewTasks, task.Task)
 	if act.Phase == "" && joinedReview {
 		latest := int64(-1)
 		for _, run := range runs {
@@ -1560,6 +1573,31 @@ func taskView(ctx context.Context, coreRounds rounds, issue *record.Issue, task 
 			}
 		}
 	}
+	return act, joinedReview
+}
+
+// taskRoundOpen says whether task's review round is open as the record holds it, the round whose
+// wait on GitHub the workflow core is asked to judge (rounds.waiting): the task runs, waits for
+// nothing, and its step stands at reviewing or at a join that holds the reviewer's step
+// (record.Issue.ReviewRoundOpen, read for the task; taskAct over act and runs).
+func taskRoundOpen(issue *record.Issue, task *record.PlanTask, act record.RunningStep, runs []record.Run) bool {
+	act, joinedReview := taskAct(issue, task, act, runs)
+	if task.State != record.TaskRunning || task.StepWait != record.StepWaitNone || act.Phase != phase.Reviewing && !joinedReview {
+		return false
+	}
+	round := record.Issue{Phase: act.Phase}
+	if joinedReview {
+		round.JoinedReviewTasks = []string{task.Task}
+	}
+	return round.ReviewRoundOpen()
+}
+
+// taskView is task of issue as the state serves it (api.TaskView); waits says that the workflow
+// core judges its open review round waiting on GitHub's merge state for pr (rounds.waiting), whose
+// wait the view then serves.
+func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run,
+	project string, waits bool) api.TaskView {
+	act, _ = taskAct(issue, task, act, runs)
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
@@ -1598,18 +1636,11 @@ func taskView(ctx context.Context, coreRounds rounds, issue *record.Issue, task 
 	if pr != nil {
 		reviewer := reviewerOfTask(rows, runs, issue.Key, task.Task)
 		view.PullRequest = pullRequestView(pr, reviewer)
-		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && (act.Phase == phase.Reviewing || joinedReview) {
-			round := record.Issue{Phase: act.Phase}
-			if joinedReview {
-				round.JoinedReviewTasks = []string{task.Task}
-			}
-			var err error
-			if view.MergeWait, err = coreRounds.mergeWait(ctx, issue.Key, task.Task, round.ReviewRoundOpen(), reviewer, pr); err != nil {
-				return api.TaskView{}, err
-			}
+		if waits {
+			view.MergeWait = mergeWaitView(reviewer, pr)
 		}
 	}
-	return view, nil
+	return view
 }
 
 // pullRequestView is pr as the state serves it (api.PullRequestView), nil for none: the issue's
