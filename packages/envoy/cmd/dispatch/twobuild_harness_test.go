@@ -245,17 +245,24 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 // two builds; its binary keeps its current-build receipt, and its records name the control.
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	var current twoBuildExecutable
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
-		current = currentTwoBuildExecutable(t)
-	} else {
-		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	current := twoBuildCurrentBeside(t, build)
+	b := &twoBuilds{
+		dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)),
+		build:        build,
+		executable:   current,
 	}
-	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
-		executable: current}
 	requireEarlierBuildFirst(t, b)
 	return b
+}
+
+func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
+	t.Helper()
+	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+		return currentTwoBuildExecutable(t)
+	}
+	current := unstampedTwoBuildExecutable(t, "same-source-pair")
+	keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
+	return current
 }
 
 // laneDatabaseAfter keeps this tree's migration-order control unstamped: the lane page must
@@ -270,31 +277,18 @@ func laneDatabaseAfter(t *testing.T, build previousBuild) *store.Store {
 // in the test binary, in production's order, over rows the earlier build wrote. The earlier build
 // migrates the empty database, as the release before this tree migrated production's, and writes
 // rows through its own API (seedThroughTheEarlierBuild); the later one then migrates it forward
-// over those rows, as a rollout does (migrateInOrderOverSeededRows), so the earlier build boots on
+// over those rows, as a rollout does (migrateLaneDatabase), so the earlier build boots on
 // what production would hold, and every row of the suite runs over the seeded rows. A database the
 // later build migrated from empty, as storetest.Open's is for this tree, records the later
 // build's text of every migration as applied, which an earlier build that judges the applied text
 // refuses wherever the later one edits a migration it holds: the lane would be red for every pull
 // request that edits a shipped migration, its replaces line in place
-// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
-// this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
+// (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which
+// migrates its own database in the same order).
 func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrderOverSeededRows(t, url, earlier, later)
-		ctx := context.Background()
-		config, err := store.ConnConfig(url)
-		if err != nil {
-			return err
-		}
-		conn, err := pgx.ConnectConfig(ctx, config)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
-		return err
+		return migrateLaneDatabase(t, url, earlier, later)
 	})
 }
 
@@ -306,8 +300,8 @@ const lanePageEntry = "/assets/index-twobuild-lane.js"
 // stops it as a deploy does once it serves: the first migrates the empty database, as a release
 // before this one migrated production's, and each after it migrates the database forward, as each
 // rollout does. It writes no row of its own, so the database holds only what the binaries' boots
-// write; the lane's database is migrateInOrderOverSeededRows', which carries the earlier build's
-// seeded rows.
+// write; the lane's database is migrateLaneDatabase's, which carries the earlier build's seeded
+// rows.
 func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	t.Helper()
 	boot := laneBoots(t, url)
@@ -316,16 +310,28 @@ func migrateInOrder(t *testing.T, url string, binaries ...twoBuildExecutable) {
 	}
 }
 
-// migrateInOrderOverSeededRows is migrateInOrder of earlier and then later, with the earlier build
-// writing rows through its own API before it stops (seedThroughTheEarlierBuild): the later build's
-// migrations then run over those rows, as a rollout's run over what production holds.
-func migrateInOrderOverSeededRows(t *testing.T, url string, earlier, later twoBuildExecutable) {
+// migrateLaneDatabase boots earlier from empty, seeds through its API, and boots later over those
+// rows. It clears the arrival mark a boot before owner locking stamps (owner_lock_legacy_mark),
+// since tests start without one.
+func migrateLaneDatabase(t *testing.T, url string, earlier, later twoBuildExecutable) error {
 	t.Helper()
 	boot := laneBoots(t, url)
 	process := boot(earlier)
 	seedThroughTheEarlierBuild(t, process, url)
 	stop(t, process)
 	stop(t, boot(later))
+	ctx := context.Background()
+	config, err := store.ConnConfig(url)
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(ctx)
+	_, err = conn.Exec(ctx, "delete from owner_lock_legacy_mark")
+	return err
 }
 
 // laneBoots answers a start of one binary alone on the database url names, which returns once the

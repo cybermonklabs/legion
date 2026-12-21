@@ -1971,11 +1971,9 @@ var twoBuildCLIDir string
 // restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
 // storetest.RunProcesses, so no test pays for them: made by that test's OpenFilled,
 // restoreTemplate's write and fill of the short specs would be in the test's own time. So making
-// it here moves them out of that test, and saves no work. Every run of the binary that runs the
-// tests pays for it, 0.45 to 0.7 s in the pod, where the write and the fill took about 0.35 s in
-// the test's first leaf: the rest is the template's copy of Open's and storetest's checks of it.
-// That is paid by a run of other tests by name too, such as dispatch_alone_test's run of the rows
-// whose bound is on time, alone (BUILD.bazel). The tests run through mergewindowtest.Run, whose
+// it here moves the setup out of those tests. The two-build comparisons opt out: their
+// fixtures must be built by the servers under test, not by storetest's runner.
+// The tests run through mergewindowtest.Run, whose
 // origin each merge-window harness copies. Before the templates, RunProcesses takes the binary's
 // slots of the test connection budget for its tests and for up to
 // testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
@@ -2008,7 +2006,7 @@ func TestMain(m *testing.M) {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return m.Run()
-			}, issueSessionsBootTemplate, restoreTemplate)
+			}, os.Getenv("DISPATCH_TEST_LAZY_TEMPLATES") != "1", issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {

@@ -1222,18 +1222,19 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // templates on <host:port> after this binary's tests: <names>`, each database on the server whose
 // name begins with Open's scheme's prefix. Where a drop did not end it writes none.
 func Run(run func() int) int {
-	return runPackage(0, 0, func(int) int { return run() }, nil, nil, nil)
+	return runPackage(0, 0, func(int) int { return run() }, true, nil, nil, nil)
 }
 
 // RunProcesses is RunEager for a package whose tests start Dispatch server processes beside their
 // tests (cmd/dispatch): it takes, with the binary's tests, a slot for each of up to most processes
 // at once, and runs with no fewer than fewest however few slots it took (testdb.MainSlots), then
-// makes Open's template and each of filled's, as RunEager does. run gets how many processes it
+// makes Open's template and each of filled's as RunEager does, unless eager is false. In that case
+// every template is built only if a test asks for it. run gets how many processes it
 // may run at once after the take: the take's Processes, and most where Run takes nothing (no
 // server, -test.list) or the binary is a copy of one that holds slots. cmd/dispatch's TestMain
 // sizes its process slots by it (dispatchSlots).
-func RunProcesses(most, fewest int, run func(processes int) int, filled ...Filled) int {
-	return runPackage(most, fewest, run, nil, filled, nil)
+func RunProcesses(most, fewest int, run func(processes int) int, eager bool, filled ...Filled) int {
+	return runPackage(most, fewest, run, eager, nil, filled, nil)
 }
 
 // MainEager is Main for a package whose tests should not pay for its filled templates either:
@@ -1268,7 +1269,7 @@ func MainEagerFrom(m *testing.M, from []From, filled ...Filled) int {
 // keeps the error, and each test that asks for the template fails with it, as each test that asks
 // for one whose first maker failed does under Main. It makes nothing where Run makes nothing.
 func RunEager(run func() int, filled ...Filled) int {
-	return runPackage(0, 0, func(int) int { return run() }, nil, filled, nil)
+	return runPackage(0, 0, func(int) int { return run() }, true, nil, filled, nil)
 }
 
 // RunEagerFrom is RunEager with OpenFrom templates too: once Open's template is resolved it makes
@@ -1276,7 +1277,7 @@ func RunEager(run func() int, filled ...Filled) int {
 // template; OpenFrom with the same Key reuses the template without running Migrate again; it uses
 // RunEager's bounds, logging and failure handling, and makes nothing where Run makes nothing.
 func RunEagerFrom(run func() int, from []From, filled ...Filled) int {
-	return runPackage(0, 0, func(int) int { return run() }, from, filled, nil)
+	return runPackage(0, 0, func(int) int { return run() }, true, from, filled, nil)
 }
 
 // MainEagerBuilt is MainEager for a package whose tests pass Built templates to OpenBuilt: before
@@ -1294,16 +1295,16 @@ func MainEagerBuilt(m *testing.M, built ...Built) int { return RunEagerBuilt(m.R
 // RunEager's line for each of built's, whose time takes in each From it made first. Run drops each
 // template it made after run, each From among them, and never template1. With no built it is Run.
 func RunEagerBuilt(run func() int, built ...Built) int {
-	return runPackage(0, 0, func(int) int { return run() }, nil, nil, built)
+	return runPackage(0, 0, func(int) int { return run() }, true, nil, nil, built)
 }
 
 // runPackage is what Run, RunProcesses, RunEager, RunEagerFrom and RunEagerBuilt do: before run,
 // where a test could ask for a database (eagerServer), the take of the binary's slots for its tests
 // and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots), which ends the binary
-// with 1 where MainSlots refuses the run, and then the step makeEagerly takes; then run, given the
+// with 1 where MainSlots refuses the run, and optionally the step makeEagerly takes; then run, given the
 // processes the take allows; then the drops of the binary's own templates beside its databases',
 // the wait for all of them under the teardown's bound, and the listing of the server's templates.
-func runPackage(most, fewest int, run func(processes int) int, from []From, filled []Filled, built []Built) int {
+func runPackage(most, fewest int, run func(processes int) int, eager bool, from []From, filled []Filled, built []Built) int {
 	shared.main = true
 	processes := most
 	if raw, ok := eagerServer(); ok {
@@ -1312,7 +1313,9 @@ func runPackage(most, fewest int, run func(processes int) int, from []From, fill
 			return 1
 		}
 		processes = slots.Processes
-		makeEagerly(raw, from, filled, built)
+		if eager {
+			makeEagerly(raw, from, filled, built)
+		}
 	}
 	started := time.Now()
 	code := run(processes)

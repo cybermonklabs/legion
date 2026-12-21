@@ -225,26 +225,31 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 // build, since its runner judges the applied text, and N+1 (nextRelease) for the pull request's
 // tree, which edits 0001_init, #4466's migration and the three migrations whose statements an edit
 // before the statement rule changed, each of which records a later text of its chain than its first
-// (store's earlierTexts). The row's database comes from laneDatabase, where every row's database
-// comes from, given N as the earlier build and N+1 as the later: N migrates it from empty and N+1
-// migrates it forward, so it records N's text of each edited version as applied, and N boots over
-// it. A database N+1 migrated from empty records, of each edited version, the earlier text N
+// (store's earlierTexts). N migrates an empty database and seeds it through its API, then N+1
+// migrates it forward, as laneDatabase does for the other rows. The database thus records N's text
+// of each edited version as applied, and N boots over it. A database N+1 migrated from empty
+// records, of each edited version, the earlier text N
 // records (pgmigrate.Migration.AppliedChecksum), since N+1's edit changed comments alone, and N
 // boots over it too, as a rolling update and a rollback of a database the later release created
 // need. The control writes, in each edited version's row, the edit's own text, as a runner before
 // pgmigrate.EarlierTexts recorded it: N refuses that database and exits 1, naming each.
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
 	t.Parallel()
-	b := newTwoBuilds(t)
+	current := twoBuildCurrentBeside(t, openPreviousBuild(t))
 	ctx := context.Background()
-	next, files := nextRelease(t, append([]string{editedMigration, attributionRule}, laterTextMigrations...)...)
+	names := append([]string{editedMigration, attributionRule}, laterTextMigrations...)
+	next, files := nextRelease(t, names...)
 
-	lane := laneDatabase(t, "release N, then N+1 editing "+strings.Join(append([]string{editedMigration, attributionRule}, laterTextMigrations...), ", "), b.executable, next)
-	options := b.options(nil)
-	release := b.executable.start(t, databaseURLOf(t, lane), options)
+	lane := storetest.Empty(t)
+	if err := migrateLaneDatabase(t, lane, current, next); err != nil {
+		t.Fatalf("migrate the seeded database through N and N+1: %v", err)
+	}
+	_, nats := multiprocessNATS(t)
+	options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey}
+	release := current.start(t, lane, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
-	t.Logf("release N booted over the lane's database (laneDatabase), which N migrated from empty and N+1 migrated forward")
+	t.Log("release N booted over the seeded database, which N migrated from empty and N+1 migrated forward")
 
 	embedded, err := store.EmbeddedMigrations()
 	if err != nil {
@@ -270,7 +275,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 			t.Errorf("N+1 recorded %s as applied for %s; want %s, the text N records, not the edit's own %s", applied, file.release.Name, want, pgmigrate.Checksum(file.edited))
 		}
 	}
-	release = b.executable.start(t, fresh, b.options(nil))
+	release = current.start(t, fresh, options)
 	waitTwoBuildHealthy(t, release)
 	stop(t, release)
 	t.Log("release N booted over a database N+1 migrated from empty")
@@ -282,8 +287,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		}
 	}
 	// One boot: its refusal names every refused version, so each file's line is read from it.
-	options = b.options(nil)
-	options.Binary = b.executable.path
+	options.Binary = current.path
 	refused := startDispatchProcessWith(t, fresh, options)
 	refused.WaitExit(t, "control: release N over rows that record N+1's own texts")
 	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {

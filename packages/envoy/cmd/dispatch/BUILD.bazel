@@ -951,7 +951,10 @@ dispatch_build_test(
     data = _CURRENT_DATA,
     deadline = 1800,
     declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     tag = "twobuild",
@@ -1077,7 +1080,10 @@ dispatch_build_test(
     data = _CURRENT_DATA,
     deadline = 1800,
     declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     tag = "twobuild",

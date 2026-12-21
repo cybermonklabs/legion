@@ -89,9 +89,9 @@ type excerptSide struct {
 
 // newExcerptSide prepares a database migrated by binary alone and a dedicated NATS server,
 // starting nothing yet.
-func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecutable, webDist string) *excerptSide {
+func newExcerptSide(t *testing.T, name string, binary twoBuildExecutable, webDist string) *excerptSide {
 	t.Helper()
-	database := soloDatabase(t, templateKey, binary)
+	database := soloDatabase(t, binary)
 	_, natsURL := multiprocessNATS(t)
 	return &excerptSide{
 		name:        name,
@@ -104,10 +104,17 @@ func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecu
 }
 
 // soloDatabase returns a clone of a template database migrated by binary alone, with any
-// owner_lock_legacy_mark cleared if the schema binary migrated holds that table.
-func soloDatabase(t *testing.T, key string, binary twoBuildExecutable) *store.Store {
+// owner_lock_legacy_mark cleared if the schema binary migrated holds that table. In the same
+// comparison the packaged and direct paths hold the same executable, so both sides can clone
+// the same template without ever sharing a writable database.
+func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, key, func(rawURL string) error {
+	file, err := twoBuildDigests.open(binary.path)
+	if err != nil {
+		t.Fatalf("measure solo migration executable: %v", err)
+	}
+	return storetest.OpenFrom(t, "solo "+file.sha256, func(rawURL string) error {
+		file.requirePath(t, binary.path)
 		migrateInOrder(t, rawURL, binary)
 		ctx := context.Background()
 		config, err := store.ConnConfig(rawURL)
@@ -964,9 +971,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	prevBuild := openPreviousBuild(t)
 	currBinary := currentTwoBuildExecutable(t)
 
-	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")",
-		"solo previous "+prevBuild.dir, prevBuild.executable(), prevBuild.path("web"))
-	curr := newExcerptSide(t, "current build", "solo current", currBinary, "")
+	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
+	curr := newExcerptSide(t, "current build", currBinary, "")
 	// Resolve both shared templates before reserving slots, so their migrations can start a
 	// process without a reservation held by another test waiting for the same template.
 	dispatchSlots.reserve(t, 2)
@@ -1717,8 +1723,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// alone, which also decides directly from the binary itself whether it holds
 	// reference_excerpt_freshness (distinguishing a previous release from the merge group's
 	// same-build pairing in any test order).
-	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
+	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")", builds.build.executable(), builds.build.path("web"))
 	prevHasFreshness := hasTable(t, twin.database, "reference_excerpt_freshness")
 	t.Logf("previous build (%s) migrated reference_excerpt_freshness = %t", shortCommit(builds.build.commit), prevHasFreshness)
 	// The lane and twin templates are ready; neither can hold a slot while another test waits
@@ -2124,8 +2129,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// The twin, migrated and served by the previous binary alone. Its schema says whether that
 	// build reads the owed row: a release before migration 20261205112557 holds no
 	// reference_excerpt_owed, and the same-build pairing does.
-	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
+	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")", builds.build.executable(), builds.build.path("web"))
 	prevReadsOwed := hasTable(t, twin.database, "reference_excerpt_owed")
 	t.Logf("previous build (%s) migrated reference_excerpt_owed = %t", shortCommit(builds.build.commit), prevReadsOwed)
 	dispatchSlots.reserve(t, 2)
