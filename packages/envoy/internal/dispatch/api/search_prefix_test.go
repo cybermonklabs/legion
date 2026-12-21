@@ -249,17 +249,40 @@ func TestTheKeystrokeTierCompletesTheThreeWordsMostItemsHold(t *testing.T) {
 	}
 }
 
+// titleListHolds is whether the title list of the bm25 read of q over documents, in the keystroke
+// tier where keywordsOnly holds and in the whole search otherwise, holds the document id: the list
+// a name match fills. A document's name and slug are in its vector (20261221020310), so the body
+// list finds a document by the words of its name too, and a search's answer alone cannot tell a
+// name match from a match in the text.
+func titleListHolds(t *testing.T, ctx context.Context, database *store.Store, q string, keywordsOnly bool, id string) bool {
+	t.Helper()
+	documents, _ := parseSearchKinds([]string{"document"})
+	parameters := searchParameters{text: q, kinds: documents, limit: searchDefaultLimit, keywordsOnly: keywordsOnly,
+		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	text, path := bm25ReadOf(t, database, parameters)
+	read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
+	for at, list := range read.lists {
+		if list == searchListTitle && read.ids[at] == id {
+			return true
+		}
+	}
+	return false
+}
+
 // A search finds a document by its file name: the query read as a name is written
 // (store.SearchNameWords), with a trailing extension left out as a document's name leaves it out,
-// so `world-class-search.md` finds the document of that name, whose text holds none of its words,
-// in both tiers. In the keystroke tier a name match finds it whatever the query writes:
+// so `world-class-search.md` finds the document of that name, whose markdown holds none of its
+// words, in both tiers. In the keystroke tier a name match finds it whatever the query writes:
 // `world class search` and `World_Class_Search`, and `world-class-sea`, whose last word is the
-// start of a word of the name. The whole search finds it for each of the four too: 20261217145206
-// puts a document's name and its slug in its vector, so its body list holds it as well.
+// start of a word of the name. The whole search finds it for each of the four too, since
+// 20261221020310 puts a document's name and its slug in its vector and its body list holds it, so
+// the name match is read from the title list: it holds the document for all four in the keystroke
+// tier, and in the whole search, which reads the last word whole, for the three that write the
+// name's words whole.
 //
-// Negative control: the title list reading the name with its extension (`md` a word every name
-// must hold), or holding a name match to a word of the text, answers nothing for the file name;
-// seen failing so on main, where all four answer no document in either tier.
+// Negative control: a name query that keeps the file name's extension (`md` a word every name must
+// hold) leaves the document out of the title list for `world-class-search.md` in both tiers, though
+// the body list still answers it.
 func TestASearchFindsADocumentByItsFileName(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -268,12 +291,19 @@ func TestASearchFindsADocumentByItsFileName(t *testing.T) {
 	document := createProjectDocument(t, handler, "PFXF", "world-class-search.md", "# Ranking\n\nNotes on ranking quality.\n")
 	createProjectDocument(t, handler, "PFXF", "other.md", "# Other\n\nNotes on ranking.\n")
 	refreshVocabulary(t, ctx, database)
-	for _, q := range []string{"world-class-search.md", "world class search", "World_Class_Search", "world-class-sea"} {
+	for _, c := range []struct {
+		q     string
+		whole bool
+	}{{"world-class-search.md", true}, {"world class search", true}, {"World_Class_Search", true}, {"world-class-sea", false}} {
 		for _, keywordsOnly := range []bool{true, false} {
-			body := prefixSearch(t, handler, "alice", url.Values{"q": {q}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
+			body := prefixSearch(t, handler, "alice", url.Values{"q": {c.q}, "kind": {"document"}, "keywords_only": {strconv.FormatBool(keywordsOnly)}})
 			if searchResultOf(body, "document", document.ID) == nil {
 				t.Errorf("keywords_only=%t: q=%q answered %v; want the document %s named world-class-search.md",
-					keywordsOnly, q, prefixHits(body), document.ID)
+					keywordsOnly, c.q, prefixHits(body), document.ID)
+			}
+			if named, want := titleListHolds(t, ctx, database, c.q, keywordsOnly, document.ID), keywordsOnly || c.whole; named != want {
+				t.Errorf("keywords_only=%t: q=%q: the title list holds the document %s named world-class-search.md: %t, want %t",
+					keywordsOnly, c.q, document.ID, named, want)
 			}
 		}
 	}
@@ -367,10 +397,11 @@ func TestTheKeystrokeTierReadsAStopWordAsTheStartOfAWord(t *testing.T) {
 // A document a search matches by its name is on the first page of eight of a document search,
 // though more than eight other documents hold the words of its name in their text: `baseline.md`
 // pages the document named baseline.md in both tiers, and `baseline` in the keystroke tier, among
-// ten documents whose text holds baseline twice and whose names do not.
+// ten documents whose text holds baseline twice and whose names do not. Its name is in its vector
+// too (20261221020310), so the test also reads that the name match put it in the title list.
 //
-// Negative control: the title list holding only names whose item's vector holds a word of the
-// query leaves the document out, since its text names no baseline; seen failing so on main.
+// Negative control: a name query that keeps the file name's extension (`md` a word every name must
+// hold) leaves the document out of the title list for `baseline.md` in both tiers.
 func TestANameMatchPutsTheDocumentOnTheFirstPage(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -391,6 +422,9 @@ func TestANameMatchPutsTheDocumentOnTheFirstPage(t *testing.T) {
 		if searchResultOf(body, "document", baseline.ID) == nil {
 			t.Errorf("keywords_only=%t: q=%q paged %v; want the document %s named baseline.md on the first page of 8",
 				c.keywordsOnly, c.q, prefixHits(body), baseline.ID)
+		}
+		if !titleListHolds(t, ctx, database, c.q, c.keywordsOnly, baseline.ID) {
+			t.Errorf("keywords_only=%t: q=%q: the title list does not hold the document %s named baseline.md", c.keywordsOnly, c.q, baseline.ID)
 		}
 	}
 }
@@ -439,19 +473,7 @@ func TestARenamedDocumentIsFoundByItsNewName(t *testing.T) {
 	createSuggestionProject(t, handler, "PFXN")
 	document := createProjectDocument(t, handler, "PFXN", "draft-plan.md", "# Steps\n\nRollout steps.\n")
 	refreshVocabulary(t, ctx, database)
-	documents, _ := parseSearchKinds([]string{"document"})
-	titled := func(q string) bool {
-		parameters := searchParameters{text: q, kinds: documents, limit: searchDefaultLimit, keywordsOnly: true,
-			who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		text, path := bm25ReadOf(t, database, parameters)
-		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
-		for at, list := range read.lists {
-			if list == searchListTitle && read.ids[at] == document.ID {
-				return true
-			}
-		}
-		return false
-	}
+	titled := func(q string) bool { return titleListHolds(t, ctx, database, q, true, document.ID) }
 	found := func(q string) bool {
 		body := prefixSearch(t, handler, "alice", url.Values{"q": {q}, "kind": {"document"}, "keywords_only": {"true"}})
 		return searchResultOf(body, "document", document.ID) != nil
