@@ -6,18 +6,8 @@ import (
 	"testing"
 )
 
-// The task's own pull-request event decides a group of joined steps that no report decided, and on
-// an attesting plan its failure returns the input it failed (R25: "When one of them failed, Legion
-// returns the task once, after each of them reported on that head, to the earliest step that the
-// reports name (R7), and the return carries every report"). Task c of the attesting plan stands at
-// its group of a reviewer and a tester, joined; the tester attests inputs a and b, the reviewer
-// attests nothing. The reviewer reports its approval of c1, which GitHub reports clean, and the
-// group takes it. A pull-request event then records a push on its way from c1, and the tester
-// fails a at c1: every member has reported and one failed, but code is on its way from the
-// reviewer's approved head, so the group waits (settleGroup, onItsWay) and nothing returns. The
-// next pull-request event brings the pull request still at c1 with no push on its way: the group
-// decides, a goes back to its last implementation step, running, its pass raised, the start owed
-// there carrying the failure and every member's report, and c is held for attestation.
+// Only the tester attests the inputs. A push on its way initially holds the return even
+// after the tester fails, so the pull-request event that clears the push must settle it.
 //
 // The faults it catches are a pull-request event that does not settle the group its task stands
 // at (settleGroup dropped from pullRequestEvent's grouped branch), under which the failure waits

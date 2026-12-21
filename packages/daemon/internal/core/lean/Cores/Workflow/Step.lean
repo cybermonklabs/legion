@@ -1,6 +1,7 @@
 import Cores.Workflow.Techread
 import Cores.Workflow.Tree
 import Cores.Workflow.Merger
+set_option maxErrors 100000
 
 /-!
 # `Workflow.step`: the functions of the workflow core that move a task
@@ -794,7 +795,11 @@ def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
   let head := if row.commit != "" then row.commit else if entry.startHead != "" then entry.startHead
     else (workFromHandoff st.s t).head
   let m : MemberReport := { place := p, step, row, entry, head }
-  if step.phase != Reviewing then { m with passed := rowPasses row }
+  if step.phase != Reviewing then
+    let head := if step.phase == Implementing && t.passedHead != "" &&
+        (onMain t || st.s.pullRequest.state == PullRequestMerged && !st.s.pullRequest.mergedIntoIssueBase)
+      then t.passedHead else head
+    { m with passed := rowPasses row, head }
   else if onMain view && row.completed != 0 then { m with reviewer := true, passed := rowPasses row }
   else
     let r := reviewRound st.s view row st.«at»
@@ -1055,14 +1060,31 @@ def failedOwn (reports : List MemberReport) (carried : MemberReport) : MemberRep
     | some m => m
     | none => carried
 
+def tellGroupFailureOnMain (st : Stepping) (t : Task) (m : MemberReport) : Stepping :=
+  let key := s!"{st.s.issue}:{st.s.generation}:{t.id}:group:{m.place}:{m.entry.entry}:{t.joinAttempt}:{m.head}"
+  let told : Told := { kind := ToldFailureOnMain, key := key }
+  if st.s.told.contains told then st else
+  let st := { st with s.told := putTold st.s.told told }
+  let claim := if m.entry.claim != "" then m.entry.claim else m.step.claim
+  if claim != "" && isIssueKey st.s.issue then
+    let body := s!"The {m.step.role} step at place {m.place} of task {t.id} failed, but the work is already on main: " ++
+      "the failure is main's. Nothing was sent back. Pass this step and tell the architect what fails on main."
+    (emit st { (default : Effect) with
+      kind := EffectRoleMessage, message := { «to» := claim, role := m.step.role, body } }).2
+  else st
+
+def tellGroupFailuresOnMain (st : Stepping) (t : Task) (reports : List MemberReport) : Stepping :=
+  reports.foldl (fun st m => if m.passed then st else tellGroupFailureOnMain st t m) st
+
 /-- Go's `returnGroup`: the task at `ti` returns once, every member having reported on one head and at least one
 failed, to the earliest step a failed member names, carrying every member's report; on an attesting plan, a failed
 member that failed inputs it attests returns those inputs instead and the task is held for attestation
 (`returnGroupAttested`). The return's own run end is a failed member's (`failedOwn`). -/
 def returnGroup (st : Stepping) (ti : Nat) (reports : List MemberReport) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if onMain t then tellGroupFailuresOnMain st t reports else
   let held := returnGroupAttested st ti reports
   if held.1 then held.2 else
-  let t := st.s.tasks.getD ti default
   let earliest := groupReturnTarget t (returnPlace (memberView t t.«at») 0) reports
   let carried := carriedOf reports true
   let handoff := carriedReport carried
@@ -1098,9 +1120,9 @@ def settleGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let stale := reports.filter fun m => head != "" && (m.head != head || m.invalidated)
   if !stale.isEmpty then return rerunMembers st ti reports stale head
   let earliest := unreadyEarlier st.s t head
-  if earliest != 0 then return enterGroupAgain st ti earliest
+  if earliest != 0 && !onMain t then return enterGroupAgain st ti earliest
   if reports.any (!·.passed) then return returnGroup st ti reports
-  if reports.any (·.waiting) then return st
+  if earliest != 0 || reports.any (·.waiting) then return st
   return passGroup st ti reports
 
 /-- Go's `reportMember`: the task a report scopes to and the place of the member of its group the report is of, 0 for
@@ -1240,11 +1262,14 @@ refusal is of the one it held, so the implementer's start is owed again with `re
 failed, returned to that place. -/
 def endHold (st : Stepping) (ti : Nat) (reason : String) (worked : StepRecord) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
+  let ended : Effect := { (default : Effect) with
+    kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }
+  if st.group.isSome then
+    return enterMember (emit st ended).2 t t.«at» true default reason default false default
   let t := { t with wait := "", pass := t.pass + 1 }
   let mut st := { st with s.tasks := putTask st.s.tasks ti t }
   st := enter st t true default reason default
-  return (emit st { (default : Effect) with
-    kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := t.«at» } }).2
+  return (emit st ended).2
 
 /-- The pull request `pr` merged to main: merged, and not into another issue's branch. -/
 def mergedToMain (pr : PullRequest) : Bool :=
@@ -1278,43 +1303,20 @@ def groupEvent (s : State) (p : PullRequestEvent) : Bool :=
     (s.tasks.getD (taskIndex s.tasks p.task).1 default).state == TaskRunning &&
     grouped (s.tasks.getD (taskIndex s.tasks p.task).1 default)
 
-/-- Go's `pullRequestEvent` (`held.go`). A task that stands at a group of joined steps settles the group
-(`settleGroup`) on the pull request as the event leaves it: the engine takes each end of a joined reviewer's round as
-that member's report and raises this event, and raises it too where a later fact of GitHub invalidates a round the
-group already took. A group holds no implementation step (plan intake refuses one), so no held completion stands at it.
--/
-def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if groupEvent s p then
-    let st : Stepping := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» }
-    return (if !s.lingers then settleGroup st (taskIndex s.tasks p.task).1 else st).out
-  if !p.own then
-    return (s, [])
-  let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := p.pullRequest }
-  let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
-    return (st.s, [])
+def releaseImplementation (st : Stepping) (ti : Nat) (tells : Bool) : Stepping := Id.run do
+  let s := st.s
   let t := s.tasks.getD ti default
-  -- A passed task whose own pull request merged to main stands as on main: its own pull request's event moves nothing
-  -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
-    return (st.s, [])
-  let pr := p.pullRequest
-  -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
-  -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
-  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main. A task whose steps
-  -- passed holds no completion to end (`standing` reads a passed task at its implementation step as implementing), so
-  -- its settled pull request changes nothing more: ending its hold would owe its implementer's start again and leave
-  -- it passed (Guarantee 1's Occupants and Carried, G1On10082's witness).
+    return st
+  let pr := s.pullRequest
+  let mut st := st
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
     if !s.lingers && !stepsPassed t then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
-        st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
+        st := applyOnMain st st.«at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
@@ -1323,14 +1325,48 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
-      st := { st with s.movedAt := «at» }
+      st := { st with s.movedAt := st.«at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  else if p.tells && pr.state == PullRequestOpen then
+  else if tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
-  return (st.s, st.effects)
+  return st
+
+def releaseGroupImplementation (st : Stepping) (ti : Nat) (tells : Bool) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let mut st := st
+  if t.wait == "" then
+    for place in groupOf t do
+      let step := (stepAt t place).1
+      if step.phase == Implementing && !tookReport t place then
+        let row := rowAt st.s.rows t.id place step.role
+        if row.completed != 0 then
+          st := { st with
+            s.tasks := putTask st.s.tasks ti (memberView (st.s.tasks.getD ti default) place)
+            group := some { place } }
+          st := releaseImplementation st ti tells
+          let reported := (st.group.getD { place := 0 }).reported
+          st := afterMemberReport st ti t.«at»
+          if reported then
+            return st
+  return settleGroup st ti
+
+def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
+  if groupEvent s p then
+    let st : Stepping := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» }
+    return (if !s.lingers then releaseGroupImplementation st (taskIndex s.tasks p.task).1 p.tells else st).out
+  if !p.own then
+    return (s, [])
+  let st : Stepping := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» }
+  let (ti, found) := taskIndex s.tasks p.task
+  if !found || standing (s.tasks.getD ti default) != Implementing then
+    return (st.s, [])
+  let t := s.tasks.getD ti default
+  if onMain t && stepsPassed t then
+    return (st.s, [])
+  return (releaseImplementation st ti p.tells).out
 
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
 that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
