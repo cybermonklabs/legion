@@ -336,7 +336,7 @@ func checkLaneControl(ctx context.Context, q store.Queryer, c contracts.CILaneCo
 		return false, "", err
 	}
 	if same != nil {
-		if same.digest == digest {
+		if same.generation == c.Generation {
 			return true, "", nil
 		}
 		return false, fmt.Sprintf("%s holds another request", same), nil
