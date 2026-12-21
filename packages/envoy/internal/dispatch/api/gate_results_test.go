@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,6 +291,29 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
+}
+
+// TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
+// for an open pull request, 64 lowercase hex digits in a SHA-256 repository, and the gate answers
+// it as it answers a 40-digit head: a pass of k1 recorded at that head makes the pull request
+// ready. A head of 63 digits, or an upper-case one, is still refused before any read. It fails
+// where the gate's head check takes 40 digits alone, which refuses the SHA-256 head with
+// INVALID_QUERY, so the bot could never land a pull request of such a repository.
+func TestTheGateAnswerAtASHA256Head(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("c7", 32)
+	r := newGateRig(t, gateCheck)
+	writeHead(t, r.served.deps.Store, "acme/widgets", 70, head, "open", r.issue)
+	r.pass(t, "k1", head)
+	results, readiness := r.readinessAt(t, head, 70)
+	if !readiness.Ready || !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("at the 64-digit head %s the gate answers %+v and the bot reads %+v; want the pull request ready", head, results, readiness)
+	}
+	for _, refused := range []string{head[:63], strings.ToUpper(head)} {
+		if got, err := r.gate.ResultsAt(t.Context(), r.issue, refused, r.repo, r.base, 70, mergebot.SnapshotChecks{}); err == nil {
+			t.Errorf("the gate's answer at %q is %+v; want a refusal", refused, got)
+		}
+	}
 }
 
 // TestTheGateAtAHeadReadsTheChecksOfItsBranches holds the gate to the ordinary read's branch

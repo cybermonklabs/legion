@@ -93,6 +93,9 @@ type landingPull struct {
 	head, base     string
 	merged, closed bool
 	mergeCommit    string
+	// mergedAt is when the pull request merged, as GitHub's merged_at and its squash commit's
+	// committer date give it.
+	mergedAt time.Time
 }
 
 type stackRequest struct {
@@ -116,7 +119,8 @@ func (g *landingGitHub) numberOf(head string) int {
 	return 0
 }
 
-// apply makes the squash commit of number on main, as GitHub's merge does.
+// apply makes the squash commit of number on main, as GitHub's merge does, committed when the pull
+// request merges: a second after the pass for each commit main took.
 func (g *landingGitHub) apply(number int) string {
 	g.commitN++
 	g.applied = append(g.applied, number)
@@ -128,10 +132,11 @@ func (g *landingGitHub) apply(number int) string {
 			tree = "another-tree"
 		}
 	}
-	g.commits[sha] = mergebot.Commit{Tree: tree, Parents: []string{g.main}}
+	at := botPassAt.Add(time.Duration(g.commitN) * time.Second)
+	g.commits[sha] = mergebot.Commit{Tree: tree, Parents: []string{g.main}, CommittedAt: at}
 	g.main = sha
 	p := g.pulls[number]
-	p.merged, p.closed, p.mergeCommit = true, true, sha
+	p.merged, p.closed, p.mergeCommit, p.mergedAt = true, true, sha, at
 	return sha
 }
 
@@ -152,7 +157,7 @@ func (g *landingGitHub) PullRequest(_ context.Context, _ string, number int) (me
 	if !ok {
 		return mergebot.PullRequestState{}, fmt.Errorf("no pull request #%d", number)
 	}
-	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergeCommit: p.mergeCommit}, nil
+	return mergebot.PullRequestState{Head: p.head, Base: p.base, Merged: p.merged, Closed: p.closed, MergedAt: p.mergedAt, MergeCommit: p.mergeCommit}, nil
 }
 
 // OpenPullRequests lists every pull request that is neither closed nor merged, by number, each at
