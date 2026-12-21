@@ -25,14 +25,16 @@ import (
 // record.Issue reaches no step, and the one place a run with no plan rows becomes a scope is
 // noPlanScope. join is the phase the task stands at where the scope is the view of a later step
 // of the join at the task's place (stepView), whose walk stands at that step's own place; "" for
-// every other scope.
+// every other scope. reported is the reading of a review step its report decides that a move on
+// that report carries (reportedMove), nil for every other move.
 type TaskScope struct {
-	issue  record.Issue
-	walk   Walk
-	plan   *record.StoredPlan
-	taskID record.TaskID
-	run    record.StepRef
-	join   phase.Phase
+	issue    record.Issue
+	walk     Walk
+	plan     *record.StoredPlan
+	taskID   record.TaskID
+	run      record.StepRef
+	join     phase.Phase
+	reported *reportedMove
 }
 
 // standing is where s's task stands: for a run with plan rows the phase and the hold its walk's
