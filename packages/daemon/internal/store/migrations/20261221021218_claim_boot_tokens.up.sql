@@ -1,4 +1,4 @@
--- 20261212204329_claim_boot_tokens.up.sql — keep the boot tokens of replaced launches.
+-- 20261221021218_claim_boot_tokens.up.sql — keep the boot tokens of replaced launches.
 --
 -- Each claim_boot_tokens row holds a previous launch's boot-token hash, its claim's token and
 -- the generation that minted it. claims_archive_boot_token writes the row in the statement
