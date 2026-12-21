@@ -676,11 +676,10 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 
 # THE ONE DATA HATCH FOR A GATE. Every gate this check reads as a shape answers one question:
 # which CHANGES reach the build. A gate that answers another question is refused, because a
-# build a trigger does not cover is a commit no pin can name. Under the general rule, an
-# admitted gate reads the published image itself and skips the build only where the image a
-# pin names was already built from the inputs the trigger covers. Such a gate cannot hide a
-# changed input: the input is what it reads. This check cannot tell that kind from any other
-# by its shape, so it is admitted as data, one entry per gate, like NOT_A_BUILD_STEPS above.
+# build a trigger does not cover is a commit no pin can name. A publishing build may skip
+# when the image its pin names was already built from those inputs. A cache-only build may
+# skip when its archive already exists for those inputs. This check cannot tell these
+# cases from other gates by their shape, so it admits one entry per gate, as above.
 #
 # An entry is (workflow file, job id, the term's exact text, the argument for it). The term is
 # matched whole, with runs of whitespace collapsed, against one top-level `&&` conjunct of the
@@ -710,6 +709,16 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
+    (
+        ".github/workflows/ci-caches.yaml",
+        "worker-tar-cache",
+        "steps.lookup.outputs.cache-hit != 'true'",
+        "This build exports only a BuildKit cache and publishes no image. A hit on the "
+        "Dockerfile, patch inputs and context filter means that an archive for those inputs "
+        "already exists on main; BuildKit still matches each layer by content in the "
+        "worker_image target, which always builds the complete image when selected. "
+        "A missing or incompatible archive leaves the target to compile from source.",
+    ),
     (
         ".github/workflows/ci-image-build.yaml",
         "build",
@@ -1514,7 +1523,23 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             )
             return
         cache = str(options.get("cache-from", ""))
-        if re.search(r"type=local\b", cache):
+        # This one archive is the previous output of the cache-only tar fill on main.
+        # BuildKit checks its records against the same Dockerfile and context we read below.
+        # The Bazel build imports the same archive through packages/daemon/worker-image.sh.
+        tar_cache_only = (
+            str(workflow) == ".github/workflows/ci-caches.yaml"
+            and job_name == "worker-tar-cache"
+            and options.get("file") == "packages/daemon/docker/worker.Dockerfile"
+            and options.get("target") == "tar"
+            and options.get("outputs") == "type=cacheonly"
+            and options.get("push", False) is False
+            and options.get("load", False) is False
+            and cache == (
+                "${{ steps.restore-prior.outputs.cache-matched-key && "
+                "format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}"
+            )
+        )
+        if re.search(r"type=local\b", cache) and not tar_cache_only:
             problems.append(
                 f"::error file={workflow}::{place} reads cache-from {cache.strip()}, a local "
                 f"cache directory this build takes as an input; use a registry or gha cache so "

@@ -170,6 +170,18 @@ func WithoutJIT(name string) string {
 	return "alter database " + name + " set jit = off"
 }
 
+// GenericPlans is the statement that has every session that connects to the database name from
+// then on plan each statement it prepares once, generically (plan_cache_mode =
+// force_generic_plan), where PostgreSQL's default plans each of a session's first five runs of a
+// prepared statement for its values. A daemon's pool keeps its connections for hours and so plans
+// each statement a handful of times in all, but each clone a test takes is reached through new
+// connections. The record's read of an issue (record's issueColumns) takes 2 to 6 ms to plan and
+// under 2 ms to run, so with the default most of a test's database time would go to planning.
+// Template.Clone runs it on each clone, beside WithoutJIT.
+func GenericPlans(name string) string {
+	return "alter database " + name + " set plan_cache_mode = force_generic_plan"
+}
+
 // insufficientPrivilege is PostgreSQL's 42501, which a forced drop answers when a session of the
 // database belongs to another role.
 const insufficientPrivilege = "42501"

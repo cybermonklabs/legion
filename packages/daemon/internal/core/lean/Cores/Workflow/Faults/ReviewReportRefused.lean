@@ -107,7 +107,7 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   obtain ⟨hv, ha, hnl, hf, himp, hatt, hfailed, -, -, -, hbad, -, -⟩ := bad_input_facts
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
     h.at returnInputsCase 200 inputsFailReport
-  have hR := h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _)
+  have hR := (h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _)).1 (by decide +kernel)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR
@@ -136,22 +136,29 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   rw [hbad] at hout
   rw [hpt] at hj
   obtain ⟨hneeds, hline, hwait⟩ := hkept
-  rcases hj 0 with h1 | h1 | ⟨hp, -⟩
+  have hn : ¬ ((s1.tasks.getD 0 default).wait = WaitAttestation ∨ implements (s1.tasks.getD 0 default) = false) := by
+    rintro (hw | hi)
+    · rcases hwait with h | h
+      · rw [h] at hw
+        exact absurd hw (by decide +kernel)
+      · rw [h] at hw
+        exact absurd hw (by decide)
+    · unfold implements at hi
+      rw [hline] at hi
+      exact absurd hi (by decide +kernel)
+  rcases hj 0 with h1 | h1 | ⟨hp, -⟩ | hhold
   · rw [h1, hneeds] at hout
     exact absurd hout (by decide +kernel)
   · rw [h1] at hout
     dsimp only at hout
     rw [hneeds] at hout
     exact absurd hout (by decide +kernel)
-  · rcases hp with hp | hp
-    · rcases hwait with hw | hw
-      · rw [hw] at hp
-        exact absurd hp (by decide +kernel)
-      · rw [hw] at hp
-        exact absurd hp (by decide)
-    · unfold implements at hp
-      rw [hline] at hp
-      exact absurd hp (by decide +kernel)
+  · exact hn hp
+  · have h1 := hhold.eq_of_not_ordinary (by rw [hpt]; exact hn)
+    rw [h1, hpt] at hout
+    dsimp only at hout
+    rw [hneeds] at hout
+    exact absurd hout (by decide +kernel)
 
 /-- The statement with its cases read from doc.go refuses it too. -/
 theorem badInput_refuted_rule : ¬ ValidReportAdvancesRule badInput := fun h =>

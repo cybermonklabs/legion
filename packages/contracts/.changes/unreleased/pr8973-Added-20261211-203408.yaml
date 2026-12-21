@@ -4,7 +4,7 @@ body: |-
   `DISPATCH_ISSUE_CREATE_SCOPE` on, a credential that holds `issue-create` without `person` and
   names one project creates issues only in that project, and is refused 403
   ISSUE_CREATE_SCOPE_REQUIRED in any other. `GET /api/v1/whoami` and `GET /api/v2/me` describe the
-  `["issue-create"]` scopes of a project controller's own broker token.
+  `["issue-create"]` scope of the configured controller pod that proves the key on its live registration.
 time: 2026-12-11T20:34:08Z
 custom:
   Issue: pr8973
