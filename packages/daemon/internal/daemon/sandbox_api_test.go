@@ -17,6 +17,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/rest"
 )
 
@@ -1280,19 +1281,19 @@ func (a *issueSandboxAPI) watch(w http.ResponseWriter, r *http.Request, kind kub
 	}
 }
 
-// kubeSelected is whether object's labels hold every `key=value` term of selector, an empty
-// selector selecting every object (outbox_issue_suspend_test.go's selected).
+// The runtime's list and watch selectors must have the same meaning in the fake and Kubernetes.
 func kubeSelected(object map[string]any, selector string) bool {
+	selected, err := labels.Parse(selector)
+	if err != nil {
+		return false
+	}
 	meta, _ := object["metadata"].(map[string]any)
-	labels, _ := meta["labels"].(map[string]any)
-	for _, term := range strings.Split(selector, ",") {
-		if term == "" {
-			continue
-		}
-		key, value, _ := strings.Cut(term, "=")
-		if labels[key] != value {
-			return false
+	values, _ := meta["labels"].(map[string]any)
+	set := make(labels.Set, len(values))
+	for key, value := range values {
+		if text, ok := value.(string); ok {
+			set[key] = text
 		}
 	}
-	return true
+	return selected.Matches(set)
 }
