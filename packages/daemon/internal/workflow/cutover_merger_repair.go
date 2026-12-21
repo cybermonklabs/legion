@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// cutoverMergerTold is the Dispatch message the cutover's repair posts on each issue whose merger
+// cutoverMergerTold is the message the cutover's repair posts on each issue whose merger
 // it owed a start (cutoverMergerRepair): the message dispatch://INFRA-3274/spec R2 asks for, which
 // says in plain words that the cutover left the merger stopped and owed the merger its merging
 // task. It says the daemon queued that task, not that it gave it: the start takes the slot mark
@@ -97,7 +97,7 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 // an entry, and both carry booted's ruleResume mark, since each starts a claim the daemon itself
 // suspended and the mark tells the outbox to finish the row rather than retry a claim that spends
 // its launch budget. Both are built by Engine.started and written through StartOrOwe, so the slot
-// mark is StartOrOwe's and this handler sets none. It posts one Dispatch message on the issue
+// mark is StartOrOwe's and this handler sets none. It posts one message on the issue
 // (cutoverMergerTold).
 //
 // No later start of that boot gives the merger a second task. booted passes over a released
