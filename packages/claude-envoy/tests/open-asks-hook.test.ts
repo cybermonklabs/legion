@@ -129,7 +129,7 @@ async function runHook(
   options: { readonly preload?: string | readonly string[] } = {},
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
   const preloading = [options.preload ?? []].flat().flatMap((file) => ["--preload", file])
-  const run = Bun.spawn(["bun", ...preloading, hookEntry, "open-asks"], {
+  const run = Bun.spawn([process.execPath, ...preloading, hookEntry, "open-asks"], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(JSON.stringify({ cwd: env.HOME, ...input })),
     stdout: "pipe",
@@ -265,7 +265,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
     })
     try {
       const result = await hookOutcome(
-        Bun.spawn(["bun", ...args], {
+        Bun.spawn([process.execPath, ...args], {
           env: {
             PATH: process.env["PATH"] ?? "",
             ...NO_TRANSPILER_CACHE,
@@ -543,7 +543,7 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
       }),
   })
   try {
-    const run = Bun.spawn(["bun", hookEntry, "open-asks"], {
+    const run = Bun.spawn([process.execPath, hookEntry, "open-asks"], {
       env: {
         PATH: process.env["PATH"] ?? "",
         ...NO_TRANSPILER_CACHE,
@@ -1984,7 +1984,7 @@ test("the census sees each child a script starts through node:child_process", as
   )
   const record = join(scratch, "census.json")
   try {
-    const run = Bun.spawn(["bun", "--preload", timedWaitsPreload, script], {
+    const run = Bun.spawn([process.execPath, "--preload", timedWaitsPreload, script], {
       env: {
         PATH: process.env["PATH"] ?? "",
         HOME: scratch,
