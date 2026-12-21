@@ -52,7 +52,7 @@ of their keys.
 
 A dispatch with `only: bazel` runs the Bazel fill alone: the bazel-platforms, bazel-repository and bazel-superseded jobs, which save only the Bazel repository cache.
 It fills that cache on a branch other than main before a measured run of ci.yaml on that branch, such as a run that times the jobs Bazel selects on a scratch branch.
-Such a run must restore the go-* entries from main, as a merge group does, so this fill saves none of them on the branch; saved there, they would also add their gigabytes to the repository's cache total, past which GitHub evicts main's entries.
+Such a run must restore the go-* and elan entries from main, as a merge group does, so this fill saves none of them on the branch.
 A push counts as `all`.
 Each job that runs on `all` alone carries `if: (inputs.only || 'all') == 'all'`, which a push's empty input meets.
 The Bazel jobs carry `inputs.only != 'dispatch-builds'`.
@@ -734,14 +734,18 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 ## The two Dispatch builds
 
-The release-comparison targets in the `test-x86_64` legs of ci.yaml use earlier Dispatch builds
-beside this tree. The fill resolves `previous`, `first-rollout`, `base`, `retry-rollback` and
-`rank-first` through `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest
-legion-envoy-v* release in main's history, and the `FIRST_ROLLOUT_COMMIT`, `BASE_COMMIT`,
-`RETRY_ROLLBACK_COMMIT` and `RANK_FIRST_COMMIT` lines of `dispatch-build-pins.txt`.
+The two-build targets that build an earlier Dispatch build from git history use it beside this
+tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
+cross-build and multiprocess targets of //packages/dispatch, and the two builders of
+//packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
+`packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
+main's history, and the `FIRST_ROLLOUT_COMMIT` line of `dispatch-build-pins.txt`.
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
-merge group and train reads.
+merge group and train reads. The cacheable two-build targets hold their releases as Bazel
+outputs (`//packages/envoy/scripts:dispatch_*_release`) and read none of these entries, so the base
+release, the keyed-write rollback build and the rank-first build, which only those targets read,
+have no entry here.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on
@@ -755,10 +759,8 @@ The dispatch-builds job runs on each push to main and again once release-envoy-l
 tagged a release ([When the workflow runs, and why it has no paths](#when-the-workflow-runs-and-why-it-has-no-paths)).
 It runs on ubuntu-24.04, the runner of the `test-x86_64` legs.
 
-The keyed-write rollback build (`retry-rollback`) uses the previous-build cache family and path, because the cache version includes the path, so the `test-x86_64` legs restore it with the previous-build key of its commit and move it aside, as the fill does after a miss saves it, so the previous build's own restore and build start from an empty path.
-Where the previous release is that commit, the previous build's entry serves both.
-One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22, and the base release took 84 s in job 149133679547 of run 48539021097.
-At most five builds miss in one run.
+One release build on a miss took 107 s at the median and 118 s at the 90th percentile in dispatch-two-builds on 2026-11-22.
+At most two builds miss in one run.
 
 ## What dispatch-builds-superseded deletes
 
@@ -779,7 +781,18 @@ among main's entries and has the shape dispatch-builds gives it (the build, the 
 architecture, the script's 64-hex hash, the 40-hex commit), from which the job's delete step takes
 the prefix it deletes under; the entries come from GitHub newest first and that step reads every one
 of them, so "created before" is GitHub's own order. The safety of envoy-infra-superseded, for the
-same reasons (cache-superseded.sh).
+same reasons (cache-superseded.sh). The two builds are `previous` and `first-rollout`, the shape's
+only builds: the keyed-write rollback build's last entry is a previous-build entry of an older
+release, which the previous build's cleanup deletes, and the base release's entries, which nothing
+saves or reads now, leave the cache as GitHub evicts an entry no run has read for 7 days.
+
+## The elan home
+
+The test-arm64 legs of `ci.yaml` restore the elan home. The `elan` job in `ci-caches.yaml` looks up
+the same key: the runner architecture and the hash of the airlock's `lean-toolchain`. On a miss,
+`install-elan` installs elan into `$RUNNER_TEMP/elan`, then `lake build` downloads the toolchain
+before the job saves that directory. The Bazel airlock targets use their own declared Lean
+toolchain.
 
 ## The zsh packages
 
@@ -947,8 +960,8 @@ That `external` may come from the target's own declaration, from the target a pa
 A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it gives its own, which replace them, and either set passes through `test_tags`.
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
-A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
-Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `requires-network`; one tagged `no-sandbox` or `local` keeps it unless it opts into caching with every input declared and any services target-owned.
+A sandboxed test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
+Such a sandboxed target reads no job's server. One tagged `requires-network` keeps `external`, as does one tagged `local` unless it opts into caching with every input declared. A service owner tagged `no-sandbox` stays `external` even with that opt-out.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
 The daily run with no cache runs every test that may be served from the cache again from nothing and names each whose result differs ([The daily run with no cache](#the-daily-run-with-no-cache)).
 A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
@@ -1008,9 +1021,9 @@ Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surr
 
 These keys invalidate inputs but confer no cache eligibility.
 The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, and `with_tools_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it.
-It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too).
+It never lifts the `external` of a target tagged `requires-network`.
 A test of a job's server keeps `external` until its target starts that server itself.
-The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); a `harness_test` service owner, always `block-network`, takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a leg's Bazel flags pass them to a test, so a target whose result may be reused reads none.
+The macros add the job's server URLs (`bazel/go/services.bzl#JOB_URLS`) to the `env_inherit` of an `external` target without its own services. A Go target tagged `no-test-services` takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` do so; neither `.bazelrc` nor a leg's Bazel flags pass them to a test.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
@@ -1064,7 +1077,7 @@ Each Bazel command a later step of the job runs reads `~/.bazelrc`, since none p
 The base commit's commands read the lines harmlessly: a Bazel over any tree accepts plain options, and those commands run no sandboxed action (the case `test_base_hashes_with_head_home_rc_and_refuses_an_undefined_config` of `.github/scripts/ci-targets/targets.test.sh` hashes, through `impacted.sh`, a base that defines none of the head's lines under the job's home rc).
 They are plain option lines, not a config of the checkout's `.bazelrc`, for two readers: a developer runs `--config=ci` too (`docs/testing/running-tests-with-bazel.md`), on machines with no linux-sandbox, where the pin would stop every command at its start; and a CI job runs Bazel over older trees too (`impacted.sh`'s hashing of its base, an older commit's build), whose `.bazelrc` defines no config of this change, and a `--config` that names an undefined config stops Bazel there.
 `.bazelrc` disables network access by default for sandboxed build and test actions. Under linux-sandbox, an untagged action and one tagged `block-network` each get a network namespace whose one interface is its own loopback.
-Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner. An action that must read the network is tagged `requires-network`; a Go service owner that names `job_services` gets that tag automatically and remains `external`.
+Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner. An action that must read the network is tagged `requires-network`.
 An action tagged `no-sandbox` or `local` runs under `local`.
 linux-sandbox mounts all but an action's own directories read-only, so where `export-go-env` exports `GOCACHE` and `GOMODCACHE`, which `.bazelrc` passes to the tests, `setup-bazel` writes `--sandbox_writable_path` for each to `~/.bazelrc`: a test that runs `go` writes those caches, as it did under processwrapper-sandbox, and go keys each entry by its inputs, so no write reaches a result.
 A read-only mount stops no `connect()` on a socket, so `sandbox.bazelrc` also blocks each host socket that reaches past the network namespace, whether or not the runner has it yet (`--sandbox_block_path` accepts a path that does not exist): Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
@@ -1374,5 +1387,4 @@ The installer compiles with `CFLAGS=-O2` and no `-g`: debug info would record th
 The action's key holds the recipe and the archive, not the runner's compiler or C library: an output built on one runner image is served on the next.
 `tool_prepush_strace_test` and `tool_prepush_strace_x86_64_test` (`bazel/tools/tools.test.sh`) hold the built recorder to `source.json`'s version and to tracing a child's `execve` with the push rig's own flags.
 See [the recorder guide](../../docs/testing/prepush-strace-recorder.md).
-
 

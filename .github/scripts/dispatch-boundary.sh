@@ -15,7 +15,7 @@
 # when any failed; the version reads, the history and the mode script fail it at once.
 #
 # The target builds golangci-lint from tools/pinned/golangci-lint, whose go.mod and go.sum hold its
-# version and its modules (bazel/tools/go_module_command.bzl), and names the binary in
+# version and its modules (bazel/go/module_command.bzl), and names the binary in
 # LEGION_GOLANGCI_LINT and the release `go list -m` read of that module in
 # LEGION_GOLANGCI_MODULE_VERSION; the check refuses that module where its release is not
 # GolangciVersion. cgo stays on, as on CI's runners, whose go finds their gcc: the target's cc tool
