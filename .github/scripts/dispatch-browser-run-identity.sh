@@ -8,11 +8,11 @@
 # test that inherited them (env_inherit) would hold their values in its action key, which then
 # changes on every run, so no run could reuse another run's result. Instead each job's "Set up
 # Bazel" step (.github/actions/setup-bazel) writes them to $RUNNER_TEMP/run-identity.env, which
-# no test declares as an input. A ci.yaml leg (ci-leg.sh), the nightly's shard legs
-# (dispatch-browser-shard-by-name.sh) and its verified GitHub and two-process witness steps name
-# that file with LEGION_BROWSER_IDENTITY_FILE. Its alone, layout, multiprocess, embedder and visual
-# steps, whose targets carry external, pass RUNNER_TEMP, the directory that holds it. The wrapper
-# reads it only when the test executes.
+# no test declares as an input. A caller whose target Bazel may reuse, one without external, names
+# that file with LEGION_BROWSER_IDENTITY_FILE, which the target inherits: its value is the file's
+# path, not the fields, so the key stays the same from run to run. A caller whose target carries
+# external, whose result Bazel never reuses, may pass RUNNER_TEMP, the directory that holds the
+# file, instead. The wrapper reads the file only when the test executes.
 # A cache hit retains the identity of the run that produced its timing evidence.
 #
 # Only the five names below are read; every other line of the file is ignored. Without the file

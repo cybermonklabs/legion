@@ -6,7 +6,7 @@ Each is a target of //.github/scripts: its BUILD.bazel calls release_targets()."
 load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The scripts the release checks below run beside their own, and the files those read: the legion
 # targets release-push.sh prints, and the private-name rules it reads.
@@ -198,18 +198,16 @@ def release_targets():
     # git, so it runs in source_tree_git's one-commit repository of the declared files: HEAD holds
     # exactly the .changie.yaml and fragments the changelog filegroups declare, and the pinned
     # changie renders them.
-    with_tools_test(
+    tool_harness_test(
         name = "release_push_fold_check",
-        test = "//bazel/sh:checkout.sh",
+        src = "release-push.sh",
         args = [
-            ".github/scripts/release-push.sh",
             "fold-check",
             "@.github/changelog-packages",
         ],
+        checkout = True,
         data = [
-            "release-push.sh",
             "//:.github/changelog-packages",
-            "//:bazel_pins",
             "//packages/claude-envoy:changelog",
             "//packages/contracts:changelog",
             "//packages/daemon:changelog",

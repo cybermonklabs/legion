@@ -483,7 +483,9 @@ func TestNoBun(t *testing.T) {
 
 // Provide links the TypeScript of an install whose version is the bridge's pin into the cache the
 // bridge loads it from, and keeps an install the cache already holds; an install of another
-// version is refused, naming both versions, and leaves the cache empty.
+// version is refused, naming both versions, and one without the typescript.js the bridge loads is
+// refused naming that file, each leaving the cache empty. A link to an install that lost that file,
+// or is gone, is replaced by the next Provide, which leaves the files the link named alone.
 func TestProvideGivesTheBridgeAnInstallsTypeScript(t *testing.T) {
 	data, err := Embedded.ReadFile("package.json")
 	if err != nil {
@@ -528,6 +530,17 @@ func TestProvideGivesTheBridgeAnInstallsTypeScript(t *testing.T) {
 	if found := installs(); len(found) != 0 {
 		t.Fatalf("a refused Provide left the cache holding %q", found)
 	}
+	lost := install(pin)
+	lostJS := filepath.Join(lost, "typescript", "lib", "typescript.js")
+	if err := os.Remove(lostJS); err != nil {
+		t.Fatal(err)
+	}
+	if err := Provide(lost); err == nil || !strings.Contains(err.Error(), lostJS) {
+		t.Fatalf("Provide of an install without typescript.js returned %v, want a refusal naming %s", err, lostJS)
+	}
+	if found := installs(); len(found) != 0 {
+		t.Fatalf("a Provide of an install without typescript.js left the cache holding %q", found)
+	}
 
 	modules := install(pin)
 	if err := Provide(modules); err != nil {
@@ -546,6 +559,33 @@ func TestProvideGivesTheBridgeAnInstallsTypeScript(t *testing.T) {
 	}
 	if got, err := os.Readlink(link); err != nil || got != filepath.Join(modules, "typescript") {
 		t.Fatalf("a second Provide changed %s to link to %q (%v), want the first install's", link, got, err)
+	}
+
+	// relinked provides next over a cache whose link the bridge cannot load, and checks the link
+	// then names next's typescript.
+	relinked := func(next string) {
+		t.Helper()
+		if err := Provide(next); err != nil {
+			t.Fatalf("Provide over a link to an install the bridge cannot load returned %v", err)
+		}
+		if got, err := os.Readlink(link); err != nil || got != filepath.Join(next, "typescript") {
+			t.Fatalf("%s links to %q (%v), want the new install's %s", link, got, err, filepath.Join(next, "typescript"))
+		}
+	}
+	if err := os.Remove(filepath.Join(modules, "typescript", "lib", "typescript.js")); err != nil {
+		t.Fatal(err)
+	}
+	next := install(pin)
+	relinked(next)
+	if _, err := os.Stat(filepath.Join(modules, "typescript", "package.json")); err != nil {
+		t.Errorf("replacing the link removed the install it named: %v", err)
+	}
+	if err := os.RemoveAll(next); err != nil {
+		t.Fatal(err)
+	}
+	relinked(install(pin))
+	if found := installs(); len(found) != 1 {
+		t.Fatalf("after the links were replaced, the cache holds the installs %q, want one", found)
 	}
 }
 

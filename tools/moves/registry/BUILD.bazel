@@ -13,6 +13,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 go_test(
     name = "registry_test",
     srcs = [
+        "offline_install_test.go",
         "registry_test.go",
         "report_test.go",
     ],
@@ -35,6 +36,7 @@ go_test(
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/tsbridge",
     ],
 )
 

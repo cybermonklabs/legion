@@ -4,7 +4,7 @@ lock, the Go workspace sums, the testcontainers links, the worker image and the 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The targets whose run reads YAML with PyYAML (a check, or the harness of a script that does) run
 # under the declared pyyaml tool, which puts it on PYTHONPATH (bazel/tools/defs.bzl), so no host
@@ -367,31 +367,29 @@ def images_targets():
     # workflow_paths.py and shell_commands.py, so all three are data, and workflow_paths.py imports
     # the pinned PyYAML), that go work sync changes no go.mod of the modules go.work uses, and that
     # go mod tidy with no workspace changes nothing in each of those modules that commits a go.sum.
-    # Not a harness: the check itself, run by checkout.sh in the tree of its declared files
-    # (source_tree): the root workspace's go.work, go.work.sum and the go.mod and go.sum of each
-    # module go.work uses (//:go_work), and the other files of those modules, since go work sync and
-    # go mod tidy read their packages: each module's tree (//packages/envoy:tree holds
-    # packages/envoy/infra), so a new import reaches the check too. The declared go downloads every
-    # module, and the go.mod of each version a module's own graph names, from the declared module
-    # tree alone (bazel/go/module_proxy.bzl), so a file that tree lacks fails the check by name.
+    # The check itself, run by checkout.sh in the tree of its declared files (source_tree): the root
+    # workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work uses
+    # (//:go_work), and the other files of those modules, since go work sync and go mod tidy read
+    # their packages: each module's tree (//packages/envoy:tree holds packages/envoy/infra), so a
+    # new import reaches the check too. The declared go downloads every module, and the go.mod of
+    # each version a module's own graph names, from the declared module tree alone
+    # (bazel/go/module_proxy.bzl), so a file that tree lacks fails the check by name.
     # timeout: each run fills a module cache and a build cache of its own (with-tools.sh), so every
     # run is cold; in a Legion pod's sandbox it took 443 s and 349 s, over the 300 s of a medium test.
-    with_tools_test(
+    tool_harness_test(
         name = "check_go_work_sum",
         timeout = "long",
-        args = [".github/scripts/check-go-work-sum.sh"],
+        src = "check-go-work-sum.sh",
+        checkout = True,
         data = [
-            "check-go-work-sum.sh",
             "shell_commands.py",
             "workflow_paths.py",
-            "//:bazel_pins",
             "//:go_work",
             "//packages/daemon:docker/worker.Dockerfile",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
             "//tools:tree",
         ],
-        test = "//bazel/sh:checkout.sh",
         tools = [
             "go",
             "jq",
