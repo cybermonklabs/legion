@@ -383,8 +383,8 @@ const PANEL_FACETS: { key: PanelFacet; label: string }[] = [
 ];
 
 /** Every facet the page narrows by, in the order its panel lists them and its chips are drawn:
- *  the four above, then the five that are columns of the list (`PRList`'s `COLUMN_FACETS`),
- *  each named by its column's header. */
+ *  the four above, then the five in `lib/prListColumns.ts` (`COLUMN_FACETS`), each named by
+ *  its column's header. */
 const FACETS: { key: FacetKey; label: string }[] = [
   ...PANEL_FACETS,
   ...COLUMN_FACETS.map((key) => ({ key, label: columnHeader(key) })),

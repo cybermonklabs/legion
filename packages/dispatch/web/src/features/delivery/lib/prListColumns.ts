@@ -81,7 +81,12 @@ export type ColumnId =
   | "leadTime"
   | "rework";
 
-/** Column order and widths shared by the List view and the page's sort and facet controls. */
+/** Column order and widths shared by the List view and the page's sort and facet controls.
+ *  Each width fits its longest usual content at `text-xs`: "deployed Sep 26, 10:48 PM",
+ *  "ACME-1028 · No priority", a parent agent's title, or a sortable header's label and arrow.
+ *  Title fills the space the other columns leave (`fillColumn`), with a 128 px minimum.
+ *  The columns take 1152 px in a narrow box and fill the width of a wider box.
+ *  Every column but the colour dot sorts. */
 export const COLUMNS: {
   id: ColumnId;
   label: string;
