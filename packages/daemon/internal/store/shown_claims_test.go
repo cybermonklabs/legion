@@ -67,7 +67,7 @@ analyze claims; analyze issues;`
 		t.Fatalf("paged claims = %v, want %v", paged, want)
 	}
 	f.meter.Reset()
-	before, err := f.st.EveryClaimOfProject(ctx, "legion")
+	before, err := f.st.projectClaimsForTest(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)
 	}
