@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
@@ -41,7 +43,7 @@ func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 	for _, row := range []struct {
 		name, path, auth, fixture, class, requestID string
 		isCacheHit, gzipBody, noBudget              bool
-		status, used, remaining                    int
+		status, used, remaining                     int
 	}{
 		{name: "actual 82 percent", path: acme, auth: acmeToken, fixture: "101", status: 200, used: 82, remaining: 18},
 		{name: "304 served as cached 200", path: acme, auth: acmeToken, isCacheHit: true, status: 200, used: 82, remaining: 18},
@@ -122,6 +124,155 @@ func TestLegionGhQuotaReceiptsFromChildRelay(t *testing.T) {
 			wantQuotaReceipt(t, receipts[0], want)
 		})
 	}
+}
+
+func TestLegionGhGraphQLQuotaReceiptsFromChildRelay(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const token = "ghs_graphql_quota_fixture"
+	const private = "private data must not reach the quota log"
+	const primary = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ` + private + `"}]}`
+	const secondary = `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit. ` + private + `"}]}`
+	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: `{"query":"{ viewer { login } }"}`})
+	reset := time.Now().Add(time.Hour).Unix()
+
+	for _, row := range []struct {
+		name, body, class, coding                string
+		retryAfter, noBudget, truncated, unknown bool
+	}{
+		{name: "primary typed error", body: primary, class: "primary", noBudget: true},
+		{name: "provider secondary wording", body: secondary, class: "secondary"},
+		{name: "served despite Retry-After", body: `{"data":{"viewer":{"login":"` + private + `"}}}`, retryAfter: true},
+		{name: "nested data and permission text", body: `{"data":{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration for repository 'secondary rate limit'.","extensions":{"type":"RATE_LIMITED"}}]}`},
+		{name: "exact provider field names and type", body: `{"Errors":[{"type":"RATE_LIMITED"}],"errors":[{"Type":"RATE_LIMITED"},{"type":"rate_limited"}],"message":"You have exceeded a secondary rate limit."}`},
+		{name: "gzip stays encoded", body: primary, class: "primary", coding: "gzip"},
+		{name: "gzip ends during trailer", body: primary, coding: "gzip", truncated: true, unknown: true},
+		{name: "unsupported content encoding", body: primary, coding: "br", unknown: true, noBudget: true},
+		{name: "JSON ends after an error entry", body: strings.TrimSuffix(primary, "}"), unknown: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := quotaFixtureHeaders(86, 14, reset)
+			if row.noBudget {
+				header = make(http.Header)
+			}
+			header.Set("X-RateLimit-Resource", "graphql")
+			header.Set("Content-Type", "application/json")
+			if row.retryAfter {
+				header.Set("Retry-After", "7")
+			}
+			if row.coding != "" {
+				header.Set("Content-Encoding", row.coding)
+			}
+			body := row.body
+			if row.coding == "gzip" {
+				var encoded bytes.Buffer
+				writer := gzip.NewWriter(&encoded)
+				if _, err := io.WriteString(writer, body); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+				body = encoded.String()
+				if row.truncated {
+					body = body[:len(body)-5]
+				}
+			}
+			proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Headers: header, Body: body})
+			run := ghRelayRun(t, env, "api", "--include", "graphql")
+			shown, payload, ok := strings.Cut(run.stdout, "\r\n\r\n")
+			if run.code != 0 || !ok || !strings.HasPrefix(shown, "HTTP/1.1 200 ") || payload != body ||
+				(row.coding != "" && !strings.Contains(shown+"\r\n", "\r\nContent-Encoding: "+row.coding+"\r\n")) {
+				t.Fatalf("relay changed the HTTP 200 reply: exit=%d headers=%q body bytes=%d want=%d stderr=%q", run.code, shown, len(payload), len(body), run.stderr)
+			}
+			requests := proxy.relayTake()
+			if len(requests) != 1 || requests[0].uri != "/graphql" || requests[0].auth != "token "+token {
+				t.Fatalf("expected one direct GraphQL call with the routed token; got %d", len(requests))
+			}
+			if strings.Contains(run.log.String(), private) || strings.Contains(run.log.String(), token) || run.stderr != "" {
+				t.Fatal("quota inspection leaked upstream data or wrote to caller stderr")
+			}
+			receipts := ghQuotaFixtureLines(t, run)
+			if !row.noBudget || row.class != "" {
+				if len(receipts) == 0 || receipts[0]["msg"] == "legion_gh_quota_gap" {
+					t.Fatalf("missing GraphQL response receipt: %v", receipts)
+				}
+				want := ghQuotaFixtureSample("101", http.StatusOK, 86, 14, reset)
+				want["resource"] = "graphql"
+				if row.noBudget {
+					for _, key := range []string{"used", "remaining", "limit", "reset_timestamp_seconds"} {
+						delete(want, key)
+					}
+				}
+				if row.class != "" {
+					want["msg"], want["class"] = "github_quota_refusal", row.class
+				}
+				wantQuotaReceipt(t, receipts[0], want)
+				receipts = receipts[1:]
+			}
+			if row.unknown {
+				want := []map[string]any{{"msg": "legion_gh_quota_gap", "source": "response", "uninspected": float64(1)}}
+				if !reflect.DeepEqual(receipts, want) {
+					t.Errorf("GraphQL inspection gap = %v, want %v", receipts, want)
+				}
+			} else if len(receipts) != 0 {
+				t.Errorf("unexpected extra GraphQL receipt: %v", receipts)
+			}
+		})
+	}
+}
+
+func TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const token = "ghs_graphql_quota_stream_fixture"
+	writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
+	prefix := `{"data":{"nodes":[` + strings.Repeat(`{"name":"private streamed data"},`, 64<<10) + `null]}`
+	const tail = `,"errors":[{"type":"RATE_LIMITED"}]}`
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	reset := time.Now().Add(time.Hour).Unix()
+	header := quotaFixtureHeaders(99, 1, reset)
+	header.Set("X-RateLimit-Resource", "graphql")
+	header.Set("Content-Type", "application/json")
+	proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Headers: header, Prefix: prefix, After: release, Body: tail})
+	seen := filepath.Join(t.TempDir(), "prefix")
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: `{"query":"{ viewer { login } }"}`, PrefixFile: seen, PrefixSize: len(prefix)})
+	_, wait := ghShim(t, t.TempDir(), "", env, "", "api", "graphql")
+	waited := false
+	t.Cleanup(func() {
+		resume()
+		if !waited {
+			wait()
+		}
+	})
+	got := testwait.Until(t, "the child reading all initial data while the provider holds back the final errors", func() (string, bool) {
+		data, _ := os.ReadFile(seen)
+		return string(data), len(data) == len(prefix)
+	})
+	if got != prefix {
+		t.Fatal("caller read changed data before the provider sent its errors")
+	}
+	resume()
+	run := wait()
+	waited = true
+	if requests := proxy.relayTake(); len(requests) != 1 || requests[0].uri != "/graphql" || requests[0].auth != "token "+token {
+		t.Fatalf("expected one direct request with the routed token; got %d", len(requests))
+	}
+	if run.code != 0 || run.stdout != prefix+tail || run.stderr != "" {
+		t.Fatalf("relay changed the streamed reply: exit=%d body bytes=%d stderr=%q", run.code, len(run.stdout), run.stderr)
+	}
+	if strings.Contains(run.log.String(), "private streamed data") {
+		t.Fatal("streamed data reached the quota log")
+	}
+	receipts := ghQuotaFixtureLines(t, run)
+	if len(receipts) != 1 {
+		t.Fatalf("got %d quota receipts, want one late GraphQL refusal", len(receipts))
+	}
+	want := ghQuotaFixtureSample("101", http.StatusOK, 99, 1, reset)
+	want["msg"], want["class"], want["resource"] = "github_quota_refusal", "primary", "graphql"
+	wantQuotaReceipt(t, receipts[0], want)
 }
 
 func TestLegionGhQuotaRejectsUnboundInstallation(t *testing.T) {
@@ -315,7 +466,8 @@ func ghQuotaFixtureLines(t *testing.T, run ghShimRun) []map[string]any {
 	t.Helper()
 	var receipts []map[string]any
 	for text := range strings.Lines(run.log.String()) {
-		if !strings.Contains(text, `"msg":"github_quota_refusal"`) && !strings.Contains(text, `"msg":"legion_gh_quota_response"`) {
+		if !strings.Contains(text, `"msg":"github_quota_refusal"`) && !strings.Contains(text, `"msg":"legion_gh_quota_response"`) &&
+			!strings.Contains(text, `"msg":"legion_gh_quota_gap"`) {
 			continue
 		}
 		var receipt map[string]any

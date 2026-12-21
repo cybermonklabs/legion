@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
+const ghQuotaGapMsg = "legion_gh_quota_gap"
+
 type ghRelayQuota struct {
 	token, installation string
 	proxied             bool
@@ -63,7 +65,12 @@ func (r *ghRelay) roundTrip(request *http.Request) (*http.Response, error) {
 		strings.EqualFold(request.URL.Hostname(), "api.github.com") && (request.URL.Port() == "" || request.URL.Port() == "443") {
 		at := time.Now()
 		if call := r.owner.call; call.logSink() != nil {
-			call.writeQuota(githubrate.ReadQuotaResponse(r.quota.installationOf(request.Header), request.URL.Path, response, at))
+			installation := r.quota.installationOf(request.Header)
+			if response.StatusCode == http.StatusOK && request.Method == http.MethodPost && request.URL.Path == "/graphql" {
+				githubrate.ObserveGraphQLQuotaResponse(installation, response, at, call.writeGraphQLQuota)
+			} else {
+				call.writeQuota(githubrate.ReadQuotaResponse(installation, request.URL.Path, response, at))
+			}
 		}
 	}
 	r.owner.call.observe(r.kind, request, response, err)
@@ -110,6 +117,14 @@ func (c *ghCallRecord) writeQuota(answer githubrate.QuotaResponse) {
 	}
 }
 
+func (c *ghCallRecord) writeGraphQLQuota(answer githubrate.QuotaResponse, inspected bool) {
+	c.writeQuota(answer)
+	const gap = `{"msg":"` + ghQuotaGapMsg + `","source":"response","uninspected":1}` + "\n"
+	if !inspected && !c.tryQuotaLine([]byte(gap)) {
+		c.quotaUnwritten.Add(1)
+	}
+}
+
 // tryQuotaLine writes one atomic line without waiting for a full container log pipe to drain.
 // File.Write would wait (with a deadline for the call's count lines); do not wait on the
 // response path. ghOpenPipe opened the descriptor nonblocking.
@@ -130,7 +145,7 @@ func (c *ghCallRecord) reportQuotaGap() {
 			Msg       string `json:"msg"`
 			Source    string `json:"source"`
 			Unwritten uint64 `json:"unwritten"`
-		}{"legion_gh_quota_gap", "response", n})
+		}{ghQuotaGapMsg, "response", n})
 		if err == nil {
 			c.writeLine(append(data, '\n'))
 		}

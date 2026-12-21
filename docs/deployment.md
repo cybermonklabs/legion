@@ -523,14 +523,19 @@ A call that runs longer writes a line every 50 seconds while gh runs, with `fina
 Each line counts only what no earlier successful line carried, so their sum counts each request once.
 `unwritten` counts earlier lines the log did not take within two seconds.
 
-The direct child relay also writes quota receipts to that pipe, before it can turn GitHub's
-response into a cache or keyed-write answer. `msg: "legion_gh_quota_response"` carries
+The direct child relay writes quota receipts for GitHub's actual responses, not cache or
+keyed-write answers. `msg: "legion_gh_quota_response"` carries
 `source: "response"`, `resource`, `status` and `observed_timestamp_seconds`, with the measured
 `used`, `remaining`, `limit` and `reset_timestamp_seconds` together. A refusal uses
 `msg: "github_quota_refusal"` instead, adds `class` (`primary` or `secondary`) and may carry
 GitHub's request ID as `request_id`. A refusal with incomplete budget headers omits the whole tuple.
-An ordinary permission denial is not a refusal. The free `/rate_limit` endpoint supplies no
-budget tuple. Neither GitHub's 304 nor the cached 200 served in its place supplies a receipt.
+An ordinary permission denial is not a rate-limit refusal. For an HTTP 200 GraphQL response,
+the relay checks the top-level `errors` array for GitHub's `RATE_LIMITED` type or its explicit
+secondary-limit wording. A served reply does not count as a refusal even when GitHub sends
+`Retry-After` or reports no remaining points. The relay checks the response as it is read,
+without a second request or a replay copy, and passes identity and gzip bodies on unchanged.
+The free `/rate_limit` endpoint supplies no budget tuple. Neither GitHub's 304 nor the cached
+200 served in its place supplies a receipt.
 
 The `installation` field comes from the lease in the selected `hosts.yml` under the worker shim's
 launch-time bundle root. It is omitted if the actual authorization does not match that lease, gh
@@ -547,11 +552,13 @@ Count each `github_quota_refusal` entry separately from gauge samples. Leave uni
 and missing periods unknown. Legion neither sends these logs to a metrics service nor serves a
 scrape from this short-lived command.
 
-The relay does not wait for log space. `msg: "legion_gh_quota_gap"` reports how many receipts
-the pipe did not take if the log is reachable when the command ends. A killed command or an
-unavailable log can leave no gap record. Host panes have no shim pipe; neither plain `gh`, the
-guard's curl fallback, nor the permanent daemon's own GitHub client is covered here. Successful
-GraphQL bodies are not inspected for rate-limit errors returned with HTTP 200.
+If a GraphQL body cannot be inspected, for example because it is truncated or uses an unsupported
+encoding, the relay still reports any valid budget tuple and emits `msg: "legion_gh_quota_gap"`
+with `source: "response"` and `uninspected: 1`. That response's refusal status is unknown.
+The relay does not wait for log space. A gap with `unwritten` counts receipts the pipe did not
+take, if the log is reachable when the command ends. A killed command or unavailable log can
+leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard's curl fallback,
+nor the permanent daemon's own GitHub client is covered here.
 
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;

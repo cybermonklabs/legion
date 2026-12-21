@@ -26,6 +26,25 @@ const (
 	abuseDetectionPhrase     = "abuse detection mechanism"
 )
 
+// GraphQLRateLimitedType is the exact type GitHub puts in a GraphQL errors entry.
+const GraphQLRateLimitedType = "RATE_LIMITED"
+
+// ClassifyGraphQLError classifies one already-parsed provider errors entry for pacing.
+func ClassifyGraphQLError(errorType, message string) LimitKind {
+	return classifyGraphQLError(errorType, NamesSecondaryLimit([]byte(message)))
+}
+
+func classifyGraphQLError(errorType string, secondaryWording bool) LimitKind {
+	switch {
+	case secondaryWording:
+		return SecondaryLimit
+	case errorType == GraphQLRateLimitedType:
+		return PrimaryLimit
+	default:
+		return NoLimit
+	}
+}
+
 // ClassifyLimit reports which rate limit a GitHub REST answer carries and how long to wait.
 // Explicit secondary-limit wording takes precedence over an exhausted primary budget.
 // Without either, a 429, Retry-After or general rate-limit wording signals a secondary limit.
