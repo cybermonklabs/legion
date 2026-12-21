@@ -1049,6 +1049,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest:all_files",
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
+        "//packages/envoy/internal/dispatch/inbox:all_files",
+        "//packages/envoy/internal/dispatch/inbox/inboxsql:all_files",
         "//packages/envoy/internal/dispatch/issuelist:all_files",
         "//packages/envoy/internal/dispatch/issuerecords:all_files",
         "//packages/envoy/internal/dispatch/itemblocks:all_files",

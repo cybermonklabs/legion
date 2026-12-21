@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -97,6 +98,21 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       49,
 		expertPressBlockAnswerChange: 55,
 		expertPressAskReply:          36,
+		// The one Inbox read is two statements over one snapshot beside the cookie's session read
+		// (cookie-get-ask's first) and the read of the projects the caller sees (access.Resolve,
+		// which the read's project filter binds): the list, in its import shape (importFirst),
+		// sends those two, the exporting transaction's begin, its snapshot export and the ask
+		// statement, the importing transaction's begin, its snapshot import and the thread
+		// statement, and each transaction's rollback; the counts alone send those two and the two
+		// counting statements, in no transaction. Each with and without display trees, which
+		// change no statement's count. The list's other shape, the thread statement on the
+		// exporter's own transaction, is pinned on a pool of one connection
+		// (inbox.TestReadIsTwoStatementsOverOneSnapshot). The shared agent token holds no person
+		// scope, so the subtest reads as the page does, by the cookie.
+		meInboxCookieList:          10,
+		meInboxCookieListNoTrees:   10,
+		meInboxCookieCounts:        4,
+		meInboxCookieCountsNoTrees: 4,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,
@@ -109,6 +125,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       16,
 		expertPressBlockAnswerChange: 20,
 		expertPressAskReply:          11,
+		meInboxCookieList:            10,
+		meInboxCookieListNoTrees:     10,
+		meInboxCookieCounts:          4,
+		meInboxCookieCountsNoTrees:   4,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -117,6 +137,16 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		}
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
+	t.Run("me inbox", func(t *testing.T) {
+		for _, tc := range []expertPressCase{
+			{name: meInboxCookieList, method: http.MethodGet, path: "/api/v2/me/inbox", status: http.StatusOK, importFirst: true},
+			{name: meInboxCookieListNoTrees, method: http.MethodGet, path: "/api/v2/me/inbox", status: http.StatusOK, importFirst: true, withoutTrees: true},
+			{name: meInboxCookieCounts, method: http.MethodGet, path: "/api/v2/me/inbox?shape=counts", status: http.StatusOK},
+			{name: meInboxCookieCountsNoTrees, method: http.MethodGet, path: "/api/v2/me/inbox?shape=counts", status: http.StatusOK, withoutTrees: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
+		}
+	})
 	rig.runPreparedWrites(t, issueKey, nil)
 	// A comment of a text no other test writes, posted without display trees, leaves the kept read
 	// a new row whose tree is in no process cache, however the parallel tests that write the
@@ -133,6 +163,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// their side tables, and keeps every other row.
 	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
 }
+
+// The me inbox subtest's requests: the one Inbox read, as the list and as the counts alone, by the
+// cookie, with display trees and without.
+const (
+	meInboxCookieList          = "cookie-get-me-inbox"
+	meInboxCookieListNoTrees   = "cookie-get-me-inbox-no-trees"
+	meInboxCookieCounts        = "cookie-get-me-inbox-counts"
+	meInboxCookieCountsNoTrees = "cookie-get-me-inbox-counts-no-trees"
+)
 
 // readKeptComments reads issueKey's comment list again once writes changed it, after the
 // background work those writes handed the server has run.
@@ -206,6 +245,10 @@ type expertPressCase struct {
 	status             int
 	bearer             bool
 	treePath           string
+	// withoutTrees sends a cookie request without Dispatch-Trees; importFirst holds the Inbox
+	// read's ask statement until its importer holds a connection (inbox.WithImportFirst), so the
+	// read takes its import shape whichever half would end first.
+	withoutTrees, importFirst bool
 }
 
 func expertPressCases(issueKey, askID, option string) (reads, writes []expertPressCase) {
@@ -442,7 +485,9 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 		request.Header.Set("Authorization", "Bearer agent-token")
 	} else {
 		request.AddCookie(rig.cookie)
-		request.Header.Set(displayTreesHeader, "1")
+		if !tc.withoutTrees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
 		if tc.method == http.MethodPost {
 			request.Header.Set(contracts.DispatchLoginHeader, signedInLogin)
 			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
@@ -451,6 +496,9 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 
 	trace := &expertPressRequestTrace{}
 	ctx := t.Context()
+	if tc.importFirst {
+		ctx = inbox.WithImportFirst(ctx)
+	}
 	observeListener := tc.name == expertPressSendName
 	if observeListener {
 		trace = &rig.sendTrace

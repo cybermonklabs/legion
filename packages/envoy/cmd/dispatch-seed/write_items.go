@@ -564,6 +564,9 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.MentionTo >= 0 {
 				mention = r.plan.mentionText(comment.MentionTo, comment.MentionNth)
 			}
+			if comment.MentionsPerson != "" {
+				mention = personMention(comment.MentionsPerson)
+			}
 			body := r.plan.itemBody(r.random, comment.Blocks, mention, itemBodyBytes)
 			var issueKey, artifactID, anchor, repliesTo, askID *string
 			var editedAt any
