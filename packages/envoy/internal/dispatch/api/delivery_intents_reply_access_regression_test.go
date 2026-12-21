@@ -375,36 +375,70 @@ func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
 	})
 }
 
+func setMessageIntentAddressee(t *testing.T, rig *roleRouteReplies, messageID, session string) {
+	t.Helper()
+	tag, err := rig.database.Pool.Exec(t.Context(), `
+		update delivery_intents set addressee = $2
+		where post_kind = 'message' and post_id = $1 and attempt = 1
+	`, messageID, session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set attempt 1's intent addressee: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+}
+
 func TestAnUnpinnedMessageReplyRequiresItsOwnCommittedSessionIntent(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_intent_reply", "ses_other_reply"
 	rig := newRoleRouteRepliesPending(t)
 	message := rig.pendingDirect(t, addressed, "Please answer.")
-	setAddressee := func(session string) {
-		t.Helper()
-		tag, err := rig.database.Pool.Exec(t.Context(), `
-			update delivery_intents set addressee = $2
-			where post_kind = 'message' and post_id = $1 and attempt = 1
-		`, message.ID, session)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("set attempt 1's intent addressee: rows=%d err=%v", tag.RowsAffected(), err)
-		}
-	}
 	if message.Target == nil || *message.Target != "session:"+addressed {
 		t.Fatalf("route-only control: message target = %v, want the session making the reply", message.Target)
 	}
-	setAddressee(other)
+	setMessageIntentAddressee(t, rig, message.ID, other)
 	replyRefused(t, "the route's session when its intent names another",
 		rig.replyMessage(t, message, addressed, map[string]any{"body": "Not mine."}, false))
 	if session, state, reply := rig.messageAttempt(t, message); session != "" || state != "pending" || reply != nil {
 		t.Fatalf("refusal left session %q in state %q with reply %v, want the unpinned pending attempt", session, state, reply)
 	}
 
-	setAddressee(addressed)
+	setMessageIntentAddressee(t, rig, message.ID, addressed)
 	if response := rig.replyMessage(t, message, addressed, map[string]any{"body": "Answered."}, false); response.Code != http.StatusCreated {
 		t.Fatalf("the exact intent addressee's reply before the relay: %d %s, want 201", response.Code, response.Body.String())
 	}
 	if session, state, reply := rig.messageAttempt(t, message); session != addressed || state != "sent" || reply == nil {
 		t.Fatalf("the answer left session %q in state %q with reply %v, want a sent attempt pinned to %s", session, state, reply, addressed)
 	}
+}
+
+func TestAnUnpinnedMessageAcceptRequiresItsOwnCommittedSessionIntent(t *testing.T) {
+	t.Parallel()
+	const addressed, other = "ses_intent_accept", "ses_other_accept"
+	const body = "Take this as your turn."
+	rig := newRoleRouteRepliesPending(t)
+
+	t.Run("intent names another session", func(t *testing.T) {
+		message := rig.pendingDirect(t, addressed, body)
+		setMessageIntentAddressee(t, rig, message.ID, other)
+		response := acceptDelivery(t, rig.handler, message.ID, 1, addressed)
+		if response.Code != http.StatusForbidden || responseCode(t, response) != "ACCEPT_FORBIDDEN" {
+			t.Fatalf("accept with another session's intent: %d %s, want 403 ACCEPT_FORBIDDEN", response.Code, response.Body.String())
+		}
+		if session, state, _ := rig.messageAttempt(t, message); session != "" || state != "pending" {
+			t.Fatalf("refusal left session %q in state %q, want an unpinned pending attempt", session, state)
+		}
+		if events := acceptedEvents(t, rig.database, message.ID); len(events) != 0 {
+			t.Fatalf("refused accept wrote %d acceptance events, want none", len(events))
+		}
+	})
+	t.Run("intent names this session", func(t *testing.T) {
+		message := rig.pendingDirect(t, addressed, body)
+		response := acceptDelivery(t, rig.handler, message.ID, 1, addressed)
+		if response.Code != http.StatusOK {
+			t.Fatalf("accept with this session's intent: %d %s, want 200", response.Code, response.Body.String())
+		}
+		accepted := decodeBody[acceptedAttempt](t, response)
+		if accepted.SessionID != addressed || accepted.Body != body || accepted.AcceptedAt == nil {
+			t.Fatalf("accepted attempt = %#v, want an acceptance for %s returning %q", accepted, addressed, body)
+		}
+	})
 }

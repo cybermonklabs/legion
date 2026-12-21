@@ -117,8 +117,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 
-## [dispatch-delivery-intents.sh](docs/dispatch-delivery-intents.md)
-
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
 
 ## [dispatch-openapi-document.sh](docs/dispatch-openapi-document.md)

@@ -87,6 +87,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// commit it reads its attempt once the outbox's relay has settled it (the rig's
 	// afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome, relayReceipts),
 	// and the listener's send and its settle are the relay's, on no request (dispatch://INFRA-7343).
+	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
+	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
+	// statement in the batch's last round trip); the first answer only adds the part, which no
+	// reply names yet, and marks nothing.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             12,
 		"bearer-get-ask":             10,
@@ -96,7 +100,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        34,
 		expertPressSendName:          25,
 		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
+		expertPressBlockAnswerChange: 55,
 		expertPressAskReply:          36,
 	}
 	rig.wantRoundTrips = map[string]int{

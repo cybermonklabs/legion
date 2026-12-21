@@ -69,6 +69,7 @@ go_test(
         "coverage_version_lock_test.go",
         "coverage_visibility_test.go",
         "limits_test.go",
+        "message_block_parked_test.go",
         "nothingtoembed_test.go",
         "pace_claim_test.go",
         "queue_backoff_test.go",
@@ -163,16 +164,5 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "testdata/coverage_corpus.sql",
-    ],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store:__pkg__",
     ],
 )
