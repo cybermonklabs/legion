@@ -71,10 +71,13 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 
 	steppedAt := r.clock.Now()
 	wakeAt := steppedAt.Add(2 * time.Hour)
+	// The HTTP server stamps declarations with wall time, independently of the sweep clock.
+	declarationStart := time.Now().UTC().Truncate(time.Microsecond)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
 		ClaimToken: waiting.Token, SessionID: waiting.Session, Secret: waitSecret,
 		WaitingOn: waitingOn, WakeAt: wakeAt.Format(time.RFC3339),
 	}, false)
+	declarationEnd := time.Now().UTC()
 	if status != http.StatusOK {
 		t.Fatalf("declare the waiting step's two-hour wait: HTTP %d: %s", status, body)
 	}
@@ -84,8 +87,11 @@ func TestSilenceSweepKeepsTwoOpenStepDeadlinesUnderOnePhaseCopy(t *testing.T) {
 	}
 	wait := answer.Wait
 	if wait == nil || wait.ID == "" || wait.Issue != issue || wait.Task != "check" || wait.Position != 1 ||
-		wait.Claim != waiting.Token || !wait.DeclaredAt.Equal(steppedAt) || !wait.WakeAt.Equal(wakeAt) {
-		t.Fatalf("wait declaration = %+v, want the first task's open step from %s until %s", wait, steppedAt, wakeAt)
+		wait.Claim != waiting.Token || !wait.WakeAt.Equal(wakeAt) {
+		t.Fatalf("wait declaration = %+v, want the first task's open step with wake time %s", wait, wakeAt)
+	}
+	if wait.DeclaredAt.Before(declarationStart) || wait.DeclaredAt.After(declarationEnd) {
+		t.Fatalf("wait declared at %s, outside its HTTP request interval [%s, %s]", wait.DeclaredAt, declarationStart, declarationEnd)
 	}
 
 	// End the silent agent's turn first. In the phase-key control the waiting agent's later
