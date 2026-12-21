@@ -681,21 +681,19 @@ func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
-// An untimed delivery has no position in GitHub's order: use its delivery ID, not its
-// destination, to distinguish a replay from a later rollback to the same tip.
+// Only the delivery ID distinguishes a replay from another move in the same second.
+// An untimed delivery fences reads without advancing GitHub's clock.
 func markWindowBaseForcePush(ctx context.Context, pool *store.Pool, e windowEnvelope, branch string) (bool, error) {
 	var wrote bool
 	err := appliedOnce(ctx, pool, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
 		with marked as (
-			insert into merge_window_base_force_pushes as kept (repo, base_ref, after_sha, pushed_at, invalidated_at)
-			values ($1, $2, case when $4::timestamptz is null then '' else $3 end,
-				coalesce($4::timestamptz, '-infinity'), clock_timestamp())
+			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)
+			values ($1, $2, coalesce($3::timestamptz, '-infinity'), clock_timestamp(), $4)
 			on conflict (repo, base_ref) do update
-			set after_sha = case when $4::timestamptz is null then kept.after_sha else excluded.after_sha end,
-				pushed_at = greatest(kept.pushed_at, excluded.pushed_at), invalidated_at = clock_timestamp()
-			where $4::timestamptz is null or excluded.pushed_at > kept.pushed_at
-				or (excluded.pushed_at = kept.pushed_at and excluded.after_sha <> kept.after_sha)
+			set pushed_at = greatest(kept.pushed_at, excluded.pushed_at),
+				invalidated_at = greatest(kept.invalidated_at, clock_timestamp()), uncertain = excluded.uncertain
+			where $3::timestamptz is null or excluded.pushed_at >= kept.pushed_at
 			returning repo, base_ref
 		)
 		select true, case when exists (
@@ -704,7 +702,7 @@ func markWindowBaseForcePush(ctx context.Context, pool *store.Pool, e windowEnve
 		) or exists (
 			select from pull_request_window_files f where f.repo = m.repo and f.base_ref = m.base_ref
 		) then pg_notify($5, m.repo) end from marked m`,
-			e.repo, branch, e.p["after"], envelopeTime(e.p["pushed_at"]), mergewindow.MergeWindowChannel).Scan(&wrote, nil)
+			e.repo, branch, envelopeTime(e.p["pushed_at"]), e.p[contracts.GithubPushForcedField] == "", mergewindow.MergeWindowChannel).Scan(&wrote, nil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

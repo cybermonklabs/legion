@@ -182,6 +182,59 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	}
 }
 
+func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
+	t.Parallel()
+	counter := githubrate.NewCounter()
+	fake, client := startRateGitHub(t, WithRateCounter(counter))
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		resource string
+		read     func(context.Context) (int, error)
+	}{
+		{githubrate.Core, func(ctx context.Context) (int, error) {
+			_, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1")
+			return status, err
+		}},
+		{githubrate.GraphQL, func(ctx context.Context) (int, error) {
+			_, status, _, err := client.GraphQL(ctx, token, "query { viewer { login } }", nil)
+			return status, err
+		}},
+	} {
+		t.Run(row.resource, func(t *testing.T) {
+			var calls []githubrate.Call
+			counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
+			sentBefore := len(fake.sent())
+			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+			spent := errors.New("the local allowance is spent")
+			denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
+			if _, err := row.read(denied); !errors.Is(err, spent) {
+				t.Fatalf("the refused read returned %v, want the permit refusal", err)
+			}
+			if got := len(fake.sent()); got != sentBefore {
+				t.Fatalf("the refused read sent %d requests, want none", got-sentBefore)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("the refused read recorded %d GitHub request metric events, want none", len(calls))
+			}
+			if row.resource == githubrate.Core {
+				if sent, failed, _ := attempt.Outcome(); sent || failed {
+					t.Fatalf("the refused read marked a GitHub attempt: sent=%v failed=%v", sent, failed)
+				}
+			}
+			allowed := WithRESTRequestPermit(t.Context(), func(context.Context) error { return nil })
+			if status, err := row.read(allowed); err != nil || status != http.StatusOK {
+				t.Fatalf("the allowed read returned status %d, %v", status, err)
+			}
+			if len(calls) != 1 || calls[0].Installation != "7" || calls[0].Resource != row.resource || calls[0].Duration <= 0 {
+				t.Fatalf("the allowed read's recorder events were %v; want one timed %s request", calls, row.resource)
+			}
+		})
+	}
+}
+
 // A client given a Counter and an HTTP client of its caller's (WithHTTPClient) counts each call
 // sent through that HTTP client, whichever of the two options came first, and leaves the HTTP
 // client as the caller passed it: New wraps the transport of a copy of it.

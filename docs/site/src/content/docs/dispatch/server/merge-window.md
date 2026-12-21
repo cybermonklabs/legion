@@ -68,20 +68,21 @@ A present head is always recorded and protected.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first: each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
 `merge_window_code_owners` holds, for a repository whose rules require a code owner's review, the complete read's last read of its CODEOWNERS file at the default branch's head, the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` that holds one, or why the read failed; a failed read keeps a good read at the same head.
 `pull_request_window_files` holds, for each open pull request the window reads in such a repository, its changed files at the head and base they were read at, a renamed file's earlier path too, or why the read failed.
-A complete pass reads them for each repository whose read it completed, after every repository's read and the mergeability repair, in the order the pass read the repositories.
+A complete pass reads them after every repository's read and the mergeability repair.
 It first chooses each repository's pull requests, within 10 seconds, and then reads until the later of the pass's four-minute deadline and 35 seconds after the choosing ends: neither the repositories' reads nor the choosing can leave the reads less, and a pass at its longest, 4 minutes 45 seconds (`windowPassMost`), still leaves 15 seconds before the next is due.
 It reads at most 100 pull requests a repository and chooses ordinary missing lists before upgrade catch-up lists. In each set, it chooses lists that never failed at their head and base in number order, then the least recently failed (`merge_window_file_failures`).
-The refresh that confirms a pull request's approval reads them too.
+The refresh that confirms a pull request's approval reads them too. Both process ordinary work across all repositories before spending the time left on upgrade catch-up.
 Each wakes the evaluator when it records any list.
 The window reads a list again if the pull request's head or base branch name changes, if GitHub reports a force push to that base branch, or if that branch is deleted or created.
 `merge_window_base_force_pushes` records these base branch events.
 A recorded event makes listings that started before it unread, even if those listings finish after it.
+Dispatch deduplicates deliveries by their GitHub delivery ID. Two different deliveries in the same second can mark the same base because GitHub's timestamp and destination cannot distinguish a replay from a return to the same tip.
 The next pass or an approval refresh reads the missing list with the normal bounds.
 If Dispatch cannot record the invalidation within its retry limit, the old lists remain eligible, even if the separate default-branch tip and journal writes succeed.
 To repair the invalidation, replay the push or remove the affected saved lists after any in-flight file reads have drained.
 Deploy the listener first. Then replace Dispatch without overlapping the previous and new merge-window writers, keeping the listener and its delivery queue running.
 The previous Dispatch build can acknowledge a push without marking it or finish a file read without checking the mark, so both its intake and file reads must stop before the new build migrates.
-An undelivered push from an older listener that changes the tip still invalidates its base when the new intake handles it.
+An old listener's push that reports a changed tip without the force flag marks its saved lists unread and sends their rereads through the shared catch-up allowance, even after the upgrade finishes. Do not roll the listener back below this version while the new Dispatch serves the merge window: ordinary pushes would keep marking lists unread. Before returning to a Dispatch build that ignores invalidations, suspend merge-window decisions and restore cache freshness before resuming them.
 The migration treats saved lists as unread on every previously cached base: neither the default-branch name nor the current branch rules prove that a branch could not move during the lifetime of those lists.
 The scheduler and approval refresh share an allowance of 360 catch-up REST request attempts per hour across all repositories and Dispatch processes using the database, including file pages, retries and confirmation reads.
 An exhausted allowance opens again one hour after its last admitted request. A partially read list stays unread and starts over when it can be read again.

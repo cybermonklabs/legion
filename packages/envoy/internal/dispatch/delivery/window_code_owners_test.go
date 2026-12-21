@@ -543,7 +543,7 @@ func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 	g.filesRefused[7] = false
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
-	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, &windowPassCost{}); err != nil {
+	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, nil, &windowPassCost{}); err != nil {
 		t.Fatalf("the files read failed: %v", err)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's file read", true)
@@ -775,13 +775,18 @@ func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
 			requireOwners(t, "on another base", snapshot[7], owned, nil, false)
 			want := tc.want
 			if tc.forced == true && want == 2 {
-				applyPush("same-push-new-delivery", tc.before, tc.after, pushedAt)
+				applyPush("same-fields-new-delivery", tc.before, tc.after, pushedAt)
 				codeOwnersPass(t, r)
-				counts("after a duplicate push with a new delivery ID", want)
+				want++
+				counts("after the same timed fields on a distinct delivery", want)
 				applyPush("second-base-push", "b", "c", pushedAt)
 				codeOwnersPass(t, r)
 				want++
 				counts("after a second push in the same second", want)
+				applyPush("", "b", "c", pushedAt)
+				codeOwnersPass(t, r)
+				want++
+				counts("after a raw push with no delivery identity", want)
 				applyPush("older-push", "d", "e", pushedAt.Add(-time.Minute))
 				codeOwnersPass(t, r)
 				counts("after an older push with a different tip", want)
@@ -835,7 +840,7 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	}
 	done := make(chan error, 1)
 	go func() { done <- r.Pass(ctx) }()
-	refreshErr := refresh.readApprovedFiles(ctx, target, backlog, &windowPassCost{})
+	refreshErr := refresh.readApprovedFiles(ctx, target, backlog, nil, &windowPassCost{})
 	if err := errors.Join(refreshErr, <-done); err != nil {
 		t.Fatal(err)
 	}
@@ -894,10 +899,10 @@ func TestAQueuedBootstrapReadSkipsTheListAnotherCallerRepaired(t *testing.T) {
 	if err != nil || len(heads) != 2 {
 		t.Fatalf("the scheduler chose %d lists with error %v, want two", len(heads), err)
 	}
-	if err := r.readApprovedFiles(ctx, target, []int{7}, &windowPassCost{}); err != nil {
+	if err := r.readApprovedFiles(ctx, target, []int{7}, nil, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.readHeadsFiles(ctx, target, heads, &windowPassCost{}); err != nil {
+	if err := r.readHeadsFiles(ctx, target, heads, nil, &windowPassCost{}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
@@ -939,6 +944,53 @@ func TestNewHeadsAreChosenBeforeTheBootstrapBacklog(t *testing.T) {
 	}
 }
 
+func TestOrdinaryFilesAreReadBeforeAnotherRepositorysCatchUp(t *testing.T) {
+	t.Parallel()
+	for _, refresh := range []bool{false, true} {
+		name := "pass"
+		if refresh {
+			name = "approval-refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			const early, later = "acme/early", "acme/later"
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}}
+			r := newCodeOwnersReconcileOf(t, g, early, later)
+			ctx := t.Context()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			migrateSavedWindowLists(t, r.pool)
+			if _, err := r.pool.Exec(ctx, `delete from pull_request_window_files where repo = $1 and number = 7`, later); err != nil {
+				t.Fatal(err)
+			}
+			if refresh {
+				if _, err := r.pool.Exec(ctx, `
+					update pull_request_reviews set write_access = false
+					where repo in ($1, $2) and state = 'APPROVED'`, early, later); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake := r.clock.(*clocktest.Fake)
+			g.slowFiles = func(int) { fake.Advance(20 * time.Second) }
+			bounded, cancel := r.clock.WithTimeout(ctx, 35*time.Second)
+			defer cancel()
+			if refresh {
+				_ = r.Refresh(bounded)
+			} else {
+				_ = r.readPassFiles(bounded, r.clock.Now(), []string{early, later}, &windowPassCost{})
+			}
+			var current bool
+			if err := r.pool.QueryRow(ctx, `select exists (select from merge_window_current_file_lists
+				where repo = $1 and number = 7)`, later).Scan(&current); err != nil {
+				t.Fatal(err)
+			}
+			if !current {
+				t.Fatal("the later repository's ordinary list did not finish before catch-up spent the shared deadline")
+			}
+		})
+	}
+}
+
 func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `
@@ -951,6 +1003,55 @@ func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
 	if err := (&store.Store{Pool: pool}).Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestFlaglessPushAfterBootstrapUsesTheSharedAllowance(t *testing.T) {
+	t.Parallel()
+	const repo, path = "acme/widgets", "skills/new/SKILL.md"
+	ctx := t.Context()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	codeOwnersPass(t, r)
+	migrateSavedWindowLists(t, r.pool)
+	requireOwners(t, "after the bootstrap recovered the old list", codeOwnersPass(t, r)[7], owned, nil, false)
+	exhaust := func() {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `
+			update merge_window_file_bootstrap_budget set used = 360, last_admitted_at = clock_timestamp()`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push := func(delivery, payload string) {
+		t.Helper()
+		if wrote, err := RecordWindowEnvelope(withDeliveryID(ctx, delivery), r.pool, []string{repo}, payload); err != nil || !wrote {
+			t.Fatalf("record %s: wrote %v, %v", delivery, wrote, err)
+		}
+	}
+	exhaust()
+	g.mu.Lock()
+	g.files = map[int][]any{7: {file(path, "")}}
+	g.mu.Unlock()
+	push("old-listener", `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"a","after":"b"}`)
+	requireOwners(t, "after a flagless push with no allowance", codeOwnersPass(t, r)[7], owned, nil, true)
+	g.mu.Lock()
+	reads := g.fileReads[7]
+	g.mu.Unlock()
+	if reads != 2 {
+		t.Fatalf("the flagless push bypassed the allowance: read #7 %d times, want the two earlier reads", reads)
+	}
+	push("new-listener", `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b","after":"c","forced":"true"}`)
+	requireOwners(t, "after a known force push with no allowance", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+	g.mu.Lock()
+	g.files = nil
+	g.mu.Unlock()
+	push("old-listener-again", `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"c","after":"b"}`)
+	requireOwners(t, "after a second flagless push with no allowance", codeOwnersPass(t, r)[7], owned, nil, true)
+	if _, err := r.pool.Exec(ctx, `
+		update merge_window_file_bootstrap_budget set last_admitted_at = clock_timestamp() - interval '1 hour 1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after allowance reopens", codeOwnersPass(t, r)[7], owned, nil, false)
 }
 
 // A delayed envelope can arrive after the first post-upgrade repair.
@@ -997,7 +1098,9 @@ func TestABasePushInTheBootstrapSecondFencesAListing(t *testing.T) {
 	requireOwners(t, "after the equal-second push arrives", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
 	push("old-listener-move", "b", "c", nil, "", nil)
 	requireOwners(t, "after the untimed legacy envelope arrives", codeOwnersPass(t, r)[7], owned, nil, false)
-	push("next-timed-move", "c", "d", true, atGitHub, []any{file(path, "")})
+	push("return-in-same-second", "c", "b", true, atGitHub, []any{file(path, "")})
+	requireOwners(t, "after a distinct same-second return to the timed tip", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+	push("next-timed-move", "b", "d", true, atGitHub, []any{file(path, "")})
 	requireOwners(t, "after another timed push", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
 	push("ordinary-move", "d", "e", false, atGitHub, nil)
 	if _, err := r.pool.Exec(ctx, `delete from pull_request_window_files where repo = $1 and number = 7`, repo); err != nil {
@@ -1090,7 +1193,7 @@ func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := r.readApprovedFiles(t.Context(), target, []int{7}, &windowPassCost{}); err != nil {
+		if err := r.readApprovedFiles(t.Context(), target, []int{7}, nil, &windowPassCost{}); err != nil {
 			t.Fatal(err)
 		}
 	}
