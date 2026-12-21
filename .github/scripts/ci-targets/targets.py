@@ -694,7 +694,7 @@ def class_of(tags):
 
 
 def set_text(pair):
-    """A pair as its list writes it: a JSON object, keys sorted."""
+    """A pair: a JSON object, keys sorted."""
     return json.dumps(dict(pair), sort_keys=True)
 
 
@@ -719,7 +719,7 @@ def property_set(label, rule, klass):
 def read_property_sets(path=PROPERTY_SETS):
     """The pairs the list holds, each as property_set gives a test's. The list is a JSON array of
     objects of strings, each with the arch of a class and no test.-prefixed key, sorted by their
-    sorted items, each pair once, so one line of it names one pool."""
+    sorted items, each pair once."""
     try:
         listed = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as error:
