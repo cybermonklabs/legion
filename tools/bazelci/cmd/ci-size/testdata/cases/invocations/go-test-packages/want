@@ -1,0 +1,3 @@
+exit 0
+invocation	go test	.github/workflows/w.yaml#a / Test every package of the module	mod		go test ./...	2 test files in 2 packages	a step of .github/workflows/w.yaml
+invocation	go test	.github/workflows/w.yaml#a / Test one package by its import path	mod		go test example.com/mod/a	1 test files in 1 packages	a step of .github/workflows/w.yaml

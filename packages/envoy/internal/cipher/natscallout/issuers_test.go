@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -132,4 +134,60 @@ func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 	requireNotListed(t, err, "service not listed: "+both+" as user stepdown")
 	_, err = Decide(t.Context(), deps, services, serviceRequest("of-second"))
 	requireNotListed(t, err, "service not listed: "+both)
+}
+
+func TestCaptureReadAndJSReadGiveOneKubernetesAccountSeparateGrants(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-ns:example-worker"
+	now := time.Now()
+	expiry := now.Add(30 * time.Minute)
+	services, err := config.ParseNATSServices("jsread/-/*="+account+" capture-read/-/*="+account, namedIssuers(t))
+	require.NoError(t, err)
+	require.Len(t, services, 2)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"listed":       {account: account, issuer: "first", issued: now, expiry: expiry},
+		"other-issuer": {account: account, issuer: "second", issued: now, expiry: expiry},
+		"other-pod":    {account: "system:serviceaccount:other-ns:example-worker", issuer: "first", issued: now, expiry: expiry},
+		"google":       {account: measureAccount, google: true, issued: now, expiry: expiry},
+	})}
+	captureRequest := func(token string) Request {
+		req := serviceRequest(token)
+		req.User = "capture-read"
+		return req
+	}
+
+	_, err = Decide(t.Context(), deps, services[:1], captureRequest("listed"))
+	requireNotListed(t, err, "service not listed: "+account+" as user capture-read")
+	_, err = Decide(t.Context(), deps, services[1:], serviceRequest("listed"))
+	requireNotListed(t, err, "service not listed: "+account)
+	_, err = Decide(t.Context(), deps, services, captureRequest("other-issuer"))
+	requireNotListed(t, err, "service not listed: "+account+" as user capture-read")
+	_, err = Decide(t.Context(), deps, services, captureRequest("other-pod"))
+	requireNotListed(t, err, "service not listed: system:serviceaccount:other-ns:example-worker as user capture-read")
+
+	// Exercise the runtime provider check even if an in-memory entry bypasses the parser.
+	googleEntry := services[1]
+	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
+	googleEntry.Issuers = nil
+	_, err = Decide(t.Context(), deps, []config.NATSService{googleEntry}, captureRequest("google"))
+	requireNotListed(t, err, "service not listed: "+measureAccount+" as user capture-read")
+
+	capture, err := Decide(t.Context(), deps, services, captureRequest("listed"))
+	require.NoError(t, err)
+	require.Equal(t, "capture-read/"+account, capture.Name)
+	require.Equal(t, expiry, capture.Expires)
+	require.ElementsMatch(t, []string{
+		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+	}, capture.Grant.Publish)
+	require.Equal(t, []string{"_INBOX_envoy._capture_read.>"}, capture.Grant.Subscribe)
+	require.Empty(t, capture.Grant.PublishDeny)
+	require.Empty(t, capture.Grant.SubscribeDeny)
+
+	jsread, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "jsread/" + account, Grant: natsgrant.JSRead(), Expires: expiry}, jsread)
+	require.Contains(t, jsread.Grant.Publish, "$JS.API.STREAM.NAMES")
+	require.NotContains(t, jsread.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
 }

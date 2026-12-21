@@ -262,7 +262,6 @@ analyze`
 type measuredRow struct {
 	pair      measuredPair
 	main, now pgplan.Measurement
-	noWorkers bool
 }
 
 // returnedRows is the rows a measured statement returned: its plan root's rows over its loops.
@@ -414,10 +413,13 @@ var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/stor
 // shownReadPins is the most shared blocks a call recordedNames and RecentClaimIssues may read in
 // each plan form on the first seed. The owner accepted them as the measured numbers: at main
 // c88a0f6d each read 44 blocks more than at main b1706c03 (19,295 and 20,136), while the
-// ten-times heap of claims held 20,143 pages, as it does at the merge base.
+// ten-times heap of claims held 20,143 pages, as it does at the merge base. At main 7b240592 each
+// reads 13 blocks more (19,339 and 20,180 before), from #7128's column issues.gateway_class_seq,
+// which makes every issues row wider: build Job daemon-go-z9hvh, with that column's alter table
+// taken out of its migration, read 19,339 and 20,180 again.
 var shownReadPins = map[string]int64{
-	"internal/store recordedNames 1": 19339,
-	recentClaimIssues:                20180,
+	"internal/store recordedNames 1": 19352,
+	recentClaimIssues:                20193,
 }
 
 // liveReadCalls is a call of each of liveReads and shownReads through st, by its inventory line, on
@@ -789,6 +791,14 @@ func (meter *measuredRelationMeter) measure(t *testing.T, label string, statemen
 	return execution
 }
 
+// spreadFailures holds read, a live read measured on the spread seed with its planner setting
+// (storetext.LiveReadPageCost), to alone, the same statement measured without it: the heap and the
+// indexes of claims within the seed's allowances, every other user relation (user, which counts a
+// user table's TOAST relations) to alone's blocks, and the plan's own shared blocks within both
+// allowances. A catalog relation (pg_catalog, information_schema, a catalog's TOAST) is not
+// compared: its counters come from pg_statio across the window, and a backend's syscache or
+// relcache miss there (the role check behind the pg_stat views after an invalidation, say) is not
+// a read of the measured plan, which the whole-statement bound still holds.
 func spreadFailures(t *testing.T, read, alone relationExecution, seed spreadSeed) []string {
 	t.Helper()
 	var failures []string
@@ -800,7 +810,7 @@ func spreadFailures(t *testing.T, read, alone relationExecution, seed spreadSeed
 	for name, access := range read.relations {
 		if access.index && access.table == "public.claims" {
 			indexes += access.blocks
-		} else if name != "public.claims" && access.blocks > alone.relations[name].blocks {
+		} else if name != "public.claims" && access.user && access.blocks > alone.relations[name].blocks {
 			failures = append(failures, fmt.Sprintf("relation %s: %d blocks exceeds alone's %d", name, access.blocks, alone.relations[name].blocks))
 		}
 	}
@@ -847,7 +857,7 @@ func TestTheSpreadSeedBarsCountEachRelation(t *testing.T) {
 		{"one extra walk of the live index allowed", execution(17820, 17625, 48, 133, 0), ""},
 		{"indexes above their allowance", execution(17821, 17625, 49, 133, 0), "indexes of claims"},
 		{"another user relation", execution(17797, 17625, 24, 134, 0), "public.pending_task_deliveries"},
-		{"a catalog relation", execution(17797, 17625, 24, 133, 1), "pg_catalog.pg_am"},
+		{"a catalog relation, not read by the plan", execution(17797, 17625, 24, 133, 1), ""},
 		{"whole statement at its allowance", execution(17827, 17625, 24, 133, 0), ""},
 		{"whole statement above its allowance", execution(17828, 17625, 24, 133, 0), "whole statement"},
 		{"token-ordered control", execution(25356, 25199, 24, 133, 0), "heap of claims"},
@@ -1062,8 +1072,8 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 // statements of a pair must return the same number of rows, above zero, so a pair whose two
 // answers differ in size, or are empty, fails. Only a statement whose texts this change writes
 // (changedStatement) has a cost bar against that base: at this head, StepAgentClaims must read
-// fewer shared blocks. EveryClaimOfProjectTx also has serial rows without a bar, because this
-// change leaves its text alone.
+// fewer shared blocks. The daemon sends no whole-project read of claims, so production's
+// EveryClaimOfProjectTx has no pair.
 //
 // The base has every migration except claims_without_deduplication. The head applies that
 // migration under 30 s, then times BuildClaimIndexes separately, with no duration bound.
@@ -1123,8 +1133,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	for i := 1; i <= 5040; i++ {
 		members = append(members, "ALPHA-"+strconv.Itoa(i))
 	}
-	// The standalone whole-project read sends EveryClaimOfProjectTx in its own transaction, as
-	// the boot and whole-state callers do.
 	calls := map[string]func() error{
 		"internal/record Postgres.SessionClaimsTree 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			// The session of the tree's last claim in its index's order, a retired child's:
@@ -1137,7 +1145,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, _, err := records.ArchitectIssueOfSession(ctx, tx, "ALPHA-1", "ses-r115700")
 			return err
 		}),
-		"internal/store Store.EveryClaimOfProjectTx 1": func() error { _, err := nowStore.EveryClaimOfProject(ctx, "alpha"); return err },
 		"internal/record Postgres.ProjectClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ProjectClaims(ctx, tx, "alpha", members)
 			return err
@@ -1162,7 +1169,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	maps.Copy(calls, liveReadCalls(ctx, nowStore))
 	atMain := readStatementTexts(t, "testdata/claims-statements-at-main.txt")
 	var rows []measuredRow
-	const everyClaimOfProject = "internal/store Store.EveryClaimOfProjectTx 1"
 	// measuredNow is the statement each pair's call sent, as the run measured it, by the pair: the
 	// statement of claims at the order its key names (statementOrder), since a function can send
 	// another statement of claims before the one a pair measures.
@@ -1226,26 +1232,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		for form := range 2 {
 			rows = append(rows, measuredRow{pair: pair, main: mainSent[0].Measured[form], now: statement.Measured[form]})
 		}
-		if pair.now == everyClaimOfProject {
-			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
-			for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
-				mainSerial, err := measureWithStore(ctx, mainMeter, mainStore.pool, mainSent[0], form, settings)
-				if err != nil {
-					t.Errorf("main's %s, %s plan with no workers: %v", pair.main, form, err)
-					continue
-				}
-				nowSerial, err := measureWithStore(ctx, nowMeter, nowStore.pool, statement, form, settings)
-				if err != nil {
-					t.Errorf("%s, %s plan with no workers: %v", pair.now, form, err)
-					continue
-				}
-				if mainSerial.Workers != 0 || nowSerial.Workers != 0 {
-					t.Errorf("%s, %s plan with no workers: main's %s launched %d workers and the new statement launched %d, want zero for both",
-						pair.now, form, pair.main, mainSerial.Workers, nowSerial.Workers)
-				}
-				rows = append(rows, measuredRow{pair: pair, main: mainSerial, now: nowSerial, noWorkers: true})
-			}
-		}
 	}
 	// firstSeed is the statement key sent on the first seed: its pair's, else that of a call of it
 	// alone.
@@ -1293,7 +1279,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		"and the online build of claims_architect %s (recorded, no duration bound). Heap pages main → head: %d → %d, growth %d.\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took, buildTime, mainPages, migratedPages, growth)
 	table.WriteString(measuredProduction)
-	table.WriteString("\nOnly statements whose texts this change writes have a bar against main: StepAgentClaims below main; all other pairs, the moved IdlePods and the serial whole-project rows are recorded without that bar.\n\n")
+	table.WriteString("\nOnly statements whose texts this change writes have a bar against main: StepAgentClaims below main; all other pairs and the moved IdlePods are recorded without that bar.\n\n")
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range rows {
@@ -1303,9 +1289,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			main = "same"
 		}
 		plan := row.now.Form.String()
-		if row.noWorkers {
-			plan += ", no workers"
-		}
 		fmt.Fprintf(&table, "| %s | %s (%s) | %s | %d → %d | %d → %d | %d → %d | %d → %d | %d → %d | %.3f → %.3f |\n",
 			row.pair.kind, strings.TrimPrefix(row.pair.now, "internal/"), strings.TrimPrefix(main, "internal/"), plan,
 			mainBlocks.Hit, nowBlocks.Hit, mainBlocks.Read, nowBlocks.Read, row.main.RowsRead, row.now.RowsRead,
@@ -1315,19 +1298,14 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("%s against main's %s, %s plan: the statement now returned %d rows and main's %d, want the same number on both sides, above 0",
 				row.pair.now, row.pair.main, plan, nowReturned, mainReturned)
 		}
-		if !changedStatement(row.pair) || row.pair.now == everyClaimOfProject && !row.noWorkers {
+		if !changedStatement(row.pair) {
 			continue
 		}
 		mainTotal, nowTotal := mainBlocks.Hit+mainBlocks.Read, nowBlocks.Hit+nowBlocks.Read
-		bound, named := mainTotal, fmt.Sprintf("main's %d", mainTotal)
-		if row.pair.now == everyClaimOfProject {
-			bound = mainTotal + growth
-			named = fmt.Sprintf("%d, serial main's %d plus the %d pages the migration adds to claims", bound, mainTotal, growth)
+		if nowTotal > mainTotal {
+			t.Errorf("%s, %s plan: %d shared blocks a call, above main's %d", row.pair.now, plan, nowTotal, mainTotal)
 		}
-		if nowTotal > bound {
-			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, plan, nowTotal, named)
-		}
-		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
+		if row.pair.kind == "problem" && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}
 	}
@@ -1356,15 +1334,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	}()
 
 	writeSpreadTable(t, &table, measureSpreadSeed(t))
-}
-
-func measureWithStore(ctx context.Context, meter *pgplan.Meter, pool *Pool, statement *pgplan.Statement, form pgplan.Form, settings map[string]string) (pgplan.Measurement, error) {
-	conn, unmark, err := pool.acquire(ctx)
-	if err != nil {
-		return pgplan.Measurement{}, err
-	}
-	defer func() { conn.Release(); unmark() }()
-	return meter.MeasureWithConn(ctx, conn, statement, form, settings)
 }
 
 const measuredProduction = `Production reference (pg_stat_statements, read 2026-12-04T06:51Z; cumulative totals, not one window):

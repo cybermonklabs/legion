@@ -39,9 +39,10 @@ var (
 // pageQuery is each parameter a check-runs read may carry, as sent: the page size and the page.
 var pageQuery = regexp.MustCompile(`^(per_page|page)=[0-9]+$`)
 
-// workflowRunsQuery is each parameter a workflow-runs read may carry, as sent: the commit's full
-// sha and the page. The read must name workflowRunsCommit.
-var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=[0-9A-Fa-f]{40}$|^(per_page|page)=[0-9]+$`)
+// workflowRunsQuery is each parameter a workflow-runs read may carry, as sent: the commit's whole
+// id, 40 hex digits or a SHA-256 repository's 64, and the page. The read must name
+// workflowRunsCommit.
+var workflowRunsQuery = regexp.MustCompile(`^(head_sha)=(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$|^(per_page|page)=[0-9]+$`)
 
 // workflowRunsCommit is the parameter that names the commit, which a workflow-runs read must carry.
 const workflowRunsCommit = "head_sha"

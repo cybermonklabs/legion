@@ -380,7 +380,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		waitForHeld(t, reg, session, roles...)
 
 		counting := countRoleBucketCalls(t, reg, &sweepRoleKeyValue{})
-		_, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess)
+		_, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil)
 		return err, counting
 	}
 
@@ -446,7 +446,7 @@ func TestTheDeregistrationSweepReadsOnlyTheClaimsItsSessionHoldsFromALargeRoleBu
 		putInterest(t, rawInterests, Interest{SessionID: session, MachineID: "m1", Topics: []string{"notifications.chat"}}, cold.now)
 		counting := countRoleBucketCalls(t, cold, &sweepRoleKeyValue{})
 
-		_, err := cold.Remove(testwait.Context(t), session, nil, releasedByItsProcess)
+		_, err := cold.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil)
 		gets, deletes := counting.totals()
 		scans := counting.scans()
 		t.Logf("the fallback made %d scans, %d Gets and %d Deletes over %d stored claims",
@@ -592,7 +592,7 @@ func TestTheDeregistrationSweepsFallbackGoesPastAClaimItCannotReadAndFailsOnOneI
 			t.Fatalf("store a record this build cannot decode under %s: %v", unreadable, err)
 		}
 
-		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess); err != nil {
+		if _, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("Remove(%s) over a bucket with one unreadable claim of another session's: %v, want it released and no error", session, err)
 		}
 		for _, role := range held {
@@ -640,7 +640,7 @@ func TestTheDeregistrationSweepsFallbackGoesPastAClaimItCannotReadAndFailsOnOneI
 		refusal := errors.New("nats: the bus refused the delete")
 		countRoleBucketCalls(t, reg, &sweepRoleKeyValue{failDelete: map[string]error{held[0]: refusal}})
 
-		_, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess)
+		_, err := reg.Remove(testwait.Context(t), session, nil, releasedByItsProcess, nil)
 		if !errors.Is(err, refusal) {
 			t.Fatalf("Remove(%s) answered %v, want the refused delete of the claim it still holds", session, err)
 		}

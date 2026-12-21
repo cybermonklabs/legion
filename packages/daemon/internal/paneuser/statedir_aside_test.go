@@ -42,8 +42,7 @@ var asideName = regexp.MustCompile(`\.pane-[0-9]{8}T[0-9]{6}Z$`)
 // over one: it renames the symlink aside in the same directory, with no symlink followed, makes
 // its own directory with the mode and the group Modes gives it, and logs one line naming both
 // paths. The symlink itself is what moves, so what it named — a directory of the daemon's own,
-// its home or the directory its legion.yaml stands in — keeps its mode and its group, which is
-// what TestPrepareStateDirChangesNothingAPaneUsersSymlinkLeadsTo asks of either answer, and an
+// its home or the directory its legion.yaml stands in — keeps its mode and its group, and an
 // operator finds the pane's own symlink under the aside name.
 func TestABootRenamesAPaneUsersSymlinkAsideAndMakesItsOwnDirectory(t *testing.T) {
 	t.Parallel()

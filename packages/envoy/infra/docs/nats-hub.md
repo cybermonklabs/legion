@@ -235,26 +235,6 @@ reply whose subject names the session the frame was sent to.
 It needs no rule of its own; [Permission sets](../README.md#permission-sets) names the entries
 that carry it.
 
-The sets of a user no session shares, `ListenerPermissions` and `ListenerHostPermissions`, alone
-hold the session consumers' calls on every consumer of the stream (`$JS.API.CONSUMER.CREATE`,
-`INFO`, `DELETE` and `MSG.NEXT` on `ENVOY_NOTIFICATIONS.*`, the create with a filter subject on
-`ENVOY_NOTIFICATIONS.*.>`, `$JS.ACK.ENVOY_NOTIFICATIONS.*.>`, and the stream's consumer list
-`$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying every session
-at once reads instead of one info each), with which a listener keeps one pull consumer per
-session. A NATS wildcard is a whole token, so those entries reach every consumer of the stream,
-other listeners' and Dispatch's included, which is why a user any session shares holds none:
-`HostPermissions` and `DispatchPermissions` keep their per-durable scope. A listener connecting as
-a `machineId` or a `dispatchMachineId` user therefore keeps its own durable alone and refuses
-every registration that asks for consumer delivery `503 no_grant`, so a session registering
-through it is not registered at all and receives nothing until its listener's grant carries the
-session consumers. The same two sets end with the session consumers' selection bucket
-`envoy_session_consumers`'s leader read and key writes, and none of its stream's create or update
-(`natsgrant.KVRecordStore`), so a listener keeps each session's current consumer name there in
-the fresh consumer naming mode and never makes the bucket itself
-([Permission sets](../README.md#permission-sets)). Every set above subscribes to the role lanes in
-the queue group every listener shares, `envoy-roles`, beside the machine's own, since each user
-runs a listener.
-
 The listener, listener-host, webhook-listener, host, Dispatch, session and edge grants hold no
 subject of the task bucket `legion_tasks`.
 The topology service keeps its declared store's provisioning calls
@@ -371,15 +351,17 @@ answers its projected token as `topology/<account>` with `natsgrant.Topology()`,
 connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`), the grant's one
 subscribe.
 
-**What the callout alone does not change.** While the hub has a `sessionUser`, a client presenting
+**What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
 publish to every `_INBOX.` subject and subscribe to every session's relay subject
 (`core.SessionPermissions`). nats-server gives a client that presents no user name, password,
 token or nkey the `no_auth_user`'s key, and skips the callout for a key in `auth_users`
 (nats-server v2.15.1 `server/auth.go:919-922` and `:756`); the same test measures it. So turning
-the callout on gives a client that presents a token its own grant, and narrows no client that
+the callout on gives a client that presents a token its own grant, and narrows no TCP client that
 presents none. That needs the `sessionUser` removed, which refuses every client that presents no
-credential: do it only once every client presents one.
+credential: do it only once every client presents one. On a clustered hub with `websocket`, the
+server refuses the anonymous fallback and every static NKey user on that listener; authenticated
+WebSocket clients go through the same callout as other clients.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
 requirement for private projects allows only while every client connects through the auth service. So it is

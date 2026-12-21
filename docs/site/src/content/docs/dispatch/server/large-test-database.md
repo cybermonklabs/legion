@@ -14,7 +14,6 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 The largest project also holds Legion history: observations, plans, runs, titled session events, stored facts and filings.
 At `--scale 1`, its admission page covers 2,240 issues, 940,800 observations, 26,880 runs and 1,494 plan nodes.
-`TestTheLargestProjectsAdmissionPageAtScaleOneIsAtLeastProductions` checks these counts against the layout the writer uses.
 The initial `issue_facts` values are stand-ins, not facts computed by the consumer.
 Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass.
 

@@ -6,9 +6,8 @@ body: |-
     `20261219051005`). A task that moves off a place, by a move on, a return to another place or an
     input's return, leaves no start owed there: the workflow core withdraws it as no longer wanted.
     A task whose owed start has no run, refused or held while its agent is busy, makes no role
-    current, so a completion that only such a task made current is refused
-    `HANDOFF_NOT_CURRENT_PHASE`, and a report above the run of a task that waits for its agent is
-    refused `HANDOFF_NOT_CURRENT_PHASE` rather than `HANDOFF_STALE_ENTRY`.
+    current, and a report above the run of a task that waits for its agent is refused
+    `HANDOFF_NOT_CURRENT_PHASE` rather than `HANDOFF_STALE_ENTRY`.
 time: 2026-12-19T11:33:49Z
 custom:
     Issue: INFRA-3570

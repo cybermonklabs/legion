@@ -130,7 +130,7 @@ this one.
 
 The example runs the roles that write on Claude and the cross-check roles on GPT. `default`,
 `plan` and `deep` (the deep-worker agent) name `anthropic/claude-fable-5-1`; `review` and `oracle`
-name `openai/gpt-6.1-sol`. The agents that read a plan, a spec, a design or a change run on
+name `openai/gpt-6.2-sol`. The agents that read a plan, a spec, a design or a change run on
 those two: plan-reviewer, fresh-reader, goal-red-team and the thermonuclear reviewers on `@review`,
 and spec-reviewer and design-outsider on `@oracle`.
 So the work is read on another vendor's model than the one that wrote it.
@@ -144,7 +144,7 @@ write on Claude and remove OpenAI, so they do not fit an installation whose one 
 In the operator's own copies:
 
 - set `review` and `oracle` under `modelRoles` in `overlay.yml` to models of that provider (on
-  Anthropic, for example, `anthropic/claude-opus-5:high`), take `openai/gpt-6.1-sol` out of
+  Anthropic, for example, `anthropic/claude-opus-5:high`), take `openai/gpt-6.2-sol` out of
   `enabledModels`, and add `openai` to `disabledProviders`, so no session reaches OpenAI;
 - remove the `openai` provider from `models.yml` (or `models-key-file.yml`), so `apply.sh` has no
   `${OPENAI_MODEL_BASE_URL}` to refuse; on the key-file route, leave `OPENAI_API_KEY` out of

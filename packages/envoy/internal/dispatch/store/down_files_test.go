@@ -21,14 +21,14 @@ import (
 // database through the migration before it, dumps the schema (schemaDump), migrates through the
 // migration itself, applies the down file on a connection of its own outside any transaction
 // (applyStatements), as an operator's psql runs it, and dumps the schema again. It then deletes the
-// migration's version row, so the next migrateThrough applies the up file again and the walk goes
+// migration's version row, so the next forward pass applies the up file again and the walk goes
 // on over the schema the runner leaves. 20261125125702_after_merge_states.down.sql deletes its own
 // row, and the delete then finds none.
 //
 // ran is each down file the walk applied, in version order. Each failure names the down file and
 // its up file, with the diff of the two dumps (schemaDiff), whose lines name what the down file
 // leaves or takes. A down file that fails leaves a schema no migration of the set was written for,
-// so the walk goes on from a fresh database, which the next migrateThrough brings up from the first
+// so the walk goes on from a fresh database, which the next forward pass brings up from the first
 // migration: each failure is the down file's own, never one an earlier down file left behind.
 func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string, failures []error) {
 	t.Helper()
@@ -38,6 +38,8 @@ func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
+	// Both passes apply the same immutable set. Read it once, as a production Migrate does.
+	loaded := func() ([]pgmigrate.Migration, error) { return migrations, nil }
 	var store *Store
 	for i, migration := range migrations {
 		if migration.DownName == "" {
@@ -51,14 +53,14 @@ func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string
 		if i == 0 {
 			_, err = store.prepareVersionTable(ctx, migrations)
 		} else {
-			err = store.migrateThrough(ctx, fsys, migrations[i-1].Version)
+			err = store.migrateSet(ctx, loaded, migrations[i-1].Version)
 		}
 		if err != nil {
 			t.Fatalf("migrate through the migration before %s: %v", migration.Name, err)
 		}
 		databaseURL := store.Pool.Config().ConnString()
 		before := schemaDump(t, databaseURL)
-		if err := store.migrateThrough(ctx, fsys, migration.Version); err != nil {
+		if err := store.migrateSet(ctx, loaded, migration.Version); err != nil {
 			t.Fatalf("migrate through %s: %v", migration.Name, err)
 		}
 		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)

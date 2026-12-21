@@ -48,8 +48,12 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 	relay.Arm(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() { _, _ = consumers.StreamID(ctx) }()
-	awaitRelaySent(t, relay, 1)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := consumers.StreamID(ctx)
+		answered <- err
+	}()
+	awaitRelaySent(t, relay, 1, "the session consumers' read of the stream", answered)
 	return consumers, relay
 }
 

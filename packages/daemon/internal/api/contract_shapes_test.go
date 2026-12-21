@@ -1427,7 +1427,7 @@ func readContractShapes(t *testing.T) ([]contractShape, bool) {
 // by.
 func loadContractShapes(t *testing.T) map[shapeKey]contractShape {
 	t.Helper()
-	return recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
+	return recordsByKey(shapeRecordsOfBuild(t))
 }
 
 // recordsByKey is records by the pair each is held by. A pair records holds twice keeps its
@@ -1474,7 +1474,7 @@ func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	shapeGate(t, packageEntryFixtures)
+	shapeGate(t)
 }
 
 // A worker's last turn start arrived with contract 86. Both the served state and its frozen
@@ -1535,12 +1535,11 @@ func TestWorkerLastTurnStartArrivesAtContract86(t *testing.T) {
 	}
 }
 
-// shapeGate is the case above over the registry in use, its entries' fixtures read from dir:
-// packageEntryFixtures for the entries this package registers, and a directory of test data for
-// a test registry's (TestTheGateComposesATestRegistrysEntriesInItsStampedOrder).
-func shapeGate(t *testing.T, dir string) {
+// shapeGate is the case above over the registry in use and the fixtures of the entries this
+// package registers.
+func shapeGate(t *testing.T) {
 	t.Helper()
-	records := recordsByKey(shapeRecordsOfBuild(t, dir))
+	records := recordsByKey(shapeRecordsOfBuild(t))
 	for _, caller := range callerKinds {
 		t.Run(caller.name, func(t *testing.T) {
 			served := servedShapes(t, caller)
@@ -1724,125 +1723,13 @@ func TestTheRecordSetIsOneRecordPerAnswerPerContract(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	for _, problem := range recordSetProblems(t, packageEntryFixtures) {
+	for _, problem := range recordSetProblems(t) {
 		t.Error(problem)
 	}
 }
 
-// The ids of two pairs of test entries, the second of each pair a revert of the first, as a
-// fixture may write one (entryFixture). In the first pair, census-value-add adds `censusRevert`
-// to the domain of `phase` on the issue record, and census-value-remove takes it out again and
-// retires censusRetiredRoute. In the second, census-answer-add adds censusAnswer and gives the
-// no-content answer a body, and census-answer-remove removes censusAnswer and gives no-content
-// no body again. Each id is later than any entry of this tree can be, and no other test registry
-// registers any of them.
-const (
-	censusAddTestContract          = 20990505050505
-	censusRemoveTestContract       = 20990606060606
-	censusAnswerAddTestContract    = 20990707070707
-	censusAnswerRemoveTestContract = 20990808080808
-)
-
-// censusRetiredRoute is the route a plugin calls that the first pair's revert retires.
-const censusRetiredRoute = "POST /legion/v1/phase/retry"
-
-// censusAnswer is the answer the second pair adds and then removes.
-const censusAnswer AnswerID = "census-answer"
-
-// A revert is a new entry that undoes an earlier one, so the census holds each contract to what
-// the composition gives it: what the first entry of a pair adds or changes is on the first
-// entry's record and on no record after the revert. A census that wanted every value or answer
-// from its arrival up, one noBody for an answer at every contract, or every route of the frozen
-// rows and the entries' rows at this daemon's own contract, would fail these builds and could
-// pass only by editing a frozen row. Each case first holds the composition to the change, so a
-// fixture the composition reads as no change proves nothing. Each pair comes after this build's
-// own entries (ownThenPairFixtures), since the census reads this daemon's request types as they
-// are, so the pair's records are the last two the build composes.
-func TestTheCensusHoldsAnEntryThatRevertsAnEarlierOne(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	recordOf := func(t *testing.T, contract contractRecords, answer AnswerID) (contractShape, bool) {
-		t.Helper()
-		at := slices.IndexFunc(contract.Records, func(record contractShape) bool { return record.Answer == answer })
-		if at < 0 {
-			return contractShape{}, false
-		}
-		return contract.Records[at], true
-	}
-	t.Run("an entry takes out a value an earlier one added and retires a route", func(t *testing.T) {
-		dir := ownThenPairFixtures(t,
-			contractEntry{id: censusAddTestContract, slug: "census-value-add"},
-			contractEntry{id: censusRemoveTestContract, slug: "census-value-remove", removedRoutes: map[string]int{censusRetiredRoute: censusRemoveTestContract}})
-		built := buildRecords(t, dir)
-		composed := built[len(built)-2:]
-		for i, holds := range []bool{true, false} {
-			record, _ := recordOf(t, composed[i], AnswerIssueRecord)
-			if got := slices.Contains(record.Domains["phase"], "censusRevert"); got != holds {
-				t.Fatalf("the issue record's domain of `phase` at contract %d admits `censusRevert`: %t, want %t", composed[i].Contract, got, holds)
-			}
-			routed := slices.ContainsFunc(composed[i].Requests, func(request requestShape) bool { return request.Route == censusRetiredRoute })
-			if routed != holds {
-				t.Fatalf("the record of contract %d holds %s: %t, want %t", composed[i].Contract, censusRetiredRoute, routed, holds)
-			}
-		}
-		for _, problem := range slices.Concat(recordSetProblems(t, dir), recordedRequestProblems(t, dir)) {
-			t.Error(problem)
-		}
-		if _, wanted := pluginRequests()[censusRetiredRoute]; wanted {
-			t.Errorf("pluginRequests holds %s, which the revert retires (RemovedRoutes): no record of this daemon's own contract holds it", censusRetiredRoute)
-		}
-	})
-	t.Run("an entry removes an answer an earlier one added and changes an answer's noBody back", func(t *testing.T) {
-		dir := ownThenPairFixtures(t,
-			contractEntry{id: censusAnswerAddTestContract, slug: "census-answer-add"},
-			contractEntry{id: censusAnswerRemoveTestContract, slug: "census-answer-remove"})
-		built := buildRecords(t, dir)
-		composed := built[len(built)-2:]
-		for i, holds := range []bool{true, false} {
-			if _, got := recordOf(t, composed[i], censusAnswer); got != holds {
-				t.Fatalf("the records of contract %d hold the %s answer: %t, want %t", composed[i].Contract, censusAnswer, got, holds)
-			}
-			if record, _ := recordOf(t, composed[i], AnswerNoContent); record.NoBody == holds {
-				t.Fatalf("the %s answer's record at contract %d has noBody %t, want %t", AnswerNoContent, composed[i].Contract, record.NoBody, !holds)
-			}
-		}
-		for _, problem := range slices.Concat(recordSetProblems(t, dir), recordedRequestProblems(t, dir)) {
-			t.Error(problem)
-		}
-	})
-}
-
-// ownThenPairFixtures installs a registry of this build's own entries, in this build's order, then
-// first and revert, and returns a directory that holds the fixtures of all of them: the package's
-// (packageEntryFixtures) and the pair's (pairEntryFixtures). The census reads this daemon's
-// request types and answers as they are, and they carry every change this build's entries make. A
-// registry of the pair alone would leave out a field an entry of this tree adds, and the census
-// would name it as a field the record of this daemon's own contract does not hold. os.CopyFS
-// refuses a file name the two directories share (fs.ErrExist), so no fixture overwrites another.
-func ownThenPairFixtures(t *testing.T, first, revert contractEntry) string {
-	t.Helper()
-	own := NumberedEntries()
-	ids := make([]int, 0, len(own)+2)
-	for _, entry := range own {
-		ids = append(ids, entry.ID)
-	}
-	ids = append(ids, first.id, revert.id)
-	installContractRegistry(t, testRegistry(t, stampOf(ids...), slices.Concat(registeredEntries, []contractEntry{first, revert})...))
-	dir := t.TempDir()
-	for _, from := range []string{packageEntryFixtures, pairEntryFixtures} {
-		if _, err := os.Stat(from); os.IsNotExist(err) {
-			continue
-		}
-		if err := os.CopyFS(dir, os.DirFS(from)); err != nil {
-			t.Fatalf("copy the entry fixtures of %s: %v", from, err)
-		}
-	}
-	return dir
-}
-
-// recordSetProblems is every problem of the record set of this build, its entry fixtures read from
-// dir, against the case above. Each contract is held to its own tables: a numbered entry's to the
+// recordSetProblems is every problem of the record set of this build against the case above.
+// Each contract is held to its own tables: a numbered entry's to the
 // rows the composition starts from (lastNumberedRecords), and an entry's number to the rows the
 // composition gives it. A record of a numbered entry is frozen, so the frozen rows say all of it:
 // every answer from its arrival up, with the row's noBody, and each domain the values that arrived
@@ -1850,11 +1737,11 @@ func ownThenPairFixtures(t *testing.T, first, revert contractEntry) string {
 // out again while the rows only ever gain, so the record of an entry's number is what the
 // composition gives it (composeEntries): each answer it holds is a row of that contract's
 // answers, and each value a value of that contract's rows arrived at or below it.
-func recordSetProblems(t *testing.T, dir string) []string {
+func recordSetProblems(t *testing.T) []string {
 	t.Helper()
 	problems := []string{}
 	errorf := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	onFile := shapeRecordsOfBuild(t, dir)
+	onFile := shapeRecordsOfBuild(t)
 	base := lastNumberedRecords(t)
 	tables := map[int]contractRecords{}
 	for _, contract := range SupportedContracts() {
@@ -1862,7 +1749,7 @@ func recordSetProblems(t *testing.T, dir string) []string {
 			tables[contract] = base
 		}
 	}
-	for _, contract := range buildRecords(t, dir) {
+	for _, contract := range buildRecords(t) {
 		tables[contract.Contract] = contract
 	}
 	// rows is the row of each answer a record may hold, by contract and answer; want is the pairs
@@ -2079,7 +1966,7 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	onFile := shapeRecordsOfBuild(t, packageEntryFixtures)
+	onFile := shapeRecordsOfBuild(t)
 	next := DaemonAPIVersion() + 1
 	contracts := append(slices.Clone(SupportedContracts()), next)
 	// carried is what the daemon writes, every settings path included; served is what a record

@@ -32,24 +32,6 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// implementingWorkers is the test's ReleaseCancelPause.OpenWorkers rule, read from the issue in
-// tx: the implementer's own claim while the issue implements, and nobody otherwise. The daemon's
-// pausedCancel builds that rule from workflow.OpenStepsOf and workflow.StepWorker over OpenRuns.
-func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
-	var stands string
-	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {
-		return nil, err
-	}
-	if phase.Phase(stands) != phase.Implementing {
-		return nil, nil
-	}
-	worker, err := claim.NewToken("legion", issue, claim.RoleImplementer)
-	if err != nil {
-		return nil, err
-	}
-	return []claim.Token{worker}, nil
-}
-
 // openWorkers reads each open run's actual claim, so a keyed or numbered agent is not replaced by
 // the token of the role it currently runs.
 func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
