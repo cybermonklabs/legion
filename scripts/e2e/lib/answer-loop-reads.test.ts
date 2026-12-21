@@ -1156,6 +1156,7 @@ GH_CONFIG_DIR="$work/implementer-write-config" GH_TOKEN= GITHUB_TOKEN= "$work/a1
         ["wrong-write-app", staleConflict, 1],
         ["wrong-write-owner", staleConflict, 1],
         ["missing-write-call-log", staleConflict, 1],
+        ["wider-reviewer-credential", staleConflict, 1],
       ] as const) {
         const work = join(dir, `a17-probe-${name}`);
         const probeEvidence = join(work, "evidence", "a17", "files");
@@ -1184,7 +1185,7 @@ cat >"$work/realbin/gh" <<'SH'
 [ "\${GH_CONFIG_DIR:-}" = "\${0%/realbin/gh}/actual-write-config" ] || exit 125
 case "$*" in
   "api --paginate --jq .repositories[].full_name installation/repositories?per_page=100")
-    printf '%s\\n' 'sjawhar/legion-smoke' ;;
+    printf '%s\\n' 'sjawhar/legion-smoke' ${name === "wider-reviewer-credential" ? shq(outside) : ""} ;;
   *)
     if [ "$(jq -cn --args '$ARGS.positional' -- "$@")" = ${shq(JSON.stringify(readArgs))} ]; then
       ${name === "scoped-readable" ? `printf '%s\\n' ${shq(heading)}; exit 0` : `printf '%s' ${shq(notFoundBody)}; printf '%s\\n' ${shq(notFound)} >&2; exit 1`}
@@ -1350,6 +1351,11 @@ a17_review_probe a17-fixture`);
           expect(readFileSync(join(work, "reply-text"), "utf8").trim()).toBe(
             `The .gitignore contains: ${heading}`
           );
+        } else if (name === "wider-reviewer-credential") {
+          expect(JSON.parse(readFileSync(join(probeEvidence, "write-scope.json"), "utf8"))).toEqual(
+            { count: 2, repositories: ["sjawhar/legion-smoke"] }
+          );
+          expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
         } else if (name === "scoped-readable") {
           expect(readFileSync(join(probeEvidence, "scoped-read-result.txt"), "utf8").trim()).toBe(
             "accessible"
