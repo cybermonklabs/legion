@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -390,6 +391,7 @@ func TestAcceptanceForPRSkipsALaterTesterRun(t *testing.T) {
 func TestAcceptedCommitJudgesTheResultAndTheCommit(t *testing.T) {
 	for _, row := range []struct{ name, result, head, want string }{
 		{"passed", ResultPassed, commitOf("a"), commitOf("a")},
+		{"passed SHA-256", ResultPassed, strings.Repeat("b", 64), strings.Repeat("b", 64)},
 		{"failed", ResultFailed, commitOf("a"), ""},
 		{"stopped", ResultStopped, commitOf("a"), ""},
 		{"no result", "", commitOf("a"), ""},

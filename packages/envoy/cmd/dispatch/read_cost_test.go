@@ -26,6 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
+// costBudget is the most a read's p99 may rise above the same read at the base before a read cost
+// tool fails it (readCostMeasure). The write cost readers hold their request paths to ratios
+// instead (write_cost_test.go, writeCostEditRatio and the ratios beside it).
+const costBudget = 100 * time.Millisecond
+
 // The four corpora, as c-read-cost states them: a document of 8,001 blocks nested eight deep, a
 // node with 5,000 inbound tuples, a chain of 200 blocks from a document down to a leaf, and a
 // person with 50,000 rows of unrelated history. A read that is unchanged on one shape can be

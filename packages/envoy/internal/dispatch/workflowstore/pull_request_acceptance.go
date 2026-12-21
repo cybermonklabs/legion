@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -101,7 +102,7 @@ func laterAssigneeAcceptance(run, newest *Step) bool {
 
 // AcceptedCommit reports the commit accepted by a passing run with a valid end commit.
 func AcceptedCommit(s Step) (string, bool) {
-	if s.Result != ResultPassed || !commitForm.MatchString(s.EndCommit) {
+	if s.Result != ResultPassed || !commitid.Valid(s.EndCommit) {
 		return "", false
 	}
 	return s.EndCommit, true
