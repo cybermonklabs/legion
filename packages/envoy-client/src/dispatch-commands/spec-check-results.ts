@@ -1,16 +1,10 @@
-// packages/envoy-client/src/dispatch-commands/spec-check-results.ts
-//
-// The project form of `dispatch result` and `dispatch results` (`--project`): a CI job's record of
-// its result of a check of the project's spec files (`specCheckResultCommand`), and the read of
-// the results CI jobs and Dispatch's own reads of CI-results runs stored for those checks
-// (`specCheckResultsCommand`). result-commands.ts runs both (`resultCommand`,
-// `resultsCommand`), and job-result.ts runs a job's record.
+// Project form of `dispatch result` and `dispatch results`; issue results use a separate route.
 
-import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
+import type { SpecCheckResult } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
-import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
+import { type DispatchToolResult, optionalString, stringArg } from "./context";
 import { observedAsKept } from "./observed-text";
 import { withWriteRecipients } from "./results";
 
@@ -80,42 +74,7 @@ function specCheckResultsOutput(
   ].join("\n");
 }
 
-/** One read Dispatch recorded of an attempt of a CI-results run at the commit, as `dispatch
- *  results --project --reads` lists it. Each field is Dispatch's or GitHub's text, so each
- *  prints by the rule of a runner's log (`printable`), as a result line does. */
-function specCheckRunReadLine(read: SpecCheckRunRead): string {
-  const run = `run ${printable(read.run_id)} attempt ${printable(String(read.attempt))}, ${printable(read.workflow_path)} on ${printable(read.event)}`;
-  const outcome =
-    read.outcome === "refused"
-      ? `refused, ${printable(read.reason_code)}: ${printable(read.reason)}`
-      : `${printable(read.outcome)}, ${printable(String(read.results))} result${read.results === 1 ? "" : "s"}`;
-  return `- ${run}: ${outcome}. Read at ${printable(read.read_at)}.`;
-}
-
-/** `reads` is undefined when talking to a Dispatch server that does not answer `run_reads`; both
- *  text and `json` print the one-line notice for that case rather than an empty list. */
-function specCheckRunReadsOutput(
-  project: string,
-  commit: string,
-  reads: SpecCheckRunRead[] | undefined,
-  json: boolean
-): string {
-  const at = `of ${printable(project)} at ${printable(commit)}`;
-  if (reads === undefined) {
-    return `Dispatch answered no record of its reads of CI-results runs ${at}.`;
-  }
-  if (json) return printableJson(JSON.stringify(reads, null, 2));
-  if (reads.length === 0) return `No read of a CI-results run ${at} is recorded.`;
-  return [`Reads of CI-results runs ${at}, newest first:`, ...reads.map(specCheckRunReadLine)].join(
-    "\n"
-  );
-}
-
-/** `dispatch results --project`: every result CI jobs and Dispatch's own reads of CI-results runs
- *  stored for checks of the project's spec files at one commit, one line each, newest first as
- *  Dispatch serves them, or the stored results array as JSON with `json`; with `reads`, each read
- *  Dispatch recorded of the project's CI-results runs at that commit instead, or their `run_reads`
- *  array as JSON with `json`. Each prints by the rule of a runner's log (runner-log.ts). */
+/** Lists stored spec check results at one commit, without letting their content write runner commands. */
 export async function specCheckResultsCommand(
   client: DispatchClient,
   args: Record<string, unknown>
@@ -125,13 +84,6 @@ export async function specCheckResultsCommand(
   const check = optionalString(args, "check");
   const json = printsJson(args);
   const answer = await client.specCheckResults(project, commit, check);
-  if (optionalBoolean(args, "reads") === true) {
-    const reads: SpecCheckRunRead[] | undefined = answer.run_reads;
-    return {
-      text: specCheckRunReadsOutput(project, commit, reads, json),
-      details: { project, commit, reads: reads?.length ?? 0 },
-    };
-  }
   const results = answer.results ?? [];
   return {
     text: specCheckResultsOutput(project, commit, check, results, json),

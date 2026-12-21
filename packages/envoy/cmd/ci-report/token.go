@@ -65,7 +65,7 @@ func newJobToken(getenv func(string) string, client *http.Client) *jobToken {
 // lasts callBound and renewMargin past now, and otherwise env with resultsToken set to a new token
 // of the job (renew).
 func (j *jobToken) forCall(env []string, now time.Time, stderr io.Writer) ([]string, error) {
-	renewed, err := j.renew(now, stderr)
+	renewed, err := j.renew(context.Background(), now, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -78,11 +78,10 @@ func (j *jobToken) forCall(env []string, now time.Time, stderr io.Writer) ([]str
 	return append(env, resultsToken+"="+j.current()), nil
 }
 
-// forRequest is the token a Bazel report's request that starts at now presents: the token held,
-// or a new token of the job where the one held would not last callBound and renewMargin past now
-// (renew), which outlasts the request's reportBound.
-func (j *jobToken) forRequest(now time.Time, stderr io.Writer) (string, error) {
-	if _, err := j.renew(now, stderr); err != nil {
+// forRequest is the token a Bazel report presents, renewing it within ctx when the current
+// token would not outlast callBound and renewMargin.
+func (j *jobToken) forRequest(ctx context.Context, now time.Time, stderr io.Writer) (string, error) {
+	if _, err := j.renew(ctx, now, stderr); err != nil {
 		return "", err
 	}
 	return j.current(), nil
@@ -97,13 +96,13 @@ func (j *jobToken) current() string { return j.held[len(j.held)-1] }
 // since standard output holds the JSON lines alone and the runner reads a workflow command on
 // either stream, and then a line that names both exps. A request that fails is its error, which
 // names the token endpoint, and a later call asks again.
-func (j *jobToken) renew(now time.Time, stderr io.Writer) (bool, error) {
+func (j *jobToken) renew(ctx context.Context, now time.Time, stderr io.Writer) (bool, error) {
 	if j.exp.IsZero() || j.exp.Sub(now) >= callBound+renewMargin {
 		return false, nil
 	}
-	token, exp, err := j.request()
+	token, exp, err := j.request(ctx)
 	if err != nil {
-		return false, fmt.Errorf("the job's token expires at %s, less than %s after the call starts, and the request of a new one from GitHub's token endpoint failed: %w; this check got no call, and a later check's call asks again",
+		return false, fmt.Errorf("the job's token expires at %s, less than %s after the call starts, and the request of a new one from GitHub's token endpoint failed: %w; no new write was sent, and a later check's call asks again",
 			j.exp.UTC().Format(time.RFC3339), callBound+renewMargin, err)
 	}
 	fmt.Fprintf(stderr, "::add-mask::%s\n", token)
@@ -118,7 +117,7 @@ func (j *jobToken) renew(now time.Time, stderr io.Writer) (bool, error) {
 // and j.bearer as its bearer, answered {"value":"<token>"}. It answers the token and its exp, and
 // refuses a token from which it reads no exp, since forCall could not tell when to renew it. No
 // error holds the bearer or a token.
-func (j *jobToken) request() (string, time.Time, error) {
+func (j *jobToken) request(parent context.Context) (string, time.Time, error) {
 	for _, setting := range [][2]string{{oidcRequest[0], j.url}, {oidcRequest[1], j.bearer}, {resultsAudience, j.audience}} {
 		if setting[1] == "" {
 			return "", time.Time{}, fmt.Errorf("%s is empty or not set", setting[0])
@@ -131,7 +130,7 @@ func (j *jobToken) request() (string, time.Time, error) {
 	query := endpoint.Query()
 	query.Set("audience", j.audience)
 	endpoint.RawQuery = query.Encode()
-	ctx, cancel := context.WithTimeout(context.Background(), tokenRequestBound)
+	ctx, cancel := context.WithTimeout(parent, tokenRequestBound)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
@@ -141,6 +140,9 @@ func (j *jobToken) request() (string, time.Time, error) {
 	request.Header.Set("Accept", "application/json")
 	answer, err := j.client.Do(request)
 	if err != nil {
+		if parent.Err() != nil {
+			return "", time.Time{}, errors.New("the report deadline passed before it answered")
+		}
 		if ctx.Err() != nil {
 			return "", time.Time{}, fmt.Errorf("it gave no answer within %s", tokenRequestBound)
 		}

@@ -10,8 +10,10 @@
 # the job's GOCACHE read-only.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=.github/actions/setup-bazel/go-test-report.sh disable=SC1091
+source "$script_dir/go-test-report.sh"
 if [ -n "${TEST_TMPDIR:-}" ]; then
   export GOCACHE="$TEST_TMPDIR/gocache"
 fi
 REMOTE_CACHE_SCRIPT="$script_dir/remote-cache.sh" GOWORK=off GOFLAGS="${GOFLAGS:--p=1}" \
-  go test -count=1 -v "$script_dir/testdata/remote-cache_test.go"
+  go_test_report go -count=1 "$script_dir/testdata/remote-cache_test.go"

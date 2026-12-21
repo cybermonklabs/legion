@@ -206,6 +206,23 @@ run_copy() {
   PATH=$path
 }
 
+echo "case: a cached Bazel Go target outside a Go module keeps its named case"
+temp="$work/go-without-module"
+stage_go "$temp" 'if .id.testResult["label"] == "//pkg:wrapped_test" then
+  .id.testResult["label"] = "//bazel/go/testdata/narrow:reader_test" | .testResult.executionInfo.cachedRemotely = true else . end'
+printf '%s\n' //bazel/go/testdata/narrow:reader_test > "$temp/leg/go-tests"
+run_copy "$temp" test-arm64 1 ordinary
+kept="$temp/leg/ordinary"
+check "exits 0" "$(is "$status" 0)"
+case_file=$(jq -r 'select(.id["label"] == "//bazel/go/testdata/narrow:reader_test" and
+  .id.run == 1 and .id.shard == 1 and .id.attempt == 1) | .events' "$kept/go-cases.jsonl" 2>/dev/null || :)
+case_name=
+if [ -n "$case_file" ]; then
+  case_name=$(jq -r 'select(.Action == "pass" and .Test != null) | .Test' "$kept/cases/$case_file")
+fi
+check "the case stream for the exact attempt names the passing test" "$(is "$case_name" TestOne)"
+check "no spec report claims the target belongs to a Go module" "$(is "$(ls -A "$temp/spec-report")" '')"
+
 echo "case: an executed result of a wrapped Go test becomes its test2json events, and a shell harness's none"
 temp="$work/go"
 stage_go "$temp"
@@ -539,7 +556,7 @@ check "says nothing of a ledger" "$(is "$(grep -c "Go ledger names" <<<"$out")" 
 echo "case: a run it does not know, or a missing argument, is a usage error"
 run_tool "$temp" test-arm64 1 cached
 check "an unknown run exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg> <ordinary|fresh>")"
+check "names the usage" "$(contains "$err" "usage: leg-evidence.sh <job> <leg> <ordinary|fresh|docker-canary|smoke-image|held-port-image>")"
 run_tool "$temp" test-arm64 1
 check "two arguments exit 2" "$(is "$status" 2)"
 run_tool "$temp" ledger test-arm64 1 ordinary

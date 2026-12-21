@@ -67,34 +67,35 @@ type configuredTarget struct {
 	tags []string
 }
 
-// errNoBuildEvents is readBazelResults' error for an invocation directory that holds no
-// bep.json: the invocation wrote no build event, so nothing of it can be reported.
 var errNoBuildEvents = errors.New("holds no build events")
 
-// readBazelResults reads the captured invocation in directory (bep.json, test-results.jsonl,
-// configs.json, testlogs/, and go-cases.jsonl with cases/) into bounded report batches for
-// unit at commit, and the label of each test result Bazel aborted, which no batch holds. A
-// directory with no bep.json is errNoBuildEvents. A stream with no last message, or with an
-// event after it, is partial, and a malformed or partial event, a capture that disagrees with
-// BEP, a summary of a label and configuration no record has, or a batch citarget refuses is an
-// error too: the invocation reports nothing then, never a part of it. A readable invocation with
-// no result and no summary is no batch and no error.
-func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportInput, []string, error) {
+type withheldTarget struct {
+	label string
+	err   error
+}
+
+type bazelInvocation struct {
+	batches  []citarget.TargetReportInput
+	aborted  []string
+	withheld []withheldTarget
+}
+
+func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 	bep, err := os.Open(filepath.Join(directory, "bep.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, errNoBuildEvents
+		return bazelInvocation{}, errNoBuildEvents
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("read Bazel build events: %w", err)
+		return bazelInvocation{}, fmt.Errorf("read Bazel build events: %w", err)
 	}
 	defer bep.Close()
 	configurationData, err := os.ReadFile(filepath.Join(directory, "configs.json"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read invocation's declared --config set: %w", err)
+		return bazelInvocation{}, fmt.Errorf("read invocation's declared --config set: %w", err)
 	}
 	var configurations []string
 	if err := json.Unmarshal(configurationData, &configurations); err != nil || configurations == nil {
-		return nil, nil, fmt.Errorf("invocation's declared --config set is not a complete JSON array")
+		return bazelInvocation{}, fmt.Errorf("invocation's declared --config set is not a complete JSON array")
 	}
 	configured := map[string]configuredTarget{}
 	results := map[citarget.ResultID]bazelEvent{}
@@ -109,10 +110,10 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("malformed or partial Bazel build events: %w", err)
+			return bazelInvocation{}, fmt.Errorf("malformed or partial Bazel build events: %w", err)
 		}
 		if finished {
-			return nil, nil, fmt.Errorf("malformed Bazel build events: an event follows the stream's last message")
+			return bazelInvocation{}, fmt.Errorf("malformed Bazel build events: an event follows the stream's last message")
 		}
 		finished = event.LastMessage
 		if event.ID.Configured != nil {
@@ -122,7 +123,7 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 			id := *event.ID.Result
 			id.Label = citarget.NormalizeLabel(id.Label)
 			if _, repeated := results[id]; repeated || aborted[id] {
-				return nil, nil, fmt.Errorf("BEP repeats result identity %+v", id)
+				return bazelInvocation{}, fmt.Errorf("BEP repeats result identity %+v", id)
 			}
 			if event.Aborted != nil {
 				aborted[id] = true
@@ -138,17 +139,23 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 		}
 	}
 	if !finished {
-		return nil, nil, fmt.Errorf("partial Bazel build events: the stream ends before its last message, so Bazel did not finish writing it")
+		return bazelInvocation{}, fmt.Errorf("partial Bazel build events: the stream ends before its last message, so Bazel did not finish writing it")
 	}
 	recordFile, err := os.Open(filepath.Join(directory, "test-results.jsonl"))
 	if err != nil {
-		return nil, nil, fmt.Errorf("read Bazel's captured per-result records: %w", err)
+		return bazelInvocation{}, fmt.Errorf("read Bazel's captured per-result records: %w", err)
 	}
 	defer recordFile.Close()
 	var records []citarget.Record
-	seen := map[citarget.ResultID]bool{}
+	resultCount := len(results)
 	recordsDecoder := json.NewDecoder(recordFile)
-	cases := bazelCases{directory: directory}
+	goEvents, err := readGoAssociations(filepath.Join(directory, "go-cases.jsonl"))
+	if err != nil {
+		return bazelInvocation{}, err
+	}
+	cases := bazelCases{directory: directory, goEvents: goEvents}
+	var invocation bazelInvocation
+	var withheld map[string]bool
 	for {
 		// Only identity and status are read: BEP alone gives the execution kind.
 		var captured struct {
@@ -160,22 +167,22 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("malformed per-result record: %w", err)
+			return bazelInvocation{}, fmt.Errorf("malformed per-result record: %w", err)
 		}
 		record := citarget.Record{ID: captured.ID, Status: captured.Status}
 		record.ID.Label = citarget.NormalizeLabel(record.ID.Label)
 		if aborted[record.ID] {
 			// The capture copies an aborted result with no status, as BEP holds none.
 			if record.Status != "" {
-				return nil, nil, fmt.Errorf("per-result record gives status %q to %s, which Bazel aborted", record.Status, record.ID.Label)
+				return bazelInvocation{}, fmt.Errorf("per-result record gives status %q to %s, which Bazel aborted", record.Status, record.ID.Label)
 			}
 			continue
 		}
 		event, present := results[record.ID]
-		if !present || seen[record.ID] {
-			return nil, nil, fmt.Errorf("per-result identity %+v is absent from BEP or repeated", record.ID)
+		if !present {
+			return bazelInvocation{}, fmt.Errorf("per-result identity %+v is absent from BEP or repeated", record.ID)
 		}
-		seen[record.ID] = true
+		delete(results, record.ID)
 		record.Execution = "executed"
 		if event.Result.Local {
 			record.Execution = "reused-local"
@@ -183,24 +190,29 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 			record.Execution = "reused-remote"
 		}
 		if record.Status != event.Result.Status {
-			return nil, nil, fmt.Errorf("per-result record disagrees with Bazel for %s", record.ID.Label)
+			return bazelInvocation{}, fmt.Errorf("per-result record disagrees with Bazel for %s", record.ID.Label)
 		}
 		graph, present := configured[record.ID.Label]
 		if !present || graph.kind == "" {
-			return nil, nil, fmt.Errorf("no tested-graph configuration/tags for %s", record.ID.Label)
+			return bazelInvocation{}, fmt.Errorf("no tested-graph configuration/tags for %s", record.ID.Label)
 		}
 		record.Tags = slices.Clone(graph.tags)
 		slices.Sort(record.Tags)
-		record.Cases, err = cases.read(graph.kind, event)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s run %d shard %d attempt %d: %w", record.ID.Label, record.ID.Run, record.ID.Shard, record.ID.Attempt, err)
+		if !withheld[record.ID.Label] {
+			record.Cases, err = cases.read(graph.kind, event)
+			if err != nil {
+				if withheld == nil {
+					withheld = make(map[string]bool)
+				}
+				withheld[record.ID.Label] = true
+				failure := fmt.Errorf("%s run %d shard %d attempt %d: %w", record.ID.Label, record.ID.Run, record.ID.Shard, record.ID.Attempt, err)
+				invocation.withheld = append(invocation.withheld, withheldTarget{record.ID.Label, failure})
+			}
 		}
-		// The canonical spelling writes a target with no tag, or a result with no case, as an
-		// empty list and never null, as Dispatch stores and compares it.
 		records = append(records, record.Canonical())
 	}
-	if len(seen) != len(results) {
-		return nil, nil, fmt.Errorf("per-result capture holds %d identities, but BEP holds %d; incomplete capture", len(seen), len(results))
+	if len(results) != 0 {
+		return bazelInvocation{}, fmt.Errorf("per-result capture holds %d identities, but BEP holds %d; incomplete capture", len(records), resultCount)
 	}
 	recorded := map[[2]string]bool{}
 	for _, record := range records {
@@ -208,33 +220,48 @@ func readBazelResults(directory, unit, commit string) ([]citarget.TargetReportIn
 	}
 	for _, summary := range summaries {
 		if !recorded[[2]string{summary.Label, summary.Configuration}] {
-			return nil, nil, fmt.Errorf("Bazel summarizes %s with no test result of it", summary.Label)
+			return bazelInvocation{}, fmt.Errorf("Bazel summarizes %s with no test result of it", summary.Label)
 		}
 	}
-	abortedLabels := make([]string, 0, len(aborted))
+	invocation.aborted = make([]string, 0, len(aborted))
 	for id := range aborted {
-		abortedLabels = append(abortedLabels, id.Label)
+		invocation.aborted = append(invocation.aborted, id.Label)
 	}
-	slices.Sort(abortedLabels)
+	slices.Sort(invocation.aborted)
 	if len(records) == 0 && len(summaries) == 0 {
-		return []citarget.TargetReportInput{}, abortedLabels, nil
+		return invocation, nil
 	}
 	input := citarget.TargetReportInput{Commit: commit, Unit: unit, Configuration: citarget.ConfigurationKey(strings.Join(configurations, " ")), Invocation: filepath.Base(filepath.Clean(directory)), Records: records, Summaries: summaries}
-	batches, err := targetBatches(input)
+	batches, oversized, err := targetBatches(input)
 	if err != nil {
-		return nil, nil, err
+		return bazelInvocation{}, err
 	}
-	for _, batch := range batches {
-		if err := citarget.ValidateReport(batch.Records, batch.Summaries); err != nil {
-			return nil, nil, err
+	for _, failure := range oversized {
+		if !withheld[failure.label] {
+			invocation.withheld = append(invocation.withheld, failure)
 		}
 	}
-	return batches, abortedLabels, nil
+	// Validate publishable batches before withholding targets with unreadable
+	// cases. They cannot make contradictory Bazel evidence pass validation.
+	invocation.batches = batches[:0]
+	for _, batch := range batches {
+		if err := citarget.ValidateReport(batch.Records, batch.Summaries); err != nil {
+			return bazelInvocation{}, err
+		}
+		if len(withheld) != 0 {
+			batch.Records = slices.DeleteFunc(batch.Records, func(record citarget.Record) bool { return withheld[record.ID.Label] })
+			batch.Summaries = slices.DeleteFunc(batch.Summaries, func(summary citarget.Summary) bool { return withheld[summary.Label] })
+		}
+		if len(batch.Records) != 0 || len(batch.Summaries) != 0 {
+			invocation.batches = append(invocation.batches, batch)
+		}
+	}
+	return invocation, nil
 }
 
 // targetBatches splits only between complete targets. One target's raw attempts
 // and completed summaries are never cut into contradictory partial identities.
-func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInput, error) {
+func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInput, []withheldTarget, error) {
 	type targetGroup struct {
 		records   []citarget.Record
 		summaries []citarget.Summary
@@ -252,7 +279,7 @@ func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInp
 	for _, record := range input.Records {
 		encoded, err := json.Marshal(record)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		group := groupOf(record.ID.Label)
 		group.records = append(group.records, record)
@@ -261,7 +288,7 @@ func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInp
 	for _, summary := range input.Summaries {
 		encoded, err := json.Marshal(summary)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		group := groupOf(summary.Label)
 		group.summaries = append(group.summaries, summary)
@@ -272,25 +299,24 @@ func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInp
 	frame.Records, frame.Summaries = []citarget.Record{}, []citarget.Summary{}
 	encoded, err := json.Marshal(frame)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	overBound := func(elementBytes, records, summaries int) bool {
 		size := len(encoded) + elementBytes + max(records-1, 0) + max(summaries-1, 0)
 		return size > contracts.JSONRequestMaxBytes || records > citarget.MaxRecords || summaries > citarget.MaxRecords
 	}
 	var batches []citarget.TargetReportInput
+	var oversized []withheldTarget
 	batch, elementBytes := frame, 0
 	for _, label := range labels {
 		group := groups[label]
+		if overBound(group.bytes, len(group.records), len(group.summaries)) {
+			oversized = append(oversized, withheldTarget{label, fmt.Errorf("target %s exceeds the %d-byte or %d-record atomic batch bound", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)})
+			continue
+		}
 		if overBound(elementBytes+group.bytes, len(batch.Records)+len(group.records), len(batch.Summaries)+len(group.summaries)) {
-			if len(batch.Records) == 0 && len(batch.Summaries) == 0 {
-				return nil, fmt.Errorf("target %s exceeds the %d-byte or %d-record atomic batch bound", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)
-			}
 			batches = append(batches, batch)
 			batch, elementBytes = frame, 0
-			if overBound(group.bytes, len(group.records), len(group.summaries)) {
-				return nil, fmt.Errorf("target %s exceeds the atomic report batch bound (%d bytes, %d records)", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)
-			}
 		}
 		batch.Records = append(batch.Records, group.records...)
 		batch.Summaries = append(batch.Summaries, group.summaries...)
@@ -299,7 +325,7 @@ func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInp
 	if len(batch.Records) > 0 || len(batch.Summaries) > 0 {
 		batches = append(batches, batch)
 	}
-	return batches, nil
+	return batches, oversized, nil
 }
 
 func capturedOutput(directory, uri string) ([]byte, error) {
@@ -317,15 +343,18 @@ func capturedOutput(directory, uri string) ([]byte, error) {
 func (c *bazelCases) read(kind string, event bazelEvent) ([]citarget.Case, error) {
 	directory := c.directory
 	var xmlData, logData, playwright []byte
+	var harnessGo [][]byte
 	for _, output := range event.Result.Outputs {
 		var into *[]byte
-		switch output.Name {
-		case "test.xml":
+		switch {
+		case output.Name == "test.xml":
 			into = &xmlData
-		case "test.log":
+		case output.Name == "test.log":
 			into = &logData
-		case "test.outputs/playwright-report.json":
+		case output.Name == "test.outputs/playwright-report.json":
 			into = &playwright
+		case goCaseStream(output.Name):
+			// A harness can save multiple streams in its own test attempt.
 		default:
 			continue
 		}
@@ -333,32 +362,43 @@ func (c *bazelCases) read(kind string, event bazelEvent) ([]citarget.Case, error
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", output.Name, err)
 		}
-		*into = data
+		if into == nil {
+			harnessGo = append(harnessGo, data)
+		} else {
+			*into = data
+		}
 	}
-	if len(playwright) > 0 {
+	if playwright != nil {
 		return playwrightCases(playwright)
 	}
-	// The capture's converter records a Go test2json stream beside each Go result it converts,
-	// a wrapper's inner go test's among them, whatever the result's target kind: that stream
-	// keeps nested Test identities and terminal Actions, so it gives the cases where it exists.
-	events, associated, err := c.goEvents(*event.ID.Result)
-	if err != nil {
-		return nil, err
-	}
-	if associated {
-		if events != filepath.Base(events) {
+	id := *event.ID.Result
+	id.Label = citarget.NormalizeLabel(id.Label)
+	if caseFile, associated := c.goEvents[id]; associated {
+		if caseFile != filepath.Base(caseFile) {
 			return nil, fmt.Errorf("Go case association names no local file")
 		}
-		data, err := os.ReadFile(filepath.Join(directory, "cases", events))
+		data, err := os.ReadFile(filepath.Join(directory, "cases", caseFile))
 		if err != nil {
 			return nil, err
 		}
-		return goCases(data)
+		return goCases(data, false)
 	}
 	if kind == "go_test rule" {
 		return nil, fmt.Errorf("no case stream for this Go TestResult identity")
 	}
-	if len(xmlData) > 0 {
+	if len(harnessGo) > 0 {
+		var cases []citarget.Case
+		for _, stream := range harnessGo {
+			read, err := goCases(stream, true)
+			if err != nil {
+				return nil, err
+			}
+			cases = append(cases, read...)
+		}
+		slices.SortStableFunc(cases, func(a, b citarget.Case) int { return strings.Compare(a.Name, b.Name) })
+		return cases, nil
+	}
+	if xmlData != nil {
 		cases, wrapper, err := junitCases(xmlData)
 		if err != nil {
 			return nil, err
@@ -377,43 +417,32 @@ func (c *bazelCases) read(kind string, event bazelEvent) ([]citarget.Case, error
 
 var playwrightRun = regexp.MustCompile(`Running [0-9]+ tests?`)
 
-// bazelCases reads the Go result/case associations, go-cases.jsonl, whole, the first time a
-// result asks for its stream. The first association of an identity wins, including for results
-// encountered out of order. A capture with no go-cases.jsonl holds no association; a malformed one
-// is an error, whichever result asks.
+func goCaseStream(name string) bool {
+	switch name {
+	case "test.outputs/go-test.jsonl", "test.outputs/formal-models.jsonl":
+		return true
+	default:
+		file, ok := strings.CutPrefix(name, "test.outputs/forced-order-")
+		return ok && strings.HasSuffix(file, ".jsonl") && !strings.ContainsRune(file, '/')
+	}
+}
+
 type bazelCases struct {
 	directory string
-	events    map[citarget.ResultID]string
+	goEvents  map[citarget.ResultID]string
 }
 
-// goEvents is the name of the case stream go-cases.jsonl associates with id, and whether it
-// associates one.
-func (c *bazelCases) goEvents(id citarget.ResultID) (string, bool, error) {
-	if c.events == nil {
-		events, err := readGoAssociations(filepath.Join(c.directory, "go-cases.jsonl"))
-		if err != nil {
-			return "", false, err
-		}
-		c.events = events
-	}
-	id.Label = citarget.NormalizeLabel(id.Label)
-	events, found := c.events[id]
-	return events, found, nil
-}
-
-// readGoAssociations is each {"id": <BEP testResult id>, "events": "<file>"} line of the file at
-// path, by its id in its canonical label spelling, the first line of an id winning; none where
-// the file does not exist.
+// The first association of a result wins if a capture repeats it.
 func readGoAssociations(path string) (map[citarget.ResultID]string, error) {
-	events := map[citarget.ResultID]string{}
 	file, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return events, nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read Go result/case associations: %w", err)
 	}
 	defer file.Close()
+	events := make(map[citarget.ResultID]string)
 	decoder := json.NewDecoder(file)
 	for {
 		var association struct {
@@ -427,20 +456,28 @@ func readGoAssociations(path string) (map[citarget.ResultID]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("malformed Go result/case association: %w", err)
 		}
-		association.ID.Label = citarget.NormalizeLabel(association.ID.Label)
-		if _, found := events[association.ID]; !found {
-			events[association.ID] = association.Events
+		id := association.ID
+		id.Label = citarget.NormalizeLabel(id.Label)
+		if !citarget.ValidLabel(id.Label) || id.Configuration.ID == "" || id.Run < 1 || id.Shard < 1 || id.Attempt < 1 || strings.TrimSpace(association.Events) == "" {
+			return nil, fmt.Errorf("malformed Go result/case association: want a complete test result identity and events filename")
+		}
+		if _, found := events[id]; !found {
+			events[id] = association.Events
 		}
 	}
 }
 
-func goCases(data []byte) ([]citarget.Case, error) {
+func goCases(data []byte, qualify bool) ([]citarget.Case, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("empty Go test event stream")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	states := map[string]string{}
 	for {
 		var event struct {
-			Action string
-			Test   string
+			Action  string
+			Test    string
+			Package string
 		}
 		err := decoder.Decode(&event)
 		if err == io.EOF {
@@ -452,18 +489,32 @@ func goCases(data []byte) ([]citarget.Case, error) {
 		if event.Action == "" {
 			return nil, fmt.Errorf("Go event has no Action")
 		}
-		if event.Test == "" {
-			continue
+		if qualify && event.Test != "" && event.Package == "" {
+			return nil, fmt.Errorf("Go harness event for %s has no package", event.Test)
 		}
-		switch event.Action {
+		status := event.Action
+		switch status {
 		case "run":
-			states[event.Test] = "unfinished"
+			status = "unfinished"
 		case "pass", "fail", "skip":
-			states[event.Test] = event.Action
 		case "output", "pause", "cont", "bench", "attr", "artifacts":
+			continue
+		case "start", "build-output", "build-fail":
+			if event.Test != "" {
+				return nil, fmt.Errorf("Go package action %q names a test", status)
+			}
+			continue
 		default:
 			return nil, fmt.Errorf("unknown Go test action %q", event.Action)
 		}
+		if event.Test == "" {
+			continue
+		}
+		name := event.Test
+		if qualify {
+			name = event.Package + " / " + name
+		}
+		states[name] = status
 	}
 	cases := make([]citarget.Case, 0, len(states))
 	for name, status := range states {
@@ -642,10 +693,8 @@ func playwrightCases(data []byte) ([]citarget.Case, error) {
 	return cases, nil
 }
 
-// readSelectionFile accepts only a nonempty array of complete snapshots, one
-// per declared configuration set, each naming the job that wrote it by its check run
-// (citarget.SelectionProducer), which it sends unchanged. An unreadable file authorizes no base
-// reuse.
+// readSelectionFile binds each complete snapshot to the check run's head. Its
+// explicit partition and producer identify selections, not test outcomes.
 func readSelectionFile(path, commit string) ([]citarget.SelectionReportInput, error) {
 	file, err := os.Open(path)
 	if err != nil {

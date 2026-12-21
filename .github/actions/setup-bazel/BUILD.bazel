@@ -9,6 +9,7 @@ harness_test(
     name = "remote_cache_test",
     src = "remote-cache.test.sh",
     data = [
+        "go-test-report.sh",
         "remote-cache.sh",
         "testdata/remote-cache_test.go",
     ],
@@ -57,6 +58,7 @@ harness_test(
     name = "downloader_config_test",
     src = "downloader-config.test.sh",
     data = [
+        "go-test-report.sh",
         "home-rc.sh",
         "testdata/downloader-config_test.go",
         "//bazel/tools:bazel",

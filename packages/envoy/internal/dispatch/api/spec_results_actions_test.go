@@ -300,6 +300,7 @@ func newActionsResultsRig(t *testing.T) *actionsResultsRig {
 		t.Fatalf("set %s's default repository to %s: status=%d body=%s", actionsProject, actionsRepository, set.Code, set.Body.String())
 	}
 	github := rig.github
+	github.reportAttemptHead, github.reportHeadRepositoryID = actionsPullHead, specGitHubRepositoryID
 	for id, run := range map[int64]specCheckRunAnswer{
 		actionsOwnCheckRun:           {name: "go-checks", headSHA: actionsPullHead},
 		actionsCalledCheckRun:        {name: "envoy-go / envoy-go (leg 3)", headSHA: actionsPullHead},
@@ -717,6 +718,17 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			says: "GitHub did not answer the read of the repository " + actionsRepository},
 		{name: "a result for the merge commit the pull request's run tested", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
 			check: actionsGoChecksCheck, commit: actionsMergeCommit, status: http.StatusForbidden, code: "COMMIT_NOT_THE_CHECK_RUNS"},
+		{name: "a pull request from a fork in the project's workflow", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.reportHeadRepositoryID = specGitHubRepositoryID + 1 },
+			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS",
+			says: "whose head is in a fork"},
+		{name: "a pull request whose head repository GitHub did not identify", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.reportHeadRepositoryID = 0 },
+			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS"},
+		{name: "a pull request whose workflow attempt names another head", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
+			github: func(g *specGitHub) { g.reportAttemptHead = actionsOtherCommit },
+			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS",
+			says: "different pull request heads"},
 		{name: "a merge queue's check run of another commit than the token's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){queueRun, set("check_run_id", strconv.Itoa(actionsQueueStrayCheckRun))},
 			check:   actionsGoChecksCheck, commit: actionsOtherCommit, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS"},
@@ -878,7 +890,7 @@ func TestActionsTokenRefusalNamesNoRouteThatReadsTheToken(t *testing.T) {
 // (actionsRunOf), is refused 401 ACTIONS_TOKEN_INVALID, naming the claim and never quoting its
 // value, and nothing is written. Each row is the token of the pull request's job of ci.yaml that
 // TestActionsTokenWritesTheResultOfItsCheckRun writes with, but for one claim: a commit that is not
-// a whole commit ID (sha, workflow_sha, job_workflow_sha); a run, an attempt or a check run
+// a whole Git commit ID (sha, workflow_sha, job_workflow_sha); a run, an attempt or a check run
 // that is not a positive decimal number a signed 64-bit integer holds, with no sign and no leading
 // zero (run_id, run_attempt, check_run_id); and each claim of the run that must be a non-empty
 // string, left out of the token (repository, workflow_ref, job_workflow_ref, ref, event_name,

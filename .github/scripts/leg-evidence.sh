@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# leg-evidence.sh <job> <leg> <ordinary|fresh>: keeps one Bazel run of a test leg's evidence beside
+# leg-evidence.sh <job> <leg> <run>: keeps one Bazel run of a test leg's evidence beside
 # that run's build event file, before a later run of the leg can overwrite bazel-testlogs. The legs
 # of ci.yaml's test jobs (.github/scripts/ci-leg.sh) write a run's BEP to
 # $RUNNER_TEMP/leg/<run>/bep.json with --nobuild_event_json_file_path_conversion, so each file the
@@ -26,6 +26,8 @@
 #                       testlogs/ and ci-leg.sh's configs.json they are the run's invocation
 #                       directory, which the leg's results step reports target by target
 #                       (.github/actions/dispatch-results, bazel-results);
+#                       Go tests outside a Go module still have named target cases; they have no
+#                       module import path for the separate Go ledger and spec reports.
 #   action-stderr/<name>
 #                       the stderr file of each action the BEP's ActionExecuted events name (Bazel
 #                       posts one for each failed action), by its own base name, copied before the
@@ -97,9 +99,11 @@
 # conversion that fails exits 1, as the action's step did; it runs no go command. The rest of the
 # Go ledger is kept on every exit after the usage is checked, and a failure to keep it exits 1. A
 # usage it does not know exits 2.
+# The docker-canary, smoke-image and held-port-image setup runs also keep their own result
+# records and copied outputs. They do not write the leg's spec reports or Go test ledger.
 set -euo pipefail
 
-usage='usage: leg-evidence.sh <job> <leg> <ordinary|fresh>'
+usage='usage: leg-evidence.sh <job> <leg> <ordinary|fresh|docker-canary|smoke-image|held-port-image>'
 ledger_usage='usage: leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>'
 temp="${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
 if [ "${1:-}" = ledger ]; then
@@ -119,8 +123,10 @@ if [ "$#" -ne 3 ]; then
   exit 2
 fi
 job=$1 leg=$2 run=$3
+setup=false
 case "$run" in
   ordinary | fresh) ;;
+  docker-canary | smoke-image | held-port-image) setup=true ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -129,6 +135,9 @@ esac
 out="$temp/leg/$run"
 bep="$out/bep.json"
 gotests=$temp/leg/go-tests
+if [ "$setup" = true ]; then
+  gotests=$out/go-tests
+fi
 reports=$temp/spec-report
 # Each run's events of each label, one file a label (part_of), from which the reports are written
 # (write_reports): spec-report-parts/<run>/labels names the labels in BEP order, and the events
@@ -210,9 +219,11 @@ if [ "$run" = fresh ]; then
   mkdir -p "$out"
   cache_hits > "$out/cache-hits.txt"
 fi
-rm -rf -- "$reports" "$parts"
-mkdir -p "$parts"
-: > "$parts/labels"
+if [ "$setup" = false ]; then
+  rm -rf -- "$reports" "$parts"
+  mkdir -p "$parts"
+  : > "$parts/labels"
+fi
 
 # part_of <label>: the part file of label in this run, named on its own line of the run's labels,
 # which it adds where the run has no part of label yet.
@@ -264,7 +275,9 @@ write_reports() {
 }
 
 if [ ! -f "$bep" ]; then
-  write_reports
+  if [ "$setup" = false ]; then
+    write_reports
+  fi
   echo "leg-evidence.sh: $job leg $leg: the $run run left no $bep, so there is no evidence to keep, and no spec report holds a result of it"
   exit 0
 fi
@@ -327,13 +340,11 @@ reported=0
 # read by packages/envoy's ci-report): each converted result's events, executed or reused, as
 # cases/<file>, and go-cases.jsonl, one {id, events} line per file, its BEP id and its name.
 rm -rf -- "$out/cases" "$out/go-cases.jsonl"
-if [ ! -f "$gotests" ]; then
+if [ ! -f "$gotests" ] && [ "$setup" = false ]; then
   echo "leg-evidence.sh: $job leg $leg: no $gotests (ci-leg.sh prepare writes it), so no $run Go test result is converted to test2json events" >&2
-else
-  # Each result of a listed Go test the run executed, and in the ordinary run each one it reused,
-  # for the report: label, run, shard, attempt, test.log URI, its BEP id, `executed` or `reused`,
-  # and its attempt's seconds as JSON (null for a reused result with no duration), one
-  # tab-separated line each, in BEP order.
+elif [ -f "$gotests" ]; then
+  # Each result of a listed Go test: label, run, shard, attempt, test.log URI, BEP id,
+  # execution kind and duration, tab-separated in BEP order. The fresh run excludes reused results.
   results=$(jq -R -r --rawfile listed "$gotests" --arg run "$run" '
     ($listed | split("\n") | map(select(length > 0))) as $go |
     fromjson? | select(.id.testResult) |
@@ -342,7 +353,7 @@ else
     .testResult as $res |
     (if ($res.cachedLocally // false) or ($res.executionInfo.cachedRemotely // false)
      then "reused" else "executed" end) as $execution |
-    select($execution == "executed" or $run == "ordinary") |
+    select($execution == "executed" or $run != "fresh") |
     ($res.testActionOutput[]? | select(.name == "test.log")) as $log |
     (if $res.testAttemptDurationMillis != null then
        $res.testAttemptDurationMillis | tonumber / 1000
@@ -368,7 +379,6 @@ else
         *) module= ;;
       esac
     done
-    [ -n "$module" ] || continue
     log=${uri#file://}
     if [ "$log" = "$uri" ] || [ ! -f "$log" ]; then
       if [ "$execution" = reused ]; then
@@ -387,10 +397,12 @@ else
       echo "::error::leg-evidence.sh: $job leg $leg: converting $label's test.log needs the Go SDK's test2json, and $test2json_record names no executable (it $held; ci-leg.sh prepare builds //bazel/go:test2json and writes it, and its log says why it did not)" >&2
       exit 1
     fi
-    path=$(awk '$1 == "module" { print $2; exit }' "$root/$module/go.mod")
-    # An executed result's events go to its own file, which the report then copies; a reused
-    # result's to a scratch file, so a failed conversion leaves no part of a result in the report.
-    if [ "$execution" = executed ]; then
+    package_args=()
+    if [ -n "$module" ]; then
+      path=$(awk '$1 == "module" { print $2; exit }' "$root/$module/go.mod")
+      package_args=(-p "$path${package#"$module"}")
+    fi
+    if [ "$setup" = false ] && [ "$execution" = executed ] && [ -n "$module" ]; then
       file="bazel-$job-$leg-${package//\//-}-$name-$bazel_run-$shard-$attempt.jsonl"
       mkdir -p "$out/go-test-events/bazel/$job-$leg"
       converted=$out/go-test-events/$file
@@ -398,7 +410,7 @@ else
       [ -n "$scratch" ] || scratch=$(mktemp "$temp/leg-evidence.XXXXXX")
       converted=$scratch
     fi
-    if ! "$test2json" -t -p "$path${package#"$module"}" < "$log" |
+    if ! "$test2json" -t "${package_args[@]}" < "$log" |
       jq -c --argjson elapsed "$elapsed" '
         del(.Time) |
         if (.Test | not) and (.Action == "pass" or .Action == "fail" or .Action == "skip")
@@ -414,6 +426,7 @@ else
     mkdir -p "$out/cases"
     cp -- "$converted" "$out/cases/$cases"
     jq -nc --argjson id "$id" --arg events "$cases" '{id: $id, events: $events}' >> "$out/go-cases.jsonl"
+    [ "$setup" = false ] && [ -n "$module" ] || continue
     if [ "$execution" = executed ]; then
       jq -nc --argjson id "$id" --arg events "$file" '{id: $id, events: $events}' \
         >> "$out/go-test-events/bazel/$job-$leg/executed.jsonl"
@@ -422,6 +435,11 @@ else
     cat -- "$converted" >> "$(part_of "$label")"
     reported=$((reported + 1))
   done <<< "$results"
+fi
+
+if [ "$setup" = true ]; then
+  echo "leg-evidence.sh: $job leg $leg: kept $(wc -l < "$out/test-results.jsonl") $run test result(s) and $copied test.log director(ies) in $out"
+  exit 0
 fi
 
 # Each go test -json report the BEP names among a result's test outputs, every attempt's, executed

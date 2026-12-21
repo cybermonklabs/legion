@@ -146,8 +146,12 @@ ci_tools_digest "$evaluator_row" >/dev/null
 quint_version=$(ci_tools_field "$quint_row" version)
 evaluator_version=$(ci_tools_field "$evaluator_row" version)
 quint_dir="$tools_dir/quint-$quint_version"
-install_row "$quint_row" "$quint_version" "$quint_dir" quint
-install_row "$evaluator_row" "$evaluator_version" "$quint_home/rust-evaluator-v$evaluator_version" quint_evaluator
+# The releases install into distinct directories. Publish the environment only
+# after every requested payload has been checked and installed.
+install_row "$quint_row" "$quint_version" "$quint_dir" quint &
+installs=("$!")
+install_row "$evaluator_row" "$evaluator_version" "$quint_home/rust-evaluator-v$evaluator_version" quint_evaluator &
+installs+=("$!")
 
 if [[ $with_java == true ]]; then
   ci_tools_digest "$jre_row" >/dev/null
@@ -155,10 +159,18 @@ if [[ $with_java == true ]]; then
   jre_version=$(ci_tools_field "$jre_row" version)
   apalache_version=$(ci_tools_field "$apalache_row" version)
   java_home="$tools_dir/jre-$jre_version"
-  install_row "$jre_row" "$jre_version" "$java_home" bin/java
+  install_row "$jre_row" "$jre_version" "$java_home" bin/java &
+  installs+=("$!")
   install_row "$apalache_row" "$apalache_version" "$quint_home/apalache-dist-$apalache_version" \
-    apalache/bin/apalache-mc apalache/lib/apalache.jar
+    apalache/bin/apalache-mc apalache/lib/apalache.jar &
+  installs+=("$!")
 fi
+
+failed=0
+for pid in "${installs[@]}"; do
+  wait "$pid" || failed=1
+done
+[ "$failed" -eq 0 ] || exit 1
 
 printf 'QUINT=%s\nQUINT_VERSION=%s\nQUINT_HOME=%s\nQUINT_EVALUATOR_VERSION=%s\n' \
   "$quint_dir/quint" "$quint_version" "$quint_home" "$evaluator_version"

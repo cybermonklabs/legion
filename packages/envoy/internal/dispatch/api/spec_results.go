@@ -21,8 +21,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -56,13 +54,9 @@ type specCheckResultsQuery struct {
 	Check string `query:"check"`
 }
 
-// specCheckResults is the body GET /api/v1/projects/{key}/results answers: the results of the
-// project at the commit, and beside them every read Dispatch recorded of a CI-results run of the
-// project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results. Nothing
-// records such a read now; run_reads stays for the clients that read it (specresults' reads.go).
+// specCheckResults is the results GET /api/v1/projects/{key}/results answers.
 type specCheckResults struct {
-	Results  []model.SpecCheckResult  `json:"results"`
-	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
+	Results []model.SpecCheckResult `json:"results"`
 }
 
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. The credential is a results token
@@ -165,21 +159,11 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// actionsResultEvents are the events every run of ci.yaml of which a GitHub Actions token writes
-// the results of: a pull request's, a merge queue's and a scheduled run. A push is not among them:
-// actionsResultRun admits a push only on the merge bot's staging branches, so a reader of the run's
-// event asks actionsResultRun, never this list.
 var actionsResultEvents = []string{"pull_request", "merge_group", "schedule"}
 
-// actionsResultRuns names the runs actionsResultRun admits, as each refusal of another says.
 const actionsResultRuns = "a pull_request, merge_group or schedule run, or a push run of the merge bot's staging branches (refs/heads/" + mergeBotStagingBranches + "*)"
 
-// actionsResultRun reports whether token's run is one whose results a GitHub Actions token
-// writes: a pull_request, merge_group or schedule run, or a push of one of the merge bot's
-// staging branches, automation/merge-bot/<staging>/<n>. ci.yaml runs on a push of those branches
-// alone (its `on: push: branches`), and the bot pushes each staging to test the group it holds, as
-// a merge group's run tests the queue's group; a push of any other ref, main's among them, is no
-// run the route takes.
+// A staging push tests the merge bot's candidate group, just as a merge_group tests the queue's.
 func actionsResultRun(token model.ActionsRun) bool {
 	if token.EventName == "push" {
 		return strings.HasPrefix(token.Ref, "refs/heads/"+mergeBotStagingBranches)
@@ -187,8 +171,6 @@ func actionsResultRun(token model.ActionsRun) bool {
 	return slices.Contains(actionsResultEvents, token.EventName)
 }
 
-// actionsResultWorkflow is the workflow file whose runs a GitHub Actions token writes the results
-// of (actionsResultRun), the token's workflow_ref: the file its run entered through.
 const actionsResultWorkflow = ".github/workflows/ci.yaml"
 
 // recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
@@ -228,6 +210,8 @@ const actionsResultWorkflow = ".github/workflows/ci.yaml"
 //     tested its merge commit, the token's sha, and GitHub names the pull request's head as the
 //     check run's head_sha. GitHub's answer of a check run always names a whole commit
 //     (githubapp.Client.CheckRun refuses one that does not);
+//   - on pull_request, the GitHub workflow attempt must agree on the head and confirm that
+//     its repository is the project's repository, not a fork;
 //   - the graph logic takes the files at that commit, and they hold the check;
 //   - the check run's name maps to a job of the file the job ran, read at the token's
 //     job_workflow_sha (checkrunjob.JobOf, which checkrunjob.LegOf reads the leg from too; 409
@@ -301,6 +285,20 @@ func (s *server) verifyActionsRun(ctx context.Context, project string, token mod
 	if token.EventName != "pull_request" && checkRun.HeadSHA != token.SHA {
 		return verifiedRun{}, errorf(apicode.CheckRunNotTheRuns, "%s", specresults.CheckRunCommitRefusal(
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
+	}
+	if token.EventName == "pull_request" {
+		head, err := s.specReads.ActionsPullRequestHead(ctx, reader, recorded.ID, actionsResultWorkflow, token.ID, token.Attempt)
+		if err != nil {
+			return verifiedRun{}, actionsAttemptRefusal(err)
+		}
+		if head.Commit != checkRun.HeadSHA {
+			return verifiedRun{}, errorf(apicode.CheckRunNotTheRuns,
+				"the verified workflow attempt and its check run name different pull request heads")
+		}
+		if head.RepositoryID != recorded.ID {
+			return verifiedRun{}, errorf(apicode.RepositoryNotTheProjects,
+				"a run of a pull request whose head is in a fork cannot report for the project's repository")
+		}
 	}
 	run.SHA = checkRun.HeadSHA
 	return verifiedRun{reader: reader, run: run, checkRun: checkRun, testedTree: token.SHA, repositoryID: recorded.ID}, nil
@@ -494,10 +492,8 @@ func jobRefusal(err error) error {
 }
 
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
-// at ?commit=, of ?check= alone when it is given, newest first by record number, and every read
-// Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says
-// (readSpecCheckResults). A results token never reaches this read (refuseLimitedToken): it is
-// neither a results write nor a caller-introspection route.
+// at ?commit=, of ?check= alone when it is given, newest first by record number. A results token
+// never reaches this read (refuseLimitedToken): it is neither a write nor a caller-introspection route.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -508,31 +504,10 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "commit is the commit whose results to read: "+commitid.Words)
 		return
 	}
-	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
+	results, err := specresults.Results(r.Context(), s.deps.Store.Pool, r.PathValue("key"), commit, check)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, answer)
-}
-
-// readSpecCheckResults is the answer of GET /api/v1/projects/{key}/results for project at commit:
-// the stored results (specresults.Results), of check alone when it is not empty, and the recorded
-// reads of the project's runs at commit (specresults.ReadsAt), each newest first, both read in one
-// read-only transaction at one snapshot.
-func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	results, err := specresults.Results(ctx, tx, project, commit, check)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
-	if err != nil {
-		return specCheckResults{}, err
-	}
-	return specCheckResults{Results: results, RunReads: reads}, tx.Commit(ctx)
+	WriteJSON(w, http.StatusOK, specCheckResults{Results: results})
 }

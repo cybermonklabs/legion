@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -152,6 +153,7 @@ func RunDefaultRepositoryIDsFill(ctx context.Context, deps Deps) {
 	if deps.GitHub == nil {
 		return
 	}
+	ctx = githubrate.WithCaller(ctx, "default_repository_ids_fill")
 	s := &server{deps: deps}
 	for {
 		s.fillDefaultRepositoryIDs(ctx)

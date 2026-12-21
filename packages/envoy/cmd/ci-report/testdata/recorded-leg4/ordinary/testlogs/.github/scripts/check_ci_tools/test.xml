@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name=".github/scripts/check_ci_tools" tests="1" failures="0" errors="0">
+    <testcase name=".github/scripts/check_ci_tools" status="run" duration="1" time="1"></testcase>
+      <system-out>
+Generated test.log (if the file is not UTF-8, then this may be unreadable):
+<![CDATA[exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //.github/scripts:check_ci_tools
+-----------------------------------------------------------------------------
+.github/ci-tools.yaml holds 59 row(s), each agreeing with the pin that installs it, and 6 no_second_source entries; 6 tool URL(s) fetched by the 378 file(s) under .github that rule 3 reads, this manifest not among them, name one of those; of 478 file(s) under .github swept, none names a tool blob by a registry reference]]>
+      </system-out>
+    </testsuite>
+</testsuites>

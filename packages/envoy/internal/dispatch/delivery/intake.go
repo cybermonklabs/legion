@@ -1047,11 +1047,6 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-// isCommit reports whether text is a commit as GitHub names one: 40 lowercase hex digits.
-func isCommit(text string) bool {
-	return len(text) == 40 && strings.Trim(text, "0123456789abcdef") == ""
-}
-
 // completePullRequest finishes writing one merged pull request's complete row -- session
 // trailers, attribution inputs with the head repository, its issue (storeCompletedPullRequest:
 // the head row's whatever write left it, else its owner row's), and the upsert -- once its GitHub

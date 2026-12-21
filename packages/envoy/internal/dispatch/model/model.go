@@ -2066,17 +2066,10 @@ type CheckResultRetracted struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// SpecCheckResultKindRun is the kind of every result of a check of the spec files, whether a CI
-// job wrote it with its results token or Dispatch's own read of a CI-results run wrote it: one run
-// of the check's test (SpecCheckResult.Kind).
+// SpecCheckResultKindRun identifies a result from one run of a spec check's test.
 const SpecCheckResultKindRun = "run"
 
-// SpecCheckResult is one result of a check of the spec files at the commit a CI run tested, which
-// a CI job wrote with its results token (POST /api/v1/projects/{key}/results) or Dispatch's own
-// read of a CI-results run wrote (SpecCheckRecorder names which): Dispatch's id and record number
-// for it, its kind, and the in-toto statement of the run. Seq orders the results as Dispatch
-// recorded them, and the read orders by it. Nothing updates a stored result: another run, attempt
-// or leg is another one.
+// SpecCheckResult is immutable. Seq orders results by when Dispatch recorded them.
 type SpecCheckResult struct {
 	ID          string               `json:"id"`
 	Seq         int64                `json:"seq"`
@@ -2093,9 +2086,8 @@ type SpecCheckAttestation struct {
 	Predicate     SpecCheckPredicate   `json:"predicate"`
 }
 
-// AttestationSubject is one subject of an in-toto statement: its name and its digests by
-// algorithm. A spec check result's one subject is git+https://github.com/<repository> with the
-// digest gitCommit, the commit the job tested.
+// A spec check has one subject, git+https://github.com/<repository>, with a gitCommit digest.
+// For a pull request, the check run names the head even when the job tested the merge commit.
 type AttestationSubject struct {
 	Name   string            `json:"name"`
 	Digest map[string]string `json:"digest"`
@@ -2104,10 +2096,8 @@ type AttestationSubject struct {
 // SpecCheckPredicate is what a spec check's result says. Dispatch derives it from a broker
 // results token or a job's own verified GitHub Actions token, together with GitHub and the spec
 // files, except Verdict and Observed, which the job wrote. Check and ProcedureDigest identify the
-// check in those files, and Test is its test part. A broker-token write derives Job and Leg
-// through specresults' legacy workflow reading; an own-token write maps the check-run name through
-// checkrunjob.JobOf, after the caller's prefix on a review run, and derives its leg from that
-// mapped job. Run names the run and Recorder identifies the writer.
+// check in those files, and Test is its test part. An Actions-token write maps the check-run name
+// to the job and leg of the workflow that ran it.
 type SpecCheckPredicate struct {
 	Project         string            `json:"project"`
 	Check           string            `json:"check"`
@@ -2130,8 +2120,7 @@ type SpecCheckTest struct {
 	Job      string `json:"job"`
 }
 
-// SpecCheckRun is the GitHub Actions run a result was written in, as its token names it or as
-// Dispatch read it.
+// SpecCheckRun identifies the GitHub Actions run behind a result.
 type SpecCheckRun struct {
 	Repository        string `json:"repository"`
 	WorkflowRef       string `json:"workflow_ref"`
@@ -2143,46 +2132,21 @@ type SpecCheckRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 }
 
-// SpecCheckRecorder is who wrote a result. A broker results-token write names the session and
-// principal that token proved. A job's own GitHub Actions token instead derives them from its
-// verified repository and job workflow: ci-results:<repository>/<path> and
-// workflow-results:<repository>/<path>. Neither carries Read. A result Dispatch's own read of a
-// CI-results run wrote names the session dispatch:ci-results-read, the workflow's principal in the
-// broker's spelling, and Read, the run and attempt read. None names a person: the credential
-// proves a run, or Dispatch read one; a person named in the broker's configuration ran no test.
-// Read is the one member a release before it does not know, and a reader that knows only Session
-// and Principal reads both on every result.
+// SpecCheckRecorder identifies a workflow, not a person. A broker results token supplies the
+// session and principal. For a job's own token, Dispatch derives ci-results:<repository>/<path>
+// and workflow-results:<repository>/<path> from the verified job workflow. Historical results
+// imported by Dispatch instead have session dispatch:ci-results-read and carry Read.
 type SpecCheckRecorder struct {
 	Session   string        `json:"session"`
 	Principal string        `json:"principal"`
 	Read      SpecCheckRead `json:"read,omitzero"`
 }
 
-// SpecCheckRead names Dispatch's read of a CI-results run, on a result that read wrote: the run's
-// repository (owner/name, lowercased), its id and the attempt read, the key the read is recorded
-// once under. A result a results token wrote carries none.
+// SpecCheckRead is provenance on historical imported results. New results omit it.
 type SpecCheckRead struct {
 	Repository string `json:"repository"`
 	RunID      string `json:"run_id"`
 	Attempt    int    `json:"attempt"`
-}
-
-// SpecCheckRunRead is one read Dispatch recorded of an attempt of a CI-results run
-// (spec_check_run_reads): the run's repository (owner/name, lowercased), its id and the attempt
-// read, spelled as the recorder.read of a result that read wrote spells them; the path of the
-// run's own workflow file and its event as GitHub names them; the outcome, recorded (the read
-// wrote the run's results) or refused (the run failed a condition of the read and it wrote
-// none); a refusal's code and words, each the empty string on a recorded read; how many results
-// the read wrote, 0 on a refusal; and when its row was written, in UTC.
-type SpecCheckRunRead struct {
-	SpecCheckRead
-	WorkflowPath string    `json:"workflow_path"`
-	Event        string    `json:"event"`
-	Outcome      string    `json:"outcome" enum:"recorded,refused"`
-	ReasonCode   string    `json:"reason_code"`
-	Reason       string    `json:"reason"`
-	Results      int       `json:"results"`
-	ReadAt       time.Time `json:"read_at"`
 }
 
 // CheckResultRetraction is the record that says one stored result is wrong

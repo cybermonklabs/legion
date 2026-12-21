@@ -20,7 +20,7 @@
 // to no job makes no call and prints no line, with a line on standard error that says why, and
 // exits 0.
 //
-// The commit is --commit (a whole commit ID), which the checkout must hold, else the one
+// The commit is --commit, a full Git commit ID the checkout must hold, else the one
 // `git rev-parse HEAD` names in its working directory, the checkout; it is never read from
 // GITHUB_SHA, which it prints beside it. The action gives --commit the head_sha of the job's check
 // run, the commit Dispatch's results route takes a result of a job's own GitHub Actions token
@@ -324,7 +324,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	fromOutcomes := *outcomesFlag != ""
 	if *commitFlag != "" && !commitid.Valid(*commitFlag) {
-		say(stderr, "--commit is a commit of "+commitid.Words+", not %q", *commitFlag)
+		say(stderr, "--commit is a full commit id (%s), not %q", commitid.Words, *commitFlag)
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}

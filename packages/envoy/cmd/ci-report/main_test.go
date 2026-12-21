@@ -914,15 +914,15 @@ func TestTheArguments(t *testing.T) {
 	})
 
 	// The outcomes come one way, --report or --outcomes-file, and --commit is a whole commit.
-	t.Run("a report beside an outcomes file, or an invalid --commit, exits 2 with the usage", func(t *testing.T) {
+	t.Run("a report beside an outcomes file, or an invalid commit ID, exits 2 with the usage", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
 			args []string
 			line string
 		}{
 			{append(p.args("dispatch"), "--outcomes-file", "outcomes.txt"), "takes --report or --outcomes-file, and not both"},
-			{append(p.args("dispatch"), "--commit", "HEAD"), `--commit is a commit of 40 lowercase hex characters, or 64 for a SHA-256 repository, not "HEAD"`},
-			{append(p.args("dispatch"), "--commit", strings.ToUpper(otherSHA)), fmt.Sprintf("--commit is a commit of 40 lowercase hex characters, or 64 for a SHA-256 repository, not %q", strings.ToUpper(otherSHA))},
+			{append(p.args("dispatch"), "--commit", "HEAD"), `--commit is a full commit id (40 lowercase hex characters, or 64 for a SHA-256 repository), not "HEAD"`},
+			{append(p.args("dispatch"), "--commit", strings.ToUpper(otherSHA)), fmt.Sprintf("--commit is a full commit id (40 lowercase hex characters, or 64 for a SHA-256 repository), not %q", strings.ToUpper(otherSHA))},
 		} {
 			got := runReporter(t, binary, t.TempDir(), nil, row.args...)
 			if want := "ci-report: " + row.line + "\n" + usage + "\n"; got.code != 2 || got.stdout != "" || got.stderr != want {

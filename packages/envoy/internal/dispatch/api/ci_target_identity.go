@@ -88,20 +88,6 @@ func (s *server) ciReportIdentity(r *http.Request, commit string) (citarget.Head
 	if err != nil {
 		return citarget.Header{}, verifiedRun{}, err
 	}
-	if token.EventName == "pull_request" {
-		head, err := s.specReads.ActionsPullRequestHead(ctx, v.reader, v.repositoryID, actionsResultWorkflow, token.ID, token.Attempt)
-		if err != nil {
-			return citarget.Header{}, verifiedRun{}, actionsAttemptRefusal(err)
-		}
-		if head.Commit != v.checkRun.HeadSHA {
-			return citarget.Header{}, verifiedRun{}, errorf(apicode.CheckRunNotTheRuns,
-				"the verified workflow attempt and its check run name different pull request heads")
-		}
-		if head.RepositoryID != token.RepositoryID {
-			return citarget.Header{}, verifiedRun{}, errorf(apicode.RepositoryNotTheProjects,
-				"a run of a pull request whose head is in a fork cannot report for the project's repository")
-		}
-	}
 	job, err := s.verifiedJob(ctx, v)
 	if err != nil {
 		return citarget.Header{}, verifiedRun{}, err
