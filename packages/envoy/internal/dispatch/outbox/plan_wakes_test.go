@@ -12,7 +12,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
@@ -84,6 +86,281 @@ func requireWakeCopy(t *testing.T, rig *roleRig, holder string, event model.Even
 		t.Fatalf("wake on %s = %s %s (source event %s), want goal.wake %s (source event %d)", subject, delivery.Type, got, envelope.SourceEventID, want, event.ID)
 	}
 	return envelope
+}
+
+func seedWakeTargetIssues(t *testing.T, rig *roleRig) {
+	t.Helper()
+	seedIssue(t, rig.database, "TT-1", nil)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee, visibility) values
+			('PRIVATE', 'Private', 'alice@example.com', 'private'),
+			('PUBLIC', 'Public', 'alice@example.com', 'public');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('PRIVATE-1', 'PRIVATE', 1, 'Private wait target', '{"kind":"user","id":"alice"}', 'U'),
+			('PUBLIC-1', 'PUBLIC', 1, 'Public wait target', '{"kind":"user","id":"alice"}', 'U'),
+			('TT-2', 'TT', 2, 'Same-project wait target', '{"kind":"user","id":"alice"}', 'V');
+		insert into people (email, member_kind) values ('alice@example.com', 'full'), ('bob@example.com', 'full');
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('PRIVATE', 'person', 'alice@example.com', '{"kind":"user","id":"alice"}');
+		insert into session_owners (session_id, login) values ('replacement-holder', 'alice@example.com');
+	`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedTerminalWake(t *testing.T, rig *roleRig, holder, kind, target, reason string, architect bool) model.Event {
+	t.Helper()
+	event := seedIssuedWake(t, rig, "TT-1", firstGoalID, holder, architect)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		with issued as (
+			update plan_goal_wakes set terminal = true, target_kind = $2, target_ref = $3, reason = $4
+			where event_id = $1 returning event_id
+		)
+		update events set payload = payload - 'reason' where id in (select event_id from issued)
+	`, event.ID, kind, target, reason); err != nil {
+		t.Fatal(err)
+	}
+	event.Payload.(map[string]any)["reason"] = reason
+	return event
+}
+
+func registerWakeRecipient(t *testing.T, rig *roleRig, id, principal string, projects ...string) {
+	t.Helper()
+	if err := rig.sessions.Put(id, session.SessionEntry{
+		MachineID: "test-machine", SelfSubscribed: true, Principal: principal, Projects: projects,
+		AdmissionToken: uuid.NewString(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func terminalWakeDeps(rig *roleRig) Deps {
+	deps := rig.deps()
+	deps.WakeRecipient = roles.NewBuckets(rig.client, roles.Windows{Now: roleRigNow}).WakeRecipient
+	deps.ResolveWakeViewer = access.Resolve
+	return deps
+}
+
+func TestTerminalGoalWakeChecksActualRecipient(t *testing.T) {
+	t.Parallel()
+	const original, replacement = "original-holder", "replacement-holder"
+	t.Run("direct_replacement", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleRig(t)
+		seedWakeTargetIssues(t, rig)
+		registerWakeRecipient(t, rig, original, "person:alice@example.com", "TT", "PRIVATE")
+		registerWakeRecipient(t, rig, replacement, "person:bob@example.com", "TT", "PRIVATE")
+		seedDeliveryGoal(t, rig.database, firstGoalID, "TT-1", "session", new(original), nil)
+		wake := seedTerminalWake(t, rig, "", "issue", "PRIVATE-1", "issue_done", false)
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update dispatch_goals set holder_session = $2 where goal_id = $1
+		`, firstGoalID, replacement); err != nil {
+			t.Fatal(err)
+		}
+		outbox := holding(t, terminalWakeDeps(rig))
+		outbox.scan(t.Context(), unfenced{})
+		if copies := storedCopies(t, rig.client, "notifications.>"); copies != 0 {
+			t.Fatalf("unauthorized direct replacement left %d stored copies of the private wake, want none", copies)
+		}
+		var pinned *string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select delivery_session from plan_goal_wakes where event_id = $1`,
+			wake.ID).Scan(&pinned); err != nil || pinned != nil {
+			t.Fatalf("a denied recipient was pinned: %v (read error: %v)", pinned, err)
+		}
+
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('PRIVATE', 'person', 'bob@example.com', '{"kind":"user","id":"alice"}')
+		`); err != nil {
+			t.Fatal(err)
+		}
+		makeDue(t, rig.database, wake)
+		if _, err := rig.database.Pool.Exec(t.Context(), fmt.Sprintf(`
+			alter table events add constraint refuse_terminal_wake_settlement check (id <> %d or published_at is null)
+		`, wake.ID)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scanBatch(t.Context(), outbox.deps, unfenced{}, outbox.instance); err == nil || !strings.Contains(err.Error(), "refuse_terminal_wake_settlement") {
+			t.Fatalf("authorized send: %v; want the settlement write to fail", err)
+		}
+		before := requireWakeCopy(t, rig, replacement, wake)
+		if _, err := rig.database.Pool.Exec(t.Context(), `alter table events drop constraint refuse_terminal_wake_settlement`); err != nil {
+			t.Fatal(err)
+		}
+		outbox.scan(t.Context(), unfenced{})
+		requireGoalDestinations(t, rig.database, wake, "notifications.agent."+replacement)
+		after := requireWakeCopy(t, rig, replacement, wake)
+		if before.EventID != after.EventID || before.DedupeKey == "" || before.DedupeKey != after.DedupeKey {
+			t.Fatalf("terminal wake retry changed identity from (%q, %q) to (%q, %q)", before.EventID, before.DedupeKey, after.EventID, after.DedupeKey)
+		}
+		if after.Topic != "notifications.dispatch.issue.TT.TT-1.goal.wake" {
+			t.Fatalf("terminal copy names %q, want its source event topic rather than a replayable agent topic", after.Topic)
+		}
+		if copies := storedCopies(t, rig.client, "notifications.>"); copies != 1 {
+			t.Fatalf("direct retry stored %d copies, want only the newly authorized recipient's copy", copies)
+		}
+	})
+	t.Run("architect_handoff", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleRig(t)
+		seedWakeTargetIssues(t, rig)
+		const role = "legion-tt-tt-1-architect"
+		seedDeliveryGoal(t, rig.database, firstGoalID, "TT-1", "architect_role", nil, nil)
+		wake := seedTerminalWake(t, rig, original, "issue", "PRIVATE-1", "issue_done", true)
+		outbox := holding(t, terminalWakeDeps(rig))
+		outbox.scan(t.Context(), unfenced{})
+		if copies := keptCopies(t, rig.client, role); len(copies) != 0 {
+			t.Fatalf("an unclaimed role stored %d private wakes for an unknown next holder, want none", len(copies))
+		}
+
+		rig.claim(t, role, replacement, session.SessionEntry{
+			SelfSubscribed: true, Principal: "person:bob@example.com", Projects: []string{"TT"},
+			AdmissionToken: uuid.NewString(),
+		})
+		makeDue(t, rig.database, wake)
+		outbox.scan(t.Context(), unfenced{})
+		if copies := storedCopies(t, rig.client, "notifications.>"); copies != 0 {
+			t.Fatalf("unauthorized architect left %d stored copies of the private wake, want none", copies)
+		}
+
+		rig.claim(t, role, original, session.SessionEntry{
+			SelfSubscribed: true, Principal: "person:alice@example.com", Projects: []string{"TT", "PRIVATE"},
+			AdmissionToken: uuid.NewString(),
+		})
+		makeDue(t, rig.database, wake)
+		outbox.scan(t.Context(), unfenced{})
+		requireGoalDestinations(t, rig.database, wake, "notifications.role."+role)
+		copy := requireWakeCopy(t, rig, original, wake)
+		if copy.Topic != "notifications.dispatch.issue.TT.TT-1.goal.wake" {
+			t.Fatalf("terminal forward names %q, want its source event topic rather than a replayable role topic", copy.Topic)
+		}
+		if copies := storedCopies(t, rig.client, "notifications.>"); copies != 1 {
+			t.Fatalf("architect retry stored %d copies, want only the authorized holder's copy", copies)
+		}
+	})
+	t.Run("public_same_project_and_time", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleRig(t)
+		seedWakeTargetIssues(t, rig)
+		if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'TT'`); err != nil {
+			t.Fatal(err)
+		}
+		const role = "legion-tt-tt-1-architect"
+		seedDeliveryGoal(t, rig.database, firstGoalID, "TT-1", "architect_role", nil, nil)
+		public := seedTerminalWake(t, rig, "", "issue", "PUBLIC-1", "issue_done", true)
+		same := seedTerminalWake(t, rig, "", "issue", "TT-2", "issue_done", true)
+		timed := seedIssuedWake(t, rig, "TT-1", firstGoalID, "", true)
+		outbox := holding(t, terminalWakeDeps(rig))
+		outbox.scan(t.Context(), unfenced{})
+		copies := keptCopies(t, rig.client, role)
+		if len(copies) != 2 || copies[0].SourceEventID != fmt.Sprint(same.ID) || copies[1].SourceEventID != fmt.Sprint(timed.ID) {
+			t.Fatalf("unclaimed architect kept %+v, want only same-project wake %d and time wake %d", copies, same.ID, timed.ID)
+		}
+		for i, want := range []string{"issue_done", "check_due"} {
+			var delivery struct {
+				Payload model.GoalWake `json:"payload"`
+			}
+			if err := json.Unmarshal([]byte(copies[i].Payload), &delivery); err != nil || delivery.Payload.Reason != want {
+				t.Fatalf("kept wake %s reason = %q, error %v; want %q", copies[i].SourceEventID, delivery.Payload.Reason, err, want)
+			}
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update people set member_kind = 'restricted' where email = 'bob@example.com';
+			insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('TT', 'person', 'bob@example.com', '{"kind":"user","id":"alice"}');
+		`); err != nil {
+			t.Fatal(err)
+		}
+		rig.claim(t, role, replacement, session.SessionEntry{
+			SelfSubscribed: true, Principal: "person:bob@example.com", Projects: []string{"TT"},
+			AdmissionToken: uuid.NewString(),
+		})
+		makeDue(t, rig.database, public)
+		outbox.scan(t.Context(), unfenced{})
+		if row := readEventRow(t, rig.database, public.ID); row.publishedAt != nil || len(row.destinations) != 0 {
+			t.Fatalf("restricted architect received a wake for a public project outside its access: %+v", row)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update people set member_kind = 'full' where email = 'bob@example.com';
+		`); err != nil {
+			t.Fatal(err)
+		}
+		makeDue(t, rig.database, public)
+		outbox.scan(t.Context(), unfenced{})
+		for _, wake := range []model.Event{public, same, timed} {
+			requireGoalDestinations(t, rig.database, wake, "notifications.role."+role)
+		}
+		requireWakeCopy(t, rig, replacement, public)
+		if copies := storedCopies(t, rig.client, "notifications.agent."+replacement); copies != 1 {
+			t.Fatalf("architect stored %d agent copies, want one public-target wake after the claim", copies)
+		}
+	})
+	t.Run("pull_request_attributed_project", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleRig(t)
+		seedWakeTargetIssues(t, rig)
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update projects set default_repo = 'acme/widget' where key = 'TT';
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, attribution_complete)
+			values
+				('Acme/Widget', 1, repeat('a', 40), 'one', 'main', 'merged', 'PRIVATE-1', 'title', true),
+				('Acme/Widget', 2, repeat('b', 40), 'two', 'main', 'merged', null, 'none', true);
+		`); err != nil {
+			t.Fatal(err)
+		}
+		registerWakeRecipient(t, rig, replacement, "person:bob@example.com", "TT")
+		seedDeliveryGoal(t, rig.database, firstGoalID, "TT-1", "session", new(replacement), nil)
+		attributed := seedTerminalWake(t, rig, "", "pull_request", "acme/widget#1", "pr_merged", false)
+		unattributed := seedTerminalWake(t, rig, "", "pull_request", "acme/widget#2", "pr_merged", false)
+		outbox := holding(t, terminalWakeDeps(rig))
+		outbox.scan(t.Context(), unfenced{})
+		if copies := storedCopies(t, rig.client, "notifications.>"); copies != 0 {
+			t.Fatalf("the waiter project's default repository authorized %d PR wakes, want none", copies)
+		}
+
+		registerWakeRecipient(t, rig, original, "person:alice@example.com", "TT", "PRIVATE")
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update dispatch_goals set holder_session = $2 where goal_id = $1
+		`, firstGoalID, original); err != nil {
+			t.Fatal(err)
+		}
+		makeDue(t, rig.database, attributed, unattributed)
+		outbox.scan(t.Context(), unfenced{})
+		requireWakeCopy(t, rig, original, attributed)
+		if row := readEventRow(t, rig.database, unattributed.ID); row.publishedAt != nil || len(row.destinations) != 0 {
+			t.Fatalf("unattributed PR wake settled as %+v, want no recipient until its project is proven", row)
+		}
+	})
+	t.Run("ask_on_private_document", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleRig(t)
+		seedWakeTargetIssues(t, rig)
+		var ask string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			with document as (
+				insert into artifacts (project_key, slug, name, kind, created_by)
+				values ('PRIVATE', 'waits-md', 'waits.md', 'doc', '{"kind":"user","id":"alice"}')
+				returning id
+			)
+			insert into asks (artifact_id, author, question)
+			select id, '{"kind":"user","id":"alice"}', 'Proceed?' from document returning id::text
+		`).Scan(&ask); err != nil {
+			t.Fatal(err)
+		}
+		registerWakeRecipient(t, rig, replacement, "person:bob@example.com", "TT")
+		seedDeliveryGoal(t, rig.database, firstGoalID, "TT-1", "session", new(replacement), nil)
+		wake := seedTerminalWake(t, rig, "", "ask", ask, "ask_answered", false)
+		outbox := holding(t, terminalWakeDeps(rig))
+		outbox.scan(t.Context(), unfenced{})
+		if copies := storedCopies(t, rig.client, "notifications.>"); copies != 0 {
+			t.Fatalf("private document ask stored %d copies for an unauthorized recipient", copies)
+		}
+
+		registerWakeRecipient(t, rig, replacement, "person:alice@example.com", "TT", "PRIVATE")
+		makeDue(t, rig.database, wake)
+		outbox.scan(t.Context(), unfenced{})
+		requireWakeCopy(t, rig, replacement, wake)
+	})
 }
 
 func TestGoalWakeRoutesToOneDirectSession(t *testing.T) {

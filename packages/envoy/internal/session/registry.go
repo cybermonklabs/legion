@@ -148,6 +148,9 @@ type SessionEntry struct {
 	// hold a send and a read to the target's projects (cmd/listener's project_scope.go). It is
 	// the registry's own record: no answer of the listener's API carries it.
 	Projects []string `json:"projects"`
+	// Principal is private authorization data from the same registration as Projects. An empty
+	// value proves no identity. Scope readers must also confirm the record came from a writer.
+	Principal string `json:"principal,omitempty"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
 	// the mark has been sent since (cmd/listener's sessionRelays). It lives on the entry so the
@@ -166,16 +169,21 @@ type SessionEntry struct {
 	unknown map[string]json.RawMessage
 }
 
-// sessionEntryKeys are SessionEntry's JSON keys; any other key of a stored registration is kept in
-// SessionEntry.unknown.
-var sessionEntryKeys = store.JSONKeys(reflect.TypeFor[SessionEntry]())
+var sessionEntryKeys = append(store.JSONKeys(reflect.TypeFor[SessionEntry]()), "principal_admission_token")
+
+// The admission token changes even when an older listener carries unknown JSON into a new
+// registration. That write must not attach the previous principal to its new projects.
+type entryWithPrincipalAdmission struct {
+	SessionEntry
+	PrincipalAdmissionToken string `json:"principal_admission_token,omitempty"`
+}
 
 // storedEntry is a session record as DecodeEntry reads it: the entry, with the key it names and
 // its projects kept raw, so a record naming the empty key or null is told apart from one naming no
 // key at all, and one naming null projects from one naming none. The outer fields are the
 // shallower of the two tagged session_id and projects, so they are the ones decoded.
 type storedEntry struct {
-	SessionEntry
+	entryWithPrincipalAdmission
 	SessionID json.RawMessage `json:"session_id"`
 	Projects  json.RawMessage `json:"projects"`
 }
@@ -206,6 +214,9 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 			return SessionEntry{}, err
 		}
 	}
+	if stored.SessionID == nil || entry.AdmissionToken == "" || stored.PrincipalAdmissionToken != entry.AdmissionToken {
+		entry.Principal = ""
+	}
 	if stored.SessionID == nil {
 		return entry, nil
 	}
@@ -225,7 +236,11 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 // encodeSessionEntry writes entry for the bucket: its known fields, and the unknown keys it was
 // decoded with.
 func encodeSessionEntry(entry SessionEntry) ([]byte, error) {
-	return store.EncodeKeeping(entry, entry.unknown)
+	stored := entryWithPrincipalAdmission{SessionEntry: entry}
+	if entry.Principal != "" {
+		stored.PrincipalAdmissionToken = entry.AdmissionToken
+	}
+	return store.EncodeKeeping(stored, entry.unknown)
 }
 
 // TmuxPlace is a session's pane and the window and tmux session holding it, as the listener's
@@ -1347,6 +1362,9 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 	if entry.UpdatedAt != priorUpdatedAt {
 		entry.WrittenAt = entry.UpdatedAt
 	}
+	if entry.AdmissionToken == "" {
+		entry.Principal = ""
+	}
 	buf, err := encodeSessionEntry(entry)
 	if err != nil {
 		return 0, false, err
@@ -1554,8 +1572,8 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // the record before it. The record a pass reads decides what it writes:
 //   - the session's own writer's record (DecodeEntry binds it and its SessionID is the key): that
 //     record with machineID and selfSubscribed written, UpdatedAt stamped and Port written out, and
-//     every other field kept - its projects, the gap mark, the delivery set (Delivery, Epoch,
-//     ConsumerStart, read together so the record never reads as an earlier release's), the client
+//     every other field kept - its principal and projects, the gap mark, the delivery set (Delivery,
+//     Epoch, ConsumerStart, read together so the record never reads as an earlier release's), the client
 //     instance, capabilities, display fields and the keys this build does not know - so a live
 //     session's own registration is never cleared by this write.
 //   - a writer's record that names no key, one an earlier build wrote: the same, except its

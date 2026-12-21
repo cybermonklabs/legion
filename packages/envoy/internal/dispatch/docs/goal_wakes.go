@@ -150,14 +150,22 @@ func (s *Service) issueGoalWake(ctx context.Context, row dueGoalWake, now time.T
 	if err != nil {
 		return err
 	}
+	payload := wake
+	if terminal {
+		// Readers of the source issue's event log may not see the wait target.
+		payload.Reason = ""
+	}
 	event, err := s.events.Append(ctx, tx, model.Event{
-		IssueKey: &wake.Issue, Type: "goal.wake", Actor: model.Actor{Kind: "system", ID: "dispatch"}, Payload: wake,
+		IssueKey: &wake.Issue, Type: "goal.wake", Actor: model.Actor{Kind: "system", ID: "dispatch"}, Payload: payload,
 	})
 	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `update plan_goal_wakes set event_id = $2, reason = $3,
-		holder_session = $4, architect_route = $5 where wake_id = $1`, row.ID, event.ID, wake.Reason, holder, architect); err != nil {
+		holder_session = $4, architect_route = $5,
+		target_kind = case when terminal then $6::text end,
+		target_ref = case when terminal then $7::text end
+		where wake_id = $1`, row.ID, event.ID, wake.Reason, holder, architect, kind, ref); err != nil {
 		return err
 	}
 	if !terminal {

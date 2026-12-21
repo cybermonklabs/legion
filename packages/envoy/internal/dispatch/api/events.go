@@ -42,6 +42,10 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
+// A terminal wake belongs to its checked recipient, not every reader of the issue that waited.
+// Its reason is in the private wake row; timed wakes are ordinary history.
+const visibleEventRow = `(e.type <> 'goal.wake' or e.payload ? 'reason')`
+
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
 // the issue row this is the feed of, that column, the paging query that chooses the page and the
@@ -343,6 +347,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	default:
 		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
+	predicate += ` and ` + visibleEventRow
 	if len(options.ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
 		return s.readEventRows(ctx, who, eventSelect+`
@@ -377,7 +382,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 // where every event is final: no lower id the page skipped can commit later.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2 and `+visibleEventRow+`
 		order by e.id asc limit $3
 	`, after, through, limit)
 }
@@ -393,7 +398,7 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // tells the two cases apart).
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2 and `+visibleEventRow+`
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3
 	`, after, through, limit, afterAt)

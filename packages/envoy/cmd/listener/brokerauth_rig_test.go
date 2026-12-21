@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -154,6 +156,128 @@ func (r *brokerRig) call(t *testing.T, handler http.Handler, method, token, path
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, method, path, token, body))
 	return recorder
+}
+
+func TestRegistrationBindsVerifiedPrincipalToProjects(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerRig(t)
+	rig.deps.known = openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	met := metrics.New()
+	rig.deps.checkCounters = newProductionCheckCounters(met)
+	cfg := *rig.deps.delivery
+	cfg.machineID = "test-machine"
+	relays, err := startSessionRelays(rig.deps.consumers, cfg)
+	if err != nil {
+		t.Fatalf("start session relays: %v", err)
+	}
+	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
+	relays.setOwned(true)
+
+	const (
+		id           = "ses_scope_registration"
+		path         = "/v1/interests/subscribe"
+		person       = "ada@example.com"
+		signIn       = "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
+		appPrincipal = "consented:ada@example.com:" + signIn
+		role         = "scope-registration-role"
+		body         = `{"session_id":"` + id + `","topics":["notifications.team.scope"],"delivery":{"consumer":true,"epoch":"scope"},` +
+			`"principal":"person:forged@example.com","projects":["FORGED"]}`
+	)
+	broad := sessionAnswer(id, person, rig.caller.JKT())
+	broad.Projects = []string{"INFRA", "PRIV"}
+	app := broad
+	app.ProjectScope, app.Projects, app.Scope, app.SignIn = ciphertoken.ProjectScopeConsented, []string{"PRIV"}, "person", signIn
+	rig.broker.Says("broad", broad)
+	rig.broker.Says("app", app)
+	ctx := testwait.Context(t)
+	requirePair := func(principal string, projects ...string) {
+		t.Helper()
+		entry, found, err := rig.deps.sessions.StoredByWriter(ctx, id)
+		if err != nil || !found {
+			t.Fatalf("read leader writer record: found=%v, err=%v", found, err)
+		}
+		data, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields struct {
+			Principal string `json:"principal"`
+		}
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields.Principal != principal || !slices.Equal(entry.Projects, projects) {
+			t.Fatalf("leader writer record has principal %q and projects %v, want %q and %v", fields.Principal, entry.Projects, principal, projects)
+		}
+	}
+
+	requireStatus(t, rig.send(t, "broad", path, body), http.StatusOK, "register with person token")
+	requirePair("person:"+person, "INFRA", "PRIV")
+
+	rig.deps.afterRegistrationUnlock = func(sessionID string) {
+		if sessionID == id {
+			requirePair(appPrincipal, "PRIV")
+		}
+	}
+	requireStatus(t, rig.send(t, "app", path, body), http.StatusOK, "replace the person registration with the app registration")
+	rig.deps.afterRegistrationUnlock = nil
+	requirePair(appPrincipal, "PRIV")
+
+	fullBefore, unchangedBefore := registrationsOn(t, met)
+	requireStatus(t, rig.send(t, "app", path, body), http.StatusOK, "register an unchanged app heartbeat")
+	fullAfter, unchangedAfter := registrationsOn(t, met)
+	if fullAfter != fullBefore || unchangedAfter != unchangedBefore+1 {
+		t.Fatalf("app heartbeat changed full and unchanged counts by %d and %d, want 0 and 1", fullAfter-fullBefore, unchangedAfter-unchangedBefore)
+	}
+	requirePair(appPrincipal, "PRIV")
+
+	requireStatus(t, rig.send(t, "broad", "/v1/roles/set", `{"session_id":"`+id+`","role":"`+role+`"}`), http.StatusOK, "refresh the registration through a role claim")
+	requirePair(appPrincipal, "PRIV")
+	for _, endpoint := range []string{"/v1/registry/" + id, "/v1/registry/" + id + "?view=registration", "/v1/sessions?ids=" + id, "/v1/roles/" + role} {
+		answer := rig.call(t, rig.handler, http.MethodGet, "app", endpoint, "")
+		requireStatus(t, answer, http.StatusOK, endpoint)
+		if response := answer.Body.String(); !strings.Contains(response, id) ||
+			strings.Contains(response, `"principal"`) || strings.Contains(response, appPrincipal) {
+			t.Fatalf("%s must show the session without its principal: %s", endpoint, response)
+		}
+	}
+
+	requireStatus(t, rig.send(t, "app", "/v1/interests/unsubscribe", `{"session_id":"`+id+`","topics":["notifications.team.scope"]}`), http.StatusOK, "update interests")
+	requirePair(appPrincipal, "PRIV")
+
+	kv, err := rig.deps.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := kv.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rewritten map[string]json.RawMessage
+	if err := json.Unmarshal(current.Value(), &rewritten); err != nil {
+		t.Fatal(err)
+	}
+	// The previous listener version changes these two fields but copies unknown keys.
+	rewritten["admission_token"] = json.RawMessage(`"0123456789abcdef0123456789abcdef"`)
+	rewritten["projects"] = json.RawMessage(`["OTHER"]`)
+	record, err := json.Marshal(rewritten)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Update(id, record, current.Revision()); err != nil {
+		t.Fatal(err)
+	}
+	requirePair("", "OTHER")
+
+	requireStatus(t, rig.send(t, "app", path, body), http.StatusOK, "replace the old listener's registration with the app registration")
+	requirePair(appPrincipal, "PRIV")
+
+	unverified := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9020"+path, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	rig.handler.ServeHTTP(unverified, request)
+	requireStatus(t, unverified, http.StatusOK, "replace the registration without a verified credential")
+	requirePair("")
 }
 
 // The whole of R6 on a real bus: a request presenting a broker access token acts as the session

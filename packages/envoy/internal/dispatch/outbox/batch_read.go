@@ -150,6 +150,7 @@ const readBatchSQL = `
 	       coalesce(goal_holder.holder_kind, ''), coalesce(goal_holder.holder_session, ''),
 	       wake.event_id is not null, coalesce(wake.architect_route, false),
 	       coalesce(wake.holder_session, ''), coalesce(wake.delivery_session, ''),
+	       coalesce(wake.terminal, false), coalesce(wake.target_kind, ''), coalesce(wake.target_ref, ''), coalesce(wake.reason, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size
 	from ranked r
@@ -160,7 +161,7 @@ const readBatchSQL = `
 	left join projects p on p.key = e.project_key
 	` + goalHolderJoin + `
 	left join lateral (
-		select w.event_id, w.architect_route, w.holder_session, w.delivery_session
+		select w.event_id, w.architect_route, w.holder_session, w.delivery_session, w.terminal, w.target_kind, w.target_ref, w.reason
 		from plan_goal_wakes w
 		where e.type = 'goal.wake' and w.event_id = e.id and w.issue_key = e.issue_key
 		limit 1
@@ -222,6 +223,10 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.routing.wake.architect,
 			&item.routing.wake.holder,
 			&item.routing.wake.pinned,
+			&item.routing.wake.terminal,
+			&item.routing.wake.targetKind,
+			&item.routing.wake.targetRef,
+			&item.routing.wake.reason,
 			&owner,
 			&item.due,
 			&item.nextAttempt,

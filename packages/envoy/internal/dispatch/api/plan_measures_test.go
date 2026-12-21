@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -90,6 +91,34 @@ func TestGoalMeasuresUsesTheCallersVisibilityOnAllSixLists(t *testing.T) {
 			assertRankRouteRefusal(t, dispatchRequest(t, rig.handler, http.MethodGet, address, nil, "bob"), http.StatusNotFound, tc.code)
 			assertRankRouteRefusal(t, rig.send(t, scopedToken, http.MethodGet, address, nil), http.StatusNotFound, tc.code)
 		}
+	}
+}
+
+func TestGoalMeasuresJudgesTheDecisionAgainstTheFirstRequester(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createPlainIssue(t, handler, "MEAS")
+	before := measuresStart.Add(-time.Hour)
+	dropped := measuresStart.Add(time.Minute)
+	bobRequest := `{"person":"bob","link":"https://example.com/bob-request"}`
+	bobDecision := `{"person":"bob","link":"https://example.com/bob-decision","confirmed":true}`
+	switched := seedMeasureItem(t, database, issue, "switched", "open", measuresHolder, before)
+	seedMeasureRevision(t, database, switched, "open", measuresHolder, measuresPersonActor, before.Add(time.Minute), nil, measuresRequest, nil)
+	seedMeasureRevision(t, database, switched, "open", measuresHolder, measuresPersonActor, before.Add(2*time.Minute), nil, bobRequest, nil)
+	seedMeasureRevision(t, database, switched, "dropped", measuresHolder, measuresOriginalActor, dropped, nil, bobRequest, bobDecision)
+	confirmed := seedMeasureItem(t, database, issue, "confirmed", "open", measuresHolder, before)
+	seedMeasureRevision(t, database, confirmed, "dropped", measuresHolder, measuresOriginalActor, dropped, nil, bobRequest, bobDecision)
+	notRequested := seedMeasureItem(t, database, issue, "not-yet-requested", "open", measuresHolder, before)
+	seedMeasureRevision(t, database, notRequested, "dropped", measuresHolder, measuresOriginalActor, dropped, nil, nil, measuresDecision)
+	seedMeasureRevision(t, database, notRequested, "open", measuresHolder, measuresPersonActor, dropped.Add(time.Hour), nil, measuresRequest, nil)
+
+	address := goalMeasuresURL(measuresStart, dropped.Add(time.Minute), url.Values{"issue": {issue}})
+	got := readGoalMeasureEvidence(t, dispatchRequest(t, handler, http.MethodGet, address, nil, "alice"))["unconfirmed_drops"]
+	want := []measurementEvidence{{
+		Issue: issue, ItemID: switched, BlockID: "switched", Revision: 4, Holder: measuresHolder, ChangedAt: &dropped,
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unconfirmed drops after a requester change = %+v, want %+v", got, want)
 	}
 }
 
@@ -254,9 +283,9 @@ func seedGoalMeasures(t *testing.T, database *store.Store, issue string) map[str
 	woke, moved, dropped, later := local.Add(time.Hour), local.Add(2*time.Hour), local.Add(3*time.Hour), local.Add(25*time.Hour)
 	removed := seedMeasureItem(t, database, issue, "removed", "open", measuresHolder, start)
 	seedMeasureRevision(t, database, removed, "open", measuresHolder, measuresPersonActor, removal, &removal, nil, nil)
-	restored := start.Add(2*time.Hour)
+	restored := start.Add(2 * time.Hour)
 	seedMeasureRevision(t, database, removed, "open", measuresHolder, measuresPersonActor, restored, nil, nil, nil)
-	removedAgain := start.Add(3*time.Hour)
+	removedAgain := start.Add(3 * time.Hour)
 	seedMeasureRevision(t, database, removed, "open", measuresHolder, measuresPersonActor, removedAgain, &removedAgain, nil, nil)
 	seedMeasureRevision(t, database, removed, "done", measuresHolder, measuresOriginalActor, later, &removedAgain, nil, nil)
 	late := seedMeasureItem(t, database, issue, "late", "waiting", measuresHolder, start)
@@ -343,4 +372,58 @@ func seedMeasureWake(t *testing.T, database *store.Store, issue, goal, item, rea
 		t.Fatalf("seed %s wake: %v", reason, err)
 	}
 	return wakeID, eventID
+}
+
+func TestTerminalGoalWakesAreNotInEventLogs(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	issue := createPlainIssue(t, rig.handler, brokerTestProject)
+	path := "/issues/" + issue + "/events"
+	read := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := rig.asPerson(t, http.MethodGet, path, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: %d %s", path, response.Code, response.Body)
+		}
+		return response
+	}
+	before := decodeBody[page[model.Event]](t, read("/api/v2"+path)).Total
+	var terminal, timed int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		with appended as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select i.key, i.last_seq + wake.position, 'goal.wake', '{"kind":"system","id":"dispatch"}', wake.payload, false
+			from issues i cross join (values (1, '{}'::jsonb), (2, '{"reason":"check_due"}'::jsonb)) as wake(position, payload)
+			where i.key = $1
+			returning id, seq, payload
+		), advanced as (
+			update issues set last_seq = (select max(seq) from appended) where key = $1
+		)
+		select min(id) filter (where not (payload ? 'reason')), min(id) filter (where payload ? 'reason') from appended
+	`, issue).Scan(&terminal, &timed); err != nil {
+		t.Fatal(err)
+	}
+	assertReads := func(surface string, rows []model.Event) {
+		t.Helper()
+		timedCount := 0
+		for _, event := range rows {
+			switch event.ID {
+			case terminal:
+				t.Fatalf("%s disclosed a protected terminal wake", surface)
+			case timed:
+				timedCount++
+			}
+		}
+		if timedCount != 1 {
+			t.Fatalf("%s contains %d ordinary timed wakes, want one", surface, timedCount)
+		}
+	}
+	assertReads("v1 issue log", decodeBody[[]model.Event](t, read("/api/v1"+path)))
+	after := decodeBody[page[model.Event]](t, read("/api/v2"+path))
+	assertReads("v2 issue log", after.Items)
+	if after.Total != before+1 {
+		t.Fatalf("log total increased by %d, want only the timed wake", after.Total-before)
+	}
+	assertReads("v1 global log", decodeBody[[]model.Event](t, read("/api/v1/events/log")))
+	assertReads("v2 global log", decodeBody[logPage[model.Event]](t, read("/api/v2/events")).Items)
 }
