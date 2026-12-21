@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":cores.bzl", "lean_cores")
@@ -53,4 +54,11 @@ harness_test(
     name = "entry_test_test",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
+)
+
+sh_test(
+    name = "s3b_parity_probe",
+    srcs = ["s3b-parity-probe.sh"],
+    args = ["$(rootpath :step_workflow_go_tests)"],
+    data = [":step_workflow_go_tests"],
 )
