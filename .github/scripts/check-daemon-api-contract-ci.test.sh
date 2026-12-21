@@ -2,13 +2,15 @@
 # Harness for check-daemon-api-contract-ci.sh: the target's runner of the daemon API contract check
 # against the change-base repository @daemon_api_contract_base. Each case lays out what Bazel hands
 # the target, the copy of its declared files and the change-base repository, which
-# bazel/change-base.sh writes from a scratch repository's base commit, and runs the wrapper there:
+# bazel/change-base.sh writes from a scratch repository's base commit and which the run reads, as
+# runfiles, through links; it runs the wrapper there:
 # - a head that holds the base's files passes, compared with the base;
 # - a numbered entry renumbered, a fragment the base holds edited to name a number above L (the
 #   base's fragment is held by its id alone), a frozen record edited without a correction (read from
 #   the base's bytes) and an entry fixture deleted are each refused by the check, naming the file;
 #   a fragment the change leaves as the base holds it is not judged;
-# - a compared file below no path the repository reads fails the run, naming the repository;
+# - a compared file below no path the repository reads, and a repository that holds no file of its
+#   paths, each fail the run, naming why;
 # - the no-base fact runs the head-only rules, and no base at all fails, naming LEGION_BASE_SHA.
 #
 # Run from the repository's root: bash .github/scripts/check-daemon-api-contract-ci.test.sh
@@ -50,22 +52,25 @@ commit_base() {
 }
 commit_base base
 
-# repository <state>: the change-base repository, as change_base.bzl lays it out in that state.
+# repository <state>: the change-base repository, as change_base.bzl lays it out in that state, and
+# as the target's runfiles hold it: a tree of links to the repository's files.
 srcdir=$work/runfiles
 repo=$srcdir/repo
 repository() {
-  rm -rf -- "$repo"
-  mkdir -p "$repo"
-  printf '%s\n' "$1" > "$repo/state"
-  printf '%s\n' "${read[@]}" > "$repo/paths"
-  printf '%s\n' "${listed[@]}" > "$repo/listed"
+  local real=$work/repository args=() path
+  rm -rf -- "$repo" "$real"
+  mkdir -p "$real"
+  printf '%s\n' "$1" > "$real/state"
+  printf '%s\n' "${read[@]}" > "$real/paths"
+  printf '%s\n' "${listed[@]}" > "$real/listed"
   if [ "$1" = base ]; then
-    local args=() path
     for path in "${listed[@]}"; do args+=(--list "$path"); done
-    bash "$root/bazel/change-base.sh" "${args[@]}" "$origin" "$base" "$repo" "${read[@]}"
+    bash "$root/bazel/change-base.sh" "${args[@]}" "$origin" "$base" "$real" "${read[@]}"
   else
-    : > "$repo/listing"
+    : > "$real/listing"
   fi
+  mkdir -p "$repo"
+  cp -rs "$real/." "$repo/"
 }
 
 # copy: the target's copy of its declared files, holding the base's files the check reads at the
@@ -143,6 +148,14 @@ printf 'kind: Added\nbody: new.\n' > "$copy/packages/newpkg/.changes/unreleased/
 run
 check "it exits 2" "$(is "$status" 2)"
 check "it names the file and the repository" "$(contains "$out" "packages/newpkg/.changes/unreleased/new.yaml. Name each one's directory in that repository's listed")"
+
+echo "case: a repository that holds no file of the paths it reads"
+copy
+rm -rf -- "$repo/files"
+run
+check "it exits 2" "$(is "$status" 2)"
+check "it says the base was read wrong" "$(contains "$out" "holds no file of the paths it reads")"
+repository base
 
 echo "case: the no-base fact"
 repository none

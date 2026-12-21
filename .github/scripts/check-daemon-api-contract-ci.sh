@@ -79,19 +79,23 @@ uncovered=$(awk '
   fail "the check compares these files with the base, and MODULE.bazel's daemon_api_contract_base reads no path that holds them, so each would read as unchanged: $(paste -sd ' ' <<< "$uncovered"). Name each one's directory in that repository's listed (or its paths)"
 
 # The base's tree: HEAD's, less each path the repository reads, plus each listed file by its id and
-# each read file by its bytes.
+# each read file by its bytes. The runfiles are links into the repository's directory: find follows
+# them, and hash-object reads each file at the path a link names, since given a link it would hash
+# the link's own text.
 export GIT_INDEX_FILE=$TEST_TMPDIR/base.index
 git read-tree HEAD
 git rm -r -q --cached --ignore-unmatch -- "${read_paths[@]}"
 git update-index -z --index-info < "$base/listing"
-mapfile -d '' -t read_files < <(cd "$base/files" 2> /dev/null && find . -type f -print0 | sort -z)
-if [ "${#read_files[@]}" -gt 0 ]; then
-  mapfile -t oids < <(printf '%s\n' "${read_files[@]/#./$base/files}" | git hash-object -w --stdin-paths)
-  [ "${#oids[@]}" -eq "${#read_files[@]}" ] || fail "git hash-object wrote ${#oids[@]} of the base's ${#read_files[@]} files"
-  for i in "${!read_files[@]}"; do
-    printf '100644 %s\t%s\0' "${oids[$i]}" "${read_files[$i]#./}"
-  done | git update-index -z --index-info
-fi
+mapfile -d '' -t read_files < <(cd "$base/files" 2> /dev/null && find -L . -type f -print0 | sort -z)
+# Every base holds version.go and released-contracts.json: a repository that holds no file of its
+# paths was read wrong, and the check would compare the change with an empty base.
+[ "${#read_files[@]}" -gt 0 ] ||
+  fail "the change-base repository $base holds no file of the paths it reads ($(paste -sd ' ' "$base/paths")), and every base holds version.go and released-contracts.json"
+mapfile -t oids < <(realpath -- "${read_files[@]/#./$base/files}" | git hash-object -w --stdin-paths)
+[ "${#oids[@]}" -eq "${#read_files[@]}" ] || fail "git hash-object wrote ${#oids[@]} of the base's ${#read_files[@]} files"
+for i in "${!read_files[@]}"; do
+  printf '100644 %s\t%s\0' "${oids[$i]}" "${read_files[$i]#./}"
+done | git update-index -z --index-info
 tree=$(git write-tree --missing-ok)
 git update-ref refs/heads/change-base "$(git commit-tree -m "the change base at the paths check_daemon_api_contract reads" "$tree")"
 unset GIT_INDEX_FILE
