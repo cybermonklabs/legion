@@ -2003,7 +2003,7 @@ GROUPS = [
         "TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot",
         "TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk",
         "TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays",
-        "TestAPodWorkspaceReadIsBoundedByTheSlowCommandBudget",
+        "TestAPodWorkspaceReadIsBoundedByItsRoundBudget",
         "TestAPodlessBootRoundOverALeftRepositoryGoesOn",
         "TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons",
         "TestAPostPauseHoldAHeldDeliveryStillNeedsIsRefusedNoPod",
