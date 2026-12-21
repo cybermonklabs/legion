@@ -790,7 +790,11 @@ theorem handler_leaves_unstood :
     afterReview.movedAt = 200 := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.ReviewHandler.handler_leaves_unstood' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.handler_leaves_unstood' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms handler_leaves_unstood
 
 /-! ## The handler's cases beside the route, each against `review.go` -/
@@ -934,7 +938,11 @@ theorem handler_cases :
       { reviewer with pass := 1 } := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.ReviewHandler.handler_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.handler_cases' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms handler_cases
 
 /-- `a`'s next pass, at `a2`, as its implementer's completion and the read of its own head write it: `a` passed at
@@ -978,12 +986,6 @@ def unstoodWait : Task :=
 def workUnstood : State :=
   { (default : State) with attests := true, tasks := [doneImpl, unstoodWait], runningAgentsKnown := true }
 
-/-- Main still leaves the sheet's unstood task waiting; the line's unstood rejoin is not on main. -/
-theorem main_unstood_still_waits :
-    ((step workUnstood (NewSettle 300)).1.tasks.getD 1 default).wait = WaitAttestation := by
-  unfold workUnstood unstoodWait doneImpl _root_.Workflow.step _root_.Workflow.settle
-  decide +kernel
-
 /-- **The sheet's state now moves.** Its close rejoins `w`: running at its test, waiting for its join, the join asked;
 the move ProgressProof's `NextMove` names `join` (M5). -/
 theorem sheet_state_moves :
@@ -993,12 +995,17 @@ theorem sheet_state_moves :
     ((step workUnstood (NewSettle 300)).2.any (fun f => f.kind == EffectJoin && f.join.task == "w")) = true := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.ReviewHandler.main_unstood_still_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms main_unstood_still_waits
-
-/-- info: 'ProgressLine.Workflow.ReviewHandler.route_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.route_rejoins' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms route_rejoins
-/-- info: 'ProgressLine.Workflow.ReviewHandler.sheet_state_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ReviewHandler.sheet_state_moves' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms sheet_state_moves
 
 end ReviewHandler

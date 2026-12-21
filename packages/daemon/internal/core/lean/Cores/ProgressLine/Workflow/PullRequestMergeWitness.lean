@@ -32,7 +32,11 @@ theorem merged_event_enters_merge :
     ((step before merged).2.any fun f => f.kind == EffectOweTask || f.kind == EffectJoin) = false := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.PullRequestMergeWitness.merged_event_enters_merge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.PullRequestMergeWitness.merged_event_enters_merge' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_event_enters_merge
 
 def mergedIntoBase : State :=
