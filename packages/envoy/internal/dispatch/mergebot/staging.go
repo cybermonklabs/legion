@@ -580,7 +580,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		var left []StagingLeft
 		for _, number := range named {
 			if m, ok := memberNumber(s.Members, number); ok {
-				left = append(left, stagingLeft(s, m, LeftOwnFailure, push.Run, namingTest(cause, number)))
+				target := namingTarget(cause, number)
+				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label)
+				l.Log = target.Log
+				left = append(left, l)
 			}
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, left, nil)

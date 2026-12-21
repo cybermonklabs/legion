@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags multiprocess
+
 go_library(
     name = "cipherd_lib",
     srcs = [

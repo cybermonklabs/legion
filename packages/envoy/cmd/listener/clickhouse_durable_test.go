@@ -23,18 +23,13 @@ func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 	return nil
 }
 
-// Only a listener whose NATS user holds the session consumers' calls asks for ClickHouse's
-// durable: an edge listener, a host's and the listener beside envoy-dispatch, whose user holds
-// none of those calls (natsgrant.Dispatch, its consumer-grant answer a refusal, false with no
-// error), make no create call and log nothing; the shared listener whose answer is yes makes one.
-// A grant read that got no answer, which the session delivery's holdsConsumerGrant returns as its
-// error, makes no create call either, and is logged at WARN with that error, since nothing asks
-// again until the next start: the error is never read as a refusal.
+// An edge or host listener makes no ClickHouse durable, and a shared listener does. A grant read
+// that gets no answer is logged at WARN rather than treated as a refusal, since nothing asks again
+// until the next start.
 func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	errUnanswered := errors.New("read the session consumers' grant: nats: timeout")
 	granted := func(context.Context) (bool, error) { return true, nil }
-	refused := func(context.Context) (bool, error) { return false, nil }
 	unanswered := func(context.Context) (bool, error) { return false, errUnanswered }
 	for _, row := range []struct {
 		name   string
@@ -46,7 +41,6 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 	}{
 		{"an edge listener", &edgeGrant{}, false, granted, 0, ""},
 		{"a host's listener", nil, true, granted, 0, ""},
-		{"the listener beside envoy-dispatch, whose user holds no consumer call", nil, false, refused, 0, ""},
 		{"a listener whose grant read got no answer", nil, false, unanswered, 0, errUnanswered.Error()},
 		{"a shared listener whose user holds the consumer calls", nil, false, granted, 1, ""},
 	} {

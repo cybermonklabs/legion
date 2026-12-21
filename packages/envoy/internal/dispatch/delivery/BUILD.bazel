@@ -196,6 +196,7 @@ go_test(
         "intake_reconnect_test.go",
         "intake_route_test.go",
         "intake_settings_first_read_test.go",
+        "intake_stale_take_test.go",
         "intake_stop_context_test.go",
         "intake_stop_handshake_test.go",
         "intake_takeover_cutoff_test.go",

@@ -226,7 +226,7 @@ func watchedRunAlert(ctx context.Context, spec ConsumerSpec, run WatchedRun) (al
 	if !alerts {
 		return alertline.Alert{}, false
 	}
-	return spec.watched.folds.fold(run, run.alert(spec.Project, note), spec.Now), true
+	return spec.watched.folds.fold(run, run.alert(spec.Project, note), spec.Clock.Now), true
 }
 
 // watchedRunNote is the note of run's alert, and whether it alerts at all. A cancelled run is quiet

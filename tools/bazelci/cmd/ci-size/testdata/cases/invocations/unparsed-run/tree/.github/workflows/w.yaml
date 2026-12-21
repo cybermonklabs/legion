@@ -1,0 +1,15 @@
+on: pull_request
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Broken
+        run: |
+          echo start
+          if [ -n "$SUITE" ]; then
+            bunx playwright test
+      - name: Broken script
+        run: bash .github/scripts/broken.sh
+      - name: Fine
+        working-directory: packages/web
+        run: bunx playwright test --config e2e/playwright.config.ts

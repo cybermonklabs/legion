@@ -193,11 +193,6 @@ func readConfig(root string) ([]variable, error) {
 				fun, _ := x.Fun.(*ast.Ident)
 				switch {
 				case fun == nil:
-				case fun.Name == "secretValue" && len(x.Args) == 2:
-					if name, ok := strLit(x.Args[1]); ok {
-						read(cfg, name, x)
-						read(cfg, name+"_FILE", x)
-					}
 				case fun.Name == "orDefault" && len(x.Args) == 2:
 					inner, ok := x.Args[0].(*ast.CallExpr)
 					// The default is a literal, or another package's string constant, such as the

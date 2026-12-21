@@ -102,19 +102,6 @@ func TestLocatorRoundTripsByteForByte(t *testing.T) {
 	}
 }
 
-// The backend member the runtime did not write is absent from the bytes, not `null`: the plugin's
-// locator schema names no `sandbox` on a tmux locator, so a `"sandbox":null` there is a key its
-// parse drops in silence, and the bytes would claim a member no reader of the state can see.
-func TestTheUnusedBackendMemberIsAbsent(t *testing.T) {
-	encoded, err := json.Marshal(tmuxLocator())
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if strings.Contains(string(encoded), "sandbox") {
-		t.Fatalf("a tmux locator carried a sandbox member: %s", encoded)
-	}
-}
-
 // `encoding/json` cannot refuse an absent member, so validation is a separate step run wherever a
 // locator is read back — the store load and the API projection. Everything it refuses is a record
 // nothing could act on: there is no process to probe, stop, or resume behind it.

@@ -95,6 +95,21 @@ type supervisor struct {
 	// list through supervised, without mu, which Create holds across Store.AdmitClaim; claimInTurn
 	// has a second reason, since mu taken there would take mu and a machine's lock in both orders.
 	all atomic.Pointer[[]*supervise.Machine]
+	// adoptingMu guards adopting, alone: takeAdoption and releaseAdoption take nothing else under
+	// it, so it orders with no other lock.
+	adoptingMu sync.Mutex
+	// adopting is, by the clone whose jj lock an adoption takes (adoptionClone), the claim whose
+	// send runs the shim's jj over a working copy of that clone now (supervise's
+	// Deps.TakeAdoption), with the claims whose sends it refused meanwhile, which its release
+	// wakes. Absent where none does.
+	adopting map[string]adoptionSlot
+}
+
+// adoptionSlot is the claim holding a clone's one running adoption (takeAdoption) and the claims
+// whose sends it refused meanwhile, which its release wakes (releaseAdoption).
+type adoptionSlot struct {
+	holder  claim.Token
+	waiting map[claim.Token]struct{}
 }
 
 // member is one claim's machine, the queue its events wait in, and the issue the claim is of.
@@ -163,6 +178,81 @@ func (s *supervisor) claimInTurn(adoption supervise.AdoptionCopy) (claim.Token, 
 		}
 	}
 	return "", false
+}
+
+// takeAdoption takes the one running adoption of the clone adoption's working copy belongs to
+// (adoptionClone) for adoption.Claim, or names the other claim whose send holds it (supervise's
+// Deps.TakeAdoption). jj takes one lock of a clone (its git_import_export.lock) before every
+// snapshot of a colocated workspace and holds it through the walk of the whole tree, so two
+// adoptions of one clone at once wait on each other inside one adoption budget: three planners'
+// adoptions sent at one sweep timed out together on a large tree. One at a time, each adoption has
+// its budget to itself. The check and the take are one step under adoptingMu, so two claims
+// deciding at the same moment cannot both read the clone free. The claim that holds the slot is
+// refused too: a let-go or a rebuild during its adoption clears its send while that adoption still
+// runs, and the next send it starts would otherwise take the slot again, whereupon the old send's
+// release would free it while the new adoption runs and a third claim could adopt beside it. A
+// claim it refuses is kept, for the release to wake.
+func (s *supervisor) takeAdoption(adoption supervise.AdoptionCopy) (claim.Token, bool) {
+	clone := s.adoptionClone(adoption)
+	s.adoptingMu.Lock()
+	defer s.adoptingMu.Unlock()
+	slot, held := s.adopting[clone]
+	if held {
+		if slot.waiting == nil {
+			slot.waiting = map[claim.Token]struct{}{}
+		}
+		slot.waiting[adoption.Claim] = struct{}{}
+		s.adopting[clone] = slot
+		return slot.holder, false
+	}
+	if s.adopting == nil {
+		s.adopting = map[string]adoptionSlot{}
+	}
+	slot.holder = adoption.Claim
+	s.adopting[clone] = slot
+	return adoption.Claim, true
+}
+
+// releaseAdoption gives back the adoption takeAdoption took for adoption.Claim (supervise's
+// Deps.ReleaseAdoption) and wakes each claim whose send it refused meanwhile (IssueTurnEnded), so
+// such a send goes now rather than at the next sweep. It wakes no other claim: a claim whose own
+// send failed waits for the next sweep, hello, turn end or ready, as every failed send does
+// (supervise's refused), and a wake of it here would have two claims whose adoptions fail retry
+// each other with no pause. The wake takes no supervisor lock, since it runs on the send's own
+// goroutine between the adoption and the prompt, and Create holds mu across the store's
+// admission: a member is never removed, and a halted inbox takes what it is given and hands it to
+// no one. A release by a claim that does not hold the adoption changes nothing and wakes no one.
+func (s *supervisor) releaseAdoption(adoption supervise.AdoptionCopy) {
+	clone := s.adoptionClone(adoption)
+	s.adoptingMu.Lock()
+	slot, held := s.adopting[clone]
+	released := held && slot.holder == adoption.Claim
+	if released {
+		delete(s.adopting, clone)
+	}
+	s.adoptingMu.Unlock()
+	if !released {
+		return
+	}
+	for waiter := range slot.waiting {
+		if m, ok := s.supervisedMember(waiter); ok {
+			m.inbox.put(supervise.IssueTurnEnded{Claim: waiter})
+		}
+	}
+}
+
+// adoptionClone names the clone whose jj lock adoption's commands take. On a runtime that
+// provisions each issue's workspaces in a pod of its own, the issue's pod volume holds a clone of
+// its own: the issue names it. Elsewhere, on the tmux runtime, every issue of a repository works
+// one clone of that repository under the daemon's state directory: the repository the adopting
+// claim's process works names it (supervise.AdoptionCopy.Repository, which the send read once
+// and hands to its take and its release alike), so two issues of one repository take turns as
+// two tasks of one issue do. A claim whose launch recorded no repository is named by its issue.
+func (s *supervisor) adoptionClone(adoption supervise.AdoptionCopy) string {
+	if s.deps.Runtime != nil && !s.deps.Runtime.ProvisionsWorkspaces() && adoption.Repository != "" {
+		return "repository " + adoption.Repository
+	}
+	return "issue " + adoption.Issue
 }
 
 // claimBackgroundWork answers supervise's Deps.IssueBackgroundWork for the adoption from every

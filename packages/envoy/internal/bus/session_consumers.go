@@ -69,6 +69,25 @@ const (
 // intervals are what the consumer must survive for its floor to be recorded.
 const inactiveThresholdMargin = 15 * time.Minute
 
+// pastEndWait bounds the pauses pastStreamEnd makes between rereads for a position one read put
+// past the stream's end. An in-flight streamState call still waits for its answer under ctx; its
+// shared request is bounded by the client's WithRequestWait, or sessionStreamReadWait (five
+// seconds) when unset. A stream read reports the copy of the stream of the server that answers it,
+// while a consumer's position comes from its leader's copy, and the copies apply the stream's
+// entries each on their own, so the read can trail the position by the apply lag between them: a
+// few hundred milliseconds under load. A stream that really lost its tail stays behind however
+// long the wait. One second is past that lag, and pastEndWaitWithin leaves at least half of a
+// caller's remaining time unspent on pauses.
+const pastEndWait = time.Second
+
+// pastEndRereadFirst and pastEndRereadMost pace pastStreamEnd's reads: the first comes at once,
+// the second after pastEndRereadFirst, and each pause after that doubles up to pastEndRereadMost,
+// so a wait of pastEndWait makes at most eight reads.
+const (
+	pastEndRereadFirst = 50 * time.Millisecond
+	pastEndRereadMost  = 200 * time.Millisecond
+)
+
 // InactiveThresholdFor is the inactive threshold a listener running these windows gives every
 // session consumer it creates, passing it at the connection (ConnectSessionConsumers), in place of
 // SessionConsumerInactiveThreshold: the threshold that stands above the sweep's worst bound, so
@@ -262,13 +281,22 @@ type SessionConsumers struct {
 	// is used, and read without a lock.
 	narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)
 
-	// streamMu guards streamNext and streamReading (streamState).
+	// streamMu guards streamNext, streamReading, trailUntil and trailBy (streamState).
 	streamMu sync.Mutex
 	// streamNext is the stream read the streamState calls made since the last one began wait for;
 	// nil when none waits. streamReading is set while a goroutine starts the reads
 	// (readStreamStates).
 	streamNext    *streamRead
 	streamReading bool
+	// trailUntil and trailBy make every stream read that answers before trailUntil on the client's
+	// own clock report the stream's last sequence trailBy lower (trailed), as a server whose copy
+	// of the stream trails the consumers' answers. Only tests set them (setTrailingReads).
+	trailUntil time.Time
+	trailBy    uint64
+	// pastEndWait is pastStreamEnd's window (pastEndWaitWithin): time on the client's clock from the
+	// first reread, after which no pause starts, though a read already in flight finishes within its
+	// own bound. It is the constant pastEndWait where zero, and a test's own where it sets one.
+	pastEndWait time.Duration
 
 	// fresh is the fresh mode (session_fresh.go), set when the client was connected with
 	// WithConsumerNames(consumernames.ModeFresh); nil in the fixed mode, which every method below
@@ -699,8 +727,11 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // consumer awaiting an ack is, and that create, like every create a restart sends, clamps a start
 // past the end to the stream's first sequence and logs the clamp (create), so the first message the
 // consumer hands over is the first the stream holds on its filters. Whether it is past the end is
-// read from a stream read that began after the consumer's info was read (keepAtFloor), so no
-// consumer is restarted for a stream read that trailed it.
+// read from stream reads that began after the consumer's info was read, made until one catches
+// the next sequence up or the pause window pastEndWait bounds has passed (keepAtFloor,
+// pastStreamEnd), so no consumer is restarted for a stream read that trailed it: one that began
+// before the info read, or one a server answered from a copy of the stream that trails the
+// consumer's. The create that follows takes that verdict and does not wait again.
 //
 // A consumer whose ack floor, as the server reports it (AckFloor.Stream), is above the stream's
 // last sequence is not kept either, whether or not anything it delivered awaits an ack: ackFloor
@@ -812,12 +843,16 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	// share (streamState); only a restart that can keep the consumer waits for it.
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
+	var judged *judgedEnd
 	if err == nil && mayKeepAtFloor(info, dropRequests) {
 		// A consumer keepAtFloor does not keep, its next sequence past the stream's end, is
-		// restarted below at that sequence, as one awaiting an ack is.
-		if start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || kept {
-			return start, err
+		// restarted below at that sequence, as one awaiting an ack is, and its create takes the
+		// keep check's verdict rather than waiting again.
+		start, kept, past, keepErr := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+		if keepErr != nil || kept {
+			return start, keepErr
 		}
+		judged = past
 	}
 	var startSeq uint64
 	var passedOver map[string]uint64
@@ -854,7 +889,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq})
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -870,61 +905,117 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 //
 // A consumer whose next sequence (ackFloor plus one) is past the sequence after the stream's last
 // is not kept (RestartAtFloor): that sequence is held to stream, joined before the consumer's info
-// was read, and to a second read where it is past that one's end (pastStreamEnd). keepAtFloor then
-// sends no update, leaves any pending start, and returns false, and RestartAtFloor deletes the
-// consumer and creates it at that next sequence, which create clamps to the stream's first
-// sequence.
+// was read, and to the reads pastStreamEnd makes where it is past that one's end. keepAtFloor then
+// sends no update, leaves any pending start, and returns false with that verdict (judgedEnd), and
+// RestartAtFloor deletes the consumer and creates it at that next sequence, which create clamps to
+// the stream's first sequence without waiting again.
 //
 // On nats-server v2.15.1 the consumers that reach that check past the end are the two whose ack
 // floor, as the server reports it, is above the stream's last sequence (RestartAtFloor): the one a
 // one-copy stream's loss of every message left unreconciled, and one an earlier build created past
 // the end, which that server reports with an ack floor of OptStartSeq - 1. A live consumer's
-// delivered sequence never passes the stream's last sequence, and the reconcile after a one-copy
-// stream lost data pulls a consumer back to an ack floor inside the stream. On nats-server
-// v2.10.29, which has no such reconcile and reports an ack floor of 0 for a consumer that has acked
-// nothing, a consumer with that floor of 0 whose start is past the end reaches the check too,
-// through ackFloor's OptStartSeq - 1 term, as one an earlier build created there does.
-func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, bool, error) {
+// delivered sequence never passes the last sequence of its own leader's copy of the stream, and
+// the reconcile after a one-copy stream lost data pulls a consumer back to an ack floor inside the
+// stream; a read from a copy that trails the leader's is what pastStreamEnd waits out. On
+// nats-server v2.10.29, which has no such reconcile and reports an ack floor of 0 for a consumer
+// that has acked nothing, a consumer with that floor of 0 whose start is past the end reaches the
+// check too, through ackFloor's OptStartSeq - 1 term, as one an earlier build created there does.
+func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, stream *streamRead) (SessionConsumerStart, bool, *judgedEnd, error) {
 	state, err := stream.wait(ctx)
 	if err != nil {
-		return SessionConsumerStart{}, false, err
+		return SessionConsumerStart{}, false, nil, err
 	}
 	startSeq := ackFloor(info) + 1
-	state, past, err := s.pastStreamEnd(ctx, state, startSeq)
+	state, past, err := s.pastStreamEnd(ctx, sessionID, state, startSeq)
 	if err != nil {
-		return SessionConsumerStart{}, false, err
+		return SessionConsumerStart{}, false, nil, err
 	}
 	if past {
-		return SessionConsumerStart{}, false, nil
+		return SessionConsumerStart{}, false, &judgedEnd{seq: startSeq, read: state}, nil
 	}
 	if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
-		return SessionConsumerStart{}, false, err
+		return SessionConsumerStart{}, false, nil, err
 	}
 	s.setPendingStart(name, 0)
-	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil, nil
 }
 
-// pastStreamEnd reports whether stream sequence seq is past the sequence after the stream's last,
-// and returns the stream read that settled it: the read the caller then takes Gap and StreamID
-// from, and whose first sequence (firstStart) create's clamp moves a start past its end to. read
-// is the read the caller fixed seq against. A seq at or below the sequence after read's last is
-// not past the end, and pastStreamEnd returns read and false with no call of its own. A seq past
-// read's end is held to a second read (streamState, whose read begins after this call), because
-// read can trail seq: in create, a message stored after read can be the first one on the
-// session's agent subject (Client.NextStoredMessage), which a start of 0 is then fixed to; in
-// keepAtFloor, read was joined before the consumer's info was read (RestartAtFloor), so it can
-// begin before that info read and trail the consumer's next sequence. pastStreamEnd then returns
-// that newer read, and true only when seq is past its end too, so a seq that is not past the
-// stream's real end is never read as past it. A second read that fails returns its error.
-func (s *SessionConsumers) pastStreamEnd(ctx context.Context, read sessionStreamState, seq uint64) (sessionStreamState, bool, error) {
+// judgedEnd is pastStreamEnd's verdict that seq is past the end of read, the last read its wait
+// made. A restart hands it from its keep check to its create (consumerStart.judged), so a consumer
+// past the end costs that restart one wait, not two.
+type judgedEnd struct {
+	seq  uint64
+	read sessionStreamState
+}
+
+// pastStreamEnd reports whether stream sequence seq, a position of session sessionID, is past the
+// sequence after the stream's last, and returns the stream read that settled it: the read the
+// caller then takes Gap and StreamID from, and whose first sequence (firstStart) a position past
+// its end is moved to. read is the read the caller fixed seq against. A seq at or below the
+// sequence after read's last is not past the end, and pastStreamEnd returns read and false with no
+// call of its own.
+//
+// A seq past read's end is read against again, because read can trail it: in create, a message
+// stored after read can be the first one on the session's agent subject (firstOwnMessage), which a
+// start of 0 is then fixed to; in keepAtFloor, read was joined before the consumer's info was read
+// (RestartAtFloor); and on every path, read is the copy of the stream of the server that answered
+// it, while the position came from a consumer's leader's copy, which can be ahead (pastEndWait).
+// So pastStreamEnd reads the stream again (streamState, each read beginning after the read before
+// it answered): at once, then after pauses on the client's own clock (pastEndRereadFirst,
+// pastEndRereadMost), until a read's end reaches seq or the pause window has passed
+// (pastEndWaitWithin). An in-flight streamState call may outlast that window, within ctx; its
+// shared request has its own bound (streamReadWait). It returns the last read, and true only when
+// seq is past that read's end too: a stream that lost its tail stays past it, and a read that
+// trailed catches up. Every later read that catches seq up is logged at INFO, including the immediate
+// reread, naming the session (session_id), the position (position), the last sequence of the read
+// the caller fixed it against (stream_last_seq) and of the read that caught it up
+// (caught_up_last_seq), and how long the wait took (waited_ms, which can be zero). A read that
+// fails returns its error, and ctx's end during a pause returns ctx's error, named as streamState
+// names it.
+func (s *SessionConsumers) pastStreamEnd(ctx context.Context, sessionID string, read sessionStreamState, seq uint64) (sessionStreamState, bool, error) {
 	if seq <= read.lastSeq+1 {
 		return read, false, nil
 	}
-	newer, err := s.streamState(ctx)
-	if err != nil {
-		return sessionStreamState{}, false, err
+	clk := s.client.ownClock()
+	began := clk.Now()
+	end := began.Add(s.pastEndWaitWithin(ctx))
+	pause := pastEndRereadFirst
+	for {
+		newer, err := s.streamState(ctx)
+		if err != nil {
+			return sessionStreamState{}, false, err
+		}
+		if seq <= newer.lastSeq+1 {
+			s.logger.Info("session consumer position past one stream read, caught up by a later read",
+				slog.String("session_id", sessionID),
+				slog.Uint64("position", seq),
+				slog.Uint64("stream_last_seq", read.lastSeq),
+				slog.Uint64("caught_up_last_seq", newer.lastSeq),
+				slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()))
+			return newer, false, nil
+		}
+		left := end.Sub(clk.Now())
+		if left <= 0 {
+			return newer, true, nil
+		}
+		if err := clk.Sleep(ctx, min(pause, left)); err != nil {
+			return sessionStreamState{}, false, namedOn(ctx, s.client.Connection(), err)
+		}
+		pause = min(2*pause, pastEndRereadMost)
 	}
-	return newer, seq > newer.lastSeq+1, nil
+}
+
+// pastEndWaitWithin sets pastStreamEnd's pause window: the handle's pastEndWait, and at most half
+// of what ctx has left, so pauses leave time for the caller's own work, such as a registration's
+// create. It is not a bound on total elapsed time: an in-flight streamState call may outlast the
+// window, within ctx, and its shared request is bounded by the client's WithRequestWait or
+// sessionStreamReadWait (five seconds) when unset.
+func (s *SessionConsumers) pastEndWaitWithin(ctx context.Context) time.Duration {
+	wait := cmp.Or(s.pastEndWait, pastEndWait)
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline)/2)
+	}
+	return wait
 }
 
 // firstStart is the stream's first sequence as state read it, as the start of a consumer created
@@ -1313,8 +1404,10 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // end again at that next sequence, and create clamps that start to the stream's first sequence.
 //
 // The stream read begins after this call, and so after the list that read info, so it cannot trail
-// the consumer as listed: where keepAtFloor holds a consumer past its read's end to a second read,
-// one read settles it here. The caller holds the session's lock, as for RestartAtFloor.
+// the consumer as listed the way keepAtFloor's joined read can. It can still come from a server
+// whose copy of the stream trails the consumer's; KeepListed then answers not kept, and the
+// restart the caller makes reads the stream again until it catches up (pastStreamEnd) and keeps
+// the consumer there. The caller holds the session's lock, as for RestartAtFloor.
 //
 // A consumer whose ack floor, as the server reports it (AckFloor.Stream), is above the stream's
 // last sequence, the stream's sequences having gone back (RestartAtFloor), needs no check of its
@@ -1667,11 +1760,14 @@ func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []s
 
 // consumerStart is where create starts a session's consumer: seq, the sequence asked for (0 for
 // none); caller, whether seq is the caller's own start rather than a pending one a restart left;
-// and afterStop, whether the session's stored interest row was stopped (EnsureAfterStop).
+// afterStop, whether the session's stored interest row was stopped (EnsureAfterStop); and judged,
+// when not nil, a restart's verdict that seq is past the stream's end (keepAtFloor), which create
+// takes in place of a wait of its own.
 type consumerStart struct {
 	seq       uint64
 	caller    bool
 	afterStop bool
+	judged    *judgedEnd
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1704,12 +1800,14 @@ type consumerStart struct {
 // (resumeFloor).
 //
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
-// the end of the read it was fixed from is held to a second read (pastStreamEnd), and is set to
-// that read's first sequence (firstStart) only when it is past that read's end too. The read
-// pastStreamEnd returns is the one the answer's Gap and StreamID come from. A start that is not
-// past the stream's real end is never moved. A clamped create reports the moved start as StartSeq,
-// the sequence before it as AckFloor, and Clamped true, for which a registration is answered
-// gap: true (cmd/listener consumerFor).
+// the end of the read it was fixed from is held to later reads, made until one catches it up or
+// the wait's bound has passed (pastStreamEnd), and is set to the last read's first sequence
+// (firstStart) only when it is past that read's end too. A restart's start that its keep check
+// already judged that way (start.judged) is set to the first sequence of the read that judged it,
+// with no wait of its own. The read that settled the start is the one the answer's Gap and
+// StreamID come from. A start that is not past the stream's real end is never moved. A clamped
+// create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
+// true, for which a registration is answered gap: true (cmd/listener consumerFor).
 //
 // The clamp's target is the stream's first sequence, as Kafka's earliest reset policy starts a
 // consumer whose offset is out of range, because a client reports only sequences the server
@@ -1781,8 +1879,11 @@ type SessionConsumerCreate struct {
 // planCreate is create's reads: it fixes the start of consumer name as create's doc says, and
 // answers the create unsent.
 func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (*SessionConsumerCreate, error) {
-	state, err := s.streamState(ctx)
-	if err != nil {
+	var state sessionStreamState
+	var err error
+	if start.judged != nil {
+		state = start.judged.read
+	} else if state, err = s.streamState(ctx); err != nil {
 		return nil, err
 	}
 	var floor uint64
@@ -1809,12 +1910,14 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
-	// bound is the stream read the start is held to (pastStreamEnd): state, or a read that began
-	// after this call when the start is past state's end.
+	// bound is the stream read the start is held to: state, a later read pastStreamEnd made when
+	// the start is past state's end, or the read a restart's keep check judged it past the end of.
 	unclamped := startSeq
-	bound, clamped, err := s.pastStreamEnd(ctx, state, startSeq)
-	if err != nil {
-		return nil, err
+	bound, clamped := state, true
+	if start.judged == nil || start.judged.seq != startSeq {
+		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
+			return nil, err
+		}
 	}
 	if clamped {
 		startSeq = bound.firstStart()

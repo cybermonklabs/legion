@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
@@ -337,7 +338,7 @@ func TestOhMyPiAppendsTheWholePromptFileItIsNamed(t *testing.T) {
 		mu.Lock()
 		systems = append(systems, requestSystem(body))
 		mu.Unlock()
-		testbin.AnthropicAnswer(w, "configured", "ok")
+		modelfake.WriteAnthropicText(w, "configured", "ok")
 	}))
 	defer server.Close()
 	// taken is every system text the server has been sent since it was last asked.
@@ -415,7 +416,7 @@ func TestTheResumedAgentRunsTheConfiguredModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		testbin.AnthropicAnswer(w, "saved", "ok")
+		modelfake.WriteAnthropicText(w, "saved", "ok")
 	}))
 	defer server.Close()
 	testbin.OMPHome(t, omp, home)
@@ -523,7 +524,7 @@ func TestAResumeNamingItsModelOutlivesADroppedSavedModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		testbin.AnthropicAnswer(w, "saved", "ok")
+		modelfake.WriteAnthropicText(w, "saved", "ok")
 	}))
 	defer server.Close()
 	// route is the profile's models.yml with the test's provider serving the models named.
@@ -650,7 +651,7 @@ func TestAFallbackChainStillWalksUnderAnExplicitModel(t *testing.T) {
 			fmt.Fprint(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`)
 			return
 		}
-		testbin.AnthropicAnswer(w, "second-model", "second-model answered")
+		modelfake.WriteAnthropicText(w, "second-model", "second-model answered")
 	}))
 	defer server.Close()
 	testbin.OMPHome(t, omp, home)

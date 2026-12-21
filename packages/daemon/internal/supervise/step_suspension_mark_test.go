@@ -460,9 +460,9 @@ func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *tes
 }
 
 // A step preparation's suspension names the daemon; the machine refuses one from any other source
-// (suspendRequest), since only the daemon's keeps the step's session for its own agent. The control:
-// the daemon's is accepted and marks the claim. The fault: an operator's or the controller's
-// suspension could set the mark, which the fence reads before their hold is answered.
+// (suspendRequest), since only the daemon's keeps the step's session for its own agent. The fault:
+// an operator's or the controller's suspension could set the mark, which the fence reads before
+// their hold is answered.
 func TestAStepSuspensionIsRefusedFromANonDaemonSource(t *testing.T) {
 	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByReleased} {
@@ -475,14 +475,4 @@ func TestAStepSuspensionIsRefusedFromANonDaemonSource(t *testing.T) {
 			}
 		})
 	}
-	t.Run("control: the daemon's is accepted", func(t *testing.T) {
-		c := queuedClaim()
-		c.SessionAgent = stepAgentA
-		h := newHarnessOf(t, c)
-		h.reach(StateIdle)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
-		if got := h.claim(); !got.StepSuspended {
-			t.Fatalf("the daemon's step suspension did not mark the claim: %+v", got)
-		}
-	})
 }

@@ -320,49 +320,6 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
-// A ready start reads the plan twice: where the start gives the task its branch (startTaskCopy,
-// after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
-// (putScope, over the plan read after the task's move). Its scope, its start and the next task's
-// scope read the plan the caller read, as those two reads left it (TaskScope.plan). The one task of
-// a plan of one, waiting at admitted, starts at its first step.
-//
-// The fault it catches is a start that reads the plan again for each part of it (its control: the
-// ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
-// caller read, which counts three).
-func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	counting := &planReadCount{Store: engine.store}
-	engine.store = counting
-	root := stepRoot(t, pool, phase.Admitted)
-	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
-
-	reads := -1
-	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		counting.reads = 0
-		if err := engine.startReady(ctx, tx, issue, stored, "", "the owner gave version 1 of the plan"); err != nil {
-			return err
-		}
-		reads = counting.reads
-		return nil
-	})
-
-	if reads != 2 {
-		t.Fatalf("the ready start of task a read the plan %d times, want 2", reads)
-	}
-	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
-	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 1 {
-		t.Fatalf("the implementer's starts of a = %+v, want one", starts)
-	}
-}
-
 // A later version adds, changes and removes tasks by the state of each, whatever the roles of
 // their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
 // (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the

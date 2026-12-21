@@ -15,6 +15,7 @@
 //     its rename first. Without <bearer file> it exits 2 with its usage on stderr.
 import { closeSync, openSync, writeSync } from "node:fs";
 import type { DispatchEnvironment } from "../../../packages/envoy-client/src/dispatch-config";
+import { formatDispatchWarning } from "../../../packages/envoy-client/src/dispatch-warning";
 import { messageFor } from "../../../packages/envoy-client/src/errors";
 import {
   sessionConfigFile,
@@ -37,7 +38,7 @@ export async function operatorDispatch(
   const file = sessionConfigFile("command", env);
   if (file.path === null) throw new Error(file.error);
   const { dispatch, warnings } = await sessionDispatchSettings(file, env, { cwd });
-  for (const warning of warnings) process.stderr.write(`dispatch: ${warning}\n`);
+  for (const warning of warnings) process.stderr.write(`${formatDispatchWarning(warning)}\n`);
   if (dispatch.enabled) {
     // Only a bearer is a secret whose holder is whoever has a copy of it. The broker's access
     // token is bound to this process's key, and the scripts this command hands a token to present

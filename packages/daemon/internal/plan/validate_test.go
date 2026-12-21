@@ -83,6 +83,17 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	}
 }
 
+func TestAPlanCannotMakeTheTesterAnImplementationRole(t *testing.T) {
+	p := oneTask("a", "implementer tester")
+	p.Roles = []PlanRole{{Name: "tester", Type: TypeImplementation}}
+	if got := Refusals(p, builtin); len(got) == 0 {
+		t.Fatal("a plan redefining the tester as an implementation role was taken")
+	}
+	if got := Refusals(oneTask("a", "implementer"), builtin); len(got) != 0 {
+		t.Fatalf("a plan with the implementer's step was refused: %+v", got)
+	}
+}
+
 // No plan step is the architect's: Validate refuses a step whose role word is architect, a name
 // Legion holds (LegionNames), whether the plan's role blocks leave it undefined or define it. The
 // record's SQL map of a role to the phase it runs as reads a plan step's role word beside a run's
