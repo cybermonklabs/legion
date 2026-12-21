@@ -79,7 +79,7 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		if step.Role == "acceptance" && step.Key == "owner" {
 			if acceptanceSeen {
 				found.yet(readsBeforeImplementer, t.ID, func() string {
-					return fmt.Sprintf("step %d of task %s names a second acceptance step; a later sign-off needs its own step.", at, t.ID)
+					return fmt.Sprintf("step %d of task %s names a second acceptance step; this release records every sign-off of a task at its first acceptance step, so a later one would complete no step of its own.", at, t.ID)
 				})
 				continue
 			}

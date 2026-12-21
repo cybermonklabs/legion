@@ -220,6 +220,8 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 			"hooks[0].roles entry 1 is outside the role grammar: a role's name is " + roleGrammarWords},
 		{"default_steps of the role without roles", writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")),
 			"projects.DEMO.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
+		{"default_steps of a testing role of the deployment before the implementer", writeConfigFile(t, steps("  DEMO: {default_steps: [checker, implementer]}\n")+checkerRole),
+			"projects.DEMO.default_steps: step 1 of task default names checker before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."},
 		{"a refusal of an earlier key first", writeConfigFile(t, steps("  DEMO: {default_steps: [tester]}\n")+"admission_cap: 0\n"),
 			"admission_cap must be a positive integer"},
 	} {
