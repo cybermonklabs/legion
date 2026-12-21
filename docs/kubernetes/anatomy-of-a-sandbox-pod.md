@@ -854,10 +854,13 @@ Within `workspace-registration`, right after `jj workspace add` registers a fres
 A stop between the checkout's end and that removal leaves the marker on a whole workspace, which `checkout-check` removes at the next pod start, before any role starts; a tmux launch likewise provisions a whole workspace that still carries the marker before its pane starts.
 On a retry after a provision failed or stopped anywhere between that add and the checkout's end, the workspace holds no sparse pattern and `.jj/legion-checkout` is still there.
 No role has started in such a workspace, since the roles start only once `workspace-init` succeeds.
-So `workspace-reset` takes it away under the store lock: it deletes the issue's bookmark `legion/<KEY>` where the stopped provision set it on the workspace's working-copy commit, renames the workspace directory aside to `<dir>.removing`, forgets the workspace in the shared clone and removes its git worktree entry.
-`workspace-registration` then adds the workspace again from nothing, as a first provision does: at `origin`'s `legion/<KEY>` as GitHub has it then, or at the default branch with `legion/<KEY>` set on its working-copy commit, with a new creation record and marker.
+`workspace-reset` takes it away under the store lock: it deletes the issue's bookmark `legion/<KEY>` if it points at the unfinished working-copy commit, renames the workspace directory aside to `<dir>.removing`, forgets the workspace in the shared clone and removes its Git worktree entry.
+`workspace-registration` adds the workspace again, with a new creation record and marker.
+It starts at an existing unconflicted local bookmark.
+With no local bookmark, it tracks the issue's origin bookmark only if that bookmark is present, untracked and unconflicted.
+It refuses a conflicted origin bookmark, or a tracked origin branch whose local bookmark was deleted.
+If neither a local issue bookmark nor an origin branch exists, the working copy starts on the default branch without creating a local issue bookmark.
 With the store lock let go, `workspace-delete` deletes `<dir>.removing` without following a link, so the space the old workspace held is free before `checkout` checks out the whole tree, and on the tmux runtime the provisions of the repository's other issues do not wait for that delete.
-Whatever the stopped provision left goes with the old workspace: a creation record that is missing, empty, unreadable or no regular file, a bookmark it never set, and a half-written checkout.
 A provision stopped after `workspace-reset`'s rename and before `workspace-delete` ended leaves `<dir>.removing`, which the next provision's `workspace-delete` after `stale-locks` deletes.
 Where that stop came before the new workspace's registration, no workspace is left at `<dir>`, so the next provision runs no `checkout-check` or `workspace-reset`, and its `workspace-registration` adds the workspace again, forgetting the old registration first where `workspace-reset` stopped before its forget.
 Where a workspace holds no sparse pattern and no marker (an agent cleared its patterns, or an earlier release registered the workspace, as on a microVM pod's kept volume), `workspace-reset` does not run and `checkout` writes no marker, so the workspace's untracked files stay.
