@@ -460,6 +460,10 @@ func (s *server) planDecisionAuthored(ctx context.Context, tx pgx.Tx, viewer mod
 			// The historical block read has text, not provenance for that text.
 			return false, nil
 		}
+		// A deferred index may still attribute the old text to its author after the rewrite settles.
+		if owing, err := owedDocuments(ctx, tx, []refs.Target{target}); err != nil || len(owing) != 0 {
+			return false, err
+		}
 		// The block index describes settled content, not yet-settled live edits.
 		settledAuthors, err := s.planArtifactDecisionAuthors(ctx, tx, node.Parent.ID, 0)
 		if err != nil || len(settledAuthors) == 0 {

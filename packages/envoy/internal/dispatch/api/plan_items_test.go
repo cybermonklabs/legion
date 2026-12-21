@@ -30,7 +30,8 @@ type checkedPlanItem struct {
 
 func TestPlanDropUsesTheLinkedArtifactVersionAuthor(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{issueCreateScope: true, settle: pastTheRun})
+	const blockBound = 8
+	rig := newPrivateProjectRig(t, testServerOptions{issueCreateScope: true, settle: pastTheRun, deferBlockIndexBlocks: blockBound})
 	issue := rig.issue(t, brokerTestProject, "An owner needs a decision to drop an item", nil)
 	createIssueDocument(t, rig.handler, issue, "plan.md", ":::plan_task{#cancel}\nCancel the old job.\n:::\n")
 	const original = "Alice decided to cancel."
@@ -61,6 +62,19 @@ func TestPlanDropUsesTheLinkedArtifactVersionAuthor(t *testing.T) {
 			t.Fatalf("version %s stores %q by %+v, want %q by proven user %s", version.number, got.Markdown, got.Authors, version.content, version.writer)
 		}
 	}
+	deferred := createIssueDocument(t, rig.handler, issue, "deferred.md", shipIt(original)+"\n")
+	requireIndexedAt(t, rig.database, deferred.ID, 1)
+	revised = dispatchRequest(t, rig.handler, http.MethodPost, uploads, map[string]any{
+		"name": "deferred.md", "content": shipIt(replacement) + "\n\n" + strings.Repeat("- More context.\n", blockBound),
+		"precondition": uploadBaseNamed(t, rig.handler, uploads, "deferred.md"),
+	}, "bob")
+	if revised.Code != http.StatusCreated || decodeBody[uploadedArtifact](t, revised).Version.Number != 2 {
+		t.Fatalf("Bob's deferred upload: %d %s", revised.Code, revised.Body)
+	}
+	if indexed := blockIndexVersion(t, rig.database, deferred.ID); indexed != nil {
+		t.Fatalf("Bob's rewrite indexed version %d, want it to owe its index", *indexed)
+	}
+	deferredBlock := "dispatch://" + issue + "/artifact/" + deferred.Slug + "#b-ship%5Fit"
 	private := createProjectDocument(t, rig.handler, privateTestProject, "decision.md", original+"\n")
 	rig.makePrivate(t)
 	privateAlias := testServerURL + "/projects/" + privateTestProject + "/documents/" + private.Slug + "?version=1"
@@ -103,6 +117,8 @@ func TestPlanDropUsesTheLinkedArtifactVersionAuthor(t *testing.T) {
 		{name: "live text by Bob", link: ref, requester: "bob", decider: "bob", confirmed: true},
 		{name: "live block rewritten by Bob is not Alice's", link: block, requester: "alice", decider: "alice"},
 		{name: "live block by Bob", link: block, requester: "bob", decider: "bob", confirmed: true},
+		{name: "live block whose index is owed is not confirmed for Alice", link: deferredBlock, requester: "alice", decider: "alice"},
+		{name: "live block is confirmed for Bob after indexing", link: deferredBlock, requester: "bob", decider: "bob", confirmed: true},
 		{name: "project dashboard hidden", link: privateAlias, requester: "alice", decider: "alice"},
 		{name: "project dashboard visible", link: privateAlias, requester: "alice", decider: "alice", browser: true, confirmed: true},
 		{name: "unsettled live text", link: ref, requester: "bob", decider: "bob"},
@@ -111,6 +127,9 @@ func TestPlanDropUsesTheLinkedArtifactVersionAuthor(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			switch row.name {
+			case "live block is confirmed for Bob after indexing":
+				reconcileBlockIndexPass(t, rig.deps)
+				requireIndexedAt(t, rig.database, deferred.ID, 2)
 			case "unsettled live text":
 				pending := shipIt("Alice wrote another decision that has not settled.") + "\n"
 				if _, err := replaceDocumentText(rig.database, rig.deps.Docs, decision.ID, pending, model.Actor{Kind: "user", ID: "alice", Proven: true}); err != nil {
