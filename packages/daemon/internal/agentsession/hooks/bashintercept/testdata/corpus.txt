@@ -152,6 +152,8 @@
 "nohup"
 # services: hits then misses.
 "npm run dev"
+"npm start"
+"gdb ./binary"
 "tail -f f"
 "docker compose up"
 "docker compose up -d"
