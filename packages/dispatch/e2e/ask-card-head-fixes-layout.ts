@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 import {
   createAsk,
@@ -13,11 +13,9 @@ import {
   withOpenedAsk,
 } from "./api";
 import { indexedBlockAsk } from "./editor";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { stubbed } from "./stub/stub-test";
-import { test as live } from "./test";
 
 const writer = {
   actor: { id: "e2e-card-head-layout", kind: "session" as const },
@@ -57,7 +55,7 @@ export interface LayoutScene {
   titled: Seed[];
 }
 
-async function seedLayout(): Promise<LayoutScene> {
+export async function seedLayout(): Promise<LayoutScene> {
   // Use the same project, writer and issue as the main measurement.
   await createProject({ key: "HEAD", name: "Head measurement" });
   const baselineIssue = await createIssue({ project: "HEAD", title: "Head measurement issue" });
@@ -170,13 +168,12 @@ async function seedLayout(): Promise<LayoutScene> {
   };
 }
 
-const test = stubbed(seedLayout);
-
 type Box = { x: number; y: number; width: number; height: number };
 type Surface = "inbox" | "drawer";
 
 async function box(part: Locator, named: string): Promise<Box> {
   await expect(part, named).toBeVisible();
+  // Visibility is already established; this measures the box the assertion is about.
   const result = await part.boundingBox();
   if (result === null) throw new Error(`${named}: no box`);
   return result;
@@ -196,10 +193,8 @@ async function openDrawer(page: Page, seed: Seed, width: number): Promise<Locato
   await page.setViewportSize({ width, height: 900 });
   await page.goto(`/issues/${seed.issueKey}`);
   await peekTrigger(page).click();
-  const row = drawer(page).locator(`[data-inbox-row="${seed.askId}"]`).first();
-  await expect(row).toBeVisible();
+  const row = await openDrawerRow(page, seed.askId);
   const found = row.locator(`[data-ask-card="${seed.askId}"]`).first();
-  if (!(await found.isVisible())) await row.locator("time").first().click();
   await expect(found).toBeVisible();
   return found;
 }
@@ -333,6 +328,7 @@ async function readKindOnce(
   await expect(line.locator("time"), `${named}: time`).toBeVisible();
   const headText = await h.innerText();
   const lineText = await firstRow.innerText();
+  // Both visible parts are already rendered; this tests whether their DOM scopes overlap.
   const overlaps = await firstRow.evaluate(
     (element) =>
       element.matches("[data-ask-card-head]") ||
@@ -406,26 +402,20 @@ async function readKindOnce(
   ).toBeLessThanOrEqual(1);
 }
 
-export function registerCardHeadLiveLayout(): void {
-  // SLOW(>=2s): opens the synchronized decision editor at three widths.
-  live(
-    "row 13: the Inbox decision draws the byline above the live editor's question @phone",
-    async ({ page }) => {
-      live.setTimeout(240_000);
-      const scene = await seedLayout();
-      for (const width of WIDTHS) {
-        await readKindOnce(page, "inbox", scene.block, "Decision", width, true);
-      }
-    }
-  );
+export async function checkLiveDecision(page: Page, info: TestInfo): Promise<void> {
+  info.setTimeout(240_000);
+  const scene = await seedLayout();
+  for (const width of WIDTHS) {
+    await readKindOnce(page, "inbox", scene.block, "Decision", width, true);
+  }
 }
-export function registerCardHeadLayoutStub(): void {
-  test.use({ screenshot: "off" });
-  test.describe("card head layout", () => {
-    // Control: restore main's head height. The comparison uses the same body-top minus
-    // surface-top measurement as the main run, not the head element's own height.
-    test("row 1: the card's head is lower than on main @phone", async ({ page, scene }) => {
-      test.setTimeout(240_000);
+
+type LayoutArgs = { page: Page; scene: LayoutScene };
+
+export function cardHeadLayoutChecks() {
+  return {
+    async shorterHead({ page, scene }: LayoutArgs, info: TestInfo) {
+      info.setTimeout(240_000);
       for (const width of WIDTHS) {
         const named = `row 1 at ${width}px`;
         const inboxCard = await openInbox(page, scene.baseline, width);
@@ -460,7 +450,7 @@ export function registerCardHeadLayoutStub(): void {
         const sameLine =
           issue.y < controls.y + controls.height && controls.y < issue.y + issue.height;
         const issueLine = width < 768 || sameLine ? 0 : controls.y - issue.y;
-        test.info().annotations.push({
+        info.annotations.push({
           type: `row 1 Inbox measurements at ${width}px`,
           description: JSON.stringify({
             body,
@@ -476,23 +466,13 @@ export function registerCardHeadLayoutStub(): void {
           }),
         });
       }
-    });
-
-    // Control: move priority back to the right end of the issue line.
-    test("row 3: priority and urgency stand side by side in the card @phone", async ({
-      page,
-      scene,
-    }) => {
-      test.setTimeout(240_000);
+    },
+    async priorityBesideUrgency({ page, scene }: LayoutArgs, info: TestInfo) {
+      info.setTimeout(240_000);
       await priorityAndUrgency(page, scene, ["inbox", "drawer"]);
-    });
-
-    // Control: route the document block and the load-seeded ask through the old card path.
-    test("row 11: every open question in the Inbox draws the new card @phone", async ({
-      page,
-      scene,
-    }) => {
-      test.setTimeout(240_000);
+    },
+    async allOpenQuestionsUseCard({ page, scene }: LayoutArgs, info: TestInfo) {
+      info.setTimeout(240_000);
       for (const width of [1440, 390])
         for (const [way, seed] of [
           ["dispatch ask route", scene.question],
@@ -571,11 +551,9 @@ export function registerCardHeadLayoutStub(): void {
             );
           expect(loose, `${named}: no visible body on the old card path`).toBe(0);
         }
-    });
-
-    // Control: repeat the kind in the first line.
-    test("row 13: the card draws its kind once @phone", async ({ page, scene }) => {
-      test.setTimeout(240_000);
+    },
+    async kindOnce({ page, scene }: LayoutArgs, info: TestInfo) {
+      info.setTimeout(240_000);
       const kinds = [
         [scene.question, "Question"],
         [scene.approval, "Approval request"],
@@ -587,20 +565,16 @@ export function registerCardHeadLayoutStub(): void {
           for (const [seed, word] of kinds) {
             await readKindOnce(page, surface, seed, word, width);
           }
-    });
-
-    // Control: restore the bullet gutter between the content edge and the words.
-    test("row 14: the question's words start at the card's content edge @phone", async ({
-      page,
-      scene,
-    }) => {
-      test.setTimeout(240_000);
+    },
+    async startsAtContentEdge({ page, scene }: LayoutArgs, info: TestInfo) {
+      info.setTimeout(240_000);
       for (const width of new Set([390, 1024, READING_PANE_WIDTH, 1146, 1440, 2560])) {
         for (const surface of ["inbox"] as const)
           for (const seed of [scene.question, scene.approval]) {
             const named = `row 14 ${surface}, ${seed.askId} at ${width}px`;
             const current = await openSurface(page, seed, surface, width);
             await expect(current.locator("[data-ask-question]").first(), named).toBeVisible();
+            // The question is visible; read the drawn edges to check its position.
             const result = await contentEdges(current);
             expect(
               Math.abs(result.question - result.edge),
@@ -616,15 +590,9 @@ export function registerCardHeadLayoutStub(): void {
             }
           }
       }
-    });
-
-    // Controls: move Priority and Snooze under the question; add 12px of top padding;
-    // draw two card-head lines rather than the approved single phone line.
-    test("row 15: on a phone Priority and Snooze stay in the card's head @phone", async ({
-      page,
-      scene,
-    }) => {
-      test.setTimeout(240_000);
+    },
+    async phoneControlsInHead({ page, scene }: LayoutArgs, info: TestInfo) {
+      info.setTimeout(240_000);
       for (const width of [390, READING_PANE_WIDTH - 2])
         for (const surface of ["inbox", "drawer"] as const) {
           const named = `row 15 ${surface} at ${width}px`;
@@ -731,14 +699,9 @@ export function registerCardHeadLayoutStub(): void {
             );
           }
         }
-    });
-
-    // Controls: let the title wrap beside its key; cut the issue key.
-    test("row 16: the issue's title in the card's head never wraps into a column @phone", async ({
-      page,
-      scene,
-    }) => {
-      test.setTimeout(240_000);
+    },
+    async titleOnOneLine({ page, scene }: LayoutArgs, info: TestInfo) {
+      info.setTimeout(240_000);
       expect(LONG_TITLE).toHaveLength(160);
       for (const width of new Set([390, 1024, READING_PANE_WIDTH, 1146, 1440, 2560])) {
         for (const surface of ["inbox", "drawer"] as const)
@@ -747,6 +710,7 @@ export function registerCardHeadLayoutStub(): void {
             const current = await openSurface(page, seed, surface, width);
             const unit = issuePlace(page, current, width, surface);
             await expect(unit, `${named}: issue`).toBeVisible();
+            // Measure the visible issue unit to decide whether the full title fits.
             const result = await unit.evaluate((element, wholeTitle) => {
               const link = element.matches("a") ? element : element.querySelector("a");
               if (link === null) throw new Error("the issue has no link");
@@ -893,6 +857,6 @@ export function registerCardHeadLayoutStub(): void {
             }
           }
       }
-    });
-  });
+    },
+  };
 }
