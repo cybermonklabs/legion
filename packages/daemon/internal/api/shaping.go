@@ -2342,17 +2342,20 @@ func stripRecordFields(view ClaimView) ClaimView {
 }
 
 // withoutRecordFields is the issue with no claim view carrying any of the keys
-// stripRecordFields takes off and no `heldFrom` or `ancestry`, which is every key
+// stripRecordFields takes off and no `heldFrom`, `lingerUntil` or `ancestry`, which is every key
 // recordFieldsContract added to an issue; the `contract` mark, the one key it added to the body
-// itself, is withoutContractMark's. The issue's own two are cleared on the value this
-// function was handed. Its architect and its worker map are copied only where a claim view of
-// that issue carries one of the strip's keys (withEachClaimView), as withoutBackwardMoves copies
-// only the worker maps that carry the counts, because this runs on every state read of every pod
-// below the contract. `ancestry` is asked its length: it is `omitempty`, so an empty list is no
-// key on the wire.
+// itself, is withoutContractMark's. The issue's own three are cleared on the value this
+// function was handed. `lingerUntil` is a stand-in's constant (withLegacyLingerUntil, which runs
+// before this band and marks Issue.lingerShown), which no source wrote, so its clearing moves
+// nothing. Its architect and its worker map are copied only where a claim view of that issue
+// carries one of the strip's keys (withEachClaimView), as withoutBackwardMoves copies only the
+// worker maps that carry the counts, because this runs on every state read of every pod below the
+// contract. `ancestry` is asked its length: it is `omitempty`, so an empty list is no key on the
+// wire.
 func withoutRecordFields(issue Issue) (Issue, bool) {
 	moved := issue.HeldFrom != "" || len(issue.Ancestry) > 0
 	issue.HeldFrom = ""
+	issue.lingerShown = false
 	issue.Ancestry = nil
 	issue, viewsMoved := withEachClaimView(issue, stripRecordFields)
 	return issue, moved || viewsMoved
@@ -2491,6 +2494,16 @@ func withLegacyTaskHoldReason(issue Issue) Issue {
 		tasks[place].showHoldReason = tasks[place].LegacyHoldReason != ""
 	}
 	issue.Tasks = tasks
+	return issue
+}
+
+// withLegacyLingerUntil serves a root that left the workflow, at done (a close or a park), the
+// `lingerUntil` treeClosesAfterRetrosContract took off the issue view, to a caller below that
+// entry: a daemon below it set the key on every such root and cleared it only at a re-admission,
+// which stands the root at admitted again. Issue is a value, so the state the source answered is
+// left as it was.
+func withLegacyLingerUntil(issue Issue) Issue {
+	issue.lingerShown = issue.Key == issue.Tree && issue.Phase == phase.Done
 	return issue
 }
 

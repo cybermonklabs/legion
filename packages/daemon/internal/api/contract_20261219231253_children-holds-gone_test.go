@@ -9,6 +9,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// The shape gate's bodies carry a task's `holdReason` only where the record holds a legacy reason
+// on a held task, which no composed fixture does since the holds that wrote one are gone, so this
+// entry adds a body that holds one: every contract below it describes the key and is served it.
+func init() {
+	registerEntryTestRows(entryTestRows{
+		entry: childrenHoldsGoneContract,
+		states: func(*testing.T) []State {
+			issue := legacyHeldMergeIssue()
+			return []State{{Issues: map[string]Issue{issue.Key: issue}}}
+		},
+	})
+}
+
 // legacyHeldMergeIssue is a root whose task the release before this entry held for its children
 // at its merge, a row the boot has not converted yet, beside a running task that holds no reason.
 func legacyHeldMergeIssue() Issue {
