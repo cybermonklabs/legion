@@ -1977,7 +1977,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 	item := contracts.Envelope{
 		EventID:        eventID,
 		Source:         "dispatch",
-		SourceEventID:  fmt.Sprint(event.ID),
+		SourceEventID:  fmt.Sprint(event.Seq),
 		Topic:          topic,
 		DedupeKey:      eventID,
 		IssuedAt:       event.CreatedAt.UnixMilli(),
