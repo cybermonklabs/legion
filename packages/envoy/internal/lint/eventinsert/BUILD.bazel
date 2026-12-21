@@ -19,6 +19,7 @@ go_analysis_test(
     data = glob(["testdata/**"]) + [
         # The census test stats each module file or package directory the analyzer's data names:
         # the go_files of each package that holds one (internal/lint/internal/linttest).
+        "//packages/envoy/going/eval:go_files",  # keep
         "//packages/envoy/internal/dispatch/events:go_files",  # keep
         "//packages/envoy/internal/dispatch/legion/legiontest:go_files",  # keep
     ],
