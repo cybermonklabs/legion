@@ -1,15 +1,9 @@
 package workflow
 
 import (
-	"context"
-	"fmt"
 	"slices"
-	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -20,8 +14,8 @@ import (
 // tester+reviewer at testing, and its steps start there together, on the head
 // the move into it names. A saved report removes its step from the running column and preserves
 // the return it asked for until the task moves. Production refuses joined steps because the
-// core cannot settle them (plan.Supported). A joined review can tell the reviewer that the
-// failure is main's, but it cannot record a decision or move the task.
+// core cannot settle them (plan.Supported): the core reads each stored step alone, and every
+// review goes to it (Engine.review).
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
 // step after it that the plan joins to it (record.PlanStep.Together), up to the place plan.JoinEnd
@@ -181,76 +175,4 @@ func (s TaskScope) stepsToStart() []TaskScope {
 		}
 	}
 	return starts
-}
-
-// joinedRejectionOnMain preserves the notice for a joined reviewer who reports failure of
-// work that is already merged. It does not decide the joined round or move the task.
-func (e *Engine) joinedRejectionOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, fact intake.PullRequestReview, joined int) error {
-	if !strings.EqualFold(fact.State, "changes_requested") || s.plan == nil || !s.plan.TaskAttestations {
-		return nil
-	}
-	if own, err := e.scopePullRequestRow(ctx, tx, s); err != nil || own == nil || own.Repo != pr.Repo || own.Number != pr.Number {
-		return err
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
-		return err
-	}
-	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	token, err := entryWorker(s, claim.RoleReviewer, entry)
-	if err != nil {
-		return err
-	}
-	head := e.reviewHead(fact)
-	if e.byReviewApp(fact.Author) {
-		if e.cfg.CommentReviews || submission(fact).Claim != token || head != pr.HeadSHA {
-			return nil
-		}
-	} else if !fact.AuthorCanWrite {
-		return nil
-	}
-	task, _ := s.plan.TaskOf(s.walk.Task)
-	failed := []string{task.Task}
-	if !s.plan.Implements(task.Task) {
-		evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-		if err != nil {
-			return err
-		}
-		inputs := s.plan.AttestedInputs(task.Task, joined)
-		failed = failedInputs(s.plan, task, joined, entry.Entry.Entry, evidence)
-		for _, id := range failed {
-			a, _ := evidenceOf(evidence, id, task.Task, joined)
-			input, _ := s.plan.TaskOf(id)
-			if a.ReadHead != head || a.SourceHead != input.PassedHead {
-				return nil
-			}
-		}
-		if len(failed) == 0 {
-			if len(inputs) != 1 {
-				return nil
-			}
-			input, _ := s.plan.TaskOf(inputs[0])
-			if input.PassedHead == "" || !(head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[input.Task] == input.PassedHead) {
-				return nil
-			}
-			failed = inputs
-		}
-	}
-	for _, id := range failed {
-		input, _ := s.plan.TaskOf(id)
-		if merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, s.plan, input); err != nil || !merged {
-			return err
-		}
-	}
-	key := fmt.Sprintf("%s:%d:%s:%d:%d:%s", s.issue.Key, s.issue.Generation, s.walk.Task, entry.Entry.Entry, s.walk.JoinAttempt, head)
-	if fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-failure-on-main", key); err != nil || !fresh {
-		return err
-	}
-	sorted := slices.Sorted(slices.Values(failed))
-	body := fmt.Sprintf("A review of task %s's pull request at head %s requested changes in task %s's step, and every implementation task that step fails, %s, "+
-		"is merged as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. "+
-		"Approve the pull request, then pass this step, and tell the architect what fails on main.", s.walk.Task, head, s.walk.Task, strings.Join(sorted, ", "))
-	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }

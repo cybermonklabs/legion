@@ -1192,16 +1192,6 @@ func ApprovalStands(pr record.PullRequest, reviewed string) bool {
 	return reviewed != "" && reviewed == pr.HeadSHA && !CodeOnItsWay(pr)
 }
 
-// ApprovalSetAside is the one spelling of the state an approval of reviewed is in when it neither
-// stands at the pull request's head nor waits on anything the record already holds: it is no
-// approval of the head itself (ApprovalStands), and no push is on its way to replace that head
-// (CodeOnItsWay), whose arrival would decide it. The branch has moved past the code the reviewer
-// read and nothing more is coming, so only a review of the head itself ends the round (workflow's
-// stuckApprovedOtherCode).
-func ApprovalSetAside(pr record.PullRequest, reviewed string) bool {
-	return reviewed != "" && !ApprovalStands(pr, reviewed) && !CodeOnItsWay(pr)
-}
-
 // CodeOnItsWay says whether a push lies on the path forward from the pull request's current head,
 // its new head not arrived yet: any push may change code. It is the one rule of what a recorded
 // push does to an approval. A recorded push from the head is code on its way, and it takes back an
