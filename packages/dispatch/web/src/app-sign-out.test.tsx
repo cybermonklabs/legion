@@ -287,7 +287,7 @@ test("another person signed in from another tab cannot reuse the previous person
   try {
     await screen.findByText(wholeText("Signed in as alice"));
     app.queryClient.setQueryData(key, { mark });
-    expect(app.queryClient.getQueryData(key)).toEqual({ mark });
+    expect(app.queryClient.getQueryData<{ mark: typeof mark }>(key)).toEqual({ mark });
 
     login = "bob";
     act(() => tab.postMessage("bob"));
