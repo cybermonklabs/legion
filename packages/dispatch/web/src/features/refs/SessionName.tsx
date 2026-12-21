@@ -7,8 +7,9 @@ import {
 import { createContext, type MouseEventHandler, type ReactNode, useContext, useState } from "react";
 
 import type { Actor } from "../../api/types";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
-import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   liveDotBg,

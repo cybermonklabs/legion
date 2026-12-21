@@ -2,7 +2,8 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "
 import { flushSync } from "react-dom";
 
 import type { AskOptionWithTrees } from "../../api/types";
-import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   cardHoverBorder,

@@ -4,10 +4,11 @@ import { type ReactNode, useRef, useState } from "react";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,

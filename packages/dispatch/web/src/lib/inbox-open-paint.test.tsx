@@ -5,13 +5,13 @@ import * as ReactDOM from "react-dom";
 
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { test } from "../__tests__/unmounting-test";
+import { InboxOpenTextBox } from "../components/InboxOpenTextBox";
 import { BrowserDraws, type InboxPaintHold } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "./inbox-open-end";
 import {
   InboxOpenGenerationContext,
   InboxOpenPaintScope,
-  InboxOpenTextBox,
   useInboxOpenElementTiming,
 } from "./inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, INBOX_OPEN_NAMING_ATTRIBUTE } from "./timing-contract";

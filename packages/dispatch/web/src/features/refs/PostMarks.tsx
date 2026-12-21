@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect } from "react";
 
-import { InboxOpenTextBox } from "../../lib/inbox-open-paint";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName } from "./AgentName";

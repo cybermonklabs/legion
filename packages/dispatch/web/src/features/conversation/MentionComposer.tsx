@@ -32,6 +32,7 @@ import {
 import type { AskUrgency } from "../../api/types";
 import { movePageFocus } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -39,7 +40,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
-import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
