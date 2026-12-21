@@ -825,7 +825,7 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       -- nor is it held for a verifying, since it waits for its attestation
       have hmv : SettleAttest.MovesOn Z.s v := by
         refine ⟨hws, fun h => ?_, fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
-        rcases hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩) with h' | h'
+        rcases hrule.2.1 (SettleAttest.Rejoins.waiting ⟨h.1, hws, h.2⟩) with h' | h'
         · exact Bool.false_ne_true (h'.symm.trans hfaV)
         · exact verifyingHeld_ne (holdable_of_attesting hv.2.2) hwv h'.2
       obtain ⟨hg, hshut⟩ := hrule.2.2 hmv
@@ -896,11 +896,11 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     rw [hZj] at r1 r2 r3
     have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
     have hne := verifyingHeld_ne (holdable_of_attesting ha) hw
-    have noR : ¬ (SettleAttest.RejoinsIdle Z.s t ∨ SettleAttest.RejoinsWaiting Z.s t) := fun h => by
+    have noR : ¬ SettleAttest.Rejoins Z.s t := fun h => by
       rcases r2 h with h' | h'
       · rw [hfa] at h'; exact absurd h' (by decide)
       · exact hne h'.2
-    exact ⟨r1, fun h => noR (Or.inl h), fun h => noR (Or.inr h), r3⟩
+    exact ⟨r1, fun h => noR (SettleAttest.Rejoins.idle h), fun h => noR (SettleAttest.Rejoins.waiting h), r3⟩
   intro t ht hF0 ha
   -- a task that waits for a verifying is held by it: a task verifies
   by_cases hwV : t.wait = WaitVerifying
