@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ComponentProps, type ReactNode, useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onRealTurns } from "../../__tests__/fake-clock";
 import { mockFirstScreen } from "../../__tests__/first-screen-timing";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { statesOf } from "../../__tests__/registry-states";
@@ -451,13 +452,26 @@ const SHOT_SUMMARY: IssueReferenceSummary = {
   title: "Core one",
 };
 
-test("a picture still loading in an option's label keeps the open from ending before the picture is painted", async () => {
+/** An open's view of the option `withTimedPictureOption` draws: its page, each paint the row gives
+ *  the stand-in observer, the marks sent, and when the open was pressed, at the latest. */
+interface TimedPictureOption {
+  readonly load: () => void;
+  readonly main: HTMLElement;
+  readonly marks: () => unknown[];
+  readonly opened: number;
+  readonly paint: (renderTime: number) => void;
+}
+
+/**
+ * Draws the selected result's option whose label is `PICTURE_LABEL` on a shown page, with every
+ * element of it laid out in view and every picture loading until `load`, times an open of it from
+ * before it is drawn (`timedInboxOpens`), and runs `row`. The row stubs the summary's read first.
+ */
+async function withTimedPictureOption(row: (option: TimedPictureOption) => Promise<void>) {
   // The bytes route is same-origin: at happy-dom's `about:blank` no relative `src` resolves.
   const page = window as unknown as HappyDOMWindow;
   const address = location.href;
   page.happyDOM.setURL("https://dispatch.test/");
-  const summary = Promise.withResolvers<IssueReferenceSummary>();
-  spies.push(spyOn(api, "getIssueSummary").mockImplementation(() => summary.promise));
   let loaded = false;
   const kept = (["complete", "naturalWidth"] as const).map(
     (name) => [name, Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, name)] as const
@@ -488,9 +502,10 @@ test("a picture still loading in an option's label keeps the open from ending be
     })
   );
   const client = heldClient();
-  let view: RenderResult | undefined;
+  let view: { readonly unmount: () => void } | undefined;
   try {
     opens.open(inboxOpenPrefix("1", THREAD));
+    const opened = performance.now();
     view = render(
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -513,23 +528,15 @@ test("a picture still loading in an option's label keeps the open from ending be
       { container: main }
     );
     await act(async () => {});
-    act(() => opens.paint(performance.now()));
-    expect(opens.marks(), "a mark while the picture's summary is read").toEqual([]);
-    await act(async () => summary.resolve(SHOT_SUMMARY));
-    const image = await waitFor(() => {
-      const found = textBoxes(main)[0]?.querySelector("img");
-      if (found == null) throw new Error("The picture is not drawn in the option's box yet.");
-      return found;
+    await row({
+      load: () => {
+        loaded = true;
+      },
+      main,
+      marks: () => opens.marks(),
+      opened,
+      paint: (renderTime) => opens.paint(renderTime),
     });
-    // The stand-in paints the loading picture too, which Chromium does not: what keeps the open
-    // is the hold on the picture's load.
-    act(() => opens.paint(performance.now()));
-    expect(opens.marks(), "a mark while the picture loads").toEqual([]);
-    loaded = true;
-    act(() => {
-      image.dispatchEvent(new Event("load"));
-    });
-    await waitFor(() => expect(opens.marks()).toHaveLength(1));
   } finally {
     view?.unmount();
     client.clear();
@@ -537,6 +544,57 @@ test("a picture still loading in an option's label keeps the open from ending be
     main.remove();
     page.happyDOM.setURL(address);
   }
+}
+
+/** The picture drawn in the option's text box, once it is. */
+function pictureInBox(main: HTMLElement): Promise<HTMLImageElement> {
+  return waitFor(() => {
+    const found = textBoxes(main)[0]?.querySelector("img");
+    if (found == null) throw new Error("The picture is not drawn in the option's box yet.");
+    return found;
+  });
+}
+
+test("a picture still loading in an option's label keeps the open from ending before the picture is painted", async () => {
+  const summary = Promise.withResolvers<IssueReferenceSummary>();
+  spies.push(spyOn(api, "getIssueSummary").mockImplementation(() => summary.promise));
+  await withTimedPictureOption(async ({ load, main, marks, paint }) => {
+    act(() => paint(performance.now()));
+    expect(marks(), "a mark while the picture's summary is read").toEqual([]);
+    await act(async () => summary.resolve(SHOT_SUMMARY));
+    const image = await pictureInBox(main);
+    // The stand-in paints the loading picture too, which Chromium does not: what keeps the open
+    // is the hold on the picture's load.
+    act(() => paint(performance.now()));
+    expect(marks(), "a mark while the picture loads").toEqual([]);
+    load();
+    act(() => {
+      image.dispatchEvent(new Event("load"));
+    });
+    await waitFor(() => expect(marks()).toHaveLength(1));
+  });
+});
+
+test("a picture in an option's label that fails to load ends the open at the paint of the box its words are drawn in", async () => {
+  spies.push(spyOn(api, "getIssueSummary").mockResolvedValue(SHOT_SUMMARY));
+  await withTimedPictureOption(async ({ main, marks, opened, paint }) => {
+    const image = await pictureInBox(main);
+    act(() => paint(performance.now()));
+    expect(marks(), "a mark while the picture loads").toEqual([]);
+    // A load that fails is the browser's own event, which no reader action stands for.
+    act(() => {
+      image.dispatchEvent(new Event("error"));
+    });
+    await afterFrameAndTasks();
+    expect(marks(), "a mark before the box of the picture's words is painted").toEqual([]);
+    const box = main.querySelector("[data-dispatch-picture] [data-inbox-open-text]");
+    expect(box?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", THREAD));
+    const painted = performance.now();
+    act(() => paint(painted));
+    await waitFor(() => expect(marks()).toHaveLength(1));
+    const [mark] = marks() as { duration_ms: number }[];
+    expect(mark.duration_ms).toBeGreaterThanOrEqual(painted - opened);
+  });
 });
 
 /** A renderer of an option's words that draws nothing until its engine has loaded, as the page's

@@ -140,8 +140,8 @@ function heldSummary(): () => Promise<void> {
   return () => act(async () => summary.resolve(summaryAt(1)));
 }
 
-// An inline picture's words are timed by the text box of the part it is drawn in, as an option's
-// label is, but its image is a part of the result of its own.
+// An inline picture stands in the text box of the part it is drawn in, as an option's label does,
+// and is a part of the result of its own: its image, and the words that stand where it fails.
 test("in an Inbox scope, an inline picture marks its words pending while its summary is read, and draws its image tagged, in a new image for a new selection", async () => {
   const answer = heldSummary();
   const draw = (generation: string) => (
@@ -167,6 +167,32 @@ test("in an Inbox scope, an inline picture marks its words pending while its sum
     const again = view.container.querySelector("img");
     expect(again === first).toBe(false);
     expect(again?.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("2", "thread-1"));
+  } finally {
+    view.unmount();
+  }
+});
+
+test("in an Inbox scope, an inline picture whose load fails draws its words in a text box tagged as its image was", async () => {
+  const view = renderWithQueries(
+    <InboxOpenPaintScope threadId="thread-1">
+      <DispatchPicture caption="shot.png" inInboxScope route={LATEST} variant="inline" />
+    </InboxOpenPaintScope>
+  );
+  try {
+    const image = await waitFor(() => {
+      const found = view.container.querySelector("img");
+      if (found === null) throw new Error("no picture is drawn");
+      return found;
+    });
+    const identifier = image.getAttribute("elementtiming");
+    expect(identifier).toStartWith(IDENTIFIER);
+    // A load that fails is the browser's own event, which no reader action stands for.
+    act(() => {
+      image.dispatchEvent(new Event("error"));
+    });
+    const box = view.container.querySelector("[data-inbox-open-text]");
+    expect(box?.getAttribute("elementtiming")).toBe(identifier as string);
+    expect(box?.textContent).toContain("shot.png");
   } finally {
     view.unmount();
   }
