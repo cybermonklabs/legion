@@ -4619,15 +4619,15 @@ func recoveryReadStartupTable(ctx context.Context, tx pgx.Tx, table, kind, parti
 		return recoveryStartupTable{}, fmt.Errorf("read the schema: %w", err)
 	}
 	schema := map[string]map[string]string{}
-	var kind, name, definition string
-	if _, err := pgx.ForEachRow(schemaRows, []any{&kind, &name, &definition}, func() error {
-		if schema[kind] == nil {
-			schema[kind] = map[string]string{}
+	var entry, name, definition string
+	if _, err := pgx.ForEachRow(schemaRows, []any{&entry, &name, &definition}, func() error {
+		if schema[entry] == nil {
+			schema[entry] = map[string]string{}
 		}
-		if _, named := schema[kind][name]; named {
-			return fmt.Errorf("two %s entries are named %s", kind, name)
+		if _, named := schema[entry][name]; named {
+			return fmt.Errorf("two %s entries are named %s", entry, name)
 		}
-		schema[kind][name] = definition
+		schema[entry][name] = definition
 		return nil
 	}); err != nil {
 		return recoveryStartupTable{}, fmt.Errorf("read the schema: %w", err)
