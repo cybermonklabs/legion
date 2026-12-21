@@ -5,13 +5,13 @@ It must fail the failure row, TestAFailedControlStoreWriteStopsTheOwner:
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -180,7 +180,8 @@
+@@ -179,7 +179,8 @@
  				return err
  			}
  		case errors.As(err, &refusal):
 -			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
 +			// Control lead-control-failure-ignored: a refused copy is ignored, and the pass goes on.
 +			return nil
- 		case ctx.Err() != nil:
- 			return a.cutLocked(fmt.Errorf("the copy under the control fence at %d, whose answer the pass's context ended the wait for: %w", fence.Seq, err))
  		default:
+ 			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
+ 		}

@@ -4,7 +4,7 @@ It must fail the full-control row, TestAFullControlStoreHoldsThePassUntilRoomRet
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -172,13 +172,9 @@
+@@ -171,13 +171,9 @@
  		case errors.Is(err, ErrWriteUnavailable):
  			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
  		case refusedForRoom(err):
@@ -20,4 +20,4 @@ It must fail the full-control row, TestAFullControlStoreHoldsThePassUntilRoomRet
 +			return a.owner.stop(ErrPassRefused, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
  		case errors.As(err, &refusal):
  			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
- 		case ctx.Err() != nil:
+ 		default:

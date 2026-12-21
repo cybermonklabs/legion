@@ -5,9 +5,9 @@ It must fail the refusal row's timeout schedule, TestALeadAfterARefusalOrAnEmpty
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -184,7 +184,9 @@
- 		case ctx.Err() != nil:
- 			return a.cutLocked(fmt.Errorf("the copy under the control fence at %d, whose answer the pass's context ended the wait for: %w", fence.Seq, err))
+@@ -181,7 +181,9 @@
+ 		case errors.As(err, &refusal):
+ 			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
  		default:
 -			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
 +			// Control discard-on-unknown-control-outcome: a copy whose outcome is unknown discards the

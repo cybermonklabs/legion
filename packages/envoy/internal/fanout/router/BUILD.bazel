@@ -33,6 +33,7 @@ go_test(
     name = "router_test",
     srcs = [
         "deposed_live_test.go",
+        "drain_live_test.go",
         "heads_live_test.go",
         "move_live_test.go",
         "predecessor_live_test.go",

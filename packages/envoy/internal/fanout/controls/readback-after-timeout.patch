@@ -5,9 +5,9 @@ It must fail the timed-out row's schedules, TestATimedOutPassThatLandedLeavesNoL
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -972,6 +972,12 @@
- 	case ctx.Err() != nil:
- 		return 0, a.cutLocked(fmt.Errorf("the record on %s under the copy fence at %d, whose answer the pass's context ended the wait for: %w", subject, fence.Seq, err))
+@@ -953,6 +953,12 @@
+ 	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+ 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
  	}
 +	// Control readback-after-timeout: an unanswered write is read back, and where the subject's last
 +	// message holds its body, the owner takes it as stored and goes on.

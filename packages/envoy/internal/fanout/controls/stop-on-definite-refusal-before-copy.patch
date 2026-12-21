@@ -5,7 +5,7 @@ It must fail the failure row's definite-refusal schedule, TestAFailedControlStor
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -180,7 +180,9 @@
+@@ -179,7 +179,9 @@
  				return err
  			}
  		case errors.As(err, &refusal):
@@ -13,6 +13,6 @@ It must fail the failure row's definite-refusal schedule, TestAFailedControlStor
 +			// Control stop-on-definite-refusal-before-copy: a definite refusal of the copy stops the
 +			// owner.
 +			return a.owner.stop(ErrPassRefused, fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err))
- 		case ctx.Err() != nil:
- 			return a.cutLocked(fmt.Errorf("the copy under the control fence at %d, whose answer the pass's context ended the wait for: %w", fence.Seq, err))
  		default:
+ 			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
+ 		}

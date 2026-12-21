@@ -1,0 +1,41 @@
+Control pass-cut-counts-as-discard of fanout-v-engine: a write of a pass, its copy or a record, whose answer
+the pass's own context ended the wait for is taken as a discard of the pass: the owner runs on with its
+standing and its lead forgotten, rather than stopping on the write's unknown outcome.
+It must fail both schedules of the cut row, TestAPassCutByItsOwnContextStopsTheOwnerOnTheUnknownOutcome, and the
+bound case of each arm's drain row, TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd/the_hold_outlasts_the_bound:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAPassCutByItsOwnContextStopsTheOwnerOnTheUnknownOutcome$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_hold_outlasts_the_bound$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADrainStartsNoNewPassAndLetsTheInFlightPassEnd$/^the_hold_outlasts_the_bound$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -180,6 +180,13 @@
+ 			}
+ 		case errors.As(err, &refusal):
+ 			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
++		case ctx.Err() != nil:
++			// Control pass-cut-counts-as-discard: a copy the pass's own context cut is a discard of
++			// the pass, and the owner runs on, forgetting its standing and its lead.
++			a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
++			a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
++			a.controlTip, a.controlTipped, a.led = 0, false, false
++			return fmt.Errorf("the copy under the control fence at %d, whose answer the pass's context ended the wait for: %w", fence.Seq, err)
+ 		default:
+ 			return a.owner.stop(ErrUnanswered, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
+ 		}
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -952,6 +952,13 @@
+ 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
+ 	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+ 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
++	case ctx.Err() != nil:
++		// Control pass-cut-counts-as-discard: a write the pass's own context cut is a discard of
++		// the pass, and the owner runs on, forgetting its standing and its lead.
++		a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
++		a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
++		a.controlTip, a.controlTipped, a.led = 0, false, false
++		return 0, fmt.Errorf("the record on %s under the copy fence at %d, whose answer the pass's context ended the wait for: %w", subject, fence.Seq, err)
+ 	}
+ 	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
+ }

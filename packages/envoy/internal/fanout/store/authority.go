@@ -341,25 +341,9 @@ func (a *AuthorityWriter) IndexRefusals() map[string]uint64 {
 func (a *AuthorityWriter) Forget() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.forgetLocked()
-}
-
-// forgetLocked is Forget under a.mu.
-func (a *AuthorityWriter) forgetLocked() {
 	a.proved, a.index, a.indexed, a.rewrittenAt = false, 0, false, time.Time{}
 	a.tips, a.entries = map[string]uint64{}, map[string]uint64{}
 	a.controlTip, a.controlTipped = 0, false
-}
-
-// cutLocked ends the pass at err, a write of the pass whose outcome is unknown because the pass's
-// own context ended while it waited for the answer, as an arm's drain ends its run. That is no
-// lost answer, so the owner goes on and its drain commits; the next owner proves each chain and
-// repairs a lead of one, and so does this writer's next pass, which takes its lead over and proves
-// its standing again (forgetLocked), so it never chains past a write that may have landed.
-func (a *AuthorityWriter) cutLocked(err error) error {
-	a.forgetLocked()
-	a.led = false
-	return err
 }
 
 // Run runs a pass at once and each PassEvery after, on the owner's clock, until ctx ends or the
@@ -952,7 +936,6 @@ func (o *Owner) storeValidation(ctx context.Context, stream, subject string, exp
 // owner (ErrUnanswered), and so does one answered as a wrong last sequence while the copy fence
 // holds the owner's version: it may have stored, and the replica that takes the partition over
 // proves each chain from its tips before it writes, so no pass write is read back or sent again.
-// One whose answer the pass's own context ended the wait for cuts the pass instead (cutLocked).
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
 	fence, sent, seq, err := a.owner.fencedWrite(ctx, a.owner.copyFenceLocked, subject, body, true)
 	if !sent {
@@ -969,8 +952,6 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was refused: %w", subject, fence.Seq, err)
 	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
 		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
-	case ctx.Err() != nil:
-		return 0, a.cutLocked(fmt.Errorf("the record on %s under the copy fence at %d, whose answer the pass's context ended the wait for: %w", subject, fence.Seq, err))
 	}
 	return 0, a.owner.stop(ErrUnanswered, fmt.Errorf("the record on %s under the copy fence at %d: %w", subject, fence.Seq, err))
 }

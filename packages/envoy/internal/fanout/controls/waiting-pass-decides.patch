@@ -6,8 +6,8 @@ It must fail the waiting-pass row, TestASourceBeforeAWaitingPassIsHeldForAFreshO
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -199,6 +199,13 @@
- // stored and the pass not, the pass is cut (cutLocked).
+@@ -195,6 +195,13 @@
+ // write whose outcome is unknown (ErrUnanswered).
  func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.CatchupPassRecord) (uint64, error) {
  	for waited := false; ; waited = true {
 +		if waited {
