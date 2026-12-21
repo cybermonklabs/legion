@@ -55,9 +55,10 @@ func wtobInterestReadsFailedAudience(c *identifierWToBCase, want expectedWriteRe
 
 // wtobPlannedAttempts holds want to the attempts the case's inputs plan for the answer
 // (identifierWToBFixture.AttemptPlans): after the routed sessions B names first, exactly one
-// attempted session item, whose attempts are the plan's, one for one and in order, each with its
-// number, mode, state and kept flag, to that session. Any other value is an error naming the
-// first place it departs from the plan.
+// attempted item, whose attempts are the plan's, one for one and in order, each with its number,
+// mode, state and kept flag. A session plan's item is that session, each attempt to it; a role
+// plan's is held to it by wtobPlannedRoleAttempts. Any other value is an error naming the first
+// place it departs from the plan.
 func wtobPlannedAttempts(c *identifierWToBCase, want expectedWriteRecipients) error {
 	plan := c.Fixture.AttemptPlans[c.Answer]
 	items := want.Items
@@ -65,9 +66,12 @@ func wtobPlannedAttempts(c *identifierWToBCase, want expectedWriteRecipients) er
 		items = items[1:]
 	}
 	if len(items) != 1 {
-		return fmt.Errorf("%d items after the routed sessions, where the plan names one attempted session", len(items))
+		return fmt.Errorf("%d items after the routed sessions, where the plan names one attempted item", len(items))
 	}
 	item := items[0]
+	if len(plan) > 0 && plan[0].Role != "" {
+		return wtobPlannedRoleAttempts(c, want, item, plan)
+	}
 	if item.Kind != "session" || item.State != "attempted" {
 		return fmt.Errorf("a %s item %s, where the plan names an attempted session", item.Kind, item.State)
 	}
@@ -75,19 +79,155 @@ func wtobPlannedAttempts(c *identifierWToBCase, want expectedWriteRecipients) er
 		return fmt.Errorf("%d attempts, where the plan names %d", len(item.Attempts), len(plan))
 	}
 	for i, a := range item.Attempts {
+		if a.Target != "session:"+item.ID {
+			return fmt.Errorf("attempt %d targets %s, not its session", i+1, a.Target)
+		}
+		if err := wtobPlannedAttempt(i, a, plan[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wtobPlannedAttempt is the error naming how attempt i, a, departs from the plan's p: its number,
+// mode, state or kept flag.
+func wtobPlannedAttempt(i int, a expectedRecipientAttempt, p identifierWToBPlannedAttempt) error {
+	switch {
+	case a.Attempt != p.Attempt:
+		return fmt.Errorf("attempt %d is number %d, where the plan names %d", i+1, a.Attempt, p.Attempt)
+	case a.Delivery != p.Delivery:
+		return fmt.Errorf("attempt %d delivers %s, where the plan names %s", i+1, a.Delivery, p.Delivery)
+	case a.State != p.State:
+		return fmt.Errorf("attempt %d is %s, where the plan names %s", i+1, a.State, p.State)
+	case a.Kept != p.Kept:
+		return fmt.Errorf("attempt %d kept=%t, where the plan names kept=%t", i+1, a.Kept, p.Kept)
+	}
+	return nil
+}
+
+// wtobSessionOf is the session id p points to, "" for none.
+func wtobSessionOf(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// wtobPlannedRoleAttempts holds item, the attempted item of want, to a plan of attempts to a role:
+// the role item, naming the holder the case makes the role resolve to, or none where it resolves to
+// none, as B builds it from the delivery rows (addRecordedWriteRecipients,
+// api/write_recipients.go:376-395 at B 58d974a3, the same at e510ed74; the role resolved,
+// api/envoy_resolve.go:176-205, or kept for an unheld holder, :184,263-272). Each attempt targets
+// role:<role> for that holder, and its item is the one message or comment the request minted
+// (wtobMintedItem). B keeps the audience known unless an attempt names no session and was not kept
+// (api/write_recipients.go:251-253). A send the listener settles appends its receipt, and one it
+// leaves pending for the role's holder appends none (awaitRoleHolder,
+// api/message_delivery.go:1127-1145), so the write's events are its post's created event and one
+// receipt for each planned attempt that is not pending.
+func wtobPlannedRoleAttempts(c *identifierWToBCase, want expectedWriteRecipients, item expectedRecipientItem, plan []identifierWToBPlannedAttempt) error {
+	role, holder := plan[0].Role, plan[0].Holder
+	if slices.ContainsFunc(plan, func(p identifierWToBPlannedAttempt) bool { return p.Role != role || p.Holder != holder }) {
+		return errors.New("the plan names attempts to more than one role target")
+	}
+	if item.Kind != "role" || item.ID != role || item.State != "attempted" {
+		return fmt.Errorf("a %s item %s %s, where the plan names role %s attempted", item.Kind, item.ID, item.State, role)
+	}
+	if got := wtobSessionOf(item.SessionID); got != holder {
+		return fmt.Errorf("the role item names session %q, where the plan resolves role %s to %q", got, role, holder)
+	}
+	if len(item.Attempts) != len(plan) {
+		return fmt.Errorf("%d attempts, where the plan names %d", len(item.Attempts), len(plan))
+	}
+	table, settled, allKept := "", 0, true
+	for i, a := range item.Attempts {
 		p := plan[i]
 		switch {
-		case a.Target != "session:"+item.ID:
-			return fmt.Errorf("attempt %d targets %s, not its session", i+1, a.Target)
-		case a.Attempt != p.Attempt:
-			return fmt.Errorf("attempt %d is number %d, where the plan names %d", i+1, a.Attempt, p.Attempt)
-		case a.Delivery != p.Delivery:
-			return fmt.Errorf("attempt %d delivers %s, where the plan names %s", i+1, a.Delivery, p.Delivery)
-		case a.State != p.State:
-			return fmt.Errorf("attempt %d is %s, where the plan names %s", i+1, a.State, p.State)
-		case a.Kept != p.Kept:
-			return fmt.Errorf("attempt %d kept=%t, where the plan names kept=%t", i+1, a.Kept, p.Kept)
+		case a.Target != "role:"+role:
+			return fmt.Errorf("attempt %d targets %s, not role:%s", i+1, a.Target, role)
+		case wtobSessionOf(a.SessionID) != holder:
+			return fmt.Errorf("attempt %d is pinned to session %q, where the plan resolves role %s to %q", i+1, wtobSessionOf(a.SessionID), role, holder)
 		}
+		if err := wtobPlannedAttempt(i, a, p); err != nil {
+			return err
+		}
+		minted, err := wtobMintedItem(c, a.ItemID)
+		if err != nil {
+			return fmt.Errorf("attempt %d: %w", i+1, err)
+		}
+		table = minted
+		if p.State != "pending" {
+			settled++
+		}
+		allKept = allKept && p.Kept
+	}
+	if known := holder != "" || allKept; want.Known != known {
+		return fmt.Errorf("the audience is known=%t, where B keeps it known=%t for attempts to role %s resolving to %q", want.Known, known, role, holder)
+	}
+	return wtobPlannedReceipts(c, want, strings.TrimSuffix(table, "s"), settled)
+}
+
+// wtobMintedItem is the table of the row that id, an attempt's item, names: the one message or
+// comment B's window added, which the request minted. A generated id is a value the case cannot
+// know before the write, so it binds only to that row; another id, or a window of the request's
+// own that added several rows of the table, is an error naming it.
+func wtobMintedItem(c *identifierWToBCase, id string) (string, error) {
+	for _, table := range []string{"messages", "comments"} {
+		rows := wtobAddedRows(c.B.RequestEffects, table)
+		if !slices.ContainsFunc(rows, func(row map[string]any) bool { return row["id"] == id }) {
+			continue
+		}
+		if len(rows) != 1 && c.Request.WindowAnswers <= 1 {
+			return "", fmt.Errorf("B's window added %d %s rows, where the request mints the one its attempt's item names", len(rows), table)
+		}
+		return table, nil
+	}
+	return "", fmt.Errorf("the attempt's item %s is no message or comment B's window added", id)
+}
+
+// wtobPlannedReceipts holds want's events to a role plan's: the post's <kind>.created and one
+// <kind>.delivery receipt for each of the settled attempts, kind message or comment.
+func wtobPlannedReceipts(c *identifierWToBCase, want expectedWriteRecipients, kind string, settled int) error {
+	appended, err := wtobAppendedEvents(c.B.RequestEffects)
+	if err != nil {
+		return err
+	}
+	kinds := map[int64]string{}
+	for _, ev := range appended {
+		kinds[ev.id] = ev.kind
+	}
+	got := map[string]int{}
+	for _, id := range want.EventIDs {
+		got[kinds[id]]++
+	}
+	if wantKinds := map[string]int{kind + ".created": 1, kind + ".delivery": settled}; got[kind+".created"] != 1 || got[kind+".delivery"] != settled || len(want.EventIDs) != 1+settled {
+		return fmt.Errorf("the write's events are %v, where the plan gives %v", got, wantKinds)
+	}
+	return nil
+}
+
+// ---- WB-1 (amended): the role whose resolution the case withheld ----
+
+// wtobUnresolvedRole holds want, an unknown audience, to the role the case's setup routed its issue
+// to and seeded a claim of for its holder, while keeping the listener from resolving the role
+// (identifierWToBFixture.RoleRoutes, wtobRoleUnresolved): B's outbox fails to resolve the role
+// (resolveRole, outbox/role.go:113 at B 58d974a3, the same at e510ed74), so the role's item takes
+// state unknown and names the holder of the seeded claim (outbox/write_recipients.go:111-120,132),
+// and writeRecipients answers the audience unknown on that error (api/write_recipients.go:246-247).
+// It is exactly that one role item, with no attempt, beside the window's events.
+func wtobUnresolvedRole(c *identifierWToBCase, want expectedWriteRecipients) error {
+	r := c.Fixture.RoleRoutes[c.Answer]
+	if r.Role == "" || r.Holder == "" {
+		return errors.New("the case names no role and holder it seeded")
+	}
+	if len(want.Items) != 1 || len(want.EventIDs) == 0 {
+		return fmt.Errorf("%d items and %d events, where the entry holds the one role item beside the window's events", len(want.Items), len(want.EventIDs))
+	}
+	item := want.Items[0]
+	if item.Kind != "role" || item.ID != r.Role || item.State != "unknown" || len(item.Attempts) != 0 {
+		return fmt.Errorf("a %s item %s %s with %d attempts, where the entry holds role %s unknown with none", item.Kind, item.ID, item.State, len(item.Attempts), r.Role)
+	}
+	if got := wtobSessionOf(item.SessionID); got != r.Holder {
+		return fmt.Errorf("the role item names session %q, where the case seeded the claim for %q", got, r.Holder)
 	}
 	return nil
 }
