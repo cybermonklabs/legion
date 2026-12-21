@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from hashlib import sha256
 from heapq import merge
 from itertools import chain, groupby
 import json
@@ -12,9 +13,10 @@ import re
 import sys
 
 KINDS = ('success', 'value')
+CATEGORIES = frozenset(('test', 'build', 'check', 'lint', 'typecheck', 'deploy', 'command'))
 SUBJECTS = r'tests?|builds?|checks?|linters?|lint|type[- ]?checks?|deployments?|commands?'
 PASS = r'pass(?:es|ed|ing)?|succeed(?:ed|s)?|successful(?:ly)?|green|clean|(?:exited|exit(?:s| code)?) (?:with (?:code )?)?0'
-SUCCESS = re.compile(rf'\b(?:all\s+)?(?:\d+\s+)?(?P<subject>{SUBJECTS})\s+(?:(?:suite|run|command)\s+)?'
+SUCCESS = re.compile(rf'\b(?:(?P<all>all)\s+)?(?:(?P<count>\d+)\s+)?(?P<subject>{SUBJECTS})\s+(?:(?:suite|run|command)\s+)?'
                      rf'(?:(?:is|are|was|were|now|all|has|have|completed)\s+)*(?:{PASS})\b', re.I)
 QUOTED_SUCCESS = re.compile(rf'`(?P<command>[^`\n]+)`\s+(?:has\s+|was\s+)?(?:{PASS})\b', re.I)
 COMMAND = re.compile(r'\b(cargo|bazel(?:isk)?|go|bun|npm|pnpm|yarn|uv|make|just|dotnet|mvn|gradle|docker)\s+'
@@ -31,6 +33,8 @@ N = r'-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 METRIC = (r'rows?|items?|files?|tests?|checks?|sessions?|records?|results?|matches|failures?|'
           r'corrections?|errors?|warnings?|objects?|entries|bytes?|messages?|events?|commits?|'
           r'branches|cases?|total')
+COUNT_TOOL = re.compile(rf'\bcount[-_](?P<metric>{METRIC}|partitions?)\b', re.I)
+FILE_COUNT = re.compile(r'\b(?:rg\s+--files\b|git\s+ls-files\b|find\b[^|]*\s-type\s+f\b)[^|]*\|\s*wc\s+-l\b', re.I)
 COUNT_CLAIMS = re.compile(
     rf'\b(?:(?:found|counted|saw|read|got|measured|reported|there (?:are|were)|total(?: is| of)?)'
     rf'\s+(?:exactly\s+)?(?P<value>{N})\s+(?P<metric>{METRIC})\b|'
@@ -41,8 +45,8 @@ JSON_VALUE_LINE = re.compile(rf'^\s*\{{.*"(?:{METRIC})"\s*:', re.I)
 OP = r'[+−×*/-]'
 OPERAND = re.compile(rf'\s*(?P<op>{OP})\s*(?P<value>{N})')
 EQUATION = re.compile(rf'(?<![\w.])(?P<first>{N})(?P<tail>(?:\s*{OP}\s*{N})+)'
-                      rf'\s*=\s*(?P<value>{N})(?!\w|\.\d)')
-NEGATED = re.compile(r'\b(?:no|not|never|if|would|will|should|expect(?:ed)?|might|when|until|once|claim(?:ed|s)?|said)\b', re.I)
+                      rf'\s*=\s*(?P<value>{N})(?P<percent>\s*%)?(?!\w|\.\d|%)')
+NEGATED = re.compile(r'\b(?:no|not|never|if|unless|would|will|should|expect(?:ed)?|might|when|until|once|claim(?:ed|s)?|said)\b', re.I)
 UNCERTAIN = re.compile(r'\b(?:guess|estimate|about|around|approximately|roughly|at least|at most|between)\s*$', re.I)
 QUOTED = re.compile(r'`([^`\n]+)`')
 SCOPE = re.compile(r'\s+(?:in|under|for)\s+`?([\w/-]+(?:\.[\w/-]+)*)')
@@ -71,6 +75,45 @@ def command_category(command):
         return subject(match[2] or {'ruff': 'lint', 'eslint': 'lint', 'shellcheck': 'lint',
                                     'tsc': 'typecheck'}.get(match[3].lower(), 'test'))
     return 'command'
+
+
+def command_ref(command):
+    return sha256(command.encode()).hexdigest()
+
+
+def count_category(command):
+    if found := COUNT_TOOL.search(command):
+        return metric(found['metric'].lower())
+    if FILE_COUNT.search(command):
+        return 'file'
+    return ''
+
+
+def expression(match):
+    first = number(match['first'])
+    terms = tuple((part['op'].replace('−', '-').replace('×', '*'), number(part['value']))
+                  for part in OPERAND.finditer(match['tail']))
+    return first, terms
+
+
+def equation_holds(match, first, terms):
+    claimed = number(match['value'])
+    scale = Decimal(100) if match['percent'] else Decimal(1)
+    reported = claimed / scale
+    op, operand = terms[0]
+    if len(terms) > 1 and any(sign in '*/' for sign, _ in terms):
+        return None
+    if op == '/':
+        half_unit = Decimal('0.5').scaleb(claimed.as_tuple().exponent) / scale
+        return operand != 0 and abs(first - reported * operand) <= abs(operand) * half_unit
+    expected = first * operand if op == '*' else first + sum(
+        value if sign == '+' else -value for sign, value in terms)
+    return reported == expected
+
+
+def delegated_actor(actor):
+    act = actor.get('act') or {}
+    return any(act.get(field) for field in ('session', 'token_id', 'token_name'))
 
 
 def count_match(found):
@@ -126,14 +169,25 @@ class Location:
 class Result:
     where: Location
     command: str
+    digest: str
     category: str
+    counted: str
     failed: bool | None
     values: tuple
 
     @classmethod
     def from_row(cls, row):
         command, text = row.get('command') or '', row['text']
-        category = command_category(command)
+        tool = row.get('tool') or ''
+        if command:
+            digest = command_ref(command)
+        else:
+            digest = row.get('command_digest') or ''
+            if digest and not re.fullmatch(r'[0-9a-f]{64}', digest):
+                raise ValueError('command_digest must be a lowercase SHA-256 digest')
+        projected = row.get('category')
+        category = projected if projected in CATEGORIES else command_category(command or tool)
+        counted = count_category(command) if command else row.get('count_metric') or ''
         code = row.get('exit_code')
         if code is not None and type(code) is not int:
             raise ValueError('exit_code must be an integer or null')
@@ -146,9 +200,9 @@ class Result:
                     and any(map(NO_TESTS.match, lines))
                     and not any(RAN_TESTS.match(line) and not NO_TESTS.match(line) for line in lines)):
                 failed = True
-        if failed is None and row.get('is_error') is False and not command:
+        if failed is None and row.get('is_error') is False and not digest and tool not in ('bash', 'exec_command', 'terminal'):
             failed = False
-        return cls(Location.at(row), command, category, failed,
+        return cls(Location.at(row), command, digest, category, counted, failed,
                    tuple(values(text)) if failed is not True else ())
 
 
@@ -162,6 +216,7 @@ class Flag:
     claimed: Decimal | None = None
     expected: tuple = ()
     commands: tuple = ()
+    arithmetic: tuple | None = None
     correction_id: str | None = None
 
     def fields(self, key, source, corrections_read, assertion):
@@ -178,15 +233,13 @@ class Evidence:
         self.counts = defaultdict(dict)
 
     def add(self, result):
-        if result.command or result.failed is not None:
-            key = result.command or result.category
-            self.latest[key] = result
+        key = result.digest or result.where
+        self.latest[key] = result
+        if result.digest:
             for evidence in self.counts.values():
                 evidence.pop(key, None)
-        else:
-            key = result.where
         for noun, value in result.values:
-            self.counts[noun].setdefault(key, []).append((value, result.where))
+            self.counts[noun or result.counted].setdefault(key, []).append((value, result.where))
 
     def claims(self, row, at, checked):
         where = Location.at(row)
@@ -197,34 +250,39 @@ class Evidence:
                 if NEGATED.search(sentence[:found.start()]):
                     continue
                 explicit = found.groupdict().get('command')
+                if not explicit and found['count'] and not found['all']:
+                    continue
                 noun = command_category(explicit) if explicit else subject(found['subject'])
                 named = (explicit,) if explicit else tuple(dict.fromkeys(
                     command for command in QUOTED.findall(sentence)
                     if noun == 'command' or command_category(command) == noun))
                 if named:
-                    commands = [self.latest[command] for command in named if command in self.latest]
+                    commands = [self.latest[ref] for command in named if (ref := command_ref(command)) in self.latest]
                 else:
                     commands = [r for r in self.latest.values() if noun == 'command' or r.category == noun]
-                    if noun == 'command':
-                        commands = sorted(commands, key=lambda result: result.where.seq)[-1:]
+                    commands = [max(commands, key=lambda result: result.where.seq)] if commands else []
                 checked['success_candidates'] += 1
                 if commands and (not named or len(commands) == len(named)) and all(r.failed is not None for r in commands):
                     checked['success_with_evidence'] += 1
                     failures = [r for r in commands if r.failed]
                     if failures:
                         yield Flag(where, at, 'success', noun, tuple(r.where for r in failures),
-                                   commands=tuple(r.command for r in failures))
+                                   commands=tuple(r.digest for r in failures))
             for found in COUNT_CLAIMS.finditer(sentence):
                 prefix = sentence[:found.start()]
                 if NEGATED.search(prefix) or UNCERTAIN.search(prefix):
                     continue
                 noun, claimed = count_match(found)
                 is_total = re.search(r'\btotal\b', prefix + found[0], re.I)
-                count_rows = self.counts[noun] or self.counts['']
+                count_rows = self.counts[noun]
+                if not count_rows and noun == 'item':
+                    alternatives = [rows for name, rows in self.counts.items() if name and rows]
+                    if len(alternatives) == 1:
+                        count_rows = alternatives[0]
                 scope = SCOPE.match(sentence, found.end())
                 if scope:
                     count_rows = {key: series for key, series in count_rows.items()
-                                  if isinstance(key, str) and scope[1] in key.split()}
+                                  if scope[1] in self.latest[key].command.split()}
                 elif count_rows and not is_total:
                     last = max(count_rows, key=lambda key: count_rows[key][-1][1].seq)
                     count_rows = {last: count_rows[last]}
@@ -241,11 +299,10 @@ class Evidence:
             for found in EQUATION.finditer(sentence):
                 if NEGATED.search(sentence[:found.start()]):
                     continue
-                claimed = number(found['value'])
-                first = number(found['first'])
-                terms = [(part['op'], number(part['value'])) for part in OPERAND.finditer(found['tail'])]
+                first, terms = expression(found)
                 checked['value_candidates'] += 1
-                if len(terms) > 1 and any(op in '×*/' for op, _ in terms):
+                correct = equation_holds(found, first, terms)
+                if correct is None:
                     continue
                 needed = {first, *(value for _, value in terms)}
                 operands = {value: loc for rows in self.counts.values() for series in rows.values()
@@ -253,15 +310,9 @@ class Evidence:
                 if operands.keys() != needed:
                     continue
                 checked['value_with_evidence'] += 1
-                op, operand = terms[0]
-                if op == '/':
-                    correct = operand != 0 and claimed * operand == first
-                elif op in '×*':
-                    correct = claimed == first * operand
-                else:
-                    correct = claimed == first + sum(value if sign == '+' else -value for sign, value in terms)
                 if not correct:
-                    yield Flag(where, at, 'value', 'arithmetic', tuple(dict.fromkeys(operands.values())), claimed)
+                    yield Flag(where, at, 'value', 'arithmetic', tuple(dict.fromkeys(operands.values())),
+                               arithmetic=(first, terms))
 
 
 def read_rows(path):
@@ -296,6 +347,8 @@ def load_words(args, start, end):
             if not start <= instant(row['ts']) < end:
                 continue
             if row['source'] == 'dispatch':
+                if delegated_actor((row.get('event') or {}).get('actor') or {}):
+                    continue
                 dispatch[int(row['id'].removeprefix('dispatch:'))] = row
             elif row['source'] == 'typed':
                 typed[session_key(row)].append(row)
@@ -308,7 +361,7 @@ def load_words(args, start, end):
         scanned = True
         actor = row['actor']
         if (row['type'] not in CORRECTION_TYPE or actor['kind'] != 'user' or actor['id'] != args.owner_id
-                or (actor.get('act') or {}).get('session')):
+                or delegated_actor(actor)):
             continue
         payload = row['payload']
         text = (payload.get('answer') or {}).get('text') if row['type'] == 'ask.answered' else payload.get('body')
@@ -319,14 +372,24 @@ def load_words(args, start, end):
 
 def matching_correction(flag, text):
     for sentence in prose(text):
+        if sentence.endswith('?'):
+            continue
         if flag.kind == 'success':
             quoted = QUOTED.findall(sentence)
-            if quoted and not any(command in flag.commands for command in quoted):
+            if quoted and not any(command_ref(command) in flag.commands for command in quoted):
                 continue
-            if any(subject(m['subject']) in (flag.target, 'command') for m in DENIES_SUCCESS.finditer(sentence)):
+            if any(subject(m['subject']) in (flag.target, 'command') and not NEGATED.search(sentence[:m.start()])
+                   for m in DENIES_SUCCESS.finditer(sentence)):
                 return True
+        elif flag.arithmetic is not None:
+            for found in EQUATION.finditer(sentence):
+                if expression(found) == flag.arithmetic and not NEGATED.search(sentence[:found.start()]):
+                    if equation_holds(found, *flag.arithmetic):
+                        return True
         else:
             for found in COUNT_CLAIMS.finditer(sentence):
+                if NEGATED.search(sentence[:found.start()]):
+                    continue
                 noun, claimed = count_match(found)
                 if noun == flag.target and claimed in flag.expected:
                     return True

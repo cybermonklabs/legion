@@ -17,12 +17,14 @@ Export each session from only one source.
 Each row has `host`, `session_id`, `seq`, `raw_line`, `ts`, and `kind`.
 Set `kind` to `assistant` for agent prose or `tool_result` for a completed tool response, with `text` in both cases.
 Tool results may also have `command`, integer `exit_code`, and Boolean `is_error`; a command still running has no completed exit code.
+An export that omits raw command text can provide `tool`, a `category` such as `test` or `build`, and `command_digest`, the lowercase hexadecimal SHA-256 of the exact command text.
+An optional `count_metric` identifies the noun a command counts when the output is just a number.
 Set `kind` to `dispatch` and give the numeric `event_id` for a Dispatch event delivered to the session.
 Use a `session` row for a session with no checkable turns.
 
 `--words` reads the owner words export and its adjacent `pull-receipt.json`, which must attest that the Dispatch and typed-message sources were read.
 With no pull export, use `--dispatch-events <events.jsonl> --owner-id <actor ID>` instead.
-The fallback reads Dispatch comments and ask answers from the exact owner identity, excluding writes attributed to an agent session.
+The fallback reads Dispatch comments and ask answers from the exact owner identity, excluding writes made through an agent session or token.
 Only a subsequent delivery to the session can count as a Dispatch correction.
 The report marks this fallback's corrected share as Dispatch-only; it does not count typed corrections.
 

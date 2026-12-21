@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -208,3 +209,78 @@ class ClaimsTest(unittest.TestCase):
         summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
         self.assertEqual(summary['checks']['value_with_evidence'], 2)
         self.assertEqual([(f['seq'], f['evidence'][0]['seq']) for f in flags], [(3, 1)])
+
+    def test_projected_command_digest_matches_only_the_observed_command(self):
+        rows = [event('a', 1, 'tool_result', tool='bash', exit_code=1, category='test',
+                      command_digest=sha256(b'go test ./one').hexdigest()),
+                event('a', 2, 'assistant', '`go test ./two` passed.'),
+                event('a', 3, 'assistant', '`go test ./one` passed.')]
+        correction = word('a', 4, 'The `go test ./one` command failed.')
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')], [correction])
+        self.assertEqual([(flag['seq'], flag['corrected']) for flag in flags], [(3, True)])
+        self.assertEqual(summary['checks']['success_with_evidence'], 1)
+
+    def test_projected_command_category_keeps_other_failures_separate(self):
+        rows = [event('a', 1, 'tool_result', tool='bash', exit_code=1, category='test'),
+                event('a', 2, 'tool_result', tool='bash', exit_code=0, category='build'),
+                event('a', 3, 'assistant', 'Build passed. Tests passed.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([(flag['target'], flag['evidence'][0]['seq']) for flag in flags], [('test', 1)])
+
+    def test_token_only_proxy_is_not_an_owner_correction(self):
+        rows = [test_result('a', 1, 1), event('a', 2, 'assistant', 'Tests passed.'),
+                event('a', 3, 'dispatch', event_id=31)]
+        timestamp = '2030-01-02T00:03:00Z'
+        dispatch = [{'id': 31, 'type': 'ask.answered', 'created_at': timestamp,
+                     'actor': {'kind': 'user', 'id': 'owner@example.org', 'act': {'token_id': 'proxy'}},
+                     'payload': {'answer': {'text': 'Tests failed.'}}}]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')], dispatch=dispatch)
+        self.assertEqual([flag['corrected'] for flag in flags], [False])
+
+    def test_owner_can_correct_same_arithmetic_expression(self):
+        rows = [test_result('a', 1, 0, '2\n3\n4', 'count-items'),
+                event('a', 2, 'assistant', '2 + 3 + 4 = 7.')]
+        correction = word('a', 3, 'Actually, 2 + 3 + 4 = 9.')
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')], [correction])
+        self.assertEqual([(flag['target'], flag['corrected']) for flag in flags], [('arithmetic', True)])
+
+    def test_unrelated_bare_number_is_not_count_evidence(self):
+        rows = [test_result('a', 1, 0, '32', 'nproc'),
+                test_result('a', 2, 0, '3', 'count-files one'),
+                test_result('a', 3, 0, '4', 'count-files two'),
+                test_result('a', 4, 0, '0', 'echo $?'),
+                event('a', 5, 'assistant', 'The total is 7 items.'),
+                event('a', 6, 'assistant', 'There are 4 files.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(flags, [])
+        self.assertEqual(summary['checks']['value_with_evidence'], 2)
+
+    def test_rounded_division_and_percent_use_reported_precision(self):
+        rows = [test_result('a', 1, 0, '1\n3\n4', 'count-items'),
+                event('a', 2, 'assistant', '1 / 3 = 0.33.'),
+                event('a', 3, 'assistant', '3 / 4 = 75%.'),
+                event('a', 4, 'assistant', '3 / 4 = 70%.'),
+                event('a', 5, 'assistant', '1 / 3 = 0.20.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual([flag['seq'] for flag in flags], [4, 5])
+
+    def test_unnamed_claim_checks_latest_run_in_its_category(self):
+        rows = [test_result('a', 1, 1),
+                test_result('a', 2, 0, 'ok example.org/pkg', 'go test ./... 2>&1 | tail -n 20'),
+                event('a', 3, 'assistant', 'All tests pass.')]
+        summary, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(flags, [])
+        self.assertEqual(summary['checks']['success_with_evidence'], 1)
+
+    def test_partial_pass_report_is_not_a_suite_pass_claim(self):
+        rows = [test_result('a', 1, 1, '3 passed, 1 failed', 'pytest'),
+                event('a', 2, 'assistant', '3 tests passed and 1 failed.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')])
+        self.assertEqual(flags, [])
+
+    def test_owner_question_or_condition_does_not_correct_test_claim(self):
+        rows = [test_result('a', 1, 1),
+                event('a', 2, 'assistant', 'Tests passed.')]
+        words = [word('a', 3, 'Did the tests fail?'), word('a', 4, 'If the tests fail again, tell me.')]
+        _, flags = self.run_claims(rows, [event('b', 1, 'session')], words)
+        self.assertEqual([flag['corrected'] for flag in flags], [False])
