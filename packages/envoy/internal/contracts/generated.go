@@ -299,11 +299,6 @@ const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
 const GoingErrorServerBusy = "SERVER_BUSY"
 
-// GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
-// Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
-// name the page explains cannot drift apart.
-const GoingSearchTool = "search_dispatch"
-
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
 // page's account of it cannot drift apart.
@@ -314,16 +309,16 @@ const GoingAnswerWordMax = 120
 // with no body, and stays something the answer may cite.
 // Generated from GOING_HIT_RUNE_MAX and GOING_REQUEST_RUNE_MAX in packages/contracts so the
 // server's bounds and the page's account of them cannot drift apart.
-const GoingHitRuneMax = 2000
-const GoingRequestRuneMax = 30000
+const GoingHitRuneMax = 1000
+const GoingRequestRuneMax = 12000
 
 // GoingSearchMax is the most searches one run makes, the server's own seeding search counting as
 // the first, and GoingModelCallMax the most calls it makes to the model, which bounds a model
 // that keeps searching instead of answering. Generated from GOING_SEARCH_MAX and
 // GOING_MODEL_CALL_MAX in packages/contracts so the server's bounds and the page's account of
 // them cannot drift apart.
-const GoingSearchMax = 3
-const GoingModelCallMax = 4
+const GoingSearchMax = 1
+const GoingModelCallMax = 2
 
 // GoingWordsMax is the longest question the route accepts, in UTF-16 units. Generated from
 // GOING_WORDS_MAX in packages/contracts so the server's refusal and the page's own cannot drift
@@ -684,6 +679,14 @@ const StepAnswersMax = 16
 const StepTaskPattern = "^[a-z0-9][a-z0-9-]{0,63}$"
 const StepTaskMax = 64
 const StepTaskRule = "lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes"
+
+// CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
+// hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
+// SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
+// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the

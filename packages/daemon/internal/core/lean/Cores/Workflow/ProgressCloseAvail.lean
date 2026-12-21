@@ -396,6 +396,10 @@ theorem Fields.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {st
   rw [clearRejoinedRound_eq]
   exact h
 
+theorem Fields.waitVerifying {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (waitVerifying st ti) := by
+  fields_unfold [Workflow.waitVerifying]
+  repeat' fields_step
+
 theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (rejoinAttester st ti) := by
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step

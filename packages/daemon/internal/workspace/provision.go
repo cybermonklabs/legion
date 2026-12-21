@@ -35,8 +35,8 @@ import (
 // carries checkoutMarkerFile, the provision that added it stopped somewhere from its `jj workspace
 // add` to its checkout's end, and no role has started in it: a role starts only once its provision
 // returns. So it is taken away under the store lock (resetUnfinishedWorkspace, step
-// workspace-reset), its directory renamed aside, and provisioned again from nothing, as a workspace
-// that was never there: its bookmark, creation record, marker and checkout (createWorkspace). Once
+// workspace-reset), its directory renamed aside, and provisioning starts over from the branch
+// and bookmark state it would read for a new workspace (createWorkspace). Once
 // the store lock is let go, and before the checkout writes the new tree, the directory renamed aside
 // is deleted (step workspace-delete), as Remove deletes its own, so the provisions and removals of
 // the repository's other issues do not wait for a delete whose time follows what a cut-short

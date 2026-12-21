@@ -1,1 +1,0 @@
-fixture: a file the tests of this package read when they run.

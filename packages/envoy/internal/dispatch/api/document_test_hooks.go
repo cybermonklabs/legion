@@ -25,6 +25,7 @@ type documentTestHooks interface {
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	YjsState(ctx context.Context, artifactID string) (docs.YjsState, error)
 	HoldRoomPersistence(artifactID string, duration time.Duration) error
+	HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error
 	ArmLiveWritePause(artifactID string, point docs.LiveWritePausePoint) error
 	AwaitLiveWriteParked(ctx context.Context, artifactID string, point docs.LiveWritePausePoint) error
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
@@ -113,9 +114,10 @@ func (s *server) getLiveAskAttributes(w http.ResponseWriter, r *http.Request) {
 // getRoomCounters answers {"room_failures": n, "lock_waiting_compactions": n, "room_closes": n,
 // "notified_head": n, "swept_head": n, "listen_stands": n, "notified_issue_closes": n,
 // "rechecked_issue_closes": n, "relayed_awareness": {client: {"states": n, "removals": n,
-// "expired": n}, ...}, "settlement_resumptions": [time, ...], "awareness_clients": n}: what this
-// process did with the document's rooms and owed settlement since it started (docs.RoomCounters),
-// and how many awareness client entries its room of the document holds now.
+// "expired": n}, ...}, "settlement_resumptions": [time, ...], "awareness_clients": n,
+// "flush_released_holds": n}: what this process did with the document's rooms and owed settlement
+// since it started (docs.RoomCounters), and how many awareness client entries its room of the
+// document holds now.
 func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -164,10 +166,17 @@ func (s *server) getYjsState(w http.ResponseWriter, r *http.Request) {
 // holdPersistenceInput is the body of POST /api/v1/artifacts/{id}/_test/hold-persistence.
 type holdPersistenceInput struct {
 	Duration string `json:"duration" required:"true"`
+	// UntilFlush also ends the hold as another process's flush query for the document reaches
+	// this process, once that query has read the room's not-yet-stored updates
+	// (docs.Service.HoldRoomPersistenceUntilFlush); the duration then bounds a hold no such query
+	// ends.
+	UntilFlush bool `json:"until_flush,omitempty"`
 }
 
 // holdRoomPersistence takes {"duration": "<Go duration>"} and holds, for that long from now, every
-// append of a browser update this process's rooms of the document make. 204 once the hold is set.
+// append of a browser update this process's rooms of the document make, or with "until_flush"
+// until another process's flush query for the document arrives, if that comes first. 204 once the
+// hold is set.
 func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -183,7 +192,11 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.DurationInput, `duration must be a positive Go duration, such as "300ms"`)
 		return
 	}
-	if err := hooks.HoldRoomPersistence(r.PathValue("id"), duration); err != nil {
+	hold := hooks.HoldRoomPersistence
+	if input.UntilFlush {
+		hold = hooks.HoldRoomPersistenceUntilFlush
+	}
+	if err := hold(r.PathValue("id"), duration); err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}
