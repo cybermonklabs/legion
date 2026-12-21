@@ -611,12 +611,14 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role)
+		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role, launch_plan_role)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', $19::boolean, $20::text, $21::integer, step_run_role($1, $2, $3, $4, $5)
-		from (select 1) one
+			$18::text, '', $19::boolean, $20::text, $21::integer, started_role.name,
+			coalesce((select jsonb_build_object('Type', p.type, 'Model', p.model, 'Prompt', p.prompt)
+				from plan_roles p where p.issue = $1 and p.generation = $2 and p.role = started_role.name), '{}'::jsonb)
+		from (select step_run_role($1, $2, $3, $4, $5) as name) started_role
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
@@ -766,6 +768,34 @@ func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, gene
 		return Run{}, false, fmt.Errorf("read the run of %s that %s runs: %w", issue, token, err)
 	}
 	return run, found, nil
+}
+
+// AttemptPlanRole reads the role definition captured by the claim's open attempt of the
+// current generation. The second answer distinguishes a known non-plan role (empty Type)
+// from a run with no snapshot, including runs written before the snapshot existed.
+func (s *Postgres) AttemptPlanRole(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (PlanRole, bool, error) {
+	var role PlanRole
+	var snapshot []byte
+	var generation int64
+	err := tx.QueryRow(ctx, `select r.generation, r.plan_version, r.role, r.launch_plan_role
+		from step_starts r join issues i on i.key = r.issue and i.generation = r.generation
+		where r.issue = $1 and r.claim = $2 and r.kind = 'step' and r.run = 'open'
+		order by r.started_at desc nulls last, r.starts desc, r.task, r.place limit 1`, issue, string(token)).
+		Scan(&generation, &role.PlanVersion, &role.Role, &snapshot)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return PlanRole{}, false, nil
+	}
+	if err != nil {
+		return PlanRole{}, false, fmt.Errorf("read the launch role of %s on %s: %w", token, issue, err)
+	}
+	if snapshot == nil {
+		return PlanRole{}, false, nil
+	}
+	if err := json.Unmarshal(snapshot, &role); err != nil {
+		return PlanRole{}, false, fmt.Errorf("decode the launch role of %s on %s: %w", token, issue, err)
+	}
+	role.Issue, role.Generation = issue, uint64(generation)
+	return role, true, nil
 }
 
 // RunOfEntry resolves the run a claim's entry reports, even after that claim starts another run:

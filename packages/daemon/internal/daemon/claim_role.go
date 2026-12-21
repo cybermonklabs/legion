@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // planRoleReader is the daemon's one read of a role an owner's plan defines: the role named role
@@ -67,6 +68,26 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 			return err
 		})
 		return defined, found, err
+	}
+}
+
+// planRoleForLaunch reads the open attempt's role where the claim serves one.
+// An idle claim or an older attempt with no snapshot reads the selected plan.
+func planRoleForLaunch(st *store.Store, c supervise.Claim) planRoleReader {
+	return func(ctx context.Context, issue string, role claim.Role) (defined record.PlanRole, found bool, err error) {
+		err = store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+			attempt, known, err := record.NewStore().AttemptPlanRole(ctx, tx, issue, c.Token)
+			if err != nil {
+				return err
+			}
+			if known && attempt.Role == string(role) {
+				defined, found = attempt, attempt.Type != ""
+				return nil
+			}
+			defined, found, err = planRoleIn(tx)(ctx, issue, role)
+			return err
+		})
+		return
 	}
 }
 

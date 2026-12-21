@@ -91,7 +91,8 @@ type specs struct {
 	// Legion's launches with the plan's prompt and model, where the deployment defines a role of
 	// its name too. Nil in a test whose specs literal leaves it out, and such a specs launches no
 	// role of a plan.
-	planRole planRoleReader
+	planRole      planRoleReader
+	roleForLaunch func(supervise.Claim) planRoleReader
 	// variants is every arm of a declared experiment the claim's unit was drawn into and that
 	// reaches the claim's role, in the order the project's file declares the experiments, and
 	// the daemon's own copies of the instructions those arms name (launchVariants, over the
@@ -315,7 +316,11 @@ func (s specs) backendPart(c supervise.Claim, backend runtime.Backend) (string, 
 // resolveRole is c's role resolved on its issue (resolveClaimRole) over this specs' reader of a
 // plan's role, the deployment's roles and the harness worker_backends names, a refusal naming c.
 func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, error) {
-	resolved, err := resolveClaimRole(ctx, s.planRole, s.roleOf, s.backendFor, c.Issue, c.Role)
+	read := s.planRole
+	if s.roleForLaunch != nil && !stepplan.IsLegionName(string(c.Role)) {
+		read = s.roleForLaunch(c)
+	}
+	resolved, err := resolveClaimRole(ctx, read, s.roleOf, s.backendFor, c.Issue, c.Role)
 	if err != nil {
 		return claimRole{}, fmt.Errorf("the role of %s: %w", c.Token, err)
 	}

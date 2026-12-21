@@ -371,14 +371,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The clean stops of session registrations the machines send run past their decisions and are
 	// counted here (sessionStopsInFlight).
 	var sessionStops sessionStopsInFlight
-	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
-	// role's harness (roleBackends) read the plan through planRole alike.
+	// A launch reads an open attempt's snapshot. Without an attempt, the selected
+	// plan supplies the role, as it does for the stall backstop and role harness.
 	backends := roleBackends(cfg.BackendFor, planRole)
+	specs := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	specs.roleForLaunch = func(c supervise.Claim) planRoleReader { return planRoleForLaunch(st, c) }
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
 		Conns:                     listener,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Specs:                     specs,
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		TakeAdoption:              sup.takeAdoption,

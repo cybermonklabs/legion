@@ -1376,3 +1376,46 @@ func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testin
 		}
 	})
 }
+
+func TestAnOpenAttemptKeepsThePlanRoleItStartedWith(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	ctx := t.Context()
+	const issue = "LEGION-1"
+	const token claim.Token = "legion-legion-legion-1-probe"
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, $1, 'LEGION', 'Revision', 'step', 1, 'in_progress', 'A', 1)`, issue)
+		must(t, err)
+		write := func(version int, model, prompt string) PlanRole {
+			t.Helper()
+			at := time.Now().UTC()
+			v := PlanVersion{Issue: issue, Generation: 1, Version: version, ArtifactID: "doc", Source: PlanSourceOwner,
+				GivenBy: "legion-legion-legion-1-architect", GivenAt: at}
+			task := PlanTask{Issue: issue, Generation: 1, Task: "a", PlanVersion: version, BlockText: "Test the change.", State: TaskWaiting}
+			step := PlanStep{Issue: issue, Generation: 1, Task: "a", Position: 1, Role: "probe", Type: plan.TypeTesting, Agent: "probe"}
+			must(t, records.PutPlan(ctx, tx, v, []PlanTask{task}, []PlanStep{step}))
+			role := PlanRole{Issue: issue, Generation: 1, PlanVersion: version, Role: "probe", Type: plan.TypeTesting, Model: model, Prompt: prompt}
+			must(t, records.PutPlanRoles(ctx, tx, issue, 1, version, []PlanRole{role}))
+			return role
+		}
+		old := write(1, "first-model", "Test the original behavior.")
+		place := StepPlace{Task: "a", Kind: PlaceStep, Place: 1}
+		active := start(t, tx, issue, place, token, time.Now())
+		newer := write(2, "next-model", "Test the revised behavior.")
+		check := func(want PlanRole) {
+			t.Helper()
+			got, found, err := records.AttemptPlanRole(ctx, tx, issue, token)
+			if err != nil || !found || got != want {
+				t.Fatalf("the open attempt's role = %+v, found %t, error %v; want %+v", got, found, err, want)
+			}
+		}
+		check(old)
+		end(t, tx, active.Ref)
+		if got, found, err := records.AttemptPlanRole(ctx, tx, issue, token); err != nil || found {
+			t.Fatalf("an ended attempt supplied a launch role: %+v, found %t, error %v", got, found, err)
+		}
+		start(t, tx, issue, place, token, time.Now())
+		check(newer)
+	})
+}
