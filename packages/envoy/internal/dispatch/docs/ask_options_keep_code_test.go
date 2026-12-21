@@ -143,9 +143,9 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 //     that option's content; a sub-item under an option is the option's.
 //   - A direct option stays one: the ask record lists only the direct items of the option list, so
 //     an option moved into a sub-list under another option of the same open block, by its
-//     paragraph or by its own list item, is refused, and so is a batch that moves the whole option
-//     list under one of its options; an option moved among the direct options stands, and so does a
-//     sub-item promoted to one.
+//     paragraph or by its own list item, is refused, whichever option it is, and so is a batch that
+//     moves the whole option list under one of its options; an option moved among the direct options
+//     stands, and so does a sub-item promoted to one.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	// Not parallel: installs pmdoc's process-wide block schema. Both manifests are built from the
 	// shipped one before either is installed.
@@ -161,6 +161,7 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			"{#inner urgency=\"med\" multiple=\"false\"}\n  Which shelf?\n\n  Shelf note.\n\n  - In: Target\n  - In: Other\n  :::\n- Outer: Second\n::::\n"
 	}
 	subList := ":::ask{#lists urgency=\"med\" multiple=\"false\"}\nWhich build?\n\n- Yes: Ship it\n\n  - detail: A\n  - detail: B\n- Hold: Wait\n:::\n"
+	threeOptions := ":::ask{#lists urgency=\"med\" multiple=\"false\"}\nWhich build?\n\n- First: A\n\n  - first: x\n- Middle: B\n- Last: C\n\n  - last: x\n  - last: y\n:::\n"
 	open, answered := map[string]string{"lists": "open"}, map[string]string{"lists": "answered"}
 	bothOpen := map[string]string{"outer": "open", "inner": "open"}
 	type row struct {
@@ -191,6 +192,7 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			{name: "an option moved by its own list item into a sub-list under another option", markdown: subList, states: open, move: "Hold: Wait", lift: "list_item", before: "detail: A", refused: "lists"},
 			{name: "an option moved among the direct options", markdown: subList, states: open, move: "Hold: Wait", before: "Yes: Ship it"},
 			{name: "a sub-item promoted to a direct option", markdown: subList, states: open, move: "detail: B", before: "Hold: Wait"},
+			{name: "the first of three options, with its sub-list, moved under the last option's sub-list", markdown: threeOptions, states: open, move: "First: A", lift: "list_item", before: "last: x", refused: "lists"},
 		}},
 		{name: "poll waits", schema: &pollWaits, waiting: []string{"poll"}, rows: []row{
 			{name: "an open poll's option moved out", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Intro.", refused: "lists"},
