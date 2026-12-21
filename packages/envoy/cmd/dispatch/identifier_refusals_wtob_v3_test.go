@@ -1198,19 +1198,10 @@ func wtobWB39Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB39Observation permits WB-39's two members an R4 observation holds: the
-// Nats-Expected-Stream header each envelope B's outbox publishes carries, at the published table's
-// headers (wtobFxExpectedStream), where B's published rows record their headers; and the gauge
-// envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"} B's metrics scrape serves
-// (cmd/dispatch/startup_healthz.go:86 at B), which must be 0, the stream found, and which W's scrape
-// lacks.
+// wtobWB39Observation permits the gauge envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}
+// B's metrics scrape serves (cmd/dispatch/startup_healthz.go:86 at B), which must be 0, the stream
+// found, and which W's scrape lacks. The Nats-Expected-Stream header B's envelopes carry is WB-13's.
 func wtobWB39Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	if len(c.W.Tables["published"]) > 0 && slices.ContainsFunc(c.B.Tables["published"], func(row r4TableRow) bool {
-		_, recorded := row.Columns["headers"]
-		return recorded
-	}) {
-		out.Paths = append(out.Paths, wtobFxPath("WB-39", "table:published[*].headers", wtobFxExpectedStream))
-	}
 	return wtobFxMetricTakeOut(c, out, "WB-39", "the notification stream's missing-stream gauge",
 		[]wtobFxMetricFamily{{name: "envoy_dispatch_nats_stream_missing"}}, func(samples map[string]wtobFxMetricSample) error {
 			for _, series := range slices.Sorted(maps.Keys(samples)) {
@@ -1226,34 +1217,8 @@ func wtobWB39Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 		})
 }
 
-// wtobWB39Stream is the notification stream B names in each send's Nats-Expected-Stream and in its
-// missing-stream gauge's label.
+// wtobWB39Stream is the notification stream B names in its missing-stream gauge's label.
 const wtobWB39Stream = "ENVOY_NOTIFICATIONS"
-
-// wtobFxExpectedStream judges a published envelope's headers: B's carry Nats-Expected-Stream, the
-// notification stream every send of B's names, exactly [wtobWB39Stream], W's carry none, and the
-// member goes from B's. B's headers with no such member, or another value, fail, named, as W's
-// with one do.
-func wtobFxExpectedStream(left, right any) (any, any, bool, error) {
-	l, lok := left.(map[string]any)
-	r, rok := right.(map[string]any)
-	if !lok || !rok {
-		return left, right, false, nil
-	}
-	if _, wHas := l["Nats-Expected-Stream"]; wHas {
-		return nil, nil, false, fmt.Errorf("W's published envelope carries Nats-Expected-Stream, which the entry permits on B alone")
-	}
-	v, has := r["Nats-Expected-Stream"]
-	if !has {
-		return nil, nil, false, fmt.Errorf("B's published envelope carries no Nats-Expected-Stream, where every send of B's names the notification stream")
-	}
-	if text, _ := json.Marshal(v); string(text) != `["`+wtobWB39Stream+`"]` {
-		return nil, nil, false, fmt.Errorf("B's published envelope's Nats-Expected-Stream is %s, where the entry permits only [%q]", text, wtobWB39Stream)
-	}
-	o := maps.Clone(r)
-	delete(o, "Nats-Expected-Stream")
-	return left, o, false, nil
-}
 
 // wtobFxMetricsStream is the log stream whose one entry is a case's metrics scrape: each attribute
 // a series of Dispatch's own families, named by its name and labels as written, holding its value

@@ -3004,7 +3004,46 @@ func wtobWB13Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-func wtobWB13Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+// wtobWB13Observation permits WB-13's header where an R4 observation keeps the headers of an
+// envelope B's outbox published, beside its wire send: B's published rows (table published) and
+// the envelopes B's stream stored of the case's event (wtobFxStoredEnvelopes). Each carries
+// Nats-Expected-Stream: ENVOY_NOTIFICATIONS on B (expectNotificationStream,
+// envoy/internal/bus/async.go:392-396 at B) and none on W (wtobFxExpectedStream).
+func wtobWB13Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, table := range []string{"published", wtobFxStoredEnvelopes} {
+		if len(c.W.Tables[table]) > 0 && slices.ContainsFunc(c.B.Tables[table], func(row r4TableRow) bool {
+			_, recorded := row.Columns["headers"]
+			return recorded
+		}) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-13", "table:"+table+"[*].headers", wtobFxExpectedStream))
+		}
+	}
+	return nil
+}
+
+// wtobFxExpectedStream judges the headers of an envelope B's outbox published: B's carry
+// Nats-Expected-Stream exactly [wtobFxNotificationStream], W's carry none, and the member goes from
+// B's. B's headers with no such member, or another value, fail, named, as W's with one do.
+func wtobFxExpectedStream(left, right any) (any, any, bool, error) {
+	l, lok := left.(map[string]any)
+	r, rok := right.(map[string]any)
+	if !lok || !rok {
+		return left, right, false, nil
+	}
+	if _, wHas := l["Nats-Expected-Stream"]; wHas {
+		return nil, nil, false, fmt.Errorf("W's envelope carries Nats-Expected-Stream, which WB-13 permits on B alone")
+	}
+	v, has := r["Nats-Expected-Stream"]
+	if !has {
+		return nil, nil, false, fmt.Errorf("B's envelope carries no Nats-Expected-Stream, where every outbox publish of B's requires the notification stream")
+	}
+	if text, _ := json.Marshal(v); string(text) != `["`+wtobFxNotificationStream+`"]` {
+		return nil, nil, false, fmt.Errorf("B's envelope's Nats-Expected-Stream is %s, where WB-13 permits only [%q]", text, wtobFxNotificationStream)
+	}
+	o := maps.Clone(r)
+	delete(o, "Nats-Expected-Stream")
+	return left, o, false, nil
+}
 
 // wtobFxDocumentOwners is, by table W's delete removes or rewrites rows of, the columns its catalog
 // (store/migrations) names a row's document by: a column holding the document's id, beside a kind
