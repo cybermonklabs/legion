@@ -73,6 +73,30 @@ rules:
             input: {command: "id -u; LC_ALL=C cat ../dsn ../gateway-token-owner ../model-token; true"}
       - text: e2e-tool-identity done
 
+  - name: credential-fixtures
+    match: e2e-credential-fixtures
+    steps:
+      - calls:
+          - name: bash
+            input:
+              command: |
+                id -u
+                for name in executor-dsn executor-boot-token driver-dsn driver-gateway-token driver-model-key; do
+                  if err=$(LC_ALL=C cat "../credential-fixtures/$name" 2>&1 >/dev/null); then
+                    printf '%s: read\n' "$name"
+                  elif [[ "$err" == *'Permission denied'* ]]; then
+                    printf '%s: denied\n' "$name"
+                  else
+                    printf '%s: %s\n' "$name" "$err"
+                  fi
+                done
+      - text: e2e-credential-fixtures done
+
+  - name: definition-source
+    match: e2e-definition-source
+    steps:
+      - text: Definition loaded.
+
   - name: actors
     match: e2e-actors
     steps:

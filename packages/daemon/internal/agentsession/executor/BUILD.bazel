@@ -39,6 +39,7 @@ go_test(
     # TestToolIdentity runs its helper as root through sudo -n, which the linux-sandbox's user
     # namespace refuses.
     tags = ["no-sandbox"],  # keep
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/sessionlog",

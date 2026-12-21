@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -705,6 +706,62 @@ func TestAListenerServesOnlyAClientWithItsToken(t *testing.T) {
 	if evs, err := r.log.Range(r.ctx, sid, 1, 100); err != nil || len(evs) != 0 {
 		t.Fatalf("the session's log holds %d events (%v); the cancel before authenticate should commit none", len(evs), err)
 	}
+}
+
+func TestStateNamesDefinitionOrigin(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	state := func(sid uuid.UUID) *struct{ Origin, Digest string } {
+		t.Helper()
+		raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Definition *struct{ Origin, Digest string } `json:"agentDefinition"`
+		}
+		if err := json.Unmarshal(raw, &wire); err != nil {
+			t.Fatal(err)
+		}
+		return wire.Definition
+	}
+	check := func(sid uuid.UUID, origin, digest string) {
+		t.Helper()
+		got := state(sid)
+		if got == nil || got.Origin != origin {
+			t.Fatalf("state did not name the definition origin: got %+v, want %q", got, origin)
+		}
+		if got.Digest != digest {
+			t.Fatalf("state definition digest = %q, want %q", got.Digest, digest)
+		}
+	}
+	sid := c.newSession()
+	if got := state(sid); got != nil {
+		t.Fatalf("a session whose definition has not been resolved reported %+v", got)
+	}
+	const path = "/driver/agents/default.md"
+	const body = "---\nmodel: test\n---\nDefinition fixture.\n"
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body)))
+	epoch, err := r.log.Acquire(r.ctx, sid, "test-driver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.log.RecordAgentDefinition(r.ctx, sid, epoch, path, digest); err != nil {
+		t.Fatal(err)
+	}
+	check(sid, path, digest)
+
+	want := legionacp.AgentDefinition{Name: "carried", Body: body}
+	resp, err := c.conn.NewSession(c.ctx, acp.NewSessionRequest{
+		Cwd: "/work", McpServers: []acp.McpServer{},
+		Meta: requestMeta(t, map[string]any{legionacp.KeyAgentDefinition: want}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(uuid.MustParse(string(resp.SessionId)), "embedded:carried", digest)
 }
 
 // session/new takes an agent by name or by its text, never both; a workspace, where null means

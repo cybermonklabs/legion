@@ -9,7 +9,16 @@ STEP_TESTS = ["TestStepOverhead"]
 MEMORY_TESTS = ["TestDriverMemory"]
 
 # keep
-TOOLUSER_TESTS = ["TestToolUserCannotReadRunCredentials"]
+TOOLUSER_TESTS = [
+    "TestCredentialFilesUnreadableFromExecutor",
+    "TestToolUserCannotReadRunCredentials",
+]
+
+# keep
+exports_files(
+    ["testdata/credential-fixtures.json"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
 
 go_test(
     name = "e2e_test",
@@ -74,6 +83,7 @@ go_test_part(
         "no-sandbox",
         "x86_64",
     ],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
 # Each mode runs alone: 1,050 bash steps, 100 read steps and a 200 MiB history fixture.

@@ -1091,7 +1091,23 @@ private theorem afterClose_ends (s : State) (hp : s.phase = .running) (hc : s.ca
     simp only [Bool.and_eq_true, beq_iff_eq] at hpred
     exact ⟨c, List.mem_of_find?_eq_some hfind, rfl, hpred.1.1, hpred.1.2⟩
 
+private theorem toolResult_waits (s : State) (q : Int64) (id : String) (r : ResultStatus)
+    (hopen : anyOpen (step s (.toolResult q id r)).1.calls = true) :
+    (step s (.toolResult q id r)).2 = [] := by
+  cases hl : s.lost with
+  | true => simp [step, hl]
+  | false =>
+    simp only [step, hl, Bool.false_eq_true, ite_false, toolResult] at hopen ⊢
+    by_cases hk : (!known (advance s q).calls id) = true
+    · simp [hk]
+    by_cases ho : (!hasOpen (advance s q).calls id) = true
+    · simp [hk, ho]
+    simp only [hk, ho, ite_false] at hopen ⊢
+    rw [(afterClose_fields _).1] at hopen
+    simp [afterClose, hopen]
+
 theorem endsTurnAfterAllResults : EndsTurnAfterAllResults step := by
+  refine ⟨toolResult_waits, ?_⟩
   intro s q id r hl hp hc hcan ho hall hex
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := advance_fields s q
   have hk : known s.calls id = true := by

@@ -22,7 +22,7 @@ def ready : State :=
 
 theorem breaks_endsTurnAfterAllResults : ¬ EndsTurnAfterAllResults stepIgnoreEnds := by
   intro h
-  obtain ⟨who, ins, hw, -⟩ := h ready 6 "a" .ok (by decide) (by decide) (by decide) (by decide)
+  obtain ⟨who, ins, hw, -⟩ := h.2 ready 6 "a" .ok (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide)
   have : (stepIgnoreEnds ready (.toolResult 6 "a" .ok)).2 = [.callModel 1 2] := by decide
   rw [this] at hw

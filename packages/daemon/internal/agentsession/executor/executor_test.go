@@ -206,6 +206,51 @@ func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 	})
 }
 
+func TestNoStopAfterRecordLoss(t *testing.T) {
+	r := newRig(t)
+	r.run("lost-call", `echo ready > ready; `+waitForGo)
+	rec := r.record("lost-call")
+	r.stopRunningToolAtCleanup(rec)
+	testwait.Eventually(t, "the tool to run", func() bool { return fileExists(r.file("ready")) })
+	assertAlive := func() {
+		t.Helper()
+		if !toolwrap.Alive(rec.PID, rec.Start) {
+			t.Fatal("a group without a record was stopped")
+		}
+	}
+	assertAlive()
+	if err := os.Remove(recordPath(r.dir, r.sid, "lost-call")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	select {
+	case <-r.e.Lost():
+	case <-ctx.Done():
+		t.Fatal("the executor did not report record loss")
+	}
+	assertAlive()
+	stop := Kill{Session: r.sid, Call: "lost-call", Epoch: r.epoch}
+	err := r.e.Kill(ctx, stop)
+	assertAlive()
+	if !errors.Is(err, ErrRecordDirLost) {
+		t.Fatalf("stop on the lost executor: %v, want ErrRecordDirLost", err)
+	}
+	if err := r.e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.e = r.open()
+	if err := r.e.Kill(ctx, stop); err != nil {
+		t.Fatalf("stop on the restarted executor: %v, want no-op", err)
+	}
+	assertAlive()
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the tool to exit on its own", func() bool {
+		return !toolwrap.Alive(rec.PID, rec.Start)
+	})
+}
+
 func TestADroppedStartingRecordDoesNotLoseTheExecutor(t *testing.T) {
 	r := newRig(t)
 	_ = r.e.Close()

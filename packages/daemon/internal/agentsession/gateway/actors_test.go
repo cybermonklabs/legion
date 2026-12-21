@@ -3,9 +3,11 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
@@ -386,29 +388,48 @@ func TestServeRefusesBadCallers(t *testing.T) {
 	}
 }
 
-func TestReservedActorRefused(t *testing.T) {
+func TestReservedNamesRefusedAtEachEntry(t *testing.T) {
 	t.Parallel()
 	marker := event.Service("unrecorded")
-	ctx := t.Context()
-	g := &Gateway{opts: Options{StdioActor: marker}}
-	var out bytes.Buffer
-	stream := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n")
-	if err := g.ServeStdio(ctx, stream, &out); err == nil || !strings.Contains(err.Error(), marker.String()) || out.Len() != 0 {
-		t.Fatalf("ServeStdio with %s: error %v, wrote %q, want a refusal naming the marker before serving", marker, err, out.String())
-	}
-	ln := &countingListener{}
-	if err := g.Serve(ctx, ln, []access.Caller{{Actor: marker, Token: []byte("marker-token")}}); err == nil || !strings.Contains(err.Error(), marker.String()) || ln.accepts != 0 {
-		t.Fatalf("Serve with %s: error %v, %d accepts; want a refusal naming the marker before accepting", marker, err, ln.accepts)
-	}
-
-	r := newRig(t)
-	service := r.connectActor(r.serveActors(), "dispatch-token")
-	_, err := service.conn.CallExtension(service.ctx, legionacp.MethodClose, legionacp.CloseParams{
-		SessionID: uuid.NewString(),
-		Meta:      requestMeta(t, map[string]any{legionacp.KeyActingFor: marker.String()}),
+	t.Run("callers", func(t *testing.T) {
+		ln := &countingListener{}
+		err := (&Gateway{}).Serve(t.Context(), ln, []access.Caller{{Actor: marker, Token: []byte("marker-token")}})
+		if err == nil || !strings.Contains(err.Error(), marker.String()) || ln.accepts != 0 {
+			t.Fatalf("callers accepted a reserved name: error %v, accepts %d", err, ln.accepts)
+		}
 	})
-	rpcCode, data := errorData(t, err)
-	if rpcCode != -32602 || data.Code != "invalid_params" || !strings.Contains(data.Detail, marker.String()) {
-		t.Fatalf("actingFor %s answered JSON-RPC %d with %+v, want invalid_params naming the marker", marker, rpcCode, data)
-	}
+	t.Run("stdio_actor", func(t *testing.T) {
+		g := &Gateway{opts: Options{StdioActor: marker, Logger: slog.New(slog.DiscardHandler)}}
+		var out bytes.Buffer
+		stream := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n")
+		if err := g.ServeStdio(t.Context(), stream, &out); err == nil || !strings.Contains(err.Error(), marker.String()) || out.Len() != 0 {
+			t.Fatalf("stdio_actor accepted a reserved name: error %v, wrote %q", err, out.String())
+		}
+	})
+	t.Run("presented_identity", func(t *testing.T) {
+		const token = "marker-token"
+		// Populate the connection directly so Serve's caller guard cannot mask Authenticate.
+		c := newConn(t.Context(), &Gateway{}, []tokenCaller{{actor: marker, digest: sha256.Sum256([]byte(token))}}, event.Actor{})
+		t.Cleanup(c.close)
+		params := acp.AuthenticateRequest{MethodId: legionacp.AuthMethodToken, Meta: requestMeta(t, map[string]any{legionacp.KeyToken: token})}
+		_, err := c.Authenticate(t.Context(), params)
+		if err == nil || c.actor != (event.Actor{}) {
+			t.Fatalf("presented identity accepted a reserved name: actor %s, error %v", c.actor, err)
+		}
+	})
+	t.Run("actingFor", func(t *testing.T) {
+		r := newRig(t)
+		service := r.connectActor(r.serveActors(), "dispatch-token")
+		_, err := service.conn.CallExtension(service.ctx, legionacp.MethodClose, legionacp.CloseParams{
+			SessionID: uuid.NewString(),
+			Meta:      requestMeta(t, map[string]any{legionacp.KeyActingFor: marker.String()}),
+		})
+		if err == nil {
+			t.Fatal("actingFor accepted a reserved name")
+		}
+		rpcCode, data := errorData(t, err)
+		if rpcCode != -32602 || data.Code != "invalid_params" || !strings.Contains(data.Detail, marker.String()) {
+			t.Fatalf("actingFor accepted a reserved name at the gateway: JSON-RPC %d, %+v", rpcCode, data)
+		}
+	})
 }
