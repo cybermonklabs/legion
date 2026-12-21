@@ -156,7 +156,7 @@ func (h parentHistory) arrival(issue, root string, roots []string) (int64, bool)
 		if last == 0 {
 			return 0, false
 		}
-		if _, under := h.pathTo(issue, root, last-1, roots); !under {
+		if _, under := h.pathTo(issue, root, last, roots); under {
 			return last, true
 		}
 		event = last - 1
