@@ -81,18 +81,18 @@ const (
 	fixTypeAttribute     = "a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
 )
 
-// guardRun reads every pending migration of migrations through version, those recorded and those
-// of the superseded list left out, and refuses the run before it applies any where a statement of
-// them, or of a body they define or call, would build or rebuild an index of a table above the
-// store's bound or rewrite one, or is a form the guard cannot judge. It reads the catalog on conn,
-// whose session it pins under the run's Locking, a lock timeout tried again within the run's retry
-// budget.
-func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Locking, migrations []pgmigrate.Migration, recorded map[int]bool, version int) error {
+// guardRun reads every pending migration of migrations that selected admits, those recorded and
+// those of the superseded list left out, and refuses the run before it applies any where a
+// statement of them, or of a body they define or call, would build or rebuild an index of a table
+// above the store's bound or rewrite one, or is a form the guard cannot judge. It reads the catalog
+// on conn, whose session it pins under the run's Locking, a lock timeout tried again within the
+// run's retry budget.
+func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Locking, migrations []pgmigrate.Migration, recorded map[int]bool, selected func(int) bool) error {
 	superseded := s.supersededByVersion()
 	var pending []pgmigrate.Migration
 	for _, migration := range migrations {
-		if migration.Version > version {
-			break
+		if !selected(migration.Version) {
+			continue
 		}
 		if _, skip := superseded[migration.Version]; !skip && !recorded[migration.Version] {
 			pending = append(pending, migration)

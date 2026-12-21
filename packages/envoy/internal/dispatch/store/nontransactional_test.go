@@ -894,7 +894,7 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				boots = append(boots, keyRunner{name: boot.name, returned: booted})
 				go func() {
 					<-release
-					booted <- boot.booting.migrate(running, migrationFiles)
+					booted <- boot.booting.Migrate(running)
 				}()
 			}
 			close(release)
