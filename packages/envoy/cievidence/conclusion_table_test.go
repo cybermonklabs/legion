@@ -68,7 +68,7 @@ var classUsers = []string{
 	"internal/dispatch/delivery/measures/measures.go cancelled",
 	"internal/dispatch/delivery/model.go ProofOfCheckRun",
 	"internal/dispatch/delivery/measures/pipeline.go OutcomeOf",
-	"internal/dispatch/mergewindow/ready.go checkApproval",
+	"internal/dispatch/mergewindow/github_admission.go gitHubCheckRefusal",
 	"internal/dispatch/delivery/model.go passed",
 	"internal/dispatch/delivery/window_checks.go windowCheckResults",
 	"internal/dispatch/mergebot/landing.go Bot.sweepHeads",

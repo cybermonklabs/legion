@@ -36,7 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -404,11 +406,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
-			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
-			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
-		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),
-			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
+			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+			Rank:             mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
+		base := strings.Repeat("c", 40)
+		mergewindowtest.SetGitHubInputs(&pr, base)
+		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
+			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 4, Head: botHead, Kind: mergewindow.Free}}})
 		stepped.OnPass(t.Context(), repo)
 		stepped.Step(t.Context())
@@ -472,6 +475,30 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_ = window.Pass(t.Context())
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
+			const url = "https://github.com/acme/window/pull/5"
+			at := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: "acme/window", Number: 5, HeadSHA: fmt.Sprintf("%040d", 5), HeadRef: "work", BaseRef: "main",
+				State: "open", URL: url, CheckedAt: &at, AttributionComplete: true, AttributionSource: "none",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Refresh repairs an owed link or queue read, not ordinary eligibility.
+			ctx := t.Context()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				delivery.NewAttributor().WithMergeWindow([]string{"acme/window"}).QueueLinkedReads(b, []string{url})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
 			_ = window.Refresh(t.Context())
 		}},
 		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.Pass)", "merge_window", func(t *testing.T) {
@@ -644,7 +671,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).OpenPullRequests(t.Context(), "acme/bot-open-pull-requests")
 		}},
 		{"merge_bot_post_check", "the merge bot's post of its check run (Bot.Writes.PostCheck)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{})
+			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{}, nil)
 		}},
 		{"merge_bot_squash_merge", "the landing's squash merge of a pull request at its tested head (Bot.Writes.SquashMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.SquashMerge(t.Context(), "acme/bot-squash-merge", 34, fmt.Sprintf("%040d", 34), false)

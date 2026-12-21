@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,10 +30,8 @@ import (
 // passes on, and each read of the closed-pull control and the stack schema, is a gh subprocess,
 // which sends GitHub whatever credential gh is configured with, never the fixture's token. No App
 // private key is read by the test. Set DISPATCH_WINDOW_LIVE=1 to run it, and
-// DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion. Where a
-// repository's rules require a code owner's review, the pass also reads its CODEOWNERS file, the
-// members of each team it names and each subject's changed files through gh, and the test logs
-// each pull request's review rules and sets of owners as the window's snapshot then holds them.
+// DISPATCH_WINDOW_LIVE_REPOS to read other repositories than cybermonklabs/legion.
+// A targeted read also records GitHub's current review, checks and rules for the sampled heads.
 func TestWindowReconcileLive(t *testing.T) {
 	// Not parallel: its 4-minute verdict reads a complete pass's wall-clock time against real
 	// GitHub (testwait.Now), which the package's other tests running beside it would slow.
@@ -82,9 +79,6 @@ func TestWindowReconcileLive(t *testing.T) {
 		args := []string{"api", strings.TrimPrefix(r.URL.RequestURI(), "/"), "--include"}
 		var input []byte
 		kind := "rules"
-		if strings.HasSuffix(r.URL.Path, "/files") {
-			kind = "files"
-		}
 		if r.Method == http.MethodPost {
 			args = []string{"api", "graphql", "--include", "--input", "-"}
 			var err error
@@ -108,12 +102,8 @@ func TestWindowReconcileLive(t *testing.T) {
 				kind = "queue"
 			case strings.Contains(request.Query, "pullRequests(states:OPEN"):
 				kind = "open"
-			case strings.Contains(request.Query, "$cursor:String!"):
-				kind = "reviews"
-			case strings.Contains(request.Query, "object(expression:"):
-				kind = "codeowners"
-			case strings.Contains(request.Query, "team(slug:"):
-				kind = "team"
+			case strings.Contains(request.Query, "statusCheckRollup"):
+				kind = "readiness"
 			default:
 				kind = "direct"
 			}
@@ -165,9 +155,8 @@ func TestWindowReconcileLive(t *testing.T) {
 	}
 	fake.handle("POST /graphql", proxy)
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/{branch}", proxy)
-	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/files", proxy)
 	logger := slog.New(slog.NewJSONHandler(&metrics, nil))
-	run := func(repo string) {
+	run := func(repo string) *WindowReconcile {
 		t.Helper()
 		r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: false}, []string{repo}, logger)
 		// The pass runs on the production clock, with its waits, against real GitHub: its own
@@ -184,19 +173,15 @@ func TestWindowReconcileLive(t *testing.T) {
 			t.Fatalf("%s complete Pass took %s", repo, elapsed)
 		}
 		t.Logf("%s complete Pass: %s", repo, elapsed)
+		return r
 	}
-	// The pass writes a missing head row through REST reads of each pull request, which the proxy
-	// does not pass on, so the window would read no pull request: the head rows of the open pull
-	// requests GitHub's search answers approved, read through gh, stand in for them.
+	// The fixture does not forward REST head repair. Seed the open head rows for the sample.
 	for _, repo := range repos {
-		seedLiveHeads(t, ctx, pool, repo)
+		numbers := seedLiveHeads(t, ctx, pool, repo)
+		liveObservedReadiness(t, ctx, run(repo), repo, numbers)
 	}
-	for _, repo := range repos {
-		run(repo)
-	}
-	// A real closed pull request's retained approval, absent from the open list, exercises a
-	// direct read without changing any production GitHub state; the read finds it closed, so it
-	// leaves the retained set, and the next pass reads it no more.
+	// A closed pull request with a retained positive observation is absent from the open list.
+	// It must receive a direct read that marks the retained head closed.
 	for _, repo := range repos {
 		body, err := exec.CommandContext(ctx, "gh", "api", "repos/"+repo+"/pulls?state=closed&per_page=1").Output()
 		if err != nil {
@@ -204,58 +189,81 @@ func TestWindowReconcileLive(t *testing.T) {
 		}
 		var closed []struct {
 			Number int `json:"number"`
+			Head   struct {
+				SHA string `json:"sha"`
+			} `json:"head"`
 		}
-		if err := json.Unmarshal(body, &closed); err != nil || len(closed) != 1 {
+		if err := json.Unmarshal(body, &closed); err != nil || len(closed) != 1 || closed[0].Head.SHA == "" {
 			t.Fatalf("closed-pull direct-read control: %s, %v", body, err)
 		}
 		if _, err := pool.Exec(ctx, `
-			insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
-			values ($1, $2, 'live-direct-control', 1, 'APPROVED', 'unknown', now()) on conflict do nothing`, repo, closed[0].Number); err != nil {
+			insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+			values ($1, $2, $3, '{"review":"APPROVED"}')`, repo, closed[0].Number, closed[0].Head.SHA); err != nil {
 			t.Fatal(err)
 		}
 		run(repo)
-		var left int
-		if err := pool.QueryRow(ctx, `select count(*) from pull_request_reviews where repo = $1 and number = $2`, repo, closed[0].Number).Scan(&left); err != nil || left != 0 {
-			t.Fatalf("the closed #%d keeps %d reviews after its direct read (%v), want none", closed[0].Number, left, err)
+		var left bool
+		if err := pool.QueryRow(ctx, `
+			select closed_head is distinct from head_sha from pull_request_window_facts
+			where repo = $1 and number = $2`, repo, closed[0].Number).Scan(&left); err != nil || left {
+			t.Fatalf("the direct read left #%d eligible for retained reads: %t (%v)", closed[0].Number, left, err)
 		}
 	}
 	if _, ok := captures["direct"]; !ok {
 		t.Fatal("direct-read control did not issue a query")
 	}
-	for _, repo := range repos {
-		liveReviewRules(t, ctx, pool, repo)
-	}
 	captures["stack_schema"] = liveStackSchema(t, ctx, repos)
 	t.Logf("captured %d real GitHub calls in %s", len(calls), out)
 }
 
-// liveReviewRules logs each pull request of repo's window snapshot with the review rules of its
-// base and its sets of owners, and fails t where the rules require a code owner's review and the
-// pass recorded no read of the CODEOWNERS file.
-func liveReviewRules(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
+func liveObservedReadiness(t *testing.T, ctx context.Context, r *WindowReconcile, repo string, numbers []int) {
 	t.Helper()
-	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, repo, time.Now())
+	if len(numbers) == 0 {
+		t.Fatalf("%s: no open pull requests with approval to sample", repo)
+	}
+	scope, err := settingRepo(repo)
 	if err != nil {
-		t.Fatalf("load %s's snapshot: %v", repo, err)
+		t.Fatal(err)
 	}
-	owned := false
-	for _, p := range s.PullRequests {
-		owned = owned || p.ReviewRules.CodeOwners
-		t.Logf("%s#%d at %s: review rules %+v, code owners %+v, code owners unread %t", repo, p.Number, p.Head, p.ReviewRules, p.CodeOwners,
-			slices.Contains(p.Unread, mergewindow.UnreadCodeOwners))
+	before, err := ReadWindow(ctx, r.pool, repo)
+	if err != nil || before.Repository == nil || before.Repository.DefaultBranch == "" {
+		t.Fatalf("%s ordinary read did not supply a default branch: %v, %v", repo, before.Repository, err)
 	}
-	if !owned {
-		return
+	target := windowReadinessRepo{windowRepo: scope, trunk: before.Repository.DefaultBranch}
+	if err := r.readReadinessBatch(ctx, target, numbers, &windowPassCost{}); err != nil {
+		t.Fatalf("%s targeted readiness read: %v", repo, err)
 	}
-	var path, unread string
-	if err := pool.QueryRow(ctx, `select path, unread from merge_window_code_owners where repo = $1`, repo).Scan(&path, &unread); err != nil || unread != "" {
-		t.Errorf("%s requires a code owner's review, and its CODEOWNERS read is %q, unread %q (%v); want a read", repo, path, unread, err)
+	after, err := ReadWindow(ctx, r.pool, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withRules := 0
+	for _, p := range after.PullRequests {
+		if !slices.Contains(numbers, p.Head.Number) {
+			continue
+		}
+		if p.Facts == nil || p.Facts.GitHubReadiness == nil {
+			t.Fatalf("%s#%d has no current GitHub observation", repo, p.Head.Number)
+		}
+		o := p.Facts.GitHubReadiness
+		if o.Head != p.Head.HeadSHA || o.BaseRef != p.Head.BaseRef || o.ReadAt.IsZero() || o.Review == "" || o.Conflict == "" {
+			t.Fatalf("%s#%d has incomplete GitHub readiness: %+v", repo, p.Head.Number, o)
+		}
+		if o.Rules != nil {
+			if o.Rules.Ref != target.trunk || o.HeadChecks == nil || o.HeadChecks.Commit != o.Head {
+				t.Fatalf("%s#%d has rules or checks for the wrong branch or head: %+v", repo, p.Head.Number, o)
+			}
+			withRules++
+		}
+		t.Logf("%s#%d at %s: review %s, conflict %s, rules %+v", repo, p.Head.Number, o.Head, o.Review, o.Conflict, o.Rules)
+	}
+	if withRules == 0 {
+		t.Fatalf("%s: no sampled pull request supplied effective rules and checks at its head", repo)
 	}
 }
 
-// seedLiveHeads writes the head rows of the five open pull requests of repo that GitHub's search
-// answers approved, as gh reads them, so the window reads them and the pass reads their files.
-func seedLiveHeads(t *testing.T, ctx context.Context, pool *store.Pool, repo string) {
+// seedLiveHeads seeds the open approvals sampled by the targeted read.
+func seedLiveHeads(t *testing.T, ctx context.Context, pool *store.Pool, repo string) []int {
 	t.Helper()
 	body, err := exec.CommandContext(ctx, "gh", "pr", "list", "-R", repo, "--search", "review:approved", "--limit", "5",
 		"--json", "number,headRefOid,headRefName,baseRefName").Output()
@@ -271,12 +279,15 @@ func seedLiveHeads(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	if err := json.Unmarshal(body, &pulls); err != nil {
 		t.Fatalf("%s's approved pull requests: %s, %v", repo, body, err)
 	}
+	numbers := make([]int, 0, len(pulls))
 	for _, p := range pulls {
 		head := PullRequestHead{Repo: repo, Number: p.Number, HeadSHA: p.Head, HeadRef: p.HeadRef, BaseRef: p.BaseRef, State: "open"}
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 			t.Fatalf("seed the head row of %s#%d: %v", repo, p.Number, err)
 		}
+		numbers = append(numbers, p.Number)
 	}
+	return numbers
 }
 
 // liveStackSchema captures GitHub's GraphQL schema of a pull request's stack, which the list and

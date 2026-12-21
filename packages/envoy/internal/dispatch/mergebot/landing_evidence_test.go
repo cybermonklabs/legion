@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cireports"
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
@@ -16,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestMergeBotKeepsKnownFailuresWhenGroupSelectionIsMissing(t *testing.T) {
@@ -33,7 +37,6 @@ func TestMergeBotKeepsKnownFailuresWhenGroupSelectionIsMissing(t *testing.T) {
 			if len(st.Members) < 2 || st.Members[0].Number != 1 || st.Members[1].Number != 2 {
 				t.Fatalf("want #1 and #2 as the first two members, got %+v", st.Members)
 			}
-			requireLegionVerification(r)
 			attachIssueTeller(t, r)
 			for i := range r.readiness.Snapshot.PullRequests {
 				pr := &r.readiness.Snapshot.PullRequests[i]
@@ -45,7 +48,9 @@ func TestMergeBotKeepsKnownFailuresWhenGroupSelectionIsMissing(t *testing.T) {
 				if issue != "TEST-1" || head != fmt.Sprintf("head-%d", number) || (number != tc.failed && number != tc.missing) {
 					return mergebot.IssueResults{}, fmt.Errorf("unexpected issue read: %s #%d at %s", issue, number, head)
 				}
-				return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
+				result := acceptedIssueResults()
+				result.GroupChecks = []mergebot.GroupTargetCheck{{Block: block, Target: label}}
+				return result, nil
 			}
 			failedHead := fmt.Sprintf("head-%d", tc.failed)
 			seedFailedGroupEvidence(t, r, st, citarget.GroupMember{Number: tc.failed, Head: failedHead}, label)
@@ -98,21 +103,23 @@ func TestMergeBotKeepsKnownFailuresWhenALaterMemberIsNotReady(t *testing.T) {
 	const block, label = "group-check", "//pkg:mixed"
 	r, g := newLandingRig(t)
 	st := r.first(t)
-	requireLegionVerification(r)
+	attachIssueTeller(t, r)
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
 		switch pr.Number {
 		case 1:
-			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "ACME-1"
+			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
 		case 2:
 			pr.Draft = true
 		}
 	}
 	r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
-		if issue != "ACME-1" || head != "head-1" || number != 1 {
+		if issue != "TEST-1" || head != "head-1" || number != 1 {
 			return mergebot.IssueResults{}, fmt.Errorf("unexpected issue read: %s #%d at %s", issue, number, head)
 		}
-		return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
+		result := acceptedIssueResults()
+		result.GroupChecks = []mergebot.GroupTargetCheck{{Block: block, Target: label}}
+		return result, nil
 	}
 	seedFailedGroupEvidence(t, r, st, citarget.GroupMember{Number: 1, Head: "head-1"}, label)
 	holdNewStagings(r)
@@ -201,6 +208,7 @@ func TestMergeBotLandsDirectExcludesAReviewRefusedStackLayer(t *testing.T) {
 	g.reviewDecisions = map[int]string{2: "REVIEW_REQUIRED", 3: "APPROVED"}
 	g.pending = 1
 	r.step(t)
+	r.landSteps(t, g, 1)
 	if len(g.requests) != 1 {
 		t.Fatalf("stack merge requests = %v, want one pending request", g.requests)
 	}
@@ -252,22 +260,19 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				head := strings.Repeat("b", 40)
 				fixture.group.Members[1].Head = head
 				pr := &fixture.readiness.Snapshot.PullRequests[1]
-				pr.Head, pr.FactsHead, pr.ChecksHead, pr.Approvals[0].Commit = head, head, head, head
+				pr.Head = head
+				pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
+				setStagingGitHubInputs(pr, fixture.readiness.Snapshot.BaseSHA)
 				fixture.readiness.Evaluation.Admissions[1].Head = head
+				usePostingGate(t, fixture, "TEST-1", head, block, label, row.name == "agent_recorded_not_group")
 			}
 			r, g := startLandingRig(t, fixture)
 			st := r.first(t)
 			push := st.Pushes[len(st.Pushes)-1]
 			checkedHead := st.Members[1].Head
-			requireLegionVerification(r)
-			issueKey := "ACME-2"
-			if useGate {
-				issueKey = "TEST-1"
-				usePostingGate(t, r, issueKey, checkedHead, block, label, row.name == "agent_recorded_not_group")
-			}
-			if row.name == "failure_comment" || row.name == "selection_missing" {
+			const issueKey = "TEST-1"
+			if !useGate {
 				attachIssueTeller(t, r)
-				issueKey = "TEST-1"
 			}
 			for i := range r.readiness.Snapshot.PullRequests {
 				pr := &r.readiness.Snapshot.PullRequests[i]
@@ -278,12 +283,14 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			if !useGate {
 				r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 					if row.name == "selection_missing" && number != 2 {
-						return mergebot.IssueResults{Read: true}, nil
+						return acceptedIssueResults(), nil
 					}
 					if issue != issueKey || (number != 2 && !(row.name == "atomic_failure" && number == 3)) || head != fmt.Sprintf("head-%d", number) {
 						return mergebot.IssueResults{}, fmt.Errorf("wrong issue read: %s #%d at %s", issue, number, head)
 					}
-					return mergebot.IssueResults{Read: true, GroupChecks: []mergebot.GroupTargetCheck{{Block: block, Target: label}}}, nil
+					result := acceptedIssueResults()
+					result.GroupChecks = []mergebot.GroupTargetCheck{{Block: block, Target: label}}
+					return result, nil
 				}
 			}
 			members := make([]citarget.GroupMember, 0, len(st.Members))
@@ -354,6 +361,8 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 			r.step(t)
 			if row.wantMerge {
+				// Later units re-read their GitHub observations at the base the previous unit made.
+				r.landSteps(t, g, len(st.Members)-1)
 				if len(g.merges()) != 4 || g.check(checkedHead) != "success" || !landed(t, r) {
 					t.Fatalf("the group did not land: merges=%v checks=%v logs=%s", g.merges(), g.posts(), r.logs.String())
 				}
@@ -419,6 +428,9 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 			if row.name == "other_members_restage" {
 				r.step(t)
+				if len(g.merges()) != 0 || len(g.posts()) != 0 || r.first(t).EndedAt.IsZero() {
+					t.Fatalf("the failed staging was reused: merges=%v posts=%v", g.merges(), g.posts())
+				}
 				stages := r.all(t)
 				if len(stages) != 2 || !slices.EqualFunc(stages[1].Members, append(slices.Clone(st.Members[:1]), st.Members[2:]...),
 					func(x, y mergebot.Member) bool { return x.Number == y.Number && x.Head == y.Head }) {
@@ -435,6 +447,7 @@ func usePostingGate(t *testing.T, r *stagingRig, issue, head, block, label strin
 	defer restore()
 	ctx := t.Context()
 	deps := attachIssueTeller(t, r)
+	deps.Attributor = delivery.NewAttributor()
 	project := "TEST"
 	if _, err := r.p.Exec(ctx, `update projects set default_repo=$2 where key=$1`, project, stagingRepo); err != nil {
 		t.Fatal(err)
@@ -442,7 +455,29 @@ func usePostingGate(t *testing.T, r *stagingRig, issue, head, block, label strin
 	if err := delivery.UpsertPullRequestHead(ctx, r.p, nil, delivery.PullRequestHead{
 		Repo: stagingRepo, Number: 2, HeadSHA: head, HeadRef: "branch-2", BaseRef: botBranch,
 		IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, State: "open",
-		URL: fmt.Sprintf("https://github.com/%s/pull/2", stagingRepo),
+		CheckedAt: new(botPassAt),
+		URL:       fmt.Sprintf("https://github.com/%s/pull/2", stagingRepo),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Exec(ctx, `insert into design_gate_publications(issue,published_at,open,open_present) values($1,now(),true,true)`, issue); err != nil {
+		t.Fatal(err)
+	}
+	acceptor := model.Actor{Kind: "session", ID: "legion-daemon:TEST", Proven: true}
+	if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
+		if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+			ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
+			Tasks: []workflowstore.PlanTask{{ID: "build", Steps: []string{"acceptance:owner"}}},
+		}, acceptor, botPassAt); err != nil {
+			return err
+		}
+		_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: uuid.NewString(), Issue: issue, Task: new("build"), Place: new(1),
+			Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+			StartedAt: new(botPassAt), EndedAt: new(botPassAt), Result: new(workflowstore.ResultPassed), EndCommit: new(head),
+			PullRequest: &workflowstore.StepPullRequest{Repo: stagingRepo, Number: 2},
+		}, acceptor, botPassAt)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

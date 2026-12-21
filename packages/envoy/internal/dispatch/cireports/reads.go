@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/citarget"
 )
 
@@ -34,8 +36,10 @@ const targetEvidenceRead = reportProjection + reportCommit + ` and r.target=$3
 union all ` + selectionProjection + reportCommit + ` and r.target=$3
 union all ` + overflowProjection + ` and (m.kind='selection' or m.target=$3)`
 
-const groupMemberAt = reportCommit + `
-	and h.header->>'event_name'='push' and (h.header->>'ref') like 'refs/heads/automation/merge-bot/%'
+const stagingPushAt = reportCommit + `
+	and h.header->>'event_name'='push' and (h.header->>'ref') like 'refs/heads/automation/merge-bot/%'`
+
+const groupMemberAt = stagingPushAt + `
 	and h.header->'members' @> jsonb_build_array(jsonb_build_object('number',$5::bigint,'head',$6::text))`
 
 // Both group reads select exactly the same staging selection reports.
@@ -49,6 +53,33 @@ union all ` + overflowProjection + ` and (m.kind='selection' or m.target=$7)`
 type GroupRun struct {
 	Repository, Commit string
 	ID, Attempt        int64
+}
+
+// GroupRevision counts the immutable evidence for a staging run. Each intake
+// transaction appends its header and rows together, or appends an overflow mark.
+type GroupRevision struct {
+	reports, selections, overflow int64
+}
+
+// ReadGroupRevision reads all three counts in one statement.
+func ReadGroupRevision(ctx context.Context, q Querier, run GroupRun) (GroupRevision, error) {
+	rows, err := q.Query(ctx, `select
+		(select count(*) from ci_target_reports h`+stagingPushAt+` and h.run_id=$3 and h.run_attempt=$4),
+		(select count(*) from ci_selection_reports h`+stagingPushAt+` and (h.header->>'run_id')::bigint=$3 and (h.header->>'run_attempt')::bigint=$4),
+		(select count(*) from ci_report_overflow m where lower(m.repository)=$1 and m.commit_sha=$2)`,
+		strings.ToLower(run.Repository), run.Commit, run.ID, run.Attempt)
+	if err != nil {
+		return GroupRevision{}, fmt.Errorf("read group evidence revision at %s: %w", run.Commit, err)
+	}
+	revision, err := pgx.CollectExactlyOneRow(rows, func(row pgx.CollectableRow) (GroupRevision, error) {
+		var revision GroupRevision
+		err := row.Scan(&revision.reports, &revision.selections, &revision.overflow)
+		return revision, err
+	})
+	if err != nil {
+		return GroupRevision{}, fmt.Errorf("read group evidence revision at %s: %w", run.Commit, err)
+	}
+	return revision, nil
 }
 
 // GroupEvidenceAt reads a reached target's evidence only from the staged member's run and

@@ -13,7 +13,7 @@ import (
 
 func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"ready_control", "recovers", "still_not_ready", "unreadable_results", "unread_results", "unreadable_checks", "missing_member"} {
+	for _, kind := range []string{"ready_control", "recovers", "still_not_ready", "unreadable_results", "unread_results", "unreadable_checks", "failed_check_not_listed", "missing_member"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newStagingRig(t)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -32,7 +32,8 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 				if readErr {
 					return mergebot.IssueResults{}, errors.New("gate read unavailable")
 				}
-				out := mergebot.IssueResults{Read: !unread}
+				out := acceptedIssueResults()
+				out.Read = !unread
 				if failed {
 					out.Failing = []string{"before_merge"}
 				}
@@ -59,7 +60,11 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 				failed, unread = false, true
 			case "unreadable_checks":
 				failed = false
-				pr.Unread = []string{mergewindow.UnreadChecks}
+				pr.GitHubReadiness.HeadChecks = nil
+			case "failed_check_not_listed":
+				failed = false
+				pr.GitHubReadiness.HeadChecks.Contexts[1].Conclusion = "FAILURE"
+				r.readiness.Evaluation.Admissions = nil
 			case "missing_member":
 				failed = false
 				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
@@ -73,6 +78,11 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			}
 			if st.Verdict != want {
 				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
+			}
+			if kind == "failed_check_not_listed" {
+				if got := departures(t, r, st.ID)[1].test; got != "check_not_passed: pr-title" {
+					t.Fatalf("staging departure reason = %q; want check_not_passed: pr-title", got)
+				}
 			}
 			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results") && reads == 0 {
 				t.Fatal("the conclusion reused old readiness without a fresh issue-result read")
@@ -111,9 +121,9 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 	r.b.Results = func(_ context.Context, issue, _, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 		if issue != "CLAIM-1" || number != 1 {
 			t.Errorf("the conclusion asked for %s on #%d, want CLAIM-1 on #1", issue, number)
-			return mergebot.IssueResults{Read: true}, nil
+			return acceptedIssueResults(), nil
 		}
-		return mergebot.IssueResults{Read: true, Failing: []string{"before_merge"}}, nil
+		return acceptedIssueResults("before_merge"), nil
 	}
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)

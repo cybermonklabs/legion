@@ -45,7 +45,7 @@ func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *t
 	t.Run("single pull requests", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		restartReading(r, landingChanges{landingGitHub: g, workflow: map[int]bool{2: true}})
-		r.step(t)
+		r.landSteps(t, g, 4)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 			t.Fatalf("merges = %v, want %v; staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
@@ -57,9 +57,7 @@ func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *t
 	t.Run("a stack whose lower layer changes a workflow", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		restartReading(r, landingChanges{landingGitHub: g, workflow: map[int]bool{2: true}})
-		for range 3 {
-			r.step(t)
-		}
+		r.landSteps(t, g, 3)
 		want := []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 			t.Fatalf("merges = %v, want %v; staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
@@ -74,7 +72,7 @@ func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *t
 func TestMergeBotLandMergesAUnitThatChangesNoWorkflowWithThePlainProfile(t *testing.T) {
 	r, g := newLandingRig(t)
 	restartReading(r, landingChanges{landingGitHub: g})
-	r.step(t)
+	r.landSteps(t, g, 4)
 	if !landed(t, r) || !slices.Equal(g.workflows, []bool{false, false, false, false}) || !slices.Equal(g.prepared, g.workflows) {
 		t.Fatalf("merges %v asked for workflows %v and their grants for %v; want four plain merges", g.merges(), g.workflows, g.prepared)
 	}
@@ -151,6 +149,9 @@ func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
 			before := reads
 			row.change(g)
 			r.step(t)
+			if row.name == "control: nothing changed" {
+				r.landSteps(t, g, 3)
+			}
 			if reads == before {
 				t.Fatal("the next step read no change list again")
 			}

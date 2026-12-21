@@ -279,6 +279,9 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 // own context (unitContext), with its merge's credential minted before its journal row and its
 // posts (PrepareMerge).
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
+	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		return false, "", nil
+	}
 	// The change lists are read first, so the reads of main and of the members below are the last
 	// reads before the post and the merge. A unit whose change list cannot be read writes nothing
 	// and waits for a later step: no merge takes a profile its read did not decide.
@@ -309,13 +312,20 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
 			return false, "", l.failFor(ctx, m, "member head, state or base changed")
 		}
+		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
+			return false, "", nil
+		}
 	}
-	// Facts can change while GitHub merges the unit before.
-	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
-	if err != nil || input != seen.evaluation.InputFingerprint {
+	bases := mergewindow.BaseHeads(seen.snapshot)
+	checkInputs, err := l.captureLandingGuard(ctx, &seen, rest, prs, bases)
+	if errors.Is(err, errLandingWaits) {
+		return false, "", nil
+	}
+	if err != nil {
 		return false, "", err
 	}
-	if ready, err := l.recheckMembers(ctx, seen, rest, first); err != nil || !ready {
+	recheck, err := l.recheckMembers(ctx, seen, rest, prs, bases)
+	if err != nil {
 		return false, "", err
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
@@ -332,6 +342,21 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		}
 		mainAt = head
 	}
+	// The tested tree may still be valid after a base move, but the observations on
+	// the old base are not. Wait for a new evaluation before posting any success.
+	if head != seen.snapshot.BaseSHA {
+		return false, "", nil
+	}
+	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
+	if err != nil || input != seen.evaluation.InputFingerprint {
+		return false, "", err
+	}
+	if ready, err := l.finishRecheck(ctx, rest, recheck); err != nil || !ready {
+		return false, "", err
+	}
+	guard := func(ctx context.Context) error {
+		return checkInputs(ctx, recheck.targets)
+	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", nil
 	}
@@ -340,24 +365,52 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
+	if err := guard(ctx); err != nil {
+		if errors.Is(err, errLandingWaits) {
+			err = nil
+		}
+		return false, "", err
+	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {
 		return false, "", err
 	}
 	for _, m := range unit {
+		remaining := l.b.readinessRemaining(l.s.Repo, &seen)
+		if remaining <= 0 {
+			return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
+		}
 		// A sweep's later read of this head must not take it as clear on what it read before.
 		delete(l.b.sweep[l.s.Repo], m.Head)
-		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
+		send, cancel := context.WithTimeout(githubrate.WithCaller(ctx, GitHubCaller), remaining)
+		_, err := l.writes.PostCheck(send, l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
+		cancel()
+		if errors.Is(err, errLandingWaits) {
+			return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", nil)
+		}
+		if err != nil {
 			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
 		}
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
 	}
-	if stack {
-		return l.mergeStack(ctx, unit, id, mainAt, workflows)
+	remaining := l.b.readinessRemaining(l.s.Repo, &seen)
+	if remaining <= 0 {
+		return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
 	}
-	commit, err := l.writes.SquashMerge(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
+	send, cancelSend := context.WithTimeout(githubrate.WithCaller(ctx, GitHubCaller), remaining)
+	defer cancelSend()
+	if err := guard(send); err != nil {
+		if errors.Is(err, errLandingWaits) {
+			err = nil
+		}
+		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
+	}
+	if stack {
+		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
+	}
+	commit, err := l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, workflows)
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
 	}
@@ -400,9 +453,9 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 // workflows chooses the merge's profile (membersChangeWorkflows). If there is no recorded
 // request, continue only from a whole unit found done on the commit chain in its journal.
 // Otherwise stop the group and clear successes on heads that did not merge.
-func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
+func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
-	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
+	request, err := l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, workflows)
 	if err == nil {
 		err = l.store.RecordStackMerge(ctx, id, request)
 	} else {
@@ -656,7 +709,7 @@ func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeActio
 // merged layer's squash commit and landing time.
 func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, a MergeAction, layers, unmerged []MergeLayer, reason string, run int64) error {
 	for _, layer := range unmerged {
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason)); err != nil {
+		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, mergeBotPost(a.ID, layer.Head, false, reason), nil); err != nil {
 			return err
 		}
 	}
@@ -970,7 +1023,7 @@ func (b *Bot) sweepHeads(ctx context.Context, reads LandReads, writes LandWrites
 			continue
 		}
 		post := notMergedPost(h.Head, "merge-bot-sweep-"+strconv.Itoa(h.Number), "no merge of the merge bot holds this success")
-		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post); err != nil {
+		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {
 			return false, err
 		}
 		progress[h.Head] = headFailed

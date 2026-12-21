@@ -6,44 +6,70 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// recheckMembers reads readiness before each merge and staging evidence before
-// the first. An incomplete selection or later readiness stop does not erase a known failed check.
-func (l *landing) recheckMembers(ctx context.Context, seen evaluated, members []Member, first bool) (bool, error) {
+type landingRecheck struct {
+	unready      Member
+	readinessErr error
+	left         []StagingLeft
+	incomplete   bool
+	targets      []GroupTargetProof
+}
+
+// recheckMembers checks the remaining members and their staging evidence before
+// each merge. finishRecheck records departures after the base and window input
+// have been checked.
+func (l *landing) recheckMembers(ctx context.Context, seen evaluated, members []Member, prs map[int]mergewindow.PullRequest, bases map[string]string) (landingRecheck, error) {
+	var checked landingRecheck
+	for i, m := range members {
+		pr := prs[m.Number]
+		results, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+		if err != nil {
+			checked.unready, checked.readinessErr = m, err
+			break
+		}
+		if len(results.GroupChecks) != 0 {
+			checked.targets = append(checked.targets, GroupTargetProof{Member: &members[i], Checks: results.GroupChecks})
+		}
+	}
 	_, run := stagingPushPosition(l.s.Pushes)
-	var left []StagingLeft
-	incomplete := false
-	for _, m := range members {
-		results, err := l.b.landingMemberReady(ctx, l.s, seen, m)
-		if errors.Is(err, errLandingWaits) {
-			return false, nil
+	failures, current, err := l.store.GroupTargetFailures(ctx, l.s.Repo, l.s.SHA, run, checked.targets)
+	if err != nil {
+		return landingRecheck{}, err
+	}
+	if !current {
+		checked.readinessErr = errLandingWaits
+		return checked, nil
+	}
+	for _, failure := range failures {
+		m := failure.Member
+		if checked.left == nil {
+			checked.left = make([]StagingLeft, 0, len(failures))
 		}
-		if err != nil {
-			return false, l.failFor(ctx, m, err.Error(), left...)
-		}
-		if !first || len(results.GroupChecks) == 0 {
-			continue
-		}
-		checks, complete, err := l.store.GroupTargetFailures(ctx, l.s.Repo, l.s.SHA, run, m, results.GroupChecks)
-		if err != nil {
-			return false, err
-		}
-		if complete && len(checks) == 0 {
-			continue
-		}
-		if left == nil {
-			left = make([]StagingLeft, 0, len(members))
-		}
-		if !complete {
-			incomplete = true
+		if failure.SelectionMissing {
+			checked.incomplete = true
 			l.b.log().ErrorContext(ctx, "dispatch: merge bot: the staging run sent no selection report for a member",
 				"repo", l.s.Repo, "staging", l.s.ID, "number", m.Number, "head", m.Head, "run", run)
 			continue
 		}
-		left = append(left, stagingLeft(l.s, m, LeftGroupCheckFailed, run, strings.Join(checks, ", ")))
+		checked.left = append(checked.left, stagingLeft(l.s, *m, LeftGroupCheckFailed, run, strings.Join(failure.Blocks, ", ")))
 	}
-	if incomplete {
+	return checked, nil
+}
+
+// finishRecheck keeps known failed checks when another member is not ready or
+// the run's selection is incomplete.
+func (l *landing) finishRecheck(ctx context.Context, members []Member, checked landingRecheck) (bool, error) {
+	if errors.Is(checked.readinessErr, errLandingWaits) {
+		return false, nil
+	}
+	left := checked.left
+	if checked.readinessErr != nil {
+		return false, l.failFor(ctx, checked.unready, checked.readinessErr.Error(), left...)
+	}
+	if checked.incomplete {
+		_, run := stagingPushPosition(l.s.Pushes)
 		// Known failures are in member order. Give every other member a neutral
 		// departure, so FailLanding also defers this exact group.
 		known := left

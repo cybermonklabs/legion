@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // ErrCheckWriteBudget is a definite refusal before a check write reaches GitHub.
@@ -20,7 +21,8 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 // unit changes a file under .github/workflows/, which GitHub refuses to merge without workflows
 // write.
 type LandWrites interface {
-	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	// beforeSend, when present, authorizes the post after the writer has its grant and budget.
+	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	// PrepareMerge answers ctx carrying the credential of repo's next merge call, SquashMerge or
 	// MergeStack on that context with the same workflows, taken now: the landing takes it before
 	// its success post, so no credential request stands between the post and the merge.
@@ -175,8 +177,31 @@ func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
 
+// LandingObservation is the current evidence on one open head. IssueKey is
+// empty only when the current claim was read and named no issue.
+type LandingObservation struct {
+	GitHub            *mergewindow.GitHubReadiness
+	IssueKey, HeadRef string
+}
+
+type GroupTargetProof struct {
+	Member *Member
+	Checks []GroupTargetCheck
+}
+
+type GroupTargetFailure struct {
+	Member           *Member
+	Blocks           []string
+	SelectionMissing bool
+}
+
 // LandStore is the landing's records: its merge journal and its end.
 type LandStore interface {
+	// LandingObservations reads current GitHub evidence and issue claims together.
+	// A missing row means either the observation or the claim is unread.
+	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]LandingObservation, error)
+	// IssueRevisions reads the current revisions of the gate inputs for these issues.
+	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 	// Merges is every row of staging's journal, oldest first.
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	// UnsettledMerges is every unit row of repo's journal, of any staging, that is not settled.
@@ -213,8 +238,8 @@ type LandStore interface {
 	FailLanding(context.Context, string, uuid.UUID, string, []StagingLeft) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
-	// GroupTargetFailures returns the reached check block IDs not proved by this member's
-	// exact staging run. Complete is false when the run's selection cannot be read.
-	GroupTargetFailures(ctx context.Context, repo, commit string, run int64, member Member, checks []GroupTargetCheck) (failed []string, complete bool, err error)
+	// GroupTargetFailures reads all members' evidence in one snapshot. Current is
+	// false when an intake commit made that snapshot stale during the proof.
+	GroupTargetFailures(ctx context.Context, repo, commit string, run int64, proofs []GroupTargetProof) (failures []GroupTargetFailure, current bool, err error)
 	RecordLandingDeparture(context.Context, StagingLeft) error
 }
