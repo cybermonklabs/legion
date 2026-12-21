@@ -12,11 +12,12 @@ import (
 )
 
 // TestTheModelTableReadsEachModelsEntry reads the model table under testdata, in the form a
-// deployment's configuration writes it, by its path. Every key of a model reaches its entry, a key
-// the table omits leaves its default (an unknown window, no remote compaction), and each role
-// resolves, in order and at its effort, to models the table lists. A copy with a misspelled key, an
-// api agentloop does not call, or a provider with no api is refused when it is read; the last two
-// are refused too when the table is decoded inside another configuration, as harness.models is.
+// deployment's configuration writes it, by its path. Every key of a model reaches its entry, and
+// tool_changes its agentloop model too; a key the table omits leaves its default (an unknown
+// window, no remote compaction, no tool changes), and each role resolves, in order and at its
+// effort, to models the table lists. A copy with a misspelled key, an api agentloop does not call,
+// or a provider with no api is refused when it is read; the last two are refused too when the
+// table is decoded inside another configuration, as harness.models is.
 func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 	t.Parallel()
 	fixture := filepath.Join("testdata", "models.yml")
@@ -38,10 +39,15 @@ func TestTheModelTableReadsEachModelsEntry(t *testing.T) {
 	want := ModelEntry{Price: agentloop.Price{Input: 1.25, Output: 10, CacheWrite: 1.5, CacheRead: 0.125},
 		Vision: true, ImageLimit: 50, RemoteCompaction: true, ContextWindow: 922000}
 	if got := d.Entry(Route{Provider: "openai-codex", Model: "gpt-6.1-sol"}); got != want {
-		t.Errorf("gpt-6.1-sol's entry %+v; want every key the table writes: %+v", got, want)
+		t.Errorf("gpt-6.1-sol's entry %+v; want every key the table writes, and no tool changes: %+v", got, want)
 	}
-	if opus := d.Entry(Route{Provider: "anthropic", Model: "claude-opus-5"}); opus.ContextWindow != 0 || opus.RemoteCompaction || !opus.Vision {
-		t.Errorf("claude-opus-5's entry %+v; want vision, an unknown window and no remote compaction", opus)
+	if opus := d.Entry(Route{Provider: "anthropic", Model: "claude-opus-5"}); opus.ContextWindow != 0 || opus.RemoteCompaction || !opus.ToolChanges || !opus.Vision {
+		t.Errorf("claude-opus-5's entry %+v; want vision, tool changes, an unknown window and no remote compaction", opus)
+	}
+	for model, takes := range map[Route]bool{{Provider: "anthropic", Model: "claude-opus-5"}: true, {Provider: "openai-codex", Model: "gpt-6.1-sol"}: false} {
+		if m, err := d.Model(model); err != nil || m.ToolChanges != takes {
+			t.Errorf("%s's agentloop model %+v, %v; want ToolChanges %t", model, m, err, takes)
+		}
 	}
 	for role := range d.Roles {
 		routes, err := d.Resolve(Definition{Name: "fixture", Models: []string{"@" + role}})

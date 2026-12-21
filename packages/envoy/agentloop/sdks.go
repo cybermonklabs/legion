@@ -18,6 +18,9 @@ type AnthropicSDK interface {
 	Options(effort string) provider.ProviderOption
 	CacheMark() provider.ProviderOption
 	IsCacheMark(option provider.ProviderOption) bool
+	// ToolChanges is the option of a mid-conversation system message that withdraws the tools
+	// removed and offers the tools added again, in that order.
+	ToolChanges(removed, added []string) provider.ProviderOption
 	// Content is a new reader of one Messages API stream's content blocks.
 	Content() AnthropicContent
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	aisdk "github.com/grafana/ai-sdk"
@@ -60,6 +61,9 @@ type CallRequest struct {
 	// must do with them (doc.go, "One call").
 	Tools      []ToolSpec
 	ToolChoice ToolChoice
+	// ToolChanges limit the tools the model may call from a point in the conversation on,
+	// without changing Tools (ToolChange; doc.go, "Fewer tools").
+	ToolChanges []ToolChange
 	// Final is the JSON schema the reply must be exactly one object of, held to the strict subset
 	// as a Run's Final is, and read back as CallResult.Value where the reply calls no tool. On
 	// anthropic-messages and azure-anthropic a call that offers the model a tool carries no
@@ -128,11 +132,16 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err := req.validate(); err != nil {
 		return CallResult{}, err
 	}
+	plan, err := req.toolPlan()
+	if err != nil {
+		return CallResult{}, err
+	}
 	c, err := newCaller(callSpec{
 		model: req.Model, system: req.System, history: req.History, input: req.Input,
 		noCache: req.NoCache, final: req.Final, outputTokens: req.OutputTokens, time: req.Time,
 		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
 		onText: req.OnText, onWait: req.OnWait, log: req.Log, clock: req.Clock, base: req.base, blocks: true,
+		places: len(plan.systems) > 0,
 	})
 	if err != nil {
 		return CallResult{}, err
@@ -140,6 +149,11 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	// The newest message takes the fourth mark, as a Run's first call gives it (run.prepareStep).
 	if anthropicKind(c.kind) && !req.NoCache && len(c.messages) > 0 {
 		markCache(c.messages, len(c.messages)-1)
+	}
+	// After the marks, so that the newest message's mark falls on the user turn, never on a tool
+	// change's system message.
+	if c.messages, c.transport.tools, err = plan.place(c.messages, c.at); err != nil {
+		return CallResult{}, err
 	}
 	opts := append(c.opts, aisdk.WithModelMessages(c.messages...), aisdk.WithStopWhen(aisdk.StepCountIs(1)))
 	tools, err := toolSpecs(req.Tools)
@@ -149,10 +163,8 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if len(tools) > 0 {
 		opts = append(opts, aisdk.WithTools(tools))
 	}
-	if choice, active := req.providerChoice(); choice != nil {
+	if choice := providerChoice(req.Model, plan.choice); choice != nil {
 		opts = append(opts, aisdk.WithToolChoice(*choice))
-	} else if active != nil {
-		opts = append(opts, aisdk.WithActiveTools(active...))
 	}
 
 	callCtx, cancel := c.clock.WithTimeout(ctx, req.Time)
@@ -195,9 +207,12 @@ func (c *caller) callResult(result Result, stream *aisdk.StreamTextResult, req C
 }
 
 // validate is whether the request is one Call can make at all: it has its output token and time
-// bounds, a model it can call (callable), tools that are each named once, and a tool choice of a
+// bounds, a model it can call (callable), tools that are each named once, a tool choice of a
 // known type that names, for ToolChoiceTool, a tool the call offers, and finds, for
-// ToolChoiceRequired, a tool to call.
+// ToolChoiceRequired, a tool to call, and tool changes that each follow a message the call holds,
+// in order, and allow only tools the call offers. With tool changes, a forced choice must fit the
+// newest of them: ToolChoiceRequired needs a tool it keeps, and ToolChoiceTool names the one tool
+// it keeps, or it keeps every tool.
 func (req CallRequest) validate() error {
 	if req.OutputTokens <= 0 || req.Time <= 0 {
 		return errors.New("agentloop: the call has no output token or time bound")
@@ -228,32 +243,51 @@ func (req CallRequest) validate() error {
 	default:
 		return fmt.Errorf("agentloop: the call's tool choice is %q, which is none of auto, none, required and tool", choice.Type)
 	}
+	messages := len(req.History) + len(req.Input)
+	for i, change := range req.ToolChanges {
+		switch {
+		case change.After < 0 || change.After >= messages:
+			return fmt.Errorf("agentloop: tool change %d follows message %d, and the call holds %d messages", i, change.After, messages)
+		case i > 0 && change.After <= req.ToolChanges[i-1].After:
+			return fmt.Errorf("agentloop: tool change %d follows message %d, which is not after the change before it: changes go in order, one per message", i, change.After)
+		}
+		for _, name := range change.Allowed {
+			if !named[name] {
+				return fmt.Errorf("agentloop: tool change %d allows tool %q, which the call does not offer", i, name)
+			}
+		}
+	}
+	if len(req.ToolChanges) == 0 {
+		return nil
+	}
+	kept := req.kept(req.ToolChanges[len(req.ToolChanges)-1])
+	switch choice := req.ToolChoice; {
+	case choice.Type == ToolChoiceRequired && len(kept) == 0:
+		return errors.New("agentloop: the call requires a tool call and its newest tool change keeps no tool")
+	case choice.Type == ToolChoiceTool && len(kept) < len(req.Tools) && !slices.Equal(kept, []string{choice.Name}):
+		return fmt.Errorf("agentloop: the call's tool choice names tool %q, and its newest tool change keeps %q", choice.Name, kept)
+	}
 	return nil
 }
 
-// providerChoice is the request's tool choice as the SDK sends it, and the tools the call offers
-// where it offers fewer than all: none where the choice is auto, which the provider takes as its
-// default. A model that answers a forced choice with a 400 (refusesForcedToolUse) is sent no
-// forced choice: for ToolChoiceRequired it is offered every tool with the default choice, and for
-// ToolChoiceTool it is offered that tool alone with the default choice, as a Run's answer to a
-// CallOneOf refusal is (run.prepareStep). Either way its reply may call no tool.
-func (req CallRequest) providerChoice() (*provider.ToolChoice, []string) {
-	choice := req.ToolChoice
+// providerChoice is choice as the SDK sends it to model: none where the choice is auto, which the
+// provider takes as its default. A model that answers a forced choice with a 400
+// (refusesForcedToolUse) is sent the default choice: for ToolChoiceRequired the model may then call
+// any tool or none, and a ToolChoiceTool reaches here only with the withdrawal of every other tool
+// that toolPlan adds, so the tools array is the same either way.
+func providerChoice(model Model, choice ToolChoice) *provider.ToolChoice {
 	forced := choice.Type == ToolChoiceRequired || choice.Type == ToolChoiceTool
 	switch {
-	case forced && refusesForcedToolUse(req.Model.Endpoint.Kind, req.Model.ID):
-		if choice.Type == ToolChoiceTool {
-			return nil, []string{choice.Name}
-		}
-		return nil, nil
+	case forced && refusesForcedToolUse(model.Endpoint.Kind, model.ID):
+		return nil
 	case choice.Type == ToolChoiceNone:
-		return &provider.ToolChoice{Type: provider.ToolChoiceNone}, nil
+		return &provider.ToolChoice{Type: provider.ToolChoiceNone}
 	case choice.Type == ToolChoiceRequired:
-		return &provider.ToolChoice{Type: provider.ToolChoiceRequired}, nil
+		return &provider.ToolChoice{Type: provider.ToolChoiceRequired}
 	case choice.Type == ToolChoiceTool:
-		return &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: choice.Name}, nil
+		return &provider.ToolChoice{Type: provider.ToolChoiceTool, ToolName: choice.Name}
 	}
-	return nil, nil
+	return nil
 }
 
 // toolSpecs is the tools a Call offers as the SDK offers them, each with no Execute, which the
