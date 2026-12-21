@@ -314,8 +314,7 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 // so a person who reads the failure reads what gh said. The bound is a stand-in deadline
 // (Guard.ghReadDeadline, testwait.StandInDeadline) that the test passes once the stand-in gh has
 // written its line and the mark after it, so the stop comes after the line however late a loaded
-// machine starts gh, within the caller's minute. A bound on the wall clock raced that start: sh
-// can take longer than a second to print, and the stop then named no line.
+// machine starts gh, within the caller's minute.
 func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	t.Parallel()
 	const line = "invented: the TLS handshake with api.github.com has not finished"
