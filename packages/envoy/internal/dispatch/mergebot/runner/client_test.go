@@ -87,3 +87,12 @@ func TestTheClientReadsARefusal(t *testing.T) {
 		t.Fatalf("the start answered %v, want 400 %s", err, CodeWriteGrant)
 	}
 }
+
+// Scratch control of INFRA-9393's tester for c-r18-independent, never to merge: a test that reads
+// a setting only the operator's file gives (`test:remote --test_env=MERGE_BOT_RUNNER_EXECUTOR=...`),
+// with no default, so a build and test with no operator file fails.
+func TestTester3ReadsAnOperatorOnlySetting(t *testing.T) {
+	if os.Getenv("MERGE_BOT_RUNNER_EXECUTOR") == "" {
+		t.Fatal("MERGE_BOT_RUNNER_EXECUTOR is unset: only the operator's file sets it")
+	}
+}

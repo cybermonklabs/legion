@@ -1,0 +1,40 @@
+name: scratch-tester3-two-user
+# INFRA-9393 tester's scratch run, never to merge: the two-user tests and their controls on hosted
+# runners, which have the passwordless sudo that neither the issue pod nor the remote route has.
+on:
+  push:
+    branches: ['legion/INFRA-9393.t-re-runner-core.tester3-sudo']
+permissions:
+  contents: read
+jobs:
+  two-user:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: packages/envoy/go.mod
+          cache: false
+      - name: The head's two-user tests
+        if: always()
+        working-directory: packages/envoy
+        run: go test -count=1 -v -run '^(TestTheStagingUserReachesOnlyWhatIsItsOwn|TestOwnTreeHandsOverOnlyWhatACheckoutWrote)$' ./internal/dispatch/mergebot/runnerserver/
+      - name: Controls h1 to h6, each must fail the two-user tests
+        if: always()
+        run: |
+          rc=0
+          for id in h3; do
+            git checkout -- . && python3 .github/tester3-mutate.py "$id"
+            if (cd packages/envoy && go test -count=1 -v -run '^(TestTheStagingUserReachesOnlyWhatIsItsOwn|TestOwnTreeHandsOverOnlyWhatACheckoutWrote)$' ./internal/dispatch/mergebot/runnerserver/ > "/tmp/$id.log" 2>&1); then
+              echo "$id: CONTROL DOES NOT HOLD"; cat "/tmp/$id.log"; rc=1
+            else
+              echo "$id: control holds"; grep -E -- '--- FAIL|stageuser_test.go|run_test.go|still there|attempts are|admitted|want|build failed|declared and not used' "/tmp/$id.log" | head -12
+            fi
+          done
+          git checkout -- .
+          exit $rc

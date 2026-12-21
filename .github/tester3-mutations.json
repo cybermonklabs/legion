@@ -1,0 +1,44 @@
+[
+ {
+  "id": "h1",
+  "rule": "The staging's commands run as the staging user (Credential dropped)",
+  "file": "packages/envoy/internal/dispatch/mergebot/runnerserver/run.go",
+  "old": "\tif p.r.user.credential != nil {\n\t\tcmd.SysProcAttr = &syscall.SysProcAttr{Credential: p.r.user.credential}\n\t}\n\tcmd.Cancel",
+  "new": "\tcmd.Cancel"
+ },
+ {
+  "id": "h2",
+  "rule": "The server hands the checkout's .git to the staging user too",
+  "file": "packages/envoy/internal/dispatch/mergebot/runnerserver/stageuser.go",
+  "old": "\t\tif path == skip {\n\t\t\treturn filepath.SkipDir\n\t\t}\n",
+  "new": ""
+ },
+ {
+  "id": "h3",
+  "rule": "The run's end ends every process of the staging user's uid (sweep removed; still compiles)",
+  "file": "packages/envoy/internal/dispatch/mergebot/runnerserver/reap_linux.go",
+  "old": "(uid < 0 || beside[pid] || carries(environ, other) || uidOf(pid) != uid)",
+  "new": "(true || beside[pid] || carries(environ, other) || uidOf(pid) != uid)"
+ },
+ {
+  "id": "h4",
+  "rule": "Startup refuses what the staging user cannot reach (check removed)",
+  "file": "packages/envoy/internal/dispatch/mergebot/runnerserver/run.go",
+  "old": "\tif err := r.reachable(); err != nil {\n\t\treturn nil, err\n\t}\n",
+  "new": ""
+ },
+ {
+  "id": "h5",
+  "rule": "BAZELISK_HOME is the server's (handed to the staging user)",
+  "file": "packages/envoy/internal/dispatch/mergebot/runnerserver/run.go",
+  "old": "staging := []string{r.outputUserRoot(), r.archDir(\"bazel\", \"repository_cache\"), r.downloaderDir()}",
+  "new": "staging := []string{r.outputUserRoot(), r.archDir(\"bazel\", \"repository_cache\"), r.downloaderDir(), r.bazeliskHome()}"
+ },
+ {
+  "id": "h6",
+  "rule": "The clients' install directory is the server's (made the staging user's)",
+  "file": "packages/envoy/internal/dispatch/mergebot/runnerserver/clients.go",
+  "old": "return r.user.dir(path, os.Getuid(), 0o755)",
+  "new": "return r.user.dir(path, r.user.uid, 0o755)"
+ }
+]
