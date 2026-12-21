@@ -882,9 +882,10 @@ What each part is for:
   The 10% holdback uses old and shipped weights of 1 and 9, and ends two weeks after it starts.
   Set a separate `mode: on`, `unit: issue` declaration with `starts_at` equal to the holdback's exclusive `ends_at`.
   Its sole variant supplies the shipped text to new issues without enrolling them in either randomized phase.
+  In Oh My Pi, give the holdback the same finite `endsAt` and set its `current` arm to the shipped rewrite.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
   Deploy a daemon that accepts hash mode before applying the configuration.
-  Remove `mode: hash` from configuration before rolling back to a daemon that does not accept it.
+  Remove the hash declarations and the dated shipment declaration before rolling back to an older daemon.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms (`architect`, `planner`,

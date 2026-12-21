@@ -1607,9 +1607,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   Confirm both the daemon and any independent client use the same declaration before that time.
   Do not backdate the cutoff: the daemon does not redraw already recorded issues.
   Issues created in Dispatch before that time keep the ordinary text and are outside the trial.
-  Keep the primary and holdback declarations side by side; set primary `ends_at` to the holdback `starts_at` so the transition never reassigns an issue.
+  Load both declarations before the handoff, with primary `ends_at` equal to holdback `starts_at`.
+  End the holdback after two weeks and start the dated `mode: on` shipment declaration at that end.
   Deploy a daemon that accepts hash mode before applying the configuration.
-  Remove `mode: hash` before rolling back to a daemon that does not accept it.
+  Remove the hash declarations and the dated shipment declaration before rolling back to an older daemon.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may

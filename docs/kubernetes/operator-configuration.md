@@ -516,10 +516,11 @@ each issue's pod (every role of it alike) and the image probe's.
   Confirm both the daemon and any independent client use the same declaration before that time.
   Do not backdate the cutoff: the daemon does not redraw already recorded issues.
   Issues created in Dispatch before that time keep the ordinary text and are outside the trial.
-  Keep both declarations through holdback and set the primary `ends_at` to the holdback `starts_at`.
+  Load both declarations before the handoff and set primary `ends_at` to the holdback `starts_at`.
   `ends_at` is exclusive and does not change recorded arms.
+  End the holdback after two weeks and start the dated `mode: on` shipment declaration at that end.
   Deploy the daemon that accepts hash mode before applying the configuration.
-  To roll back, remove `mode: hash` before rolling back the daemon image.
+  Remove the hash declarations and the dated shipment declaration before rolling back the daemon image.
 
 - **An arm's `plan`: how the issues drawn into it are done.**
   `owner`'s issues take the plan their owner gives with `register_plan`, and `default`'s issues run the project's `default_steps`.
