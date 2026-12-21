@@ -5,8 +5,8 @@ body: |-
   direct Envoy messages for a peer in another session, or the local address for a subagent.
   They can edit an old Dispatch comment without sending a new correction.
 
-  The code quality and deep review agents identify wrong skill instructions in their
-  report when they affect the current review.
+  The code quality and deep review agents send a separate correction of their earlier
+  words only when the recipient would otherwise decide or act wrongly now.
 time: 2026-12-21T06:41:59Z
 custom:
   Issue: pr11495
