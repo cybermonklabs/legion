@@ -6,7 +6,7 @@ body: |-
   report holds each failed input it would send back, instead of returning it. Each left the issue
   at implementing with its own state still `verifying`. A task the guard holds, passed or running
   and waiting for its attestation, records why it waits: the workflow core sets its step wait to
-  `verifying` (migration 20261221051920_verifying_wait widens `plan_tasks.step_wait`; its way back
+  `verifying` (migration 20261221074611_verifying_wait widens `plan_tasks.step_wait`; its way back
   gives a running or held task its attestation wait back), the state serves it as `wait: verifying`
   with `waitsFor.task` naming the merging task, and the issue stands in verifying while the task
   waits, so its close or its next change ends the wait. The first settle after the verifying ends

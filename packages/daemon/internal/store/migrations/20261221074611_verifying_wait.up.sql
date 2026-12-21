@@ -1,4 +1,4 @@
--- 20261221051920_verifying_wait.up.sql — a held task waits for the verifying of another.
+-- 20261221074611_verifying_wait.up.sql — a held task waits for the verifying of another.
 --
 -- plan_tasks.step_wait takes a fifth word, 'verifying' (record.StepWaitVerifying): a passed task,
 -- or a running task that waited for its attestation, whose rejoin or return the verifying of the
@@ -28,7 +28,7 @@
 --     alter table plan_tasks add constraint plan_tasks_step_wait_check check (step_wait in ('', 'join', 'agent', 'attestation'));
 --   end if;
 -- end $$;
--- delete from schema_version where version = 20261221051920;
+-- delete from schema_version where version = 20261221074611;
 -- commit;
 do $$ begin
   if exists (select 1 from pg_attribute where attrelid = 'plan_tasks'::regclass and attname = 'step_wait' and not attisdropped) then
