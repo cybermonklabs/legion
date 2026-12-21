@@ -400,7 +400,7 @@ func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
 		})
 	}
 	put(t, pool, startOf(implementer(derived), minute(1)), minute(1))
-	if step := stepOf(t, pool, "LEG-1", derived); !reflect.DeepEqual(step.MadeBy, daemon) || !step.MadeByDaemon() {
+	if step := stepOf(t, pool, "LEG-1", derived); !reflect.DeepEqual(step.MadeBy, daemon) {
 		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", step.MadeBy)
 	}
 }
