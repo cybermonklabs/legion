@@ -460,29 +460,43 @@ func lostWorkerKey(issue record.Issue, p workflow.LostWorker) string {
 	return fmt.Sprintf("%s:%d:%s:%d:%d:%d:%d:%s", issue.Key, issue.Generation, p.Claim, p.Place, p.Entry, p.N, p.At, p.Task)
 }
 
+// parseLostWorkerKey reads a mark lostWorkerKey wrote: the issue's key and generation, then the
+// point. It is the one reader of the mark's layout; every reader of a loss mark goes through it.
+func parseLostWorkerKey(key string) (string, uint64, workflow.LostWorker, error) {
+	parts := strings.SplitN(key, ":", 8)
+	if len(parts) != 8 {
+		return "", 0, workflow.LostWorker{}, fmt.Errorf(
+			"read the lost worker mark %q: want issue, generation, claim, place, entry, number, time and task", key)
+	}
+	generation, err := strconv.ParseUint(parts[1], 10, 64)
+	if err != nil {
+		return "", 0, workflow.LostWorker{}, fmt.Errorf("read the lost worker mark %q: %w", key, err)
+	}
+	var numbers [4]int64
+	for i, part := range parts[3:7] {
+		if numbers[i], err = strconv.ParseInt(part, 10, 64); err != nil {
+			return "", 0, workflow.LostWorker{}, fmt.Errorf("read the lost worker mark %q: %w", key, err)
+		}
+	}
+	return parts[0], generation, workflow.LostWorker{Claim: parts[2], Place: numbers[0], Entry: numbers[1], N: numbers[2],
+		At: core.Time(numbers[3]), Task: parts[7]}, nil
+}
+
 // lostWorkers is each point of a lost worker the core kept on issue's generation (lostWorkerKey), in
 // the order of their claim, task, place, entry and number, the order the core kept them in for each
 // run.
 func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.LostWorker, error) {
-	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
-	keys, err := record.ProcessedUnder(ctx, tx, lostWorkerKind, prefix)
+	keys, err := record.ProcessedUnder(ctx, tx, lostWorkerKind, fmt.Sprintf("%s:%d:", issue.Key, issue.Generation))
 	if err != nil {
 		return nil, err
 	}
 	points := make([]workflow.LostWorker, 0, len(keys))
 	for _, key := range keys {
-		parts := strings.SplitN(strings.TrimPrefix(key, prefix), ":", 6)
-		if len(parts) != 6 {
-			return nil, fmt.Errorf("read the lost worker mark %q of %s: want claim, place, entry, number, time and task", key, issue.Key)
+		_, _, p, err := parseLostWorkerKey(key)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", issue.Key, err)
 		}
-		var numbers [4]int64
-		for i, part := range parts[1:5] {
-			if numbers[i], err = strconv.ParseInt(part, 10, 64); err != nil {
-				return nil, fmt.Errorf("read the lost worker mark %q of %s: %w", key, issue.Key, err)
-			}
-		}
-		points = append(points, workflow.LostWorker{Claim: parts[0], Place: numbers[0], Entry: numbers[1], N: numbers[2],
-			At: core.Time(numbers[3]), Task: parts[5]})
+		points = append(points, p)
 	}
 	slices.SortFunc(points, func(x, y workflow.LostWorker) int {
 		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Task, y.Task), cmp.Compare(x.Place, y.Place), cmp.Compare(x.Entry, y.Entry),

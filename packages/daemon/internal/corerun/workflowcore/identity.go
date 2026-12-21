@@ -311,7 +311,7 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		}
 	}
 	byKey := make(map[stepEntryKey]StepEntryCandidate, len(candidates))
-	lossKeys := make(map[string]map[string]record.StepRef)
+	lossKeys := make(map[lostPoint]record.StepRef)
 	for _, c := range candidates {
 		run := c.Run
 		issue, task := run.Ref.Issue(), run.Ref.Task().String()
@@ -329,11 +329,8 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 		}
 		byKey[stepEntryKey{issue, task, string(run.Role), string(run.Claim), place, run.Entry.Entry}] = c
 		if c.CheckLoss {
-			prefix := fmt.Sprintf("%s:%d:%s:%d:%d:", issue, run.Ref.Generation(), run.Claim, place, run.Entry.Entry)
-			if lossKeys[prefix] == nil {
-				lossKeys[prefix] = make(map[string]record.StepRef)
-			}
-			lossKeys[prefix][task] = run.Ref
+			lossKeys[lostPoint{issue: issue, generation: run.Ref.Generation(), claim: string(run.Claim), place: place,
+				entry: run.Entry.Entry, task: task}] = run.Ref
 		}
 	}
 	type match struct {
@@ -415,9 +412,19 @@ func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, proj
 	return out, nil
 }
 
+// lostPoint names the run a worker-loss mark is of: the issue, its generation, the claim, the plan
+// place, the entry and the task (parseLostWorkerKey reads them from the mark).
+type lostPoint struct {
+	issue        string
+	generation   uint64
+	claim        string
+	place, entry int64
+	task         string
+}
+
 // A loss point for this run means the core, not the legacy behind-entry test,
 // governs the restart. A genuine open obligation still takes precedence.
-func fenceLostEntryRepairs(ctx context.Context, tx pgx.Tx, issues []string, lossKeys map[string]map[string]record.StepRef,
+func fenceLostEntryRepairs(ctx context.Context, tx pgx.Tx, issues []string, lossKeys map[lostPoint]record.StepRef,
 	repairs map[record.StepRef]StepEntryRepair,
 ) error {
 	rows, err := tx.Query(ctx, `select event_id from processed_events
@@ -431,12 +438,12 @@ func fenceLostEntryRepairs(ctx context.Context, tx pgx.Tx, issues []string, loss
 		if err := rows.Scan(&id); err != nil {
 			return fmt.Errorf("read a worker loss mark for entry repair: %w", err)
 		}
-		parts := strings.SplitN(id, ":", 8)
-		if len(parts) != 8 {
-			return fmt.Errorf("invalid worker loss mark %q", id)
+		issue, generation, p, err := parseLostWorkerKey(id)
+		if err != nil {
+			return fmt.Errorf("read a worker loss mark for entry repair: %w", err)
 		}
-		prefix := id[:len(id)-len(parts[5])-len(parts[6])-len(parts[7])-2]
-		if ref, ok := lossKeys[prefix][parts[7]]; ok && repairs[ref].Ref.Episode == 0 {
+		ref, ok := lossKeys[lostPoint{issue: issue, generation: generation, claim: p.Claim, place: p.Place, entry: p.Entry, task: p.Task}]
+		if ok && repairs[ref].Ref.Episode == 0 {
 			repairs[ref] = StepEntryRepair{NoLegacySend: true}
 		}
 	}
