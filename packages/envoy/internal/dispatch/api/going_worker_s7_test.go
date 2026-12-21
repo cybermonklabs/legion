@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -17,11 +19,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -129,9 +134,10 @@ func TestARunReadsNoRowOfAPrivateProjectItsPersonLeft(t *testing.T) {
 			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 			const marker = "S7 saved private evidence marker"
 			issue := createInteractionIssue(t, mux, "HIDE", marker, "").Key
+			public := createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "").Key
 			s7Exec(t, db, `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
 			s7Exec(t, db, `insert into project_access (project_key, principal_kind, principal, added_by) values ('HIDE', 'person', 'alice', '{"kind":"user","id":"bob"}')`)
-			id := s7Queue(t, mux, "What is the title of "+issue+"?", "")
+			id, _ := s7SignedInQueue(t, mux, db, served, "What is the title of "+issue+"?")
 			client, calls, stop := s7Socket(t, served)
 			defer stop()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -146,16 +152,22 @@ func TestARunReadsNoRowOfAPrivateProjectItsPersonLeft(t *testing.T) {
 			if err != nil || read.Status != http.StatusOK || !strings.Contains(string(read.Body), marker) {
 				t.Fatalf("the authorized fixture must first read the marker: status %d, error %v", read.Status, err)
 			}
-			body, err := json.Marshal(map[string]any{
-				"call":   map[string]any{"tool": "read_progress", "arguments": args},
-				"result": "step 1, call 1: status 200\n" + string(read.Body),
-			})
-			if err != nil {
-				t.Fatal(err)
+			if !revoked {
+				// The same person, using an actual personal token, can still read public
+				// issues but does not inherit the browser's private-project access.
+				token := personalTokenOwnedBy(t, db, "alice", model.ScopePerson)
+				res := agentRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: "Read " + public}, token)
+				tokenRun := s7CreatedRun(t, res)
+				tokenClaim := s7Claim(t, client, tokenRun, "s7-personal-token")
+				s7ReadAndSave(t, client, tokenClaim, agentwire.CallRequest{
+					Kind: agentwire.KindRoute, Tool: going.ReadProgress, Arguments: json.RawMessage(fmt.Sprintf(`{"issue":%q}`, public)),
+				}, s7IssueTitle)
+				s7RequirePrivateReadRefused(t, client, tokenClaim, issue, marker)
+				if err := client.End(ctx, agentwire.EndRequest{Run: tokenRun, LeaseToken: tokenClaim.LeaseToken, State: agentwire.StateDone}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if _, err := client.Step(ctx, agentwire.StepRequest{Run: id, LeaseToken: lease, Step: 1, Kind: agentwire.StepTool, Body: body, Note: marker}); err != nil {
-				t.Fatalf("save the authorized first owner's evidence: %v", err)
-			}
+			s7SaveRead(t, client, first.Run, going.ReadProgress, args, read.Body, marker)
 			if revoked {
 				s7Exec(t, db, `delete from project_access where project_key = 'HIDE' and principal = 'alice'`)
 				s7RequirePrivateReadRefused(t, client, first.Run, issue, marker)
@@ -182,6 +194,242 @@ func TestARunReadsNoRowOfAPrivateProjectItsPersonLeft(t *testing.T) {
 				t.Fatalf("a revoked claim still submitted prose or published the marker: %d requests, state %s", len(requests), state)
 			}
 		})
+	}
+}
+
+func TestS7PrivateProjectReadsFenceFreshAndSavedEvidence(t *testing.T) {
+	const issueMarker = "S7 private issue-list title"
+	const componentMarker = "S7 private architecture component title"
+	for _, row := range []struct{ tool, choice, marker string }{
+		{going.ReadProgress, "project", issueMarker},
+		{going.ReadArchitecture, "architecture", componentMarker},
+	} {
+		t.Run(row.choice, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			createInteractionIssue(t, mux, "HIDE", issueMarker, "")
+			s7Exec(t, db, `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+				values ('HIDE', 1, 'example/s7', 'main', 1, '{"kind":"system","id":"test"}')`)
+			s7Exec(t, db, `insert into architecture_snapshots (id, project_key, commit, files) values (901, 'HIDE', 'c1', '{}')`)
+			s7Exec(t, db, `insert into components (project_key, id, title, prose, snapshot_id, source_id)
+				values ('HIDE', 'private', $1, '', 901, 1)`, componentMarker)
+			s7Exec(t, db, `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+			s7Exec(t, db, `insert into project_access (project_key, principal_kind, principal, added_by)
+				values ('HIDE', 'person', 'alice', '{"kind":"user","id":"bob"}')`)
+			s7Decider(t, served, row.choice)
+			client, trace, stop := s7Socket(t, served)
+			defer stop()
+			const words = "Summarize project HIDE"
+			args := json.RawMessage(`{"project":"HIDE"}`)
+			call := agentwire.CallRequest{Kind: agentwire.KindRoute, Tool: row.tool, Arguments: args}
+
+			positive := s7Queue(t, mux, words, "")
+			workerModel := goingtest.NewModel(t, goingtest.Reply{Text: "Member answer."})
+			endWorker := s7Start(t, trace.client, workerModel)
+			state := s7Wait(t, db, positive)
+			endWorker()
+			requests := workerModel.Requests()
+			if state != agentwire.StateDone || len(requests) != 1 || !strings.Contains(string(requests[0].Body), row.marker) {
+				t.Fatalf("member's project evidence did not reach prose: state=%s requests=%d, want marker %q", state, len(requests), row.marker)
+			}
+
+			saved := s7Queue(t, mux, words, "")
+			owner := s7Claim(t, client, saved, "s7-project-first-owner")
+			s7ReadAndSave(t, client, owner, call, row.marker)
+			s7Exec(t, db, `delete from project_access where project_key = 'HIDE' and principal = 'alice'`)
+			t.Run("fresh", func(t *testing.T) {
+				fresh := s7Queue(t, mux, words, "")
+				claim := s7Claim(t, client, fresh, "s7-project-fresh")
+				freshCall := call
+				freshCall.Run, freshCall.LeaseToken = claim.ID, claim.LeaseToken
+				answer, err := client.Call(t.Context(), freshCall)
+				if err != nil || answer.Status != http.StatusNotFound || len(answer.Body) != 0 {
+					t.Errorf("nonmember fresh %s read: status=%d bytes=%d err=%v; want 404 and no bytes", row.tool, answer.Status, len(answer.Body), err)
+				}
+				if err := client.End(t.Context(), agentwire.EndRequest{Run: fresh, LeaseToken: claim.LeaseToken, State: agentwire.StateDone}); err != nil {
+					t.Fatal(err)
+				}
+
+				fresh = s7Queue(t, mux, words, "")
+				model := goingtest.NewModel(t, goingtest.Reply{Text: "Unexpected fresh answer."})
+				finish := s7Start(t, trace.client, model)
+				state := s7Wait(t, db, fresh)
+				finish()
+				if state != agentwire.StateFailed || model.Calls() != 0 || s7Replies(t, db, fresh) != "" {
+					t.Errorf("nonmember fresh %s worker: state=%s prose calls=%d reply=%t; want failure with no prose or reply", row.tool, state, model.Calls(), s7Replies(t, db, fresh) != "")
+				}
+			})
+			t.Run("takeover", func(t *testing.T) {
+				s7Exec(t, db, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, saved)
+				model := goingtest.NewModel(t, goingtest.Reply{Text: "Unexpected saved answer."})
+				finish := s7Start(t, trace.client, model)
+				state := s7Wait(t, db, saved)
+				finish()
+				if state != agentwire.StateFailed || model.Calls() != 0 || s7Replies(t, db, saved) != "" {
+					t.Errorf("nonmember takeover of %s: state=%s prose calls=%d reply=%t; want failure with no prose or reply", row.tool, state, model.Calls(), s7Replies(t, db, saved) != "")
+				}
+			})
+			t.Run("takeover-socket", func(t *testing.T) {
+				s7Exec(t, db, `insert into project_access (project_key, principal_kind, principal, added_by)
+					values ('HIDE', 'person', 'alice', '{"kind":"user","id":"bob"}')`)
+				saved := s7Queue(t, mux, words, "")
+				owner := s7Claim(t, client, saved, "s7-project-first-socket-owner")
+				s7ReadAndSave(t, client, owner, call, row.marker)
+				s7Exec(t, db, `delete from project_access where project_key = 'HIDE' and principal = 'alice'`)
+				s7Exec(t, db, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, saved)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				takeover, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "s7-project-socket-replacement"})
+				if takeover.Run != nil {
+					body, marshalErr := json.Marshal(takeover.Run.History)
+					t.Errorf("nonmember takeover received a claim: saved marker=%t marshal err=%v", strings.Contains(string(body), row.marker), marshalErr)
+				}
+				requireAgentCode(t, err, agentwire.CodeCallRefused)
+			})
+		})
+	}
+}
+
+func TestS7SavedEvidenceRereadPanicLeavesServerServing(t *testing.T) {
+	const childDB = "DISPATCH_S7_REREAD_PANIC_CHILD_DB"
+	if os.Getenv(childDB) == "" {
+		// Own the clone in the parent so it is dropped even if Dispatch panics in the child.
+		db := storetest.Open(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestS7SavedEvidenceRereadPanicLeavesServerServing$", "-test.v")
+		cmd.Env = append(os.Environ(), storetest.DatabaseURLEnv+"=", storetest.DatabaseURLFromEnv+"=", childDB+"="+db.Pool.Config().ConnString())
+		output, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), "initial authorized read returned 200 and saved its evidence") {
+			t.Fatalf("evidence re-read must fail only that attempt, not its server: %v\n%s", err, output)
+		}
+		return
+	}
+
+	db, err := store.Open(t.Context(), os.Getenv(childDB))
+	if err != nil {
+		t.Fatal("open the parent-owned test database")
+	}
+	t.Cleanup(db.Pool.Close)
+	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db})
+	issue := createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "").Key
+	var reads atomic.Int32
+	under := served.agentReads
+	served.agentReads = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/issues/"+issue && reads.Add(1) == 2 {
+			panic("S7 second evidence read panic")
+		}
+		under.ServeHTTP(w, r)
+	})
+	client, _, stop := s7Socket(t, served)
+	defer stop()
+	id := s7Queue(t, mux, "What is the title of "+issue+"?", "")
+	claim := s7Claim(t, client, id, "s7-panic")
+	s7ReadAndSave(t, client, claim, agentwire.CallRequest{
+		Kind: agentwire.KindRoute, Tool: going.ReadProgress, Arguments: json.RawMessage(fmt.Sprintf(`{"issue":%q}`, issue)),
+	}, s7IssueTitle)
+	t.Log("initial authorized read returned 200 and saved its evidence")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, panicErr := client.Frames(ctx, agentwire.FramesRequest{Run: id, LeaseToken: claim.LeaseToken,
+		Frames: []agentwire.Frame{{Name: "call", Data: json.RawMessage(`{"step":2,"kind":"model"}`)}},
+	})
+
+	other := s7Queue(t, mux, "Unrelated socket request", "")
+	unrelated := s7Claim(t, client, other, "s7-after-panic")
+	answer, err := client.Call(ctx, agentwire.CallRequest{Run: other, LeaseToken: unrelated.LeaseToken,
+		Kind: agentwire.KindRoute, Tool: "dispatch_whoami"})
+	if err != nil || answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), "alice") {
+		t.Fatalf("unrelated run on the same server: status=%d err=%v", answer.Status, err)
+	}
+	requireAgentCode(t, panicErr, agentwire.CodeCallPanicked)
+	if count := reads.Load(); count != 2 {
+		t.Fatalf("wanted one initial evidence read and one panicking re-read, got %d", count)
+	}
+}
+
+func TestS7ChartCannotAppendAfterGrantRevocation(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		revoke bool
+	}{{"active", false}, {"revoked", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+			createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "")
+			id, sessions := s7SignedInQueue(t, mux, db, served, "Chart issues by status for project DEMO")
+			client, _, stop := s7Socket(t, served)
+			defer stop()
+			claim := s7Claim(t, client, id, "s7-chart")
+			call := agentwire.CallRequest{Kind: agentwire.KindRoute, Tool: going.ReadProgress, Arguments: json.RawMessage(`{"project":"DEMO"}`)}
+			s7ReadAndSave(t, client, claim, call, s7IssueTitle)
+			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: id, LeaseToken: claim.LeaseToken,
+				Kind: agentwire.KindBlock, Step: 2, Call: 1,
+				Block: json.RawMessage(`{"kind":"chart","title":"S7 chart publication marker","steps":[{"step":1,"call":1,"rows":"items"}],"chain":[{"op":"group","field":"status"},{"op":"count"}],"mark":"bar"}`),
+			})
+			if err != nil || answer.Status != http.StatusOK || answer.Cut || !strings.Contains(string(answer.Body), "S7 chart publication marker") {
+				t.Fatalf("live grant must first compute the chart: status=%d body=%s err=%v", answer.Status, answer.Body, err)
+			}
+			// The worker has its chart, but has not submitted its separate block frame.
+			if row.revoke {
+				if err := sessions.RevokeSessions(t.Context(), "alice"); err != nil {
+					t.Fatal(err)
+				}
+				call.Run, call.LeaseToken = id, claim.LeaseToken
+				_, err := client.Call(t.Context(), call)
+				requireAgentCode(t, err, agentwire.CodeGrantEnded)
+			}
+			_, appendErr := client.Frames(t.Context(), agentwire.FramesRequest{Run: id, LeaseToken: claim.LeaseToken,
+				Frames: []agentwire.Frame{{Name: "block", Data: answer.Body}},
+			})
+			var count, matching int
+			if err := db.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where data = $2::jsonb)
+				from going_run_events where run_id=$1 and name='block'`, id, string(answer.Body)).Scan(&count, &matching); err != nil {
+				t.Fatal(err)
+			}
+			if row.revoke {
+				if count != 0 {
+					t.Errorf("grant revoked after chart computation, but %d block frames (%d exact charts) published", count, matching)
+				}
+				requireAgentCode(t, appendErr, agentwire.CodeGrantEnded)
+			} else if appendErr != nil || count != 1 || matching != 1 {
+				t.Fatalf("live-grant control did not publish the exact chart: blocks=%d matching=%d err=%v", count, matching, appendErr)
+			}
+		})
+	}
+}
+
+func s7Claim(t *testing.T, client agentwire.Client, id, instance string) *agentwire.ClaimedRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: instance})
+	if err != nil || claim.Run == nil || claim.Run.ID != id {
+		t.Fatalf("claim %s: %+v, %v", id, claim.Run, err)
+	}
+	return claim.Run
+}
+
+func s7ReadAndSave(t *testing.T, client agentwire.Client, claim *agentwire.ClaimedRun, call agentwire.CallRequest, marker string) {
+	t.Helper()
+	call.Run, call.LeaseToken, call.Step, call.Call = claim.ID, claim.LeaseToken, 1, 1
+	answer, err := client.Call(t.Context(), call)
+	if err != nil || answer.Status != http.StatusOK || answer.Cut || !strings.Contains(string(answer.Body), marker) {
+		t.Fatalf("authorized %s read must first return %q: status=%d cut=%t err=%v", call.Tool, marker, answer.Status, answer.Cut, err)
+	}
+	s7SaveRead(t, client, claim, call.Tool, call.Arguments, answer.Body, marker)
+}
+
+func s7SaveRead(t *testing.T, client agentwire.Client, claim *agentwire.ClaimedRun, tool string, args json.RawMessage, answer []byte, marker string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"call":   map[string]any{"tool": tool, "arguments": args},
+		"result": "step 1, call 1: status 200\n" + string(answer),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Step(t.Context(), agentwire.StepRequest{Run: claim.ID, LeaseToken: claim.LeaseToken, Step: 1,
+		Kind: agentwire.StepTool, Body: body, Note: marker}); err != nil {
+		t.Fatalf("save authorized %s evidence: %v", tool, err)
 	}
 }
 
@@ -248,7 +496,32 @@ func s7Exec(t *testing.T, db *store.Store, query string, args ...any) {
 
 func s7Queue(t *testing.T, mux http.Handler, words, continues string) string {
 	t.Helper()
-	res := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: words, Continues: continues}, "alice")
+	return s7CreatedRun(t, dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: words, Continues: continues}, "alice"))
+}
+
+func s7SignedInQueue(t *testing.T, mux http.Handler, db *store.Store, served *server, words string) (string, *peoplestore.PgSessionStore) {
+	t.Helper()
+	sessions := peoplestore.NewPgSessionStore(db.Pool)
+	generation, err := sessions.EnsureSession(t.Context(), "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.deps.Identity = identity.CookieIdentity{Sessions: sessions, SigningKey: testSigningKey}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice", generation, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := served.deps.Origins.Canonical()
+	req := newDispatchRequest(t, http.MethodPost, origin+commandBarRuns, goingRunInput{Words: words}, "")
+	req.AddCookie(cookie)
+	req.Header.Set("Origin", origin)
+	res := httptest.NewRecorder()
+	mux.ServeHTTP(res, req)
+	return s7CreatedRun(t, res), sessions
+}
+
+func s7CreatedRun(t *testing.T, res *httptest.ResponseRecorder) string {
+	t.Helper()
 	if res.Code != http.StatusCreated {
 		t.Fatalf("queue run: %d %s", res.Code, res.Body)
 	}
@@ -314,14 +587,19 @@ func s7Start(t *testing.T, client agentwire.Client, model *goingtest.Model) func
 }
 
 type s7CallTrace struct {
-	client agentwire.Client
-	mu     sync.Mutex
-	calls  []agentwire.CallRequest
+	client        agentwire.Client
+	beforeForward func(agentwire.Request) bool
+	mu            sync.Mutex
+	calls         []agentwire.CallRequest
 }
 
 // Observe requests before the real listener can refuse them. Looking only at
 // successful tool steps would miss an unsolicited, unauthorized socket call.
 func s7Socket(t *testing.T, served *server) (agentwire.Client, *s7CallTrace, func()) {
+	return s7SocketBefore(t, served, nil)
+}
+
+func s7SocketBefore(t *testing.T, served *server, beforeForward func(agentwire.Request) bool) (agentwire.Client, *s7CallTrace, func()) {
 	t.Helper()
 	listener, err := served.listenAgentAtItsDirectory("")
 	if err != nil {
@@ -334,7 +612,7 @@ func s7Socket(t *testing.T, served *server) (agentwire.Client, *s7CallTrace, fun
 	if err != nil {
 		t.Fatal(err)
 	}
-	trace := &s7CallTrace{client: agentwire.Client{Path: proxy.Addr().String(), Secret: direct.Secret}}
+	trace := &s7CallTrace{client: agentwire.Client{Path: proxy.Addr().String(), Secret: direct.Secret}, beforeForward: beforeForward}
 	go func() {
 		for {
 			conn, err := proxy.Accept()
@@ -368,6 +646,9 @@ func (trace *s7CallTrace) forward(conn net.Conn, destination string) {
 			trace.calls = append(trace.calls, call)
 			trace.mu.Unlock()
 		}
+	}
+	if trace.beforeForward != nil && !trace.beforeForward(req) {
+		return
 	}
 	upstream, err := net.DialTimeout("unix", destination, time.Second)
 	if err != nil {
@@ -403,18 +684,24 @@ func s7RequireOneIssueRead(t *testing.T, trace *s7CallTrace, id, issue string) {
 	}
 }
 
-func TestS7DecisionReservesOnceAndCannotSupplyReadArguments(t *testing.T) {
-	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "").Key
+func s7Decider(t *testing.T, served *server, choice string) *atomic.Int32 {
+	t.Helper()
 	var decisions atomic.Int32
-	decider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	decider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		decisions.Add(1)
-		_, _ = io.WriteString(w, `{"model":"typed-test","answers":{"read_intent":{"type":"choice","choice":"issue","arguments":{"issue":"UNUSED-1"}}},"usage":{"input_tokens":12,"output_tokens":3}}`)
+		_, _ = fmt.Fprintf(w, `{"model":"typed-test","answers":{"read_intent":{"type":"choice","choice":%q,"arguments":{"issue":"UNUSED-1"}}},"usage":{"input_tokens":12,"output_tokens":3}}`, choice)
 	}))
 	t.Cleanup(decider.Close)
 	served.deps.Decider = &Decider{timeout: time.Second, model: agentloop.Model{ID: "typed-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: decider.URL, Token: func(context.Context) (string, error) { return "fixture", nil },
 	}}}
+	return &decisions
+}
+
+func TestS7DecisionReservesOnceAndCannotSupplyReadArguments(t *testing.T) {
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "").Key
+	decisions := s7Decider(t, served, "issue")
 	model := goingtest.NewModel(t, goingtest.Reply{Text: issue + " is titled Comments: emoji reactions."})
 	_, trace, stop := s7Socket(t, served)
 	defer stop()
@@ -433,6 +720,72 @@ func TestS7DecisionReservesOnceAndCannotSupplyReadArguments(t *testing.T) {
 	if len(trace.calls) != 2 || trace.calls[0].Kind != agentwire.KindDecision || trace.calls[1].Tool != "read_progress" ||
 		!strings.Contains(string(trace.calls[1].Arguments), issue) || strings.Contains(string(trace.calls[1].Arguments), "UNUSED") {
 		t.Fatalf("unexpected worker calls: %+v", trace.calls)
+	}
+}
+
+func TestS7TakeoverUsesLastCallForProseNotAnotherReadDecision(t *testing.T) {
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "").Key
+	decisions := s7Decider(t, served, "issue")
+	id := s7CreatedRun(t, dispatchRequest(t, mux, http.MethodPost, commandBarRuns,
+		goingRunInput{Words: "Title of " + issue + " please", Level: "fast"}, "alice"))
+	// Leave room for the real typed selection and exactly one prose call.
+	s7Exec(t, db, `update going_runs set budget_used=jsonb_set(budget_used, '{calls}', '4') where id=$1`, id)
+
+	atDraft := make(chan struct{})
+	blocked := sync.OnceFunc(func() { close(atDraft) })
+	release := make(chan struct{})
+	allowExit := sync.OnceFunc(func() { close(release) })
+	client, original, stop := s7SocketBefore(t, served, func(req agentwire.Request) bool {
+		if req.Call != agentwire.CallFrames {
+			return true
+		}
+		var frames agentwire.FramesRequest
+		if json.Unmarshal(req.Body, &frames) != nil || !slices.ContainsFunc(frames.Frames, isWorkerDraft) {
+			return true
+		}
+		blocked()
+		<-release
+		return false // The first worker disappears without attempting prose.
+	})
+	defer stop()
+	defer allowExit()
+	before := goingtest.NewModel(t, goingtest.Reply{Text: "Unexpected first answer."})
+	finishFirst := s7Start(t, original.client, before)
+	defer finishFirst()
+	select {
+	case <-atDraft:
+	case <-time.After(10 * time.Second):
+		t.Fatal("original worker did not save the decision-selected read and reach its prose boundary")
+	}
+	var used, saved int
+	var oldLease string
+	if err := db.Pool.QueryRow(t.Context(), `select (budget_used->>'calls')::int, lease_token::text,
+			(select count(*) from going_run_steps where run_id=going_runs.id and kind='tool' and body->>'result' like '%' || $2 || '%')
+		from going_runs where id=$1`, id, s7IssueTitle).Scan(&used, &oldLease, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if used != 5 || decisions.Load() != 1 || before.Calls() != 0 || saved != 1 {
+		t.Fatalf("checkpoint must leave one prose call: used=%d typed=%d prose=%d saved selected reads=%d", used, decisions.Load(), before.Calls(), saved)
+	}
+	finishFirst()
+	allowExit()
+	s7Exec(t, db, `update going_runs set lease_ends_at=now()-interval '1 second' where id=$1 and lease_token=$2`, id, oldLease)
+
+	const reply = "The replacement used the saved read."
+	after := goingtest.NewModel(t, goingtest.Reply{Text: reply})
+	finishSecond := s7Start(t, client, after)
+	defer finishSecond()
+	state := s7Wait(t, db, id)
+	finishSecond()
+	if err := db.Pool.QueryRow(t.Context(), `select (budget_used->>'calls')::int from going_runs where id=$1`, id).Scan(&used); err != nil {
+		t.Fatal(err)
+	}
+	requests := after.Requests()
+	if state != agentwire.StateDone || used != 6 || decisions.Load() != 1 || len(requests) != 1 ||
+		!strings.Contains(string(requests[0].Body), s7IssueTitle) || s7Replies(t, db, id) != reply {
+		t.Fatalf("takeover must use the last call on saved-evidence prose: state=%s used=%d decisions=%d prose=%d reply=%q",
+			state, used, decisions.Load(), len(requests), s7Replies(t, db, id))
 	}
 }
 

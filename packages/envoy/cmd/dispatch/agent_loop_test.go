@@ -5,6 +5,8 @@ package main
 import (
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,47 +110,84 @@ func panelDone(t *testing.T, db *store.Store, id, want string) {
 }
 
 func TestStopCancelsAStreamInFlight(t *testing.T) {
-	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	defer close(release)
+	firstStarted, firstCancelled, firstRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	otherStarted, otherCancelled, otherRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(firstRelease)
+	releaseOther := sync.OnceFunc(func() { close(otherRelease) })
+	defer releaseOther()
+	startFirst := sync.OnceFunc(func() { close(firstStarted) })
+	cancelFirst := sync.OnceFunc(func() { close(firstCancelled) })
+	startOther := sync.OnceFunc(func() { close(otherStarted) })
+	cancelOther := sync.OnceFunc(func() { close(otherCancelled) })
 	var calls atomic.Int32
+	const otherReply = "Concurrent run finished without cancellation."
 	server, db, issue := panelProcess(t, func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) != 1 {
-			panelAnswer(w, "Second run finished independently.")
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		panelChunk(w, map[string]string{"role": "assistant", "content": "Incomplete first reply"}, nil)
-		close(started)
-		select {
-		case <-r.Context().Done():
-			close(cancelled)
-		case <-release:
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(body), "first stream marker"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			panelChunk(w, map[string]string{"role": "assistant", "content": "Incomplete first reply"}, nil)
+			startFirst()
+			select {
+			case <-r.Context().Done():
+				cancelFirst()
+			case <-firstRelease:
+			}
+		case strings.Contains(string(body), "concurrent stream marker"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			panelChunk(w, map[string]string{"role": "assistant", "content": otherReply}, nil)
+			startOther()
+			select {
+			case <-r.Context().Done():
+				cancelOther()
+			case <-otherRelease:
+				panelChunk(w, nil, "stop")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}
+		default:
+			panelAnswer(w, "Follow-up finished with its own budget.")
 		}
 	}, "")
-	first := panelQueue(t, server, "What is the title of "+issue+"?", "")
+	first := panelQueue(t, server, "What is the title of "+issue+"? first stream marker", "")
+	panelWaitSignal(t, firstStarted, 10*time.Second, "the targeted provider stream opening")
+	other := panelQueue(t, server, "What is the title of "+issue+"? concurrent stream marker", "")
+	panelWaitSignal(t, otherStarted, 10*time.Second, "the independent provider stream opening before Stop")
 	select {
-	case <-started:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the worker never opened a prose stream")
-	}
-	// The control has no stop and must not cancel its active stream.
-	select {
-	case <-cancelled:
-		t.Fatal("the open stream cancelled before Stop")
+	case <-firstCancelled:
+		t.Fatal("the targeted stream cancelled before Stop")
+	case <-otherCancelled:
+		t.Fatal("the independent stream cancelled before Stop")
 	default:
 	}
 	server.call(t, http.MethodPut, panelRuns+"/"+first+"/state", `{"state":"stopped"}`, http.StatusOK)
-	select {
-	case <-cancelled:
-	case <-time.After(time.Second):
-		t.Fatal("Stop did not cancel the provider stream within one second")
-	}
+	panelWaitSignal(t, firstCancelled, time.Second, "Stop cancelling the targeted provider stream")
 	panelDone(t, db, first, "stopped")
-	second := panelQueue(t, server, "What is the title of "+issue+" again?", first)
-	panelDone(t, db, second, "done")
+	select {
+	case <-otherCancelled:
+		t.Fatal("Stop cancelled an already active independent provider stream")
+	default:
+	}
+	releaseOther()
+	panelDone(t, db, other, "done")
+	var reply string
+	if err := db.Pool.QueryRow(t.Context(), `select data->>'text' from going_run_events where run_id=$1 and name='reply'`, other).Scan(&reply); err != nil || reply != otherReply {
+		t.Fatalf("the original independent stream did not publish its reply: %q, %v", reply, err)
+	}
+	follow := panelQueue(t, server, "What is the title of "+issue+" again?", first)
+	panelDone(t, db, follow, "done")
 	var used int
-	if err := db.Pool.QueryRow(t.Context(), `select (budget_used->>'calls')::int from going_runs where id=$1::uuid`, second).Scan(&used); err != nil || used != 1 || calls.Load() != 2 {
+	if err := db.Pool.QueryRow(t.Context(), `select (budget_used->>'calls')::int from going_runs where id=$1::uuid`, follow).Scan(&used); err != nil || used != 1 || calls.Load() != 3 {
 		t.Fatalf("follow-up spent %d model calls, provider received %d total: %v", used, calls.Load(), err)
+	}
+}
+
+func panelWaitSignal(t *testing.T, signal <-chan struct{}, limit time.Duration, description string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(limit):
+		t.Fatalf("did not observe %s within %s", description, limit)
 	}
 }
 
@@ -195,7 +235,13 @@ func TestAStuckOrPanickingRunStopsOnlyTheAgent(t *testing.T) {
 }
 
 func TestTheAgentHoldsNoSecret(t *testing.T) {
-	server, db, issue := panelProcess(t, func(w http.ResponseWriter, r *http.Request) { panelAnswer(w, "Read-only control.") }, "")
+	server, db, issue := panelProcess(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer panel-fixture-token" {
+			http.Error(w, "missing configured worker file bearer", http.StatusUnauthorized)
+			return
+		}
+		panelAnswer(w, "Read-only control.")
+	}, "")
 	id := panelQueue(t, server, "What is the title of "+issue+"?", "")
 	panelDone(t, db, id, "done")
 	pids := panelPIDs(server)
@@ -238,3 +284,78 @@ func TestTheAgentHoldsNoSecret(t *testing.T) {
 		}
 	}
 }
+
+// The file probe uses the real supervisor's exec and environment, but a test
+// entrypoint in place of "agent" so no production file-reading hook is needed.
+func TestS7WorkerCannotReadServerFiles(t *testing.T) {
+	const probe = "s7-file-probe"
+	const serverCanary = "server-only synthetic fixture\n"
+	const workerCanary = "worker-readable synthetic fixture\n"
+	const workerFile = "DISPATCH_CHAT_TOKEN_FILE"
+	if args := flag.Args(); len(args) == 2 && args[0] == probe {
+		var socketSecret [agentwire.SecretSize]byte
+		if _, err := io.ReadFull(os.Stdin, socketSecret[:]); err != nil {
+			t.Fatalf("child was not launched with the supervisor's socket handshake: %v", err)
+		}
+		raw, err := os.ReadFile(os.Getenv(workerFile))
+		if err != nil || string(raw) != workerCanary {
+			t.Fatalf("child did not read its configured chat file: %v", err)
+		}
+		t.Log("child read its configured chat canary")
+		raw, err = os.ReadFile(args[1])
+		switch {
+		case err == nil:
+			t.Fatalf("child read a server-only file: canary matched=%t", string(raw) == serverCanary)
+		case !errors.Is(err, os.ErrPermission) && !errors.Is(err, os.ErrNotExist):
+			t.Fatalf("indeterminate server-only file read: %v", err)
+		}
+		return
+	}
+
+	serverFile := writeFile(t, "server-decision-canary", serverCanary)
+	chatFile := writeFile(t, "worker-chat-canary", workerCanary)
+	cfg := resolveWith(t, decisionEnvironment(map[string]string{
+		"DISPATCH_DECISION_MODEL_TOKEN_FILE": serverFile,
+		"DISPATCH_ANSWERER":                 "endpoint",
+		"DISPATCH_CHAT_ENDPOINT":            "https://chat.example",
+		"DISPATCH_CHAT_MODEL":               "panel-fixture",
+		workerFile:                          chatFile,
+		"DISPATCH_CHAT_TOKENS_PER_MINUTE":    "1000000",
+	}))
+	if cfg.Decision.TokenFile != serverFile || cfg.Answerer.TokenFile != chatFile {
+		t.Fatal("boot did not bind the two fixture files to separate providers")
+	}
+	if raw, err := os.ReadFile(cfg.Decision.TokenFile); err != nil || string(raw) != serverCanary {
+		t.Fatalf("server-side control did not read its configured decision file: %v", err)
+	}
+	limits := agentLimits(0)
+	supervisor := &agentSupervisor{
+		end:      panelFileProbeEnd{},
+		command:  []string{dispatchCopy(t), "-test.run=^TestS7WorkerCannotReadServerFiles$", "-test.v", "--", probe, serverFile},
+		env:      agentEnvironment(cfg.Answerer, filepath.Join(t.TempDir(), "agent.sock"), limits, "", agentTestHooks{}),
+		limits:   limits,
+		stopping: make(chan struct{}),
+		slots:    limits.Slots,
+	}
+	cmd, err := supervisor.start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer supervisor.stdin.Close()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("supervised child did not enforce the server-only file boundary: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatal("supervised child never reported its disk probe")
+	}
+}
+
+type panelFileProbeEnd struct{ agentEnd }
+
+func (panelFileProbeEnd) Secret() []byte { return make([]byte, agentwire.SecretSize) }

@@ -604,7 +604,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.run",
-        "^(TestStopCancelsAStreamInFlight|TestAStuckOrPanickingRunStopsOnlyTheAgent|TestTheAgentHoldsNoSecret)$",
+        "^(TestStopCancelsAStreamInFlight|TestAStuckOrPanickingRunStopsOnlyTheAgent|TestTheAgentHoldsNoSecret|TestS7WorkerCannotReadServerFiles)$",
     ],
     deadline = 120,
     tag = "multiprocess",
