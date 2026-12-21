@@ -2090,6 +2090,7 @@ func sessionInfoWith(entry session.ListEntry, held []string) listenerwire.Sessio
 		State:            entry.State,
 		MachineID:        entry.MachineID,
 		Host:             entry.HostOrMachine(),
+		MachineLabel:     entry.MachineLabel,
 		TmuxPlace:        entry.TmuxPlace,
 		Dir:              entry.Dir,
 		Port:             entry.Port,
@@ -4794,7 +4795,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		writeStoreError(answered, w, err, http.StatusServiceUnavailable)
 		return
 	}
-	logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion), slog.String("host", body.Host), slog.String("client_instance_id", body.ClientInstanceID))
+	logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion), slog.String("host", body.Host), slog.String("machine_label", body.MachineLabel), slog.String("client_instance_id", body.ClientInstanceID))
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
 }

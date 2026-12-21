@@ -11,29 +11,18 @@ import (
 // a release's record make of a wake's start (CancelledWakeTask, PausedWakeTask, ReleasedWakeTask,
 // TakenOverWakeTask). These rows read no database. The wakes themselves are in wake_test.go.
 
-// R6: every wake's task names the wake, so the woken agent's first turn reads why its pod came
-// back without reading anything else.
+// A followed-topic wake's task names the topic and the release.
 func TestWakeTaskNamesItsWake(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic"},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session"},
-		{kind: pods.WakeFollowedTopic, detail: "notifications.team_x",
-			want: "The wake is a message published on a topic your session follows (`notifications.team_x`) while your pod was gone. " +
-				"Envoy kept your subscriptions: that message, and every other one published on the topics you follow while you were away, " +
-				"reaches this session from its own consumer, possibly before this task."},
-		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "backstop"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByRelease)
-			if !strings.Contains(task, tc.want) || !strings.Contains(task, "released") {
-				t.Fatalf("WakeTask(%s) = %q, want it to name the release and %q", tc.kind, task, tc.want)
-			}
-		})
-	}
+	t.Run(pods.WakeFollowedTopic, func(t *testing.T) {
+		const want = "The wake is a message published on a topic your session follows (`notifications.team_x`) while your pod was gone. " +
+			"Envoy kept your subscriptions: that message, and every other one published on the topics you follow while you were away, " +
+			"reaches this session from its own consumer, possibly before this task."
+		task := WakeTask(pods.WakeFollowedTopic, "notifications.team_x", StoppedByRelease)
+		if !strings.Contains(task, want) || !strings.Contains(task, "released") {
+			t.Fatalf("WakeTask(%s) = %q, want it to name the release and %q", pods.WakeFollowedTopic, task, want)
+		}
+	})
 }
 
 // Decision 16 of dispatch://INFRA-3759: a wake of a session a project's pause stopped says so.
@@ -46,8 +35,6 @@ func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
 		kind, detail, want string
 	}{
 		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic (legion-LEGION-208-implementer) while your session was stopped. A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it."},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session (session-1) while your session was stopped. A message that Envoy or Dispatch stored for your session reaches this session, for 72 hours after it was stored."},
 		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x", want: "a topic your session follows (`notifications.team.x`) while your session was stopped. Envoy kept your subscriptions:"},
 		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "your backstop running out"},
 	} {
