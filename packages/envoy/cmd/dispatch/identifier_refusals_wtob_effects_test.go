@@ -932,12 +932,16 @@ func wtobFxStoredInOrder(a, b map[string]any) error {
 	return nil
 }
 
-// wtobWB10aObservation permits the project-keyed destination in an R4 observation's own events rows
-// and lowers its counts of destinations and stored copies by one for each, and takes out the
-// project-keyed envelope B's stream stored of each such event (wtobFxStoredCopies).
-func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+// wtobFxReceiptTables are the tables of an R4 observation that hold an attempt set's receipts,
+// events rows of one type each, whole (r4NativeCaptureAttemptSetPast), by their name after a
+// case's prefix.
+var wtobFxReceiptTables = []string{"message.delivery", "comment.delivery"}
+
+// wtobFxProjectCopies is the number of rows that name a project-keyed destination after their
+// key-only one.
+func wtobFxProjectCopies(rows []r4TableRow) int64 {
 	copies := int64(0)
-	for _, row := range c.B.Tables["events"] {
+	for _, row := range rows {
 		dests, _ := wtobFxDestinations(row.Columns["published_destinations"])
 		for i := 1; i < len(dests); i++ {
 			if wtobFxStructuralProject(dests[i-1])(dests[i]) {
@@ -946,6 +950,21 @@ func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBR
 			}
 		}
 	}
+	return copies
+}
+
+// wtobWB10aObservation permits the project-keyed destination in an R4 observation's own events rows
+// and in its attempt sets' receipts (wtobFxReceiptTables), and lowers its counts of destinations
+// and stored copies by one for each of its events rows, and takes out the project-keyed envelope
+// B's stream stored of each such event (wtobFxStoredCopies).
+func wtobWB10aObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, name := range sortedMapKeys(c.W.Tables, c.B.Tables) {
+		receipts := slices.Contains(wtobFxReceiptTables, name[strings.LastIndex(name, "|")+1:])
+		if receipts && len(c.W.Tables[name]) > 0 && wtobFxProjectCopies(c.B.Tables[name]) > 0 {
+			out.Paths = append(out.Paths, wtobFxPath("WB-10a", "table:"+name+"[*].published_destinations", wtobFxDestinationsRule(nil)))
+		}
+	}
+	copies := wtobFxProjectCopies(c.B.Tables["events"])
 	if copies == 0 || len(c.W.Tables["events"]) == 0 {
 		return nil
 	}
