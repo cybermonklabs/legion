@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/jws/jwstest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1174,7 +1176,21 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 	var fleetToken, fleetCredential, poolCredential string
 	t.Run("a pinned machine's identity token and a proof of its own key mint an access token", func(t *testing.T) {
 		subject := mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)
-		status, body := live.exchange(t, machineForm(subject, "example-machine-1"))
+		form := machineForm(subject, "example-machine-1")
+		compact, err := dpopproof.SignAt(key, http.MethodPost, live.base+"/v1/oauth/token", "", "", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Use the plain client so its transport cannot replace the serialization under test.
+		for name, serialized := range jwstest.JSONSerializations(t, compact) {
+			t.Run(name, func(t *testing.T) {
+				status, body := live.post(t, live.plain, "/v1/oauth/token", form, "", http.Header{"DPoP": {serialized}})
+				if status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" || body["access_token"] != nil {
+					t.Fatalf("JSON DPoP proof = %d, error %v; want 400 invalid_dpop_proof and no access token", status, body["error"])
+				}
+			})
+		}
+		status, body := live.post(t, live.plain, "/v1/oauth/token", form, "", http.Header{"DPoP": {compact}})
 		if status != http.StatusOK {
 			t.Fatalf("the exchange of %s's identity token = %d %v, want 200: a listed fleet's machine, presenting its Google identity token with a DPoP proof of its own key and no client credential, is answered a Dispatch access token", pinnedFleetAccount, status, body)
 		}
@@ -2200,9 +2216,10 @@ const formContentType = "application/x-www-form-urlencoded"
 // credentialFields are the fields whose value is a credential, in a request or an answer and at
 // any depth: the transcript names each of those and shows every other field in full, since a
 // refusal's own sentence is the evidence. code is a machine login's user code in a request and an
-// approve request's code in a token answer; the one code shownValue shows is a refusal's.
+// approve request's code in a token answer; the one code shownValue shows is a refusal's. tokens is
+// a batch introspection's list of access tokens.
 var credentialFields = map[string]bool{
-	"subject_token": true, "actor_token": true, "token": true, "pod_token": true,
+	"subject_token": true, "actor_token": true, "token": true, "tokens": true, "pod_token": true,
 	"access_token": true, "refresh_token": true, "id_token": true,
 	"device_code": true, "user_code": true, "code": true, "code_verifier": true,
 	"client_secret": true, "client_assertion": true, "assertion": true, "proxy_password": true,
