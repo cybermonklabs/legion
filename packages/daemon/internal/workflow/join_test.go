@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -292,6 +294,174 @@ func TestJoinedReviewerReusesItsLastReviewedCommit(t *testing.T) {
 			task := starts[len(starts)-1].Task
 			if !strings.HasSuffix(task, reviewround.RoundSentence(headOne)) || strings.Count(task, reviewround.CommitLabel) != 1 {
 				t.Fatalf("new review task = %q, want one previous review sentence at the end, naming %s", task, headOne)
+			}
+		})
+	}
+}
+
+func TestTheOperatorsRetryResendsOnlyTheJoinedReviewerEntry(t *testing.T) {
+	t.Parallel()
+	for _, display := range []phase.Phase{phase.Testing, phase.Implementing} {
+		t.Run(string(display), func(t *testing.T) {
+			assertJoinedReviewerRetry(t, display)
+		})
+	}
+}
+
+func assertJoinedReviewerRetry(t *testing.T, display phase.Phase) {
+	t.Helper()
+	pool, engine, root := joinRoot(t)
+	apply := applyFacts(t, pool, engine)
+	if got := apply("implement-1", implementerCompletion(t, root.Key, headOne, "implement-1")); got.Refusal != nil {
+		t.Fatalf("the implementer's completion was refused: %+v", got.Refusal)
+	}
+	if display == phase.Implementing {
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "other", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+				state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "integrate", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"},
+				state: record.TaskWaiting, needs: []string{plan.DefaultTask, "other"}})
+	}
+	projected := issueOf(t, pool, engine, root.Key)
+	if projected.Phase != display || !projected.RunsAt(phase.Testing, claim.RoleReviewer) ||
+		projected.RunsAt(display, claim.RoleReviewer) != (display == phase.Testing) {
+		t.Fatalf("issue display phase is %s with running steps %+v; want %s with the joined reviewer running at testing", projected.Phase, projected.Running, display)
+	}
+	tester := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+	reviewer := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+	if len(tester) != 1 || len(reviewer) != 1 || tester[0].Entry <= 0 || reviewer[0].Entry <= 0 || reviewer[0].Obligation == nil {
+		t.Fatalf("expected both joined starts and the reviewer's obligation; tester %+v, reviewer %+v", tester, reviewer)
+	}
+	before := joinStepStarts(t, pool, root.Key)
+	if len(before) != 2 {
+		t.Fatalf("the first start of each member was not recorded: %v", before)
+	}
+	token, err := reviewer[0].ClaimOf("legion", root.Key)
+	if err != nil || token != reviewClaim {
+		t.Fatalf("the reviewer's queued claim is %q (%v), want %q", token, err, reviewClaim)
+	}
+	got := apply("retry-reviewer", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer, Claim: token, FreshSession: true})
+	if got.Refusal != nil {
+		t.Fatalf("the joined reviewer retry was refused: %+v", got.Refusal)
+	}
+	after := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+	if len(after) != 1 || !after[0].ResendEntry || !after[0].FreshSession || after[0].Entry != reviewer[0].Entry ||
+		after[0].PlanTask != plan.DefaultTask || after[0].Generation != root.Generation || after[0].Phase != phase.Testing ||
+		after[0].ObligationGeneration != root.Generation || after[0].OwedEffect != reviewer[0].OwedEffect ||
+		!reflect.DeepEqual(after[0].Obligation, reviewer[0].Obligation) {
+		t.Fatalf("reviewer starts after retry = %+v; want one fresh resend of the same reviewer entry and obligation", after)
+	}
+	retriedClaim, err := after[0].ClaimOf("legion", root.Key)
+	if err != nil || retriedClaim != token {
+		t.Fatalf("the retry names claim %q (%v), want the exact saved reviewer claim %q", retriedClaim, err, token)
+	}
+	if after[0].Obligation.Subject != fmt.Sprintf("%s/%s/4/reviewer/%d", root.Key, plan.DefaultTask, reviewer[0].Entry) {
+		t.Fatalf("the retry carries obligation %+v, want the reviewer's step 4", after[0].Obligation)
+	}
+	if !reflect.DeepEqual(roleStartsOf(t, pool, root.Key, claim.RoleTester), tester) || !maps.Equal(joinStepStarts(t, pool, root.Key), before) ||
+		issueOf(t, pool, engine, root.Key).Phase != display {
+		t.Fatal("the joined reviewer retry changed the tester's start, a saved run, or the task's lead phase")
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), plan.DefaultTask, record.TaskRunning, stepPlace(3))
+}
+
+func TestOperatorRetryUsesLiveRunAfterSharedReviewerReports(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, liveTask string
+		entry          int64
+		separateClaim  bool
+	}{
+		{"different_claim_control", "a-current", 11, true},
+		{"live_task_sorts_first", "a-current", 11, false},
+		{"live_task_sorts_last", "z-current", 11, false},
+		{"live_entry_is_higher", "z-current", 41, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, engine, root := joinRoot(t)
+			oldPlace := stepPlace(4).StepPlace(plan.DefaultTask)
+			seedRunAt(t, pool, root.Key, root.Generation, oldPlace, reviewClaim,
+				record.RunEntry{Entry: 20, Task: "Review the earlier head."}, stepClock, false)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewClaim, Entry: 20,
+				StepTask: plan.DefaultTask, StepPlace: 4})
+			implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+			reviewerDecides(t, pool, engine, "approved", headOne, "review of the default task is complete")
+
+			agent, token := claim.Agent("reviewer"), claim.Token(reviewClaim)
+			if tc.separateClaim {
+				agent = "reviewer-2"
+				token = agentClaim(t, root.Key, agent)
+			}
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: tc.liveTask, steps: []string{"reviewer"}, agents: []claim.Agent{agent},
+					state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "zz-integrate", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"},
+					state: record.TaskWaiting, needs: []string{plan.DefaultTask, tc.liveTask}})
+			livePlace := stepPlace(1).StepPlace(tc.liveTask)
+			live := seedRunAt(t, pool, root.Key, root.Generation, livePlace, token,
+				record.RunEntry{Entry: tc.entry, Task: "Review the current task."}, stepClock.Add(time.Minute), true)
+			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: token, Entry: tc.entry,
+				StepTask: tc.liveTask, StepPlace: 1})
+
+			tasks := tasksOf(t, pool, engine, root.Key)
+			if a := tasks[plan.DefaultTask]; a.Place != stepPlace(3) || !slices.Equal(a.JoinReported, []int{4}) {
+				t.Fatalf("the default task has place %+v and reports %v: want the tester lead and only the review taken", a.Place, a.JoinReported)
+			}
+			var reported record.Run
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				var found bool
+				var err error
+				reported, found, err = records.LatestRun(t.Context(), tx, root.Key, oldPlace)
+				if err != nil {
+					return err
+				}
+				if !found || reported.Claim != reviewClaim || reported.Entry.Entry <= 20 ||
+					(reported.Entry.Entry > tc.entry) != (tc.entry == 11) {
+					t.Fatalf("the saved reported reviewer was %+v; want a distinct entry with the configured ordering against %d", reported, tc.entry)
+				}
+				current, found, err := records.RunOfClaim(t.Context(), tx, root.Key, root.Generation, token)
+				if err != nil {
+					return err
+				}
+				if !found || current.Ref != live.Ref || current.Entry.Entry != tc.entry || current.Mark != record.RunOpen {
+					t.Fatalf("the recorded current run of %s was %+v; want the open run %+v of task %s", token, current, live.Ref, tc.liveTask)
+				}
+				return nil
+			})
+
+			tester := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+			reviewer := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			if len(tester) != 1 || tester[0].Obligation == nil {
+				t.Fatalf("the default task must still owe its tester start, got %+v", tester)
+			}
+			joinRuns := joinStepStarts(t, pool, root.Key)
+			result := applyFactsRaw(t, pool, engine)("retry-current-reviewer", intake.RestartPhase{Issue: root.Key,
+				Role: claim.RoleReviewer, Claim: token, FreshSession: true})
+			if result.Refusal != nil {
+				t.Fatalf("retry of the live reviewer on %s/%d entry %d refused: %+v; %s/%d entry %d already reported",
+					tc.liveTask, live.Ref.Position(), tc.entry, result.Refusal, plan.DefaultTask, reported.Ref.Position(), reported.Entry.Entry)
+			}
+			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			if len(starts) != len(reviewer)+1 || !slices.EqualFunc(starts[:len(reviewer)], reviewer,
+				func(a, b record.SuperviseRequest) bool { return reflect.DeepEqual(a, b) }) {
+				t.Fatalf("the retry changed the prior review starts or did not append exactly one: before %+v, after %+v", reviewer, starts)
+			}
+			start := starts[len(reviewer)]
+			wantSubject := fmt.Sprintf("%s/%s/1/reviewer/%d", root.Key, tc.liveTask, tc.entry)
+			retried, err := start.ClaimOf("legion", root.Key)
+			if err != nil || retried != token || start.PlanTask != tc.liveTask || start.Entry != tc.entry ||
+				!start.ResendEntry || !start.FreshSession || start.Obligation == nil || start.Obligation.Subject != wantSubject ||
+				start.ObligationGeneration != root.Generation {
+				t.Fatalf("retry start = %+v, claim %q (%v); want only %s on the live claim's existing run %s", start, retried, err, wantSubject, token)
+			}
+			if !reflect.DeepEqual(roleStartsOf(t, pool, root.Key, claim.RoleTester), tester) ||
+				!maps.Equal(joinStepStarts(t, pool, root.Key), joinRuns) {
+				t.Fatal("the retry changed the default task's tester start or saved joined run")
+			}
+			after := tasksOf(t, pool, engine, root.Key)
+			if !maps.EqualFunc(after, tasks, func(a, b record.PlanTask) bool { return reflect.DeepEqual(a, b) }) {
+				t.Fatalf("the retry moved a task or changed a report: before %+v, after %+v", tasks, after)
 			}
 		})
 	}

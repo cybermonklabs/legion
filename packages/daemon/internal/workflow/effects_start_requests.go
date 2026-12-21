@@ -288,13 +288,17 @@ type startMarks struct {
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
 // the reason StartOrOwe's own comment gives, built by the same builder (startRequest).
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
-	move := newsOfTheIssue
-	if marks.reasserts {
-		move = reassertion
-	}
 	worker, err := e.taskWorkerNamed(ctx, tx, s, role)
 	if err != nil {
 		return err
+	}
+	return e.startedAs(ctx, tx, s, role, worker, task, entry, marks)
+}
+
+func (e *Engine) startedAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) error {
+	move := newsOfTheIssue
+	if marks.reasserts {
+		move = reassertion
 	}
 	if marks.readmission == nil {
 		marks.readmission = readmissionIn(ctx, s.issue.Key)
