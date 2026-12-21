@@ -97,30 +97,15 @@ theorem TellsOnly.prompts {st p : Stepping} (h : TellsOnly st p) : PromptsOnly s
   obtain ⟨hs, ⟨msgs, he, hl, hm⟩, ha⟩ := h
   exact ⟨hs, ⟨msgs, he, hl, fun f hf => Or.inl (hm f hf)⟩, ha⟩
 
-/-- `tellReviewerOnce` writes its told record and tells the reviewer by a role message or a prompt, or does nothing. -/
-theorem tellReviewerOnce_prompts (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
-    (words : String → String → String) : PromptsOnly st (tellReviewerOnce st t row other kind prompt words) := by
-  unfold tellReviewerOnce
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact PromptsOnly.refl st
-  · split
-    · split
-      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts, EffectTell]⟩, rfl⟩
-      · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerPrompts]⟩, rfl⟩
-    · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerPrompts]⟩, rfl⟩
-
-/-- `tellReviewerOnce` with no prompt writes its told record and tells the reviewer by a role message, or does
-nothing. -/
+/-- `tellReviewerOnce` writes its told record and sends a role message, or does nothing. -/
 theorem tellReviewerOnce_shape (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind false words) := by
+    (words : String → String → String) : TellsOnly st (tellReviewerOnce st t row other kind words) := by
   unfold tellReviewerOnce
   dsimp only [Id.run, pure, bind]
   split
   · exact TellsOnly.refl st
   · split
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
+    · exact ⟨⟨_, _, rfl⟩, ⟨[_], rfl, by simp [ReviewerTells]⟩, rfl⟩
     · exact ⟨⟨_, _, rfl⟩, ⟨[], by simp, by simp [ReviewerTells]⟩, rfl⟩
 
 /-- `tellClarification` writes its told record and asks the reviewer by a prompt, or does nothing. -/
@@ -143,7 +128,7 @@ theorem tellRejection_prompts (st : Stepping) (t : Task) (row : Row) (other : Na
     · split
       · exact tellClarification_shape _ _ _ _
       · exact PromptsOnly.refl st
-    · exact tellReviewerOnce_prompts _ _ _ _ _ _ _
+    · exact (tellReviewerOnce_shape _ _ _ _ _ _).prompts
   · exact PromptsOnly.refl st
 
 /-- At the reviewer's completion `tellRejection` tells only (`TellsOnly`): role messages, and no clarification. -/
@@ -154,8 +139,7 @@ theorem tellRejection_shape (st : Stepping) (t : Task) (row : Row) (other : Nat)
   · split
     · simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
       exact TellsOnly.refl st
-    · simp only [bne_self_eq_false, Bool.and_false]
-      exact tellReviewerOnce_shape _ _ _ _ _ _
+    · exact tellReviewerOnce_shape _ _ _ _ _ _
   · exact TellsOnly.refl st
 
 theorem tellRejection_tasks (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :

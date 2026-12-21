@@ -393,8 +393,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨rg, rh⟩ := review_gate_clear hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
+    simp only [site, fc] at l2
     simp only [Case.attestingRow, Case.reviewBasis, Case.decidesReview, Case.late, fc,
       Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rh
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
@@ -407,9 +406,7 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-      simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
+    simp only [site, fc] at l2
     simp only [Case.attestingRow, Case.decidesReview, reviewRow, Case.late, fc, Bool.false_and,
       Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
@@ -1585,9 +1582,8 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   simp only [Case.worker] at fwk
   have fe := hJ.entry_bools
   have fc : Case.current s r = true := hc
-  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   have hw := returnBool_not hRet
-  rw [hsite] at hw
+  simp only [site, fc] at hw
   have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
     simpa only [ForwardFenced, fc] using hF
   have hrep : ∃ w, report s t r = refuseSpent { s, effects := [], «at» := t } r "HANDOFF_HEAD_MERGED_FORWARD" w := by
@@ -1609,8 +1605,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
   have hw := returnBool_not hRet
   by_cases hc : Current s r
   · have fc : Case.current s r = true := hc
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at hw
+    simp only [site, fc] at hw
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r (Case.current s r)
@@ -1623,9 +1618,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     exact refused_refuse s t _ _ _
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hlf : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-      simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at hw
+    simp only [site, fc] at hw
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
@@ -1707,15 +1700,12 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     obtain ⟨hp, hw⟩ := returnBool hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-      rw [hsite] at hw
+      simp only [site, fc] at hw
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl, hg, hp, hw]
       exact refused_spent s t r _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-        simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-      rw [hsite] at hw
+      simp only [site, fc] at hw
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl, hg, hp, hw]
       exact refused_spent s t r _ _
   -- rule 14a: the merge forward's fence, which reads only a current report
@@ -1731,9 +1721,8 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
       simp only [Case.worker] at fwk
       have fe := hJ.entry_bools
       have fc : Case.current s r = true := hc
-      have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
       have hw := returnBool_not hRet
-      rw [hsite] at hw
+      simp only [site, fc] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
         simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
       simp only [Case.reviewBasis, Case.decidesReview, Case.late, fc, Bool.true_and, Bool.and_true] at hBasis
@@ -1753,8 +1742,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     have hw := returnBool_not hRet
     by_cases hc : Current s r
     · have fc : Case.current s r = true := hc
-      have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-      rw [hsite] at hw
+      simp only [site, fc] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
         simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
       have hAt' := clearAttest hAt
@@ -1779,9 +1767,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
         exact refused_refuse s t _ _ _
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hcl.resolve_left hc
-      have hsite : site s r = stepOfRole (Case.task s r) r.role := by
-        simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-      rw [hsite] at hw
+      simp only [site, fc] at hw
       have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
         simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
       have hAt' := clearAttest hAt
@@ -7483,11 +7469,10 @@ theorem Al.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' al_step
 
-theorem Al.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
-    {words : String → String → String} (h : Al L st) : Al L (tellReviewerOnce st t row other kind prompt words) := by
-  by_cases hp : prompt = true
-  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
-  all_goals repeat' al_step
+theorem Al.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : Al L st) : Al L (tellReviewerOnce st t row other kind words) := by
+  ok_unfold [Workflow.tellReviewerOnce]
+  repeat' al_step
 
 theorem Al.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Al L st) :
     Al L (tellClarification st t row inputs) := by

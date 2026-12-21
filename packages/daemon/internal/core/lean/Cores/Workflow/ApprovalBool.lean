@@ -687,8 +687,10 @@ theorem tellMerger_requires_approval (st : Stepping) (ti : Nat)
   have h := (tellMerger_new_merge st ti ⟨hnew, hmerge⟩).1
   exact h.2.2.2.resolve_left hreviewer
 
-/-- An open pull request supplied by the loader has a head. Intake rejects missing heads on
-opened, reopened and synchronized facts; loading copies the stored `HeadSHA` unchanged. -/
+/-- An open pull request supplied by the loader has a head. Intake rejects empty and malformed heads on
+opened, reopened and synchronized facts; loading copies the stored `HeadSHA` unchanged.
+`TestInvalidWebhookHeadsDoNotReachTheOwnPullRequest` checks all six cases against the stored row
+(`head-red` removes the two guards; `head-verified` exercises the guards). -/
 def LoadedOpenPullHasHead (s : State) : Prop :=
   s.pullRequest.state = PullRequestOpen → s.pullRequest.head ≠ ""
 

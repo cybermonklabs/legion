@@ -375,32 +375,114 @@ def holdWhy (pr : PullRequest) (t : Task) : String :=
   else if !t.reruns.isEmpty then "a step whose pass went stale runs again"
   else s!"the approval reads yes at head {pr.head}"
 
-/-- INFRA-3570 spec v117, R13 and A8 (point 4 of LEGION's 2026-12-17 23:31Z): the merger of the task at `ti`, standing at
-its merge, is told it may merge the head where the approval reads yes and no stale step runs again; else to hold. It
-is told once for each head and status (`PullRequest.mergerTold`). -/
-def tellMerger (st : Stepping) (ti : Nat) : Stepping := Id.run do
+/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
+`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
+that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
+highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
+has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
+def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
+  let (step, ok) := stepAt t place
+  if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
+  else
+    let (run, ran) := entryRun s.runs t.id place step.role
+    ran && run.given &&
+      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
+
+/-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
+(`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the
+task's own (`rerunWaits`), through the withdrawal a task's held starts take (`withdrawAgentWaits`). A run already
+delivered is not withdrawn here: at the first place of the joined reruns `rerunAgain` decides whether it stands, and a
+report of one at a later place is judged by the existing rules (not current: rule 10, spent, moving no decision; Main's
+ruling of 2026-12-20 07:2xZ). -/
+def supersedeReruns (st : Stepping) (t : Task) : Stepping := Id.run do
+  let mut st := st
+  for place in t.reruns do
+    let (step, ok) := stepAt t place
+    if ok then
+      st := mootOwed st (fun o => o.task == t.id && o.place == place && o.role == step.role) Core.EntrySuperseded
+  return withdrawAgentWaits st (fun w => w.task == t.id && t.reruns.contains w.place && w.place != t.«at»)
+    Core.EntrySuperseded
+
+/-- Replace stale starts, except that a delivered first run may stand when its head did not change. -/
+def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
+  let before := st.s.tasks.getD ti default
+  let joined := joinReruns before stale
+  let delivered := match joined.head? with
+    | none => false
+    | some first => before.reruns.contains first && rerunDelivered st.s before first
+  let st := supersedeReruns st before
+  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joined } }
+  if newCommit || !delivered then oweRerun st ti why else st
+
+/-- An older record can recover approval at a forward merge only from an approving completion at the prior head. -/
+def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) (discarded : Bool := false) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let pr := st.s.pullRequest
+  let place := rolePlace t Reviewer
+  let atMerge := standing t == Merging
+  if !isStepPlace t place || place >= t.«at» || pr.state != PullRequestOpen || pr.approval.yes ||
+      !discarded && (!atMerge || pr.resetWhy != "" || !t.reruns.isEmpty) ||
+      !atMerge && t.«at» >= mergePlace t then
+    return st
+  if completionApproves (rowAt st.s.rows t.id place Reviewer) fromHead then
+    return { st with s.pullRequest.approval := { yes := true, head := fromHead } }
+  if t.reruns.contains place then
+    return st
+  let why := "no recorded approval names the prior head"
+  let st := { st with s.pullRequest.resetWhy := why }
+  if atMerge then return rerunAgain st ti why [place] false
+  return { st with s.tasks := putTask st.s.tasks ti { t with reruns := joinReruns t [place] } }
+
+def discardUnbackedApproval (st : Stepping) (t : Task) : Bool × Stepping :=
+  let a := st.s.pullRequest.approval
+  if !a.yes || st.s.rows.any (fun row => row.task == t.id && completionApproves row a.head) then
+    (false, st)
+  else (true, { st with s.pullRequest.approval := default })
+
+def checkMergerApproval (st : Stepping) (ti : Nat) : Bool × Stepping :=
+  let t := st.s.tasks.getD ti default
+  let pr := st.s.pullRequest
+  if standing t == Merging && pr.state == PullRequestOpen then
+    let (discarded, st) := discardUnbackedApproval st t
+    if discarded then (true, carryLegacyApproval st ti pr.head true) else (false, st)
+  else (false, st)
+
+/-- Tell the merger once for each head and permission, using the checked approval. -/
+def tellMergerApproval (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
   if standing t != Merging || pr.state != PullRequestOpen then return st
-  let merges := pr.approval.yes && t.reruns.isEmpty
+  let needsReview := rolePlace t Reviewer != 0
+  if needsReview && !pr.approval.yes && pr.resetWhy == "" && t.reruns.isEmpty then return st
+  let merges := t.reruns.isEmpty && (!needsReview || pr.approval.yes)
   let status := if merges then "merge" else "hold"
   let told := status ++ "@" ++ pr.head
   if pr.mergerTold == told then return st
   let st := { st with s.pullRequest.mergerTold := told }
   let merger := claimOf st.s t t.«at»
   if merger == "" then return st
-  let words := if merges then mergeMayWords pr pr.head else mergeHoldWords pr (holdWhy pr t)
+  let words :=
+    if !merges then mergeHoldWords pr (holdWhy pr t)
+    else if needsReview then mergeMayWords pr pr.head
+    else s!"No stale step remains for pull request {prName pr.repo pr.number}: merge head {pr.head} only."
   return (emit st { (default : Effect) with
     kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
+
+/-- The merger can use a saved approval only after checking its completion evidence. -/
+def tellMerger (st : Stepping) (ti : Nat) : Stepping :=
+  tellMergerApproval (checkMergerApproval st ti).2 ti
 
 /-- S3: after a task's entry at `step`, a task that reaches its merge with steps whose pass went stale on the way runs
 the first of them again in place there, and its merger holds (INFRA-3570 R24: "once the last step of the task passed";
 R13; A8). -/
 def afterEntry (st : Stepping) (t : Task) (step : LineStep) : Stepping :=
-  if step.phase == Merging && !t.reruns.isEmpty then
+  if step.phase != Merging then st
+  else
     let ti := (taskIndex st.s.tasks t.id).1
-    tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
-  else st
+    if !t.reruns.isEmpty then tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
+    else
+      let (changed, st) := checkMergerApproval st ti
+      if changed then tellMergerApproval st ti else st
 
 def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping := Id.run do
@@ -975,53 +1057,6 @@ def answerSkew : Int64 := 10000
 
 def HeadChecksConcluded : String := "concluded"
 
-/-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
-`place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
-that entry or a later one, and no start of `t` waits for its agent at that place (a held start raises no entry, so the
-highest run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's), which no run
-has taken yet: the run before it is not the place's start (Go c4ff4dda, `approval.go:354`: `o.Entry >= run.Entry`). -/
-def rerunDelivered (s : State) (t : Task) (place : Int64) : Bool :=
-  let (step, ok) := stepAt t place
-  if !ok || s.agentWaiters.any (fun w => w.task == t.id && w.place == place) then false
-  else
-    let (run, ran) := entryRun s.runs t.id place step.role
-    ran && run.given &&
-      !s.owed.any (fun o => o.task == t.id && o.place == place && o.role == step.role && decide (run.entry ≤ o.entry))
-
-/-- Go's `supersedeReruns`: the starts of `t`'s reruns that have not run are withdrawn as superseded by a reset
-(`core.EntrySuperseded`): each start owed at a rerun place, and each start held for its agent at a rerun place off the
-task's own (`rerunWaits`), through the withdrawal a task's held starts take (`withdrawAgentWaits`). A run already
-delivered is not withdrawn here: at the first place of the joined reruns `rerunAgain` decides whether it stands, and a
-report of one at a later place is judged by the existing rules (not current: rule 10, spent, moving no decision; Main's
-ruling of 2026-12-20 07:2xZ). -/
-def supersedeReruns (st : Stepping) (t : Task) : Stepping := Id.run do
-  let mut st := st
-  for place in t.reruns do
-    let (step, ok) := stepAt t place
-    if ok then
-      st := mootOwed st (fun o => o.task == t.id && o.place == place && o.role == step.role) Core.EntrySuperseded
-  return withdrawAgentWaits st (fun w => w.task == t.id && t.reruns.contains w.place && w.place != t.«at»)
-    Core.EntrySuperseded
-
-/-- Go's `rerunAgain`: the steps of `stale` join the reruns of the task at `ti`, the reruns' starts that have not run are
-withdrawn (`supersedeReruns`), and the first of the joined reruns runs again in place where the task stands at its
-merge, whether or not that first place moved, then the merger is told to hold (A8). A run's report counts only for the
-commit that run reviewed (LEGION 2026-12-20 07:20:53Z): on a new commit (`newCommit`) a run already delivered at the
-first place reviewed an older commit, so the start owed there supersedes it (rule 7a, refused unspent); with no new
-commit such a run reviewed the commit that stands and is that place's one start, so nothing more is owed. Whether that
-run was delivered is read before the withdrawal: read after it, a start owed or held and then withdrawn reads as
-delivered, and nothing runs at the first place. -/
-def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
-  let before := st.s.tasks.getD ti default
-  let joined := joinReruns before stale
-  let delivered := match joined.head? with
-    | none => false
-    | some first => before.reruns.contains first && rerunDelivered st.s before first
-  let st := supersedeReruns st before
-  let st := { st with s.tasks := putTask st.s.tasks ti { before with reruns := joined } }
-  let st := if newCommit || !delivered then oweRerun st ti why else st
-  tellMerger st ti
-
 /-- The approval of the task at `ti` resets to no, `why` (INFRA-3570 spec v117, R13: "An event that resets the approval
 sets it to no when the event happens"), wherever the task stands. Where the task stands at its merge, the steps of
 `stale` run again (`rerunAgain`; `newCommit` is `resetBy`'s testing flag, a new commit that is no merge of main); a task
@@ -1228,21 +1263,6 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if own' then return startApproval st d rv
   return st
 
-/-- An older record can recover approval at a forward merge only from an approving completion at the prior head. -/
-def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) : Stepping := Id.run do
-  let t := st.s.tasks.getD ti default
-  let pr := st.s.pullRequest
-  let place := rolePlace t Reviewer
-  if !isStepPlace t place || place >= t.«at» || standing t != Merging || pr.state != PullRequestOpen || pr.approval.yes ||
-      pr.resetWhy != "" || !t.reruns.isEmpty then
-    return st
-  let row := rowAt st.s.rows t.id place Reviewer
-  let d := row.decision
-  if completionDecided row d && d.state == DecisionApproved && d.head == fromHead then
-    return { st with s.pullRequest.approval := { yes := true, head := d.head } }
-  let why := "no recorded approval names the prior head"
-  return rerunAgain { st with s.pullRequest.resetWhy := why } ti why [place] false
-
 /-- A change of a pull request of the task, as the event carries it: the task's own (`State.ownsPullRequest`, which the core
 derives from `State.PullRequest`; S1) takes the place of the state's, the fields the core alone writes kept (its
 approval, why it last reset, the merger's mark and the reviews it consumed, LEGION's Q5), its approval resets where
@@ -1253,14 +1273,18 @@ among `Linked`, its decision kept and taken back where it no longer stands at th
 def changeOn (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Stepping := Id.run do
   let pr := p.pullRequest
   if st.s.ownsPullRequest pr then
+    let t := st.s.tasks.getD ti default
+    let moved := st.s.pullRequest.head != pr.head
+    let (unbacked, st) := if moved || standing t == Merging then discardUnbackedApproval st t else (false, st)
     let old := st.s.pullRequest
     let st := { st with s.pullRequest := { pr with approval := old.approval, resetWhy := old.resetWhy,
                                                    mergerTold := old.mergerTold, seenAt := old.seenAt,
                                                    seenId := old.seenId } }
-    let st := if p.newWork then resetOn st ti (.change old st.s.pullRequest true)
-      else if old.head != pr.head then carryLegacyApproval st ti old.head
-      else st
-    return tellMerger st ti
+    let freshWork := p.newWork && moved
+    let st := if freshWork then resetOn st ti (.change old st.s.pullRequest true) else st
+    let fromHead := if freshWork then "" else old.head
+    let st := if unbacked || moved && !p.newWork then carryLegacyApproval st ti fromHead unbacked else st
+    return tellMergerApproval st ti
   let (li, found) := linkedIndex st.s.linked pr.repo pr.number
   if !found then return st
   let old := st.s.linked.getD li default
@@ -1394,14 +1418,32 @@ def reviewRefusal (ran : Bool) (entry : Run) (r : Report) : Option (Int64 × Str
     some (400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
   else none
 
-def reviewAdmission (reviews ran : Bool) (entry : Run) (r : Report) : Option (Int64 × String × String) :=
-  if reviews then reviewRefusal ran entry r else none
+def reviewAlreadyDecided (decides : Bool) (d : ReviewDecision) (entry : Run) : Bool :=
+  decides && d.entry == entry.entry && d.state != "" && d.review == 0 && !d.person
+
+def reviewAlreadyDecidedWords (d : ReviewDecision) : String :=
+  let verdict := if d.state == DecisionChangesRequested then "changes" else "approve"
+  s!"This review run already recorded {verdict} at commit {d.head}. A new verdict requires a new review run. Nothing was recorded."
+
+def reviewAdmission (reviews ran decides : Bool) (row : Row) (entry : Run) (r : Report) :
+    Option (Int64 × String × String) :=
+  match if reviews then reviewRefusal ran entry r else none with
+  | some refusal => some refusal
+  | none =>
+    if reviewAlreadyDecided decides row.decision entry then
+      some (409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords row.decision)
+    else none
+
+def reportReturnSite (t : Task) (place : Int64) (rerun reviews current : Bool) (r : Report) : Int64 :=
+  if rerun && reviews && r.verdict == VerdictFail then place
+  else if current then t.«at»
+  else stepOfRole t r.role
 
 def reviewPullMoved (pr : PullRequest) (entry : Run) : Bool :=
   entry.pullRequest != 0 && entry.pullRequest != pr.number
 
 def reviewHeadMoved (pr : PullRequest) (r : Report) : Bool :=
-  pr.state == PullRequestOpen && pr.head != "" && (r.commit != pr.head || codeOnItsWay pr)
+  pr.state != "" && pr.head != "" && (r.commit != pr.head || pr.state == PullRequestOpen && codeOnItsWay pr)
 
 def reviewBasisRefusal (decides : Bool) (pr : PullRequest) (entry : Run) (r : Report) : Option (String × String) :=
   if decides && reviewPullMoved pr entry then
@@ -1503,20 +1545,18 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if let some (status, code, words) := reviewAdmission reviews ran entry r then
+  let lateReview := current && lateReviewReport s t row entry r
+  let decides := reviews && current && !lateReview
+  if let some (status, code, words) := reviewAdmission reviews ran decides row entry r then
     return refuse st status code words
   if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
+    let site := reportReturnSite t place rerun reviews current r
     let words := returnRefusal s.issue t site reported r.returnTo
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
   if fenced then
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
-  let decides := reviews && current && !lateReview
   if let some (code, words) := reviewBasisRefusal decides s.pullRequest entry r then
     return refuse st 409 code words
   row := reviewRow decides row entry r

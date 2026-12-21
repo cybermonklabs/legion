@@ -1728,12 +1728,11 @@ theorem Ok.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
     | exact h.lines
     | (split <;> simpa [emit] using h.lines)
 
-theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+theorem Ok.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
     {words : String → String → String} (h : Ok s e A st) :
-    Ok s e A (tellReviewerOnce st t row other kind prompt words) := by
-  by_cases hp : prompt = true
-  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
-  all_goals repeat' ok_step
+    Ok s e A (tellReviewerOnce st t row other kind words) := by
+  ok_unfold [Workflow.tellReviewerOnce]
+  repeat' ok_step
 
 theorem Ok.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ok s e A st) :
     Ok s e A (tellClarification st t row inputs) := by

@@ -69,10 +69,10 @@ abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s
 
 abbrev reviews (s : State) (r : Report) : Bool := effectiveReview (task s r) (place s r) (entry s r) r
 
-abbrev reviewGate (s : State) (r : Report) : Option (Int64 × String × String) :=
-  reviewAdmission (reviews s r) (entryOf s r).2 (entry s r) r
-
 abbrev decidesReview (s : State) (r : Report) : Bool := reviews s r && current s r && !late s r
+
+abbrev reviewGate (s : State) (r : Report) : Option (Int64 × String × String) :=
+  reviewAdmission (reviews s r) (entryOf s r).2 (decidesReview s r) (row s r) (entry s r) r
 
 abbrev reviewBasis (s : State) (r : Report) : Option (String × String) :=
   reviewBasisRefusal (decidesReview s r) s.pullRequest (entry s r) r
@@ -159,7 +159,7 @@ def Left : Prop :=
   leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
 
 def site : Int64 :=
-  if Case.current s r then (Case.task s r).«at» else stepOfRole (Case.task s r) r.role
+  reportReturnSite (Case.task s r) (Case.place s r) (Case.rerun s r) (Case.reviews s r) (Case.current s r) r
 
 def ReturnRefused : Prop :=
   r.returnTo > 0 ∧ returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo ≠ ""
@@ -933,8 +933,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
   obtain ⟨rg, rh⟩ := review_gate_clear hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
+    simp only [site, fc] at l2
     simp only [Case.attestingRow, Case.reviewBasis, Case.decidesReview, Case.late, fc,
       Bool.true_and, Bool.and_true] at l3 l4 l7 l8 rh
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
@@ -948,8 +947,7 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : 
     all_goals (apply Reach.base'; simp only [takenWith, Case.decidesReview, Case.late, fc, Bool.and_true, Bool.true_and] <;> rfl)
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
+    simp only [site, fc] at l2
     simp only [Case.attestingRow, Case.decidesReview, reviewRow, Case.late, fc, Bool.false_and,
       Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
@@ -1164,7 +1162,6 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
   rcases hA with hc | ⟨hc, hlf⟩
   · -- A current report.
     have fc : Case.current s r = true := hc
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
     by_cases hl : s.lingers = true
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl]
       exact Or.inl ⟨_, _, rfl⟩
@@ -1177,11 +1174,11 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     | none => skip
     by_cases hRet : ReturnRefused s r
     · obtain ⟨hp, hw⟩ := returnBool hRet
-      rw [hsite] at hw
+      simp only [site, fc] at hw
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hl', hg, hp, hw]
       exact Or.inl ⟨_, _, rfl⟩
     have hw := returnBool_not hRet
-    rw [hsite] at hw
+    simp only [site, fc] at hw
     by_cases hF : ForwardFenced s r
     · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = true := by
         simpa only [ForwardFenced, fc] using hF
@@ -1231,7 +1228,6 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
   · -- A report that left its phase.
     have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hlf' : leftItsPhase s (Case.task s r) (Case.row s r) (Case.entry s r) r = true := hlf
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
     by_cases hl : s.lingers = true
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl]
       exact Or.inl ⟨_, _, rfl⟩
@@ -1245,11 +1241,11 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     have hhead : Case.reviewBasis s r = none := by simp [fc, reviewBasisRefusal]
     by_cases hRet : ReturnRefused s r
     · obtain ⟨hp, hw⟩ := returnBool hRet
-      rw [hsite] at hw
+      simp only [site, fc] at hw
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, g1, g2, g3, fwk, fc, hlf', hl', hg, hp, hw]
       exact Or.inl ⟨_, _, rfl⟩
     have hw := returnBool_not hRet
-    rw [hsite] at hw
+    simp only [site, fc] at hw
     by_cases hF : ForwardFenced s r
     · have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = true := by
         simpa only [ForwardFenced, fc] using hF

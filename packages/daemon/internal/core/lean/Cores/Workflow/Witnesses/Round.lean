@@ -316,6 +316,65 @@ theorem stored_vote_binding_plant_refuted : ¬ FromCurrentCompletion bareApprova
   have hnot : completionDecided vote vote.decision ≠ true := by decide +kernel
   exact hnot (h vote settledReviewRun hbind).2.1
 
+def FirstVerdictStands (locked : Bool → ReviewDecision → Run → Bool) : Prop :=
+  locked true settledReviewRow.decision settledReviewRun = true ∧
+    locked true { settledReviewRow.decision with state := DecisionChangesRequested } settledReviewRun = true ∧
+    locked true { settledReviewRow.decision with review := 31 } settledReviewRun = false
+
+theorem first_verdict_stands : FirstVerdictStands reviewAlreadyDecided := by
+  unfold FirstVerdictStands
+  decide +kernel
+
+def replacesVerdicts (_ : Bool) (_ : ReviewDecision) (_ : Run) : Bool := false
+
+theorem replaces_verdicts_refuted : ¬ FirstVerdictStands replacesVerdicts := by
+  unfold FirstVerdictStands
+  decide +kernel
+
+def FinalHeadChecked (moved : PullRequest → Report → Bool) : Prop :=
+  moved { pull "h2" "" with state := PullRequestClosed } { completion VerdictPass with commit := "h1" } = true ∧
+    moved { pull "h2" "" with state := PullRequestMerged } { completion VerdictPass with commit := "h1" } = true
+
+theorem final_heads_checked : FinalHeadChecked reviewHeadMoved := by
+  unfold FinalHeadChecked
+  decide +kernel
+
+def checksOpenOnly (pr : PullRequest) (r : Report) : Bool :=
+  pr.state == PullRequestOpen && reviewHeadMoved pr r
+
+theorem checks_open_only_refuted : ¬ FinalHeadChecked checksOpenOnly := by
+  unfold FinalHeadChecked
+  decide +kernel
+
+def ReturnBeforeReview (site : Task → Int64 → Bool → Bool → Bool → Report → Int64) : Prop :=
+  site (task "a" line 3) 2 true true true (completion VerdictFail) = 2
+
+theorem failure_returns_before_review : ReturnBeforeReview reportReturnSite := by
+  unfold ReturnBeforeReview
+  decide +kernel
+
+def returnBeforeMerge (t : Task) (_ : Int64) (_ _ current : Bool) (r : Report) : Int64 :=
+  if current then t.«at» else stepOfRole t r.role
+
+theorem returns_before_merge_refuted : ¬ ReturnBeforeReview returnBeforeMerge := by
+  unfold ReturnBeforeReview
+  decide +kernel
+
+def UnbackedApprovalCleared (discard : Stepping → Task → Bool × Stepping) : Prop :=
+  let s := atMerge { yes := true, head := "h2" }
+  let (discarded, st) := discard (stepping s) (s.tasks.getD 0 default)
+  discarded = true ∧ st.s.pullRequest.approval.yes = false
+
+theorem unbacked_approval_cleared : UnbackedApprovalCleared discardUnbackedApproval := by
+  unfold UnbackedApprovalCleared
+  decide +kernel
+
+def keepsUnbackedApproval (st : Stepping) (_ : Task) : Bool × Stepping := (false, st)
+
+theorem keeps_unbacked_approval_refuted : ¬ UnbackedApprovalCleared keepsUnbackedApproval := by
+  unfold UnbackedApprovalCleared
+  decide +kernel
+
 #print axioms github_review_inert
 #print axioms github_approval_refuted
 #print axioms github_dismissal_refuted
