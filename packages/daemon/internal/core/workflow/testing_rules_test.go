@@ -107,7 +107,7 @@ func lastAt(s State, last core.EffectID) State {
 // and that report's bound no longer pending, since its timer fired.
 func boundTold(s State, last core.EffectID) State {
 	return with(fired(s), func(s *State) {
-		s.Told = putTold(s.Told, Told{Kind: ToldTestingBound, Key: "LEG-7:3:a:1:200"})
+		s.Told = putTold(s.Told, Told{Kind: ToldTestingBound, Key: "LEG-7:3:a:200"})
 		s.LastEffect = last
 	})
 }
@@ -131,6 +131,19 @@ func fired(s State) State {
 // at h2, of o/r#7.
 func waitOf(serial int64) TestingWait {
 	return TestingWait{Task: "a", Entry: 1, Completed: 200, Record: "rec-test", Serial: serial, Tested: "h2", Repo: "o/r", Number: 7}
+}
+
+// laterRun is s with a later run of task a's tester step started (entry 2), as the agent's next
+// hand-off at the step starts one: the row of the report that waits stands as it was.
+func laterRun(s State) State {
+	return with(s, func(s *State) {
+		s.Runs = slices.Clone(s.Runs)
+		for i, r := range s.Runs {
+			if r.Task == "a" && r.Place == 3 && r.Role == Tester {
+				s.Runs[i].Entry = 2
+			}
+		}
+	})
 }
 
 func readTested(id core.EffectID, w TestingWait) Effect {
@@ -359,7 +372,7 @@ func testingSequences() []sequence {
 		s.PullRequest.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged
 	})
 	onMainTold := with(waitingOn(onMain, r3, "h2", 1), func(s *State) {
-		s.Told = []Told{{Kind: ToldTestingOnMain, Key: "LEG-7:3:a:1:200"}}
+		s.Told = []Told{{Kind: ToldTestingOnMain, Key: "LEG-7:3:a:200"}}
 	})
 
 	noCommit := statesReport(3, func(r *Report) { r.Commit = "" })
@@ -367,7 +380,7 @@ func testingSequences() []sequence {
 		s.Tasks[0].PullState, s.Tasks[0].PullHead = "", ""
 	})
 	noHeadWaits := with(waitingOn(noPull, noCommit, "", 1), func(s *State) {
-		s.Told = []Told{{Kind: ToldTestingBound, Key: "LEG-7:3:a:1:200"}}
+		s.Told = []Told{{Kind: ToldTestingBound, Key: "LEG-7:3:a:200"}}
 	})
 	headNamedLater := waitingOn(statesTesting(allYes), noCommit, "", 1)
 
@@ -625,13 +638,12 @@ func testingSequences() []sequence {
 		},
 		{
 			name:    "a wait's bound and a read's end act only on the report their wait names, and the end of a read tells nothing of a wait for the fence",
-			control: "a bound or a read's end acts on a wait of another task, entry, completion, record or serial; or the end of a read tells of a fence wait",
+			control: "a bound or a read's end acts on a wait of another task, completion, record or serial; or the end of a read tells of a fence wait",
 			start:   fenceWaits,
 			steps: func() []step {
 				var steps []step
 				for _, change := range []func(*TestingWait){
 					func(w *TestingWait) { w.Task = "b" },
-					func(w *TestingWait) { w.Entry = 2 },
 					func(w *TestingWait) { w.Completed = 150 },
 					func(w *TestingWait) { w.Record = "rec-other" },
 					func(w *TestingWait) { w.Serial = 2 },
@@ -645,6 +657,15 @@ func testingSequences() []sequence {
 					step{boundEvent(310, waitOf(3)), told, []Effect{waitTold(3, "tests pass", "h2", WaitsForFenceUnmet, fenceUnmetWords)}},
 					step{NewTesting(320, CauseHeadUnread, waitOf(3)), told, nil})
 			}(),
+		},
+		{
+			name: "a later run of the tester's step leaves the report that waits as it is: its bound, asked on the run before, " +
+				"still names it and tells once",
+			control: "the report's identity reads the run's entry, so the agent's next hand-off at the step leaves the waiting " +
+				"report with no bound that names it and nothing tells",
+			start: laterRun(fenceWaits),
+			steps: []step{{boundEvent(310, waitOf(3)), boundTold(laterRun(fenceWaits), 3),
+				[]Effect{waitTold(3, "tests pass", "h2", WaitsForFenceUnmet, fenceUnmetWords)}}},
 		},
 		{
 			name: "a bound that arrives for a report that no longer stands drops its own pending entry, tells nothing, and keeps the " +
@@ -662,7 +683,7 @@ func testingSequences() []sequence {
 			control: "a bound or a read's end decides a task whose wait it does not name",
 			start:   with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} }),
 			steps: []step{
-				{boundEvent(300, func() TestingWait { w := waitOf(3); w.Entry = 2; return w }()), with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} }), nil},
+				{boundEvent(300, func() TestingWait { w := waitOf(3); w.Record = "rec-other"; return w }()), with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} }), nil},
 				{NewTesting(310, CauseHeadUnread, func() TestingWait { w := waitOf(3); w.Serial = 4; return w }()),
 					with(fenceWaits, func(s *State) { s.Tested = []TestedStates{allYes} }), nil},
 			},
