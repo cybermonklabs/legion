@@ -8,9 +8,8 @@
 // its recorded PodUID and agent-generation slot, hand the id to the shim over the stream, revoke on
 // Gone. The rig is live_test.go.
 //
-// secretsBlocked and shellJoin's real logic live in live_secrets_pure_test.go, which carries no
-// e2e build tag so ordinary `go test ./...` exercises it directly (live_secrets_unit_test.go);
-// secretsBlocked here is the thin e2e-tagged wrapper liveChecks' `blocked` field needs.
+// secretsBlocked and shellJoin's real logic live in live_secrets_pure_test.go; secretsBlocked here
+// is the thin e2e-tagged wrapper liveChecks' `blocked` field needs.
 package sandbox
 
 import (
