@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -79,9 +80,7 @@ func TestOwnSideHeadsClassifiesAllHeadsWithinArgumentLimit(t *testing.T) {
 	for _, groups := range []int{463, 464, 2000} {
 		t.Run(fmt.Sprintf("%d_operation_groups", groups), func(t *testing.T) {
 			f := newSideHeadArgFixture(groups)
-			got, err := ownSideHeads(f.run, func(args ...string) []string {
-				return append([]string{"jj"}, args...)
-			}, "/workspace", t.TempDir(), nil)
+			got, err := ownSideHeads(jjRead{run: f.run, jj: "jj", dir: "/workspace", tempDir: t.TempDir()}, nil)
 			if err != nil {
 				t.Fatalf("ownSideHeads with %d creating operations: %v", groups, err)
 			}
@@ -112,94 +111,197 @@ func TestReadWorkFailsClosedOnLaterSideHeadHistoryError(t *testing.T) {
 	if head != "" || changed || len(work) != 0 {
 		t.Fatalf("ReadWork after the later history error returned head %q, changed %t and %d work commits, want no result", head, changed, len(work))
 	}
-	f.requireRevsetFilesPrivateAndRemoved(t)
+	requireRevsetFilesPrivateAndRemoved(t, f.revsetFiles)
 }
 
-// The heads of the listed work are the read's last jj command, and it can fail after the work list
-// answered: the read then answers nothing, never the work jj listed before Git's walk took out what
-// origin holds.
-func TestReadWorkFailsClosedOnLaterWorkHeadsError(t *testing.T) {
-	t.Parallel()
-	issue, err := Provision(context.Background(), newLocalRunner(t), provisionRequest(t))
-	if err != nil {
-		t.Fatalf("Provision: %v", err)
-	}
-	f := newRetainedSideHeadFixture(issue.Clone, 100)
-	f.headsError = errors.New("the read of the work's heads failed after the work list answered")
-
-	head, changed, work, err := ReadWork(f.run, "jj", issue.Dir, t.TempDir(), nil)
-	if !errors.Is(err, f.headsError) {
-		t.Fatalf("ReadWork after the work list answered: %v, want %v", err, f.headsError)
-	}
-	if head != "" || changed || len(work) != 0 {
-		t.Fatalf("ReadWork after the heads error returned head %q, changed %t and %d work commits, want no result", head, changed, len(work))
-	}
-	f.requireRevsetFilesPrivateAndRemoved(t)
-}
-
-// One operation can leave thousands of side heads, as a rebase of many of a role's branches does,
+// One operation can leave thousands of side heads, as an import of many of a role's branches does,
 // and the read names each of them in the revisions it hands jj: the evolution log's, the query of
 // origin at their making, the work's and the work's heads(). Linux refuses an execve argument of
 // more than 32 pages, 128 KiB on 4 KiB pages, which a revset of some 2,430 commit_id() terms
-// passes. The read must still list the changed working copy, every retained side head and the
-// unpushed parent under one of them, in jj's order, less the heads origin held when a fetch made
-// them and the heads Git alone sees origin's tag reach.
+// passes. The read must still answer the edited working copy, and list it, every retained side
+// head and the unpushed parent under one of them, while it hands no process an argument past that
+// limit, whatever the host's pages, and keeps each such revision in a file only its owner reads,
+// gone once the read returns.
 func TestReadWorkListsEverySideHeadPastTheArgumentLimit(t *testing.T) {
 	t.Parallel()
 	issue, err := Provision(context.Background(), newLocalRunner(t), provisionRequest(t))
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-	f := newRetainedSideHeadFixture(issue.Clone, 2500)
+	const retained = 2500
+	want := retainSideHeads(t, issue, retained)
+	if err := os.WriteFile(filepath.Join(issue.Dir, "edit.txt"), []byte("a role's unpushed edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	head, changed, work, err := ReadWork(f.run, "jj", issue.Dir, t.TempDir(), nil)
+	w := &revsetArgWatch{dir: issue.Dir}
+	head, changed, work, err := ReadWork(w.run, "jj", issue.Dir, t.TempDir(), nil)
 	if err != nil {
-		t.Fatalf("ReadWork over %d side heads, after reading origin at the making of %d: %v (first command the argument limit refused: %v)", len(f.candidates), len(f.checked), err, f.tooLong)
+		t.Fatalf("ReadWork over %d side heads: %v (first argument past the limit: %v)", retained, err, w.tooLong)
 	}
-	if head != sideHeadArgWorkingCopy || !changed {
-		t.Errorf("ReadWork answered the working copy %s, changed %t, want %s, changed true", head, changed, sideHeadArgWorkingCopy)
+	if w.tooLong != nil {
+		t.Errorf("ReadWork handed a process %v", w.tooLong)
 	}
-	if len(f.checked) != len(f.candidates) {
-		t.Errorf("ReadWork read origin at the making of %d side heads, want all %d", len(f.checked), len(f.candidates))
+	if w.longest+1 <= maxArgBytes {
+		t.Errorf("the longest revision ReadWork took from a file is %d bytes, want more than an argument of %d bytes with its NUL holds: the fixture no longer reaches the limit", w.longest, maxArgBytes)
 	}
-	if len(work) != len(f.wantWork) {
-		t.Fatalf("ReadWork listed %d work commits, want %d", len(work), len(f.wantWork))
+	edited := commitOf(t, issue.Dir, "@")
+	if head != edited || !changed {
+		t.Errorf("ReadWork answered the working copy %s, changed %t, want the edit it recorded, %s, changed true", head, changed, edited)
 	}
-	for i, want := range f.wantWork {
-		if work[i] != want {
-			t.Fatalf("ReadWork work commit %d = %s, want %s in jj's order", i, work[i], want)
-		}
+	want = append(want, edited)
+	if !sameCommits(work, want) {
+		missing := slices.DeleteFunc(slices.Clone(want), func(id string) bool { return slices.Contains(work, id) })
+		t.Errorf("ReadWork listed %d work commits, want exactly the %d the fixture made (the edited working copy, %d side heads and the parent under one of them); it left out %d, the first %q", len(work), len(want), retained, len(missing), missing[:min(len(missing), 3)])
 	}
-	f.requireRevsetFilesPrivateAndRemoved(t)
+	requireRevsetFilesPrivateAndRemoved(t, w.revsetFiles)
 }
 
-// Replies vary with the commits and operations in each command so a command that drops some of
-// them cannot be hidden by a canned answer for the whole repository.
-type sideHeadArgFixture struct {
-	candidates, want  []string
-	created, heldAt   map[string]string
-	checked           map[string]bool
-	laterHistoryError error
+// The heads of the listed work are the read's last jj command, and it can fail after the work list
+// answered: the read then answers nothing, never the work jj listed before Git's walk took out what
+// origin holds, and leaves no revision-set file behind.
+func TestReadWorkFailsClosedOnLaterWorkHeadsError(t *testing.T) {
+	t.Parallel()
+	issue, err := Provision(context.Background(), newLocalRunner(t), provisionRequest(t))
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	retainSideHeads(t, issue, 3)
+	if err := os.WriteFile(filepath.Join(issue.Dir, "edit.txt"), []byte("a role's unpushed edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unavailable := errors.New("the read of the work's heads failed after the work list answered")
+	// Of the revisions the read takes from a file, only the heads of the work open with heads().
+	w := &revsetArgWatch{dir: issue.Dir, fail: func(revision string) error {
+		if strings.HasPrefix(revision, "heads(") {
+			return unavailable
+		}
+		return nil
+	}}
 
-	// tooLong is the first command the argument limit refused, revsetFiles each revision-set file a
-	// command named, as it was while the command ran, and evolved and worked whether the evolution
-	// log and the work list have answered. headsError fails the read of the work's heads once the
-	// work list has answered, as laterHistoryError fails the historical origin query once the
-	// evolution log has.
+	head, changed, work, err := ReadWork(w.run, "jj", issue.Dir, t.TempDir(), nil)
+	if !errors.Is(err, unavailable) {
+		t.Fatalf("ReadWork after the work list answered: %v, want %v", err, unavailable)
+	}
+	if head != "" || changed || len(work) != 0 {
+		t.Fatalf("ReadWork after the heads error returned head %q, changed %t and %d work commits, want no result", head, changed, len(work))
+	}
+	requireRevsetFilesPrivateAndRemoved(t, w.revsetFiles)
+}
+
+// retainSideHeads gives the issue's shared clone count side heads over main, each a commit with a
+// description of its own that no working copy, bookmark or tag reaches, and an unpushed parent
+// under the first, and answers every commit it made. Thousands of `jj new`s would take a minute, so
+// one git fast-import writes the commits on local branches, one jj import takes them in, and the
+// bookmarks' deletion leaves each a visible head, as a role's `jj new <base>` over its change leaves
+// one. jj's evolution log names that import as the operation that made each, and origin's refs
+// reached none of them there.
+func retainSideHeads(t *testing.T, issue Workspace, count int) []string {
+	t.Helper()
+	base := commitOf(t, issue.Clone, "main@origin")
+	var stream strings.Builder
+	reviewImportCommit(&stream, "refs/heads/side-0", 1, base, 0, "an unpushed parent")
+	for n := range count {
+		from := base
+		if n == 0 {
+			from = ":1"
+		}
+		reviewImportCommit(&stream, fmt.Sprintf("refs/heads/side-%d", n), 0, from, n+1, fmt.Sprintf("retained side head %d", n))
+	}
+	importer := exec.Command("git", "fast-import", "--quiet")
+	importer.Dir = issue.Clone
+	importer.Env = setupEnvironment()
+	importer.Stdin = strings.NewReader(stream.String())
+	if output, err := importer.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import of %d side heads: %v\n%s", count, err, output)
+	}
+	made := strings.Fields(runSetup(t, issue.Clone, "git", "for-each-ref", "--format=%(objectname)", "refs/heads/side-*"))
+	made = append(made, strings.TrimSpace(runSetup(t, issue.Clone, "git", "rev-parse", "refs/heads/side-0~1")))
+	if len(made) != count+1 {
+		t.Fatalf("git made %d commits, want %d side heads and the parent under one", len(made), count+1)
+	}
+	runSetup(t, issue.Clone, "jj", "git", "import", "-R", issue.Clone, "--ignore-working-copy")
+	runSetup(t, issue.Clone, "jj", "bookmark", "delete", "-R", issue.Clone, "--ignore-working-copy", "glob:side-*")
+	return made
+}
+
+// revsetArgWatch runs each command of a read with the real tools, in the read's workspace dir and
+// under the package's fixture environment, and keeps what the tests hold the read to: the first
+// argument the kernel refuses on a 4 KiB-page host (tooLongArg), whatever the host's own pages,
+// each revision-set file a command named as it was while the command ran, and the longest revision
+// such a file gave a command. Where fail answers an error for the revision a file gives a command,
+// that error is the command's answer and the command does not run.
+type revsetArgWatch struct {
+	dir         string
+	fail        func(revision string) error
 	tooLong     error
 	revsetFiles []sideHeadArgFile
-	evolved     bool
-	worked      bool
-	headsError  error
+	longest     int
+}
 
-	// A whole ReadWork's replies (newRetainedSideHeadFixture), empty for the classification alone:
-	// the clone whose Git directory each git names, origin's tag targets, the unpushed parent under
-	// a side head, the commits Git alone sees origin's tag reach, and the work the read answers.
-	clone      string
-	originTags []string
-	ancestors  map[string]string
-	gitHeld    map[string]bool
-	wantWork   []string
+func (w *revsetArgWatch) run(args ...string) (string, error) {
+	argv, configs, files, err := splitRevsetFiles(args)
+	if err != nil {
+		return "", err
+	}
+	w.revsetFiles = append(w.revsetFiles, files...)
+	if err := tooLongArg(argv, args); err != nil && w.tooLong == nil {
+		w.tooLong = err
+	}
+	if len(configs) > 0 {
+		i := slices.Index(argv, "-r")
+		if i < 0 || i+1 == len(argv) {
+			return "", fmt.Errorf("the watch expected a jj command that takes its revision from %q", configs)
+		}
+		revision, err := sideHeadArgResolve(argv[i+1], configs)
+		if err != nil {
+			return "", err
+		}
+		w.longest = max(w.longest, len(revision))
+		if w.fail != nil {
+			if err := w.fail(revision); err != nil {
+				return "", err
+			}
+		}
+	}
+	return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), w.dir, nil, args)
+}
+
+// maxArgBytes is Linux's limit on one execve argument, its trailing NUL included, on a host with
+// 4 KiB pages: 32 pages (MAX_ARG_STRLEN). The tests hold the read to it whatever the host's pages.
+const maxArgBytes = 32 * 4096
+
+// tooLongArg is the first of args, the arguments of the command argv names, that is longer than
+// maxArgBytes with its NUL, as an error that wraps E2BIG, the kernel's refusal of it, or nil.
+func tooLongArg(argv, args []string) error {
+	for i, arg := range args {
+		if size := len(arg) + 1; size > maxArgBytes {
+			return fmt.Errorf("%s argument %d is %d bytes including NUL (limit %d): %w", strings.Join(argv[:min(len(argv), 2)], " "), i, size, maxArgBytes, syscall.E2BIG)
+		}
+	}
+	return nil
+}
+
+// splitRevsetFiles is args less each --config-file option, the files those options name, and each
+// of those files as it is now, for a command that may take its revision from a revset alias such a
+// file declares rather than from an argument.
+func splitRevsetFiles(args []string) (argv, configs []string, files []sideHeadArgFile, err error) {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--config-file" && i+1 < len(args) {
+			configs = append(configs, args[i+1])
+			i++
+		} else {
+			argv = append(argv, args[i])
+		}
+	}
+	for _, path := range configs {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("the configuration file the command names cannot be read: %w", err)
+		}
+		files = append(files, sideHeadArgFile{path: path, mode: info.Mode()})
+	}
+	return argv, configs, files, nil
 }
 
 // sideHeadArgFile is a revision-set file a command named and its mode while the command ran.
@@ -209,14 +311,14 @@ type sideHeadArgFile struct {
 }
 
 // requireRevsetFilesPrivateAndRemoved fails t unless the read's commands named at least one
-// revision-set file, each was a regular file only its owner could read or write while its command
-// ran, and none is left after the read, whether its command answered or failed.
-func (f *sideHeadArgFixture) requireRevsetFilesPrivateAndRemoved(t *testing.T) {
+// revision-set file (files), each was a regular file only its owner could read or write while its
+// command ran, and none is left after the read, whether its command answered or failed.
+func requireRevsetFilesPrivateAndRemoved(t *testing.T, files []sideHeadArgFile) {
 	t.Helper()
-	if len(f.revsetFiles) == 0 {
+	if len(files) == 0 {
 		t.Fatal("no command named a revision-set file, so none can show such files private and removed")
 	}
-	for _, file := range f.revsetFiles {
+	for _, file := range files {
 		if !file.mode.IsRegular() || file.mode.Perm() != 0o600 {
 			t.Errorf("the revision-set file %s was %v while its command ran, want a regular file only its owner reads and writes (-rw-------)", file.path, file.mode)
 		}
@@ -224,6 +326,22 @@ func (f *sideHeadArgFixture) requireRevsetFilesPrivateAndRemoved(t *testing.T) {
 			t.Errorf("the revision-set file %s is still there after the read (%v), want it removed", file.path, err)
 		}
 	}
+}
+
+// sideHeadArgFixture answers the side-head classification's jj commands. Replies vary with the
+// commits and operations in each command so a command that drops some of them cannot be hidden by
+// a canned answer for the whole repository.
+type sideHeadArgFixture struct {
+	candidates, want  []string
+	created, heldAt   map[string]string
+	checked           map[string]bool
+	laterHistoryError error
+
+	// revsetFiles is each revision-set file a command named, as it was while the command ran, and
+	// evolved whether the evolution log has answered, after which laterHistoryError fails the
+	// historical origin query.
+	revsetFiles []sideHeadArgFile
+	evolved     bool
 }
 
 func newSideHeadArgFixture(groups int) *sideHeadArgFixture {
@@ -251,60 +369,9 @@ func newSideHeadArgFixture(groups int) *sideHeadArgFixture {
 	return f
 }
 
-// sideHeadArgWorkingCopy is the commit of the working copy every fixture's read snapshots, which
+// sideHeadArgWorkingCopy is the commit of the working copy the fixture's read snapshots, which
 // holds a change.
 const sideHeadArgWorkingCopy = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-
-// newRetainedSideHeadFixture answers a whole ReadWork in a workspace whose shared clone is clone:
-// retained side heads that one local operation made, among three heads that three fetches brought
-// in while origin held each. jj recorded origin's tag target without its parents, as it records a
-// commit .git/shallow listed, so only Git sees that tag reach two of the retained heads.
-func newRetainedSideHeadFixture(clone string, retained int) *sideHeadArgFixture {
-	f := &sideHeadArgFixture{
-		created:   map[string]string{},
-		heldAt:    map[string]string{},
-		checked:   map[string]bool{},
-		clone:     clone,
-		ancestors: map[string]string{},
-		gitHeld:   map[string]bool{},
-		wantWork:  []string{sideHeadArgWorkingCopy},
-	}
-	made := 0
-	commit := func() string {
-		made++
-		// The scrambled prefix keeps jj's order from being the ids' sorted order; the count after
-		// it keeps every id distinct.
-		return fmt.Sprintf("%08x%032x", uint32(made)*2654435761, made)
-	}
-	fetched := func() {
-		id, op := commit(), fmt.Sprintf("%0128x", len(f.heldAt)+1)
-		f.candidates = append(f.candidates, id)
-		f.created[id], f.heldAt[op] = op, id
-	}
-	local := strings.Repeat("0a", 64)
-	f.originTags = []string{commit()}
-	fetched()
-	for n := range retained {
-		if n == retained/2 {
-			fetched()
-		}
-		id := commit()
-		f.candidates = append(f.candidates, id)
-		f.created[id] = local
-		if n == retained/4 || n == 3*retained/4 {
-			f.gitHeld[id] = true
-			continue
-		}
-		f.wantWork = append(f.wantWork, id)
-		if n == 10 {
-			parent := commit()
-			f.ancestors[id] = parent
-			f.wantWork = append(f.wantWork, parent)
-		}
-	}
-	fetched()
-	return f
-}
 
 var (
 	sideHeadArgCommit  = regexp.MustCompile(`commit_id\(([0-9a-f]{40})\)`)
@@ -316,39 +383,17 @@ var (
 func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 	// The read may hand jj a revision through an alias that a configuration file of its own
 	// declares rather than in argv, so each reply reads the revision with those aliases resolved.
-	var argv, configs []string
-	for i := 0; i < len(args); i++ {
-		if args[i] == "--config-file" && i+1 < len(args) {
-			configs = append(configs, args[i+1])
-			i++
-		} else {
-			argv = append(argv, args[i])
-		}
+	argv, configs, files, err := splitRevsetFiles(args)
+	if err != nil {
+		return "", err
 	}
 	if len(argv) < 2 {
-		return "", errors.New("fixture expected a jj or git command")
+		return "", errors.New("fixture expected a jj command")
 	}
-	for _, path := range configs {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return "", fmt.Errorf("fixture could not read the configuration file the command names: %w", err)
-		}
-		f.revsetFiles = append(f.revsetFiles, sideHeadArgFile{path: path, mode: info.Mode()})
-	}
-	// Linux limits each execve argument, including its trailing NUL, to 32 pages.
-	// Model 4 KiB pages even when the test runs on a different host.
-	const maxArgBytes = 32 * 4096
-	for i, arg := range args {
-		if size := len(arg) + 1; size > maxArgBytes {
-			err := fmt.Errorf("%s %s argument %d is %d bytes including NUL (limit %d): %w", argv[0], argv[1], i, size, maxArgBytes, syscall.E2BIG)
-			if f.tooLong == nil {
-				f.tooLong = err
-			}
-			return "", err
-		}
-	}
-	if argv[0] == "git" && f.clone != "" {
-		return f.revList(argv)
+	f.revsetFiles = append(f.revsetFiles, files...)
+	// Model the kernel's refusal on 4 KiB pages even when the test runs on a host of larger ones.
+	if err := tooLongArg(argv, args); err != nil {
+		return "", err
 	}
 	i := slices.Index(argv, "-r")
 	if argv[0] != "jj" || i < 0 || i+1 == len(argv) {
@@ -417,100 +462,9 @@ func (f *sideHeadArgFixture) run(args ...string) (string, error) {
 			}
 		}
 		return strings.Join(held, "\n"), nil
-	case argv[1] == "log" && f.clone != "" && rev == `remote_tags(remote=exact:"origin")`:
-		return strings.Join(f.originTags, "\n"), nil
-	case argv[1] == "log" && f.clone != "" && strings.HasPrefix(rev, "heads(") && strings.HasSuffix(rev, ")"):
-		listed, err := f.work(rev[len("heads(") : len(rev)-1])
-		if err != nil {
-			return "", err
-		}
-		if f.headsError != nil && f.worked {
-			return "", f.headsError
-		}
-		return strings.Join(slices.DeleteFunc(listed, func(id string) bool {
-			for _, parent := range f.ancestors {
-				if parent == id {
-					return true
-				}
-			}
-			return false
-		}), "\n"), nil
-	case argv[1] == "log" && f.clone != "":
-		listed, err := f.work(rev)
-		if err != nil {
-			return "", err
-		}
-		f.worked = true
-		return strings.Join(listed, "\n"), nil
 	default:
 		return "", fmt.Errorf("fixture received an unexpected jj %s with a %d-byte revision argument", argv[1], len(rev))
 	}
-}
-
-// work is jj's answer to rev, the read's work revision: the working copy, which holds a change,
-// then each side head rev names, with the unpushed parent under it, in jj's order. A revision of
-// another shape, or one that names a commit the fixture does not hold as a side head, is refused.
-func (f *sideHeadArgFixture) work(rev string) ([]string, error) {
-	const roots = `(::(working_copies() | bookmarks() | tags()`
-	const filter = `) ~ ::(remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin"))) ~ (empty() & description(exact:""))`
-	body, rooted := strings.CutPrefix(rev, roots)
-	body, filtered := strings.CutSuffix(body, filter)
-	if !rooted || !filtered {
-		return nil, fmt.Errorf("fixture received a %d-byte revision that is not the read's work", len(rev))
-	}
-	named := map[string]bool{}
-	if body != "" {
-		heads, ok := strings.CutPrefix(body, " | ")
-		var ids []string
-		for _, term := range sideHeadArgCommit.FindAllStringSubmatch(heads, -1) {
-			ids = append(ids, term[1])
-		}
-		if !ok || len(ids) == 0 || heads != "commit_id("+strings.Join(ids, ") | commit_id(")+")" {
-			return nil, fmt.Errorf("fixture could not read the side heads of a %d-byte work revision", len(rev))
-		}
-		for _, id := range ids {
-			if _, ok := f.created[id]; !ok {
-				return nil, fmt.Errorf("fixture holds no side head %s that the work names", id)
-			}
-			named[id] = true
-		}
-	}
-	listed := []string{sideHeadArgWorkingCopy}
-	for _, id := range f.candidates {
-		if named[id] {
-			listed = append(listed, id)
-			if parent := f.ancestors[id]; parent != "" {
-				listed = append(listed, parent)
-			}
-		}
-	}
-	return listed, nil
-}
-
-// revList is Git's answer to the walk lessGitReaches makes over the clone: each commit under the
-// heads given before --not, less each commit Git sees origin's tag reach. A walk over another Git
-// directory, one that leaves out other refs than origin's branches and its tags, or one from a
-// commit that is no head of the work, is refused.
-func (f *sideHeadArgFixture) revList(argv []string) (string, error) {
-	walk, not := slices.Index(argv, "rev-list"), slices.Index(argv, "--not")
-	if walk < 0 || not < walk || !slices.Contains(argv[:walk], "--git-dir="+filepath.Join(f.clone, ".git")) {
-		return "", fmt.Errorf("fixture expected a git rev-list over the clone's Git directory, less origin's refs, in %d arguments", len(argv))
-	}
-	if origin := argv[not+1:]; !slices.Equal(origin, append([]string{"--remotes=origin"}, f.originTags...)) {
-		return "", fmt.Errorf("fixture expected the walk to leave out origin's branches and the tags %q, got %q", f.originTags, origin)
-	}
-	var unreached []string
-	for _, head := range argv[walk+1 : not] {
-		if _, ok := f.created[head]; !ok && head != sideHeadArgWorkingCopy {
-			return "", fmt.Errorf("fixture holds no head %s of the work for Git to walk from", head)
-		}
-		for id := head; id != ""; id = f.ancestors[id] {
-			if !f.gitHeld[id] {
-				unreached = append(unreached, id)
-			}
-		}
-	}
-	return strings.Join(unreached, "\n"), nil
 }
 
 // sideHeadArgResolve is raw, the revision a jj command names, or, where raw is the name of a revset
