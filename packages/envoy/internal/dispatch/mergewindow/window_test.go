@@ -980,9 +980,9 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 // judged the repository or skipped its unchanged input; and the pass at that moment posts the
 // give-way. A complete read before it wakes the evaluator itself (dispatch_merge_window).
 // Negative control: answering PassInterval alone, the pass at minute 14 answers minute 19, four
-// minutes after the window should have given way, and the first two rows fail; dropping a held
-// repository's own wake once its judgement in the pass fails answers a later moment, and the third
-// row fails.
+// minutes after the window should have given way, and the first two rows fail; dropping the wake of
+// a repository once its judgement in the pass fails answers a later moment, and the third row
+// fails.
 func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -1040,11 +1040,11 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		since := gaveWayPrefix + "GitHub not read since " + watched.Format(time.RFC3339)
 		x.w.require(t, "the pass at the moment the last one answered", create(x.p, "success", since), create(x.q, "success", since))
 	})
-	// o/r waits out its backoff and gives way two seconds after the pass that judges it with o/q,
-	// in which its posted verdicts cannot be read: its judgement settles it into a backoff of ten
-	// seconds, and o/q's success, held back, into one of five. That pass still answers the moment
-	// o/r gives way, and the pass then posts the give-way.
-	t.Run("a held repository whose judgement fails", func(t *testing.T) {
+	// o/r, whose first post GitHub answered 502, changes a second later, so the pass a second later
+	// judges it, and its posted verdicts cannot be read: its judgement settles it into its pass
+	// backoff. o/q's success posts in that pass, since o/r holds back nothing of it. That pass still
+	// answers the moment o/r gives way, two seconds later, and the pass then posts the give-way.
+	t.Run("a repository whose judgement fails", func(t *testing.T) {
 		t.Parallel()
 		h := mergewindowtest.NewHarness(t, storetest.Open(t))
 		start := time.Now().UTC().Truncate(time.Second)
@@ -1055,7 +1055,7 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		// o/r was last read whole 15 minutes less three seconds before the first pass, o/q then.
 		read := start.Add(3*time.Second - mergewindow.GitHubReadBound)
 		bound := read.Add(mergewindow.GitHubReadBound + time.Nanosecond)
-		held, free := strings.Repeat("a", 40), strings.Repeat("b", 40)
+		held, free, changed := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 		failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
 		// o/r's #1 names no issue a read decided, so it is Not judged until o/r gives way.
 		prs := map[string][]mergewindow.SnapshotPullRequest{
@@ -1074,17 +1074,18 @@ func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 		h.Pass()
 		w.require(t, "the pass whose post of o/r's failure GitHub answered 502")
 		prs["o/q"] = []mergewindow.SnapshotPullRequest{{PullRequest: pull(1, mergewindow.DeliveryRank{}, atHead(free), failed), CheckedAt: &start}}
+		prs["o/r"] = append(prs["o/r"], mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(changed), failed)})
 		release := refuseVerdictReads(t, h, "o/r")
 		h.Clock.Advance(time.Second)
 		next := h.Pass()
-		step := fmt.Sprintf("the pass at %s, which could not read the held o/r's posted verdicts", h.Clock.Now().Format(time.RFC3339Nano))
-		w.require(t, step)
+		step := fmt.Sprintf("the pass at %s, which could not read the changed o/r's posted verdicts", h.Clock.Now().Format(time.RFC3339Nano))
+		w.require(t, step, create(free, "success", freeTitle(1)))
 		requireNext(t, step, next, bound)
 		release()
 		h.Clock.Set(next)
 		h.Pass()
-		w.require(t, "the pass at the moment the last one answered",
-			create(held, "success", gaveWayPrefix+"GitHub not read since "+read.Format(time.RFC3339)), create(free, "success", freeTitle(1)))
+		since := gaveWayPrefix + "GitHub not read since " + read.Format(time.RFC3339)
+		w.require(t, "the pass at the moment the last one answered", create(held, "success", since), create(changed, "success", since))
 	})
 }
 
