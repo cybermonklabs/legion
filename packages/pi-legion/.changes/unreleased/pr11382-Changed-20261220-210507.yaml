@@ -5,4 +5,4 @@ body: |-
   while a commit an origin fetch left visible may not be kept, in the daemon's own words.
 time: 2026-12-20T21:05:07Z
 custom:
-  Issue: workspace-read-side-heads
+  Issue: pr11382

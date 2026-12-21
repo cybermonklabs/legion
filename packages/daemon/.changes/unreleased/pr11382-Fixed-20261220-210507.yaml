@@ -16,4 +16,4 @@ body: |-
   says what may go with the pod in the same words as the plugin's notice.
 time: 2026-12-20T21:05:07Z
 custom:
-  Issue: workspace-read-side-heads
+  Issue: pr11382

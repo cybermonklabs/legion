@@ -50,13 +50,13 @@ import (
 //
 // This is the ordinary round and release read. A disk retained by a project
 // pause uses ReadAllWork until a role runs again.
-const WorkRevset = workRevsetPrefix + workRevsetRoots + workRevsetSuffix
+const WorkRevset = workRevsetPrefix + workRevsetRoots + workRevsetFilter
 
 const (
 	workRevsetPrefix = `(::(`
 	workRevsetRoots  = `working_copies() | bookmarks() | tags()`
 	originRevset     = `remote_bookmarks(remote=exact:"origin") | remote_tags(remote=exact:"origin")`
-	workRevsetSuffix = `) ~ ::(` + originRevset + `)) ~ (empty() & description(exact:""))`
+	workRevsetFilter = `) ~ ::(` + originRevset + `)) ~ (empty() & description(exact:""))`
 )
 
 // sideHeadCandidates is every head of the visible commits that hold a change or a description and
@@ -71,7 +71,7 @@ func workRevsetWith(sideHeads []string) string {
 	if len(sideHeads) == 0 {
 		return WorkRevset
 	}
-	return workRevsetPrefix + workRevsetRoots + ` | ` + commitIDs(sideHeads) + workRevsetSuffix
+	return workRevsetPrefix + workRevsetRoots + ` | ` + commitIDs(sideHeads) + workRevsetFilter
 }
 
 // commitIDs is the revset `commit_id(<id>) | …` of ids, each a whole commit id jj answered.

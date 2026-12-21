@@ -5,4 +5,4 @@ body: |-
   fetch left visible may not be kept.
 time: 2026-12-21T03:07:23Z
 custom:
-  Issue: workspace-read-side-heads
+  Issue: pr11382
