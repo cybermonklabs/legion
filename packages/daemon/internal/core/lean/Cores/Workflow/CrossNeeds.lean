@@ -110,15 +110,36 @@ private def taskWaits (tasks : Composition) (reports : List (ReportRef × List T
   (if merges then to (.ownMerge ref) (.finish ref :: task.needs.map (fun n => .done n.task)) else []) ++
   [(.done ref, if merges then .ownMerge ref else .finish ref)]
 
+private def mergeRows : Nat → Composition → Composition → Composition
+  | _, [], ys => ys
+  | _, xs, [] => xs
+  | 0, xs, ys => xs ++ ys
+  | fuel + 1, x :: xs, y :: ys =>
+    if compare x.selected.task y.selected.task == .gt then
+      y :: mergeRows fuel (x :: xs) ys
+    else x :: mergeRows fuel xs (y :: ys)
+
+-- Structural recursion lets the kernel evaluate the diagnostics of concrete selections.
+-- Each split shrinks both lists; a merge consumes one row per unit of its combined length.
+private def orderRows : Nat → Composition → Composition
+  | _, [] => []
+  | _, [row] => [row]
+  | 0, xs => xs
+  | fuel + 1, x :: y :: rest =>
+    let xs := x :: y :: rest
+    let length := xs.length
+    let (left, right) := xs.splitAt (length / 2)
+    mergeRows length (orderRows fuel left) (orderRows fuel right)
+
 private def orderedTasks (tasks : Composition) : Composition :=
-  tasks.mergeSort fun a b => compare a.selected.task b.selected.task != .gt
+  orderRows tasks.length tasks
 
 /-- Edges point from the event that waits to the event it requires. Containment edges and report
 waits come from the same selected parts and report declarations, not separate, lossy lists. -/
 def waitGraph (tasks : Composition) : WaitGraph.Graph Event :=
   let ordered := orderedTasks tasks
   let reports := ordered.flatMap fun row => row.groups.flatten.map fun report =>
-    (⟨row.selected.task, report.id⟩, report.attests)
+    (ReportRef.mk row.selected.task report.id, report.attests)
   ordered.flatMap (taskWaits ordered reports)
 
 inductive Invalid where

@@ -218,13 +218,7 @@ theorem enqueue_exact (s : State) (task : Task) (gates : LocalGates) (ticket : T
       VectorOf s task.attests task.needs ticket.inputs := by
   cases ticket
   by_cases h : gates.enqueueOpen
-  · simp only [enqueue, if_pos h, h, eq_self, true_and, Option.map_eq_some_iff, Ticket.mk.injEq,
-      needsDone_exact]
-    constructor
-    · rintro ⟨_, hv, hs, hr, rfl⟩
-      exact ⟨hs, hr, hv⟩
-    · rintro ⟨hs, hr, hv⟩
-      exact ⟨_, hv, hs, hr, rfl⟩
+  · cases hn : needsDone s task <;> simp [enqueue, h, hn, ← needsDone_exact]
   · simp [enqueue, h]
 
 theorem first_start_requires_every_need {s : State} {task : Task} {g : LocalGates} {ticket : Ticket}

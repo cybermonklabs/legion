@@ -138,8 +138,8 @@ theorem unchecked_removal_plant :
 /-- An edit changes selection but not occurrence; replacing a deleted block does both. -/
 theorem block_occurrence_control :
     let edited := { needB with selection := { selection with version := 3 } }
-    let recreated := { edited with task := { buildB with originalBlock := "plan#build@4" },
-      selection := { selection with version := 4 } }
+    let replacement := { buildB with originalBlock := "plan#build@4" }
+    let recreated := { task := replacement, selection := { selection with version := 4 } : SelectedRef }
     needsDone [{ source with selected := edited }] { consumer with needs := [edited] } =
       some [{ proofB with selected := edited }] ∧
     needsDone [{ source with selected := recreated }] { consumer with needs := [edited] } = none := by
