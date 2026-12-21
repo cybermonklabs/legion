@@ -910,20 +910,25 @@ theorem returnAttested_keeps {P Q : List (String × Int64)} {st : Stepping} (h :
 
 /-! ## `returnWork` -/
 
-theorem firstImpl_step (t : Task) :
-    ∀ (l : List LineStep) (p q : Int64), Rows.firstImpl t l p = some q → isStepPlace t q = true
-  | [], _, _, h => by simp [Rows.firstImpl] at h
+theorem implementationBefore_step (t : Task) (last : Bool) :
+    ∀ (l : List LineStep) (p q : Int64), implementationBefore t last l p = some q → isStepPlace t q = true
+  | [], _, _, h => by simp [implementationBefore] at h
   | step :: rest, p, q, h => by
-    unfold Rows.firstImpl at h
-    split at h
-    · exact absurd h (by simp)
-    · split at h
-      · rename_i h2
-        simp only [Option.some.injEq] at h
-        subst h
-        simp only [Bool.and_eq_true] at h2
-        exact h2.2
-      · exact firstImpl_step t rest (p + 1) q h
+    by_cases hp : p < t.«at»
+    · by_cases hg : (step.implements && isStepPlace t p) = true
+      · have hs := (Bool.and_eq_true.mp hg).2
+        cases last
+        · have he : p = q := by simpa [implementationBefore, hp, hg] using h
+          exact he ▸ hs
+        · cases ht : implementationBefore t true rest (p + 1) with
+          | none =>
+            have he : p = q := by simpa [implementationBefore, hp, hg, ht] using h
+            exact he ▸ hs
+          | some x =>
+            exact implementationBefore_step t true rest (p + 1) q (by simpa [implementationBefore, hp, hg, ht] using h)
+      · cases last <;>
+          exact implementationBefore_step t _ rest (p + 1) q (by simpa [implementationBefore, hp, hg] using h)
+    · simp [implementationBefore, hp] at h
 
 theorem isStepPlace_step {t : Task} {p : Int64} (h : isStepPlace t p = true) : (stepAt t p).2 = true := by
   unfold isStepPlace at h
@@ -935,11 +940,11 @@ theorem isStepPlace_step {t : Task} {p : Int64} (h : isStepPlace t p = true) : (
 
 /-- `returnTarget`, where it names a place, names a step of the line. -/
 theorem returnTarget_step {t : Task} (h : returnTarget t ≠ 0) : (stepAt t (returnTarget t)).2 = true := by
-  rw [Rows.returnTarget_eq] at h ⊢
-  rcases hf : Rows.firstImpl t t.line 1 with _ | q
+  unfold returnTarget at h ⊢
+  rcases hf : implementationBefore t (stepAt t t.«at»).1.attests t.line 1 with _ | q
   · rw [hf] at h; exact absurd rfl h
   · simp only [Option.getD_some]
-    exact isStepPlace_step (firstImpl_step t t.line 1 q hf)
+    exact isStepPlace_step (implementationBefore_step t _ t.line 1 q hf)
 
 theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
     {w : StepRecord} (h : returnAttested st ti c = (false, st)) (h0 : targetOf (st.s.tasks.getD ti default) rt = 0) :
