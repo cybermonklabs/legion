@@ -471,8 +471,10 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			continue
 		}
 		// A settlement logs its deferral once its last transaction has ended: the deferring one
-		// is the unversioned settlement whose last transaction ended last before the line.
-		at, deferring := timeField(t, line), -1
+		// is the unversioned settlement whose last transaction ended last before the line. The
+		// line's time is cut to the millisecond, so a run that ended within that millisecond
+		// counts as before it.
+		at, deferring := timeField(t, line).Add(time.Millisecond), -1
 		for index, run := range runs {
 			if run.versioned.IsZero() && !run.end.IsZero() && !run.end.After(at) && (deferring < 0 || run.end.After(runs[deferring].end)) {
 				deferring = index
