@@ -2,7 +2,6 @@ package oauth
 
 import (
 	"context"
-	"maps"
 	"net/url"
 	"time"
 
@@ -84,11 +83,10 @@ func placeholderDecision(form url.Values, claims exchange.Claims) error {
 	return nil
 }
 
-// resultTrade reports whether session is a result entry's run: the project scope decide wrote for
-// it is results.
-func resultTrade(session *oauthstore.ExchangeSession) bool {
-	word, _ := session.Extra[ClaimProjectScope].(string)
-	return word == oauthwire.ProjectScopeResults
+// resultTrade reports whether claims, the ones decide wrote, are a result entry's run's: their
+// project scope is results.
+func resultTrade(claims oauthwire.Claims) bool {
+	return claims.ProjectScope == oauthwire.ProjectScopeResults
 }
 
 // resultGrantLifetime is how long a result grant lasts: resultGrantMaxLifetime, or the access
@@ -103,22 +101,21 @@ func (p *Provider) resultGrantLifetime() time.Duration {
 
 // writeResultGrant writes the grant of the run decide decided onto session, on the transaction
 // ctx carries, and answers the placeholder the run is handed and the grant. The grant holds the
-// session's decision whole (its subject, session name, principal, granted scopes and extra claims),
+// session's decision whole (its subject, session name, principal, granted scopes and claims),
 // the placeholder's hash alone, and the results entry it is made under (AirlockSettings.EntryDigest).
 // The session's access-token expiry is set to the grant's end, so claimSession holds the name until
 // then.
-func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (string, oauthstore.MintedGrant, error) {
+func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (string, oauthstore.MintedGrant, error) {
 	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
 	if err != nil {
 		return "", oauthstore.MintedGrant{}, err
 	}
-	name, _ := session.Extra[ClaimSession].(string)
 	expires := time.Now().Add(p.resultGrantLifetime()).UTC().Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, expires)
 	grant := oauthstore.MintedGrant{
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
-		Subject: session.Subject, Session: name, Principal: session.Principal,
-		Scopes: []string(request.GetGrantedScopes()), Extra: maps.Clone(session.Extra),
+		Subject: session.Subject, Session: claims.Session, Principal: session.Principal,
+		Scopes: []string(request.GetGrantedScopes()), Claims: claims,
 		EntryDigest: p.airlock.EntryDigest, ExpiresAt: expires,
 	}
 	if err := p.store.CreateResultGrant(ctx, grant); err != nil {
@@ -135,11 +132,11 @@ func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requeste
 // 2.2.1), the seconds the grant lasts, the grant's id and the proxy release a command runs with
 // (oauthwire.ExtraProxy). The library mints nothing for it, and the broker never calls its own
 // public URL.
-func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) (map[string]any, error) {
+func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (map[string]any, error) {
 	if p.airlock == nil {
 		return nil, oauth2.ErrServerError.WithHint("This broker's proxy binds no " + oauthwire.AirlockResultsName + ", so it grants no result entry's run a placeholder.")
 	}
-	held, grant, err := p.writeResultGrant(ctx, request, session)
+	held, grant, err := p.writeResultGrant(ctx, request, session, claims)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}

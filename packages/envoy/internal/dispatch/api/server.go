@@ -253,11 +253,12 @@ type Deps struct {
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
 	// and no introspection; a revoked credential's socket closes at most one check after the
 	// identity cache's entry that still held it ends. A revoked broker token's socket closes at
-	// most one check after the verifier's kept answer (ciphertoken.AffirmativeCacheTTL) ends: the
-	// check at that end waits for the broker until then (callerStillResolves), closing as a revoke
-	// on a not-live answer and for a reopen on none. That answer can start up to ciphertoken's
-	// introspectTimeout after the revoke, so at defaultCredentialCheck the socket closes within
-	// about six seconds of a revoke when the broker answers at once, and at most about 11 seconds.
+	// most one check after the verifier's kept answer ends, at its introspection's send plus the
+	// validity the broker stated (ciphertoken.ValidFor, at most eight seconds): the check at that
+	// end waits for the broker until then (callerStillResolves), closing as a revoke on a not-live
+	// answer and for a reopen on none. That send comes no later than the revoke, so at
+	// defaultCredentialCheck the socket closes within about eight seconds of a revoke when the
+	// broker answers at once, and at most about nine seconds.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -458,13 +459,13 @@ const defaultStreamHeartbeat = 15 * time.Second
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second, so a
 // sign-in's or a personal token's revocation closes its sockets on every process at most the
 // identity cache's five seconds (identity.IdentityCacheTTL), and then one second after it commits.
-// A broker token's live socket closes later: the answer each check reuses
-// (ciphertoken.AffirmativeCacheTTL, five seconds) can start up to ciphertoken's introspectTimeout,
-// five seconds, after the revoke, and the check at that answer's end asks the broker again
-// (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a not-live answer
-// closes the socket as a revoke, and no answer by then closes it for a reopen, which asks the
-// broker afresh (callerStillResolves). So it closes within about six seconds of the revoke when
-// the broker answers at once, and at most about 11 seconds after it.
+// A broker token's live socket closes later: the answer each check reuses holds until its
+// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
+// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
+// not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
+// which asks the broker afresh (callerStillResolves). So it closes within about eight seconds of
+// the revoke when the broker answers at once, and at most about nine seconds after it.
 const defaultCredentialCheck = time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.

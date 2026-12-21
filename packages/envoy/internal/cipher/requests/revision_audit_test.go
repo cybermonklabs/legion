@@ -24,7 +24,7 @@ func TestEachDecisionAndReleaseRecordsItsRevision(t *testing.T) {
 			if row == "automatic" || row == "release" || row == "reuse" {
 				name = "AUTO_TOKEN"
 			}
-			request, err := m.Create(t.Context(), enrollment, signRequest(t, m, key, "read the fixture", name), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "read the fixture", name), "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -44,7 +44,7 @@ func TestEachDecisionAndReleaseRecordsItsRevision(t *testing.T) {
 				}
 			}
 			if row == "reuse" {
-				again, err := m.Create(t.Context(), enrollment, signRequest(t, m, key, "read it again", name), "")
+				again, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "read it again", name), "")
 				if err != nil || again.ID != request.ID {
 					t.Fatalf("reuse=%+v %v", again, err)
 				}
