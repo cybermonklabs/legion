@@ -61,7 +61,9 @@ type RepairStep struct {
 	Pool      *store.Pool
 	Publisher *lanerepair.Publisher
 	Waits     Waits
-	Logger    *slog.Logger
+	// ReadsPerPass is the most GitHub requests one pass sends; 0 is CIRepairReadsPerPass.
+	ReadsPerPass int
+	Logger       *slog.Logger
 	// Now is the step's clock; nil is the system's.
 	Now func() time.Time
 
@@ -158,7 +160,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	}
 	chosen := choose(due)
 	spent, read := 0, 0
-	for _, n := range withinBudget(chosen) {
+	for _, n := range withinBudget(chosen, s.readsPerPass()) {
 		if ctx.Err() != nil {
 			break
 		}
@@ -170,13 +172,21 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 		"left", len(chosen)-read)
 }
 
-// withinBudget is the first of chosen, in their order, whose requests sum to at most
-// CIRepairReadsPerPass: one an object, a listing's pages. The first that does not fit ends the
-// pass's reads, so a later, smaller read never goes before it.
-func withinBudget(chosen []owed) []owed {
+// readsPerPass is the step's request budget for one pass.
+func (s *RepairStep) readsPerPass() int {
+	if s.ReadsPerPass > 0 {
+		return s.ReadsPerPass
+	}
+	return CIRepairReadsPerPass
+}
+
+// withinBudget is the first of chosen, in their order, whose requests sum to at most budget: one an
+// object, a listing's pages. The first that does not fit ends the pass's reads, so a later, smaller
+// read never goes before it.
+func withinBudget(chosen []owed, budget int) []owed {
 	spent := 0
 	for i, n := range chosen {
-		if spent+n.requests > CIRepairReadsPerPass {
+		if spent+n.requests > budget {
 			return chosen[:i]
 		}
 		spent += n.requests

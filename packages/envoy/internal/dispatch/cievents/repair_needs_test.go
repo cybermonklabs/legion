@@ -747,7 +747,7 @@ func TestTheBudgetSpendsOnePerPageAndPutsNewNeedsFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads := withinBudget(choose(needs))
+	reads := withinBudget(choose(needs), CIRepairReadsPerPass)
 	spent := 0
 	var names []string
 	for _, n := range reads {
