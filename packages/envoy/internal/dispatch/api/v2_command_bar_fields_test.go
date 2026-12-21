@@ -5,12 +5,70 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
+
+func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	seedMember(t, database, deps, "bob", "full", "")
+	const title = "Vault sextant calibration"
+	issue := createInteractionIssue(t, handler, "VAULT", title, "Private issue notes")
+	public := createInteractionIssue(t, handler, "OPEN", "Public parent", "Public issue notes")
+	seedExec(t, database, "attach private child", `update issues set parent_key=$1 where key=$2`, public.Key, issue.Key)
+	createReferenceAPIComment(t, handler, public.Key, "See dispatch://"+issue.Key)
+	seedExec(t, database, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	issuePath := "/api/v2/issues/" + issue.Key
+	publicPath := "/api/v2/issues/" + public.Key
+
+	for _, row := range []struct {
+		name, path string
+		direct     bool
+	}{
+		{"v1 direct", "/api/v1/issues/" + issue.Key, true},
+		{"v2 direct", issuePath, true},
+		{"v2 direct without artifacts", issuePath + "?exclude=artifacts", true},
+		{"v2 issue list", "/api/v2/issues", false},
+		{"v2 list by project", "/api/v2/issues?project=VAULT", false},
+		{"v2 list by key", "/api/v2/issues?ref=" + issue.Key, false},
+		{"v2 project issue list", "/api/v2/projects/VAULT/issues", false},
+		{"v2 child list", "/api/v2/issues?parent=" + public.Key, false},
+		{"v2 included children", publicPath + "?exclude=artifacts&include=children", false},
+		{"v2 issue map", publicPath + "/map", false},
+		{"v2 reference targets", "/api/v2/reference-targets?ref=" + url.QueryEscape("dispatch://"+issue.Key), false},
+		{"v2 issue references", publicPath + "/references?relation=links", false},
+		{"v2 search", "/api/v2/search-results?q=sextant&kind=issue", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			alice := dispatchRequest(t, handler, http.MethodGet, row.path, nil, "alice")
+			bob := dispatchRequest(t, handler, http.MethodGet, row.path, nil, "bob")
+			aliceHasTitle := strings.Contains(alice.Body.String(), title)
+			bobHasTitle := strings.Contains(bob.Body.String(), title)
+			t.Logf("GET %s: Alice HTTP %d title=%t; Bob HTTP %d title=%t",
+				row.path, alice.Code, aliceHasTitle, bob.Code, bobHasTitle)
+			if alice.Code != http.StatusOK || !aliceHasTitle {
+				t.Errorf("positive control did not read the issue title: %s", alice.Body.String())
+			}
+			if bobHasTitle || row.direct && bob.Code != http.StatusNotFound ||
+				!row.direct && bob.Code != http.StatusOK && bob.Code != http.StatusNotFound {
+				t.Errorf("nonmember response did not hide the private issue: HTTP %d, title=%t", bob.Code, bobHasTitle)
+			}
+			if row.direct {
+				anon := dispatchRequest(t, handler, http.MethodGet, row.path, nil, "")
+				anonHasTitle := strings.Contains(anon.Body.String(), title)
+				t.Logf("GET %s: anonymous HTTP %d title=%t", row.path, anon.Code, anonHasTitle)
+				if anon.Code != http.StatusUnauthorized || anonHasTitle {
+					t.Errorf("anonymous read was not refused: HTTP %d, title=%t", anon.Code, anonHasTitle)
+				}
+			}
+		})
+	}
+}
 
 // GET /api/v2/issues/{key} answers blocks, the keys of the issues whose blocked_by names the
 // issue, and comment_count, how many comments GET /api/v2/issues/{key}/comments lists, each
