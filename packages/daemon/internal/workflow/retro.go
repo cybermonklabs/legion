@@ -413,7 +413,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
-// giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
+// giveRetroBesideMerge gives the retro's agent the retro of the run of s's issue as a task of no
 // phase, in the move that put s's task, the task that merges, into merging on a run of the retro
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
 // after the merger's start, or the release of a parent held before its merge and its retro
@@ -604,10 +604,11 @@ func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string
 // task where it has any (Standing.pull: its own and, for the task that works the issue's links,
 // each it links), then where the issue stands and that the retro moves it nowhere (stands), and
 // where a finding goes (findings, selected by its caller: the root architect's for a closed issue
-// or a pull request merged into another issue's branch, report_defect's otherwise), then how the
-// retro is reported. The start names no phase.
+// or a pull request merged into another issue's branch, report_defect's otherwise), then the
+// retro skill and how the retro is reported. The start names no phase.
 func retroTask(stood record.Issue, at Standing, findings, stands string) string {
 	text := taskOpening(stood, at) + at.lines + at.pull + stands + findings +
+		" Follow skill://legion-retro." +
 		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
 	return text + at.owners
 }

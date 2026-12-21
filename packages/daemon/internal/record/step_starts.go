@@ -565,7 +565,7 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 		task.issue, task.id, place.Kind, place.Position).Scan(&starts); err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
-	return insertRun(ctx, tx, describe, task, place, starts, start)
+	return insertRun(ctx, tx, describe, task, place, starts, start, false)
 }
 
 // insertRun pairs a store-read task identity with the allocated attempt and inserts its open run
@@ -575,9 +575,20 @@ func (s *Postgres) StartRun(ctx context.Context, tx pgx.Tx, task TaskID, place T
 // identity use one decision. Otherwise ownOnBranch chooses it: a linked one on no task's branch,
 // one of another repository and one a later pull request of the branch passes over name no run.
 // The start commit is the one the record names, and a new run names no end commit.
-func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, place TaskPlace, starts int64, start RunStart) (Run, error) {
+func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, place TaskPlace, starts int64, start RunStart, readLegacyEntry bool) (Run, error) {
 	ref := StepRef{task: task, kind: place.Kind, place: place.Position, starts: starts}
 	written := start.Record(ref)
+	retroRole := ""
+	if place.Kind == PlaceRetro {
+		retroRole = string(PlaceRole(PlaceRetro, PlanStep{Role: written.Role}))
+	}
+	if readLegacyEntry {
+		entry, err := legacyRowEntry(ctx, tx, task.issue, task.generation, place.StepPlace(task.id), retroRole)
+		if err != nil {
+			return Run{}, fmt.Errorf("%s: %w", describe, err)
+		}
+		start.Entry = entry
+	}
 	kept, err := json.Marshal(written)
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
@@ -602,10 +613,6 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	var prNumber *int
 	if own != nil {
 		prRepo, prNumber = &own.Repo, &own.Number
-	}
-	retroRole := ""
-	if place.Kind == PlaceRetro {
-		retroRole = written.Role
 	}
 	// Clear the place's obligation in the same statement that opens its next run.
 	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
@@ -1109,13 +1116,10 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 		&kept.Entry, &kept.Task, &kept.Given, &kept.From, &kept.MovedBack,
 		&kept.GivenPull.Known, &kept.GivenPull.Repo, &kept.GivenPull.Number)
 	starts := int64(0)
+	readLegacyEntry := false
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		if start.Entry == (RunEntry{}) {
-			if start.Entry, err = legacyRowEntry(ctx, tx, task.issue, task.generation, place.StepPlace(task.id)); err != nil {
-				return false, fmt.Errorf("%s: %w", describe, err)
-			}
-		}
+		readLegacyEntry = start.Entry == (RunEntry{})
 	case err != nil:
 		return false, fmt.Errorf("%s: %w", describe, err)
 	case mark != RunUncounted:
@@ -1131,12 +1135,10 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 		case latest.task.generation == task.generation:
 			start.Entry = kept
 		default:
-			if start.Entry, err = legacyRowEntry(ctx, tx, task.issue, task.generation, place.StepPlace(task.id)); err != nil {
-				return false, fmt.Errorf("%s: %w", describe, err)
-			}
+			readLegacyEntry = true
 		}
 	}
-	if _, err := insertRun(ctx, tx, describe, task, place, starts, start); err != nil {
+	if _, err := insertRun(ctx, tx, describe, task, place, starts, start, readLegacyEntry); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -1144,22 +1146,22 @@ func (s *Postgres) OpenUncountedStep(ctx context.Context, tx pgx.Tx, task TaskID
 
 // legacyRowEntry is the entry facts the release before this one raised for the step at place on
 // issue, on the phases row it read the step's worker's entry from: the row of that step, of the
-// role that works it at generation (step_run_role, the rule each run's role is written by), else
-// that role's row of no step, which stood for the step's row until the step's entry moved it there
+// role the new run records. A retro supplies its prepared label; other places use step_run_role.
+// If there is no row for the step, read the role's row of no step, which stood for the step's row
 // (RoleRowAt's rule at that release, Store.MovePhaseToStep); the zero RunEntry where that row holds
 // no entry or there is no such row. It reads the columns store migration 20261207052831's fill
 // copies onto each run of the current generation it finds, from the same row by the same rule, so a
 // run the boot opens for a place with no run, or after an uncounted run of an earlier generation
 // (OpenUncountedStep), holds what the release before's worker stood on. No write of this release
 // changes a worker's entry columns (Postgres.PutPhase), so what it reads is what that release wrote.
-func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace) (RunEntry, error) {
+func legacyRowEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, place StepPlace, retroRole string) (RunEntry, error) {
 	var entry RunEntry
 	err := tx.QueryRow(ctx, `select p.entry, p.entry_task, coalesce(p.entry_given_task, ''), coalesce(p.entry_from, ''), p.entry_moved_back
 		from phases p
-		where p.issue = $1 and p.role = step_run_role($1, $2, $3, $4, $5)
+		where p.issue = $1 and p.role = coalesce(nullif($6::text, ''), step_run_role($1, $2, $3, $4, $5))
 			and (p.step_task = $3 and p.step_place = $5 or p.step_task = '' and p.step_place = 0)
 		order by p.step_task = '' limit 1`,
-		issue, int64(generation), place.Task, place.Kind, place.Place).Scan(&entry.Entry, &entry.Task, &entry.Given, &entry.From, &entry.MovedBack)
+		issue, int64(generation), place.Task, place.Kind, place.Place, retroRole).Scan(&entry.Entry, &entry.Task, &entry.Given, &entry.From, &entry.MovedBack)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RunEntry{}, nil
 	}

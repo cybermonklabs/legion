@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -63,17 +62,24 @@ Audit the design.
 
 func TestLastImplementationRoleOwnsTheRetro(t *testing.T) {
 	t.Parallel()
-	for _, besideMerge := range []bool{true, false} {
-		t.Run(fmt.Sprintf("beside merge=%t", besideMerge), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		legacy, coderImplements bool
+	}{
+		{name: "a coder does the retro beside the merge", coderImplements: true},
+		{name: "a coder completes the legacy retro without a verdict", legacy: true, coderImplements: true},
+		{name: "the implementer keeps the retro of a plan main accepts", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false, stepOrderModel)
 			definition := stepOrderCoder
-			if !besideMerge {
+			if !tc.coderImplements {
 				definition = strings.Replace(definition, `type="implementation"`, `type="design"`, 1)
 			}
 			registerOrderedPlan(r, definition+planOf("implementer", "coder", "tester", "acceptance:owner"))
 			r.openGate(phase.Implementing)
-			if !besideMerge {
+			if tc.legacy {
 				r.walkTodaysLine()
 			}
 			first, step := expectOrderedStep(r, "a", 1, phase.Implementing)
@@ -85,7 +91,7 @@ func TestLastImplementationRoleOwnsTheRetro(t *testing.T) {
 			r.waitPhase(phase.Accepting)
 			r.signOff(r.key)
 			worker, role := coder, "coder"
-			if !besideMerge {
+			if !tc.coderImplements {
 				worker, role = first, "implementer"
 			}
 			finishOrderedRetro(r, worker)

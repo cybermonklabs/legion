@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -98,6 +99,43 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 	if !gotAt.Equal(raised) {
 		t.Fatalf("the moment of the upgraded implementer's step = %s, want its entry's raise %s", gotAt, raised)
 	}
+}
+
+func TestUpgradedMergeReadsTheLastImplementationRolesRetroCompletion(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	issue := stepRoot(t, pool, phase.Merging)
+	seedStepsPlanDefining(t, pool, issue.Key, issue.Generation,
+		map[string]plan.Type{"coder": plan.TypeImplementation}, "implementer", "coder", "reviewer")
+	forgeTaskPlace(t, pool, issue.Key, issue.Generation, record.TaskPlace{Kind: record.PlaceMerge})
+	raised := stepClock.Add(-2 * time.Hour)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleMerger, StepTask: "a"})
+	releaseBeforeEntry(t, pool, issue.Key, claim.RoleMerger, 2, raised)
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1,
+		CompletedAt: raised.Add(-time.Minute)})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: "coder", StepTask: "a",
+		CompletedAt: raised.Add(time.Minute)})
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		s, err := engine.standingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		step, ok := standingStep(s)
+		if !ok || step.at != phase.Merging {
+			t.Fatalf("%s's standing step = %+v (found %t), want its merge", issue.Key, step, ok)
+		}
+		agent, startedAt, err := engine.upgradedStart(ctx, tx, s, step)
+		if err != nil {
+			return err
+		}
+		want := claim.Token(treeRoleToken(t, issue.Key, claim.RoleMerger))
+		if agent != want || !startedAt.IsZero() {
+			t.Fatalf("upgraded merge start = %s at %s, want %s at an unknown time: the merger's entry predates the coder's retro completion", agent, startedAt, want)
+		}
+		return nil
+	})
 }
 
 // movedWorkerIssue seeds the root at the implementer's step 1, whose plan now names the role's

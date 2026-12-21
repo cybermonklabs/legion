@@ -795,6 +795,41 @@ func TestADefectReportedInTheRetroStartsNothingBeforeTheMerge(t *testing.T) {
 	}
 }
 
+func TestLegacyRetroDefectsBelongToTheRecordedWorker(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Retro, "retro")
+	coder := wakeTokenOf(t, waitRoot, "coder")
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if prior, found, err := records.LatestRun(t.Context(), tx, waitRoot, record.StepPlace{Task: "default", Kind: record.PlaceRetro}); err != nil {
+			return err
+		} else if found && prior.Mark == record.RunOpen {
+			if _, _, err := records.EndRun(t.Context(), tx, prior.Ref, ""); err != nil {
+				return err
+			}
+		}
+		task := storedTaskID(t, tx, records, waitRoot, waitGeneration, "default")
+		_, err := records.StartRun(t.Context(), tx, task, record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{
+			Claim: coder, StartedAt: rig.now,
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: "legacy-retro", Kind: record.PlaceRetro, Role: "coder", Task: "default",
+					Agent: string(coder), Generation: ref.Generation()}
+			},
+		})
+		return err
+	})
+	fact := intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: wakeTokenOf(t, waitRoot, claim.RoleImplementer),
+		Text: "The retry never stops.", Head: headOne}
+	if result := rig.fact(fact); result.Refusal == nil || result.Refusal.Code != "DEFECT_CALLER_NOT_ALLOWED" {
+		t.Fatalf("the earlier implementer reported %+v; want the recorded retro worker alone", result)
+	}
+	fact.Role, fact.By = "coder", coder
+	if result := rig.fact(fact); result.Refusal != nil || result.Defect == nil {
+		t.Fatalf("the recorded retro worker reported %+v; want the defect recorded", result)
+	}
+}
+
 // An issue holds at most maxOpenDefects open reported defects. The report past them is refused
 // 409 DEFECT_LIMIT_REACHED and records nothing, since each open defect is rendered whole into
 // close-wait.md and carried by the next change, and no bound let a role grow both without end.
