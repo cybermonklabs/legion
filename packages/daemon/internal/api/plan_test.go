@@ -882,8 +882,9 @@ func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
 			w := newPlanWorld(t, true)
 			w.givesWithSlug()
 			a, b := taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer")
-			integration := needing(taskBlock("integration", "tester"), "a b")
-			w.h.handoffs.givePlan(childDoc, 1, a, b, integration)
+			precheck := needing(taskBlock("precheck", "reviewer"), "a b")
+			integration := needing(taskBlock("integration", "tester"), "a b precheck")
+			w.h.handoffs.givePlan(childDoc, 1, a, b, precheck, integration)
 			grant := w.root.grant(t)
 			if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
 				t.Fatalf("register first plan = %d: %s", answer.Code, answer.Body)
@@ -918,11 +919,28 @@ func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
 			if before.TaskAttestations == legacy || target.State != record.TaskRunning || attester.State != record.TaskWaiting {
 				t.Fatalf("wrong run for the control: mode=%t, a=%s, integration=%s", before.TaskAttestations, target.State, attester.State)
 			}
+			precheck.Attributes["attests"] = "b"
 			integration.Attributes["attests"] = "a"
-			w.h.handoffs.givePlan(childDoc, 2, a, b, integration)
+			w.h.handoffs.givePlan(childDoc, 2, a, b, precheck, integration)
 			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
 			if legacy {
-				requireAttestationRefusal(t, answer, "integration", "run started without task attestations", "Remove attests")
+				if answer.Code != http.StatusConflict {
+					t.Fatalf("register later plan = %d, want 409: %s", answer.Code, answer.Body)
+				}
+				var refusal PlanRefusal
+				decodeInto(t, answer, &refusal)
+				want := []string{"precheck", "integration"}
+				if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != len(want) {
+					t.Fatalf("register later plan refused with %s and reasons %+v, want PLAN_REFUSED naming %v in plan order", refusal.Code, refusal.Reasons, want)
+				}
+				for i, task := range want {
+					reason := refusal.Reasons[i]
+					if reason.Task != task || !strings.Contains(reason.Reason, "task "+task+" names attests") ||
+						!strings.Contains(reason.Reason, "run started without task attestations") ||
+						!strings.Contains(reason.Reason, "Remove attests from the plan. Give the revised version.") {
+						t.Errorf("reason %d must name %s and say to give the plan without attests: %+v", i+1, task, reason)
+					}
+				}
 				if versions := w.versionsOf(t, 1); len(versions) != 1 {
 					t.Errorf("the refused plan recorded versions %+v", versions)
 				}
@@ -931,7 +949,11 @@ func TestRegisterPlanDoesNotSilentlyIgnoreAttestsInAStartedRun(t *testing.T) {
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register later plan = %d: %s", answer.Code, answer.Body)
 			}
-			if got := read().AttestedInputs("integration", 1); !slices.Equal(got, []string{"a"}) {
+			after := read()
+			if got := after.AttestedInputs("precheck", 1); !slices.Equal(got, []string{"b"}) {
+				t.Errorf("later plan's precheck task attests %q, want [b]", got)
+			}
+			if got := after.AttestedInputs("integration", 1); !slices.Equal(got, []string{"a"}) {
 				t.Errorf("later plan's integration task attests %q, want [a]", got)
 			}
 		})

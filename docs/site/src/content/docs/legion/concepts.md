@@ -258,6 +258,7 @@ Each task has its own branch; a later task can join the work of its needed tasks
 An integration task has testing or review steps and no implementation step.
 To attest only some of the implementation tasks it directly needs, list those task references in `attests`, in the same form as `needs`.
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
+An empty `attests` (for example, `attests=""`) selects no tasks, so the integration task's steps attest nothing and each implementation task it needs must be attested by another step.
 Without `attests`, Legion resolves attestation targets from `needs`, including implementation tasks reached through integration tasks.
 Legion refuses a target that the task does not need, that names no task in the plan, or that names a task with no implementation step.
 A later version must not remove a selected task's last implementation step while the attester's selection is fixed.

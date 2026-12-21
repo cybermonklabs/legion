@@ -328,12 +328,27 @@ func (e *Engine) legacyAttestsRefusal(ctx context.Context, tx pgx.Tx, fact *inta
 	if run == nil && (held == nil || !slices.ContainsFunc(held.Tasks, func(task record.PlanTask) bool { return task.Place.Started() })) {
 		return nil, nil
 	}
-	task := fact.Plan.Tasks[at].ID
-	return intake.PlanRefused([]plan.Refusal{{
-		Task: task,
-		Reason: fmt.Sprintf("task %s names attests, but the run started without task attestations. "+
-			"Remove attests from the plan. Give the revised version.", task),
-	}}), nil
+	reasons := make([]plan.Refusal, 0, min(plan.MostReasons+1, len(fact.Plan.Tasks)-at))
+	omitted := 0
+	for _, task := range fact.Plan.Tasks[at:] {
+		if task.Attests == nil {
+			continue
+		}
+		if len(reasons) == plan.MostReasons {
+			omitted++
+			continue
+		}
+		reasons = append(reasons, plan.Refusal{
+			Task: task.ID,
+			Reason: fmt.Sprintf("task %s names attests, but the run started without task attestations. "+
+				"Remove attests from the plan. Give the revised version.", task.ID),
+		})
+	}
+	if omitted > 0 {
+		reasons = append(reasons, plan.Refusal{Reason: fmt.Sprintf(
+			"Legion leaves out %d more tasks that name attests: this answer names the first %d.", omitted, plan.MostReasons)})
+	}
+	return intake.PlanRefused(reasons), nil
 }
 
 // nameClaims is issue's stored claims by name, each with its role and the key whose agent's
