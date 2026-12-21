@@ -413,7 +413,7 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 func TestAPromptRacingTheSessionsEndAnswersSessionEnded(t *testing.T) {
 	t.Parallel()
 	var once sync.Once
-	r := newRigWith(t, Options{Agent: "default", Version: "test"}, func(r *rig, log Log) Log {
+	r := newRigWith(t, Options{Agent: "default", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(r *rig, log Log) Log {
 		return hookedLog{Log: log, before: func(sid uuid.UUID) {
 			once.Do(func() {
 				r.write(sid, mustEvent(r.t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
@@ -469,10 +469,10 @@ func TestEveryTurnCodeHasAStopReason(t *testing.T) {
 // cancel request commits after the prompt's input, however long the input takes to commit.
 func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 	t.Parallel()
-	r := newRigWith(t, Options{Agent: "default", Version: "test"}, func(r *rig, log Log) Log {
+	r := newRigWith(t, Options{Agent: "default", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, func(_ *rig, log Log) Log {
 		return hookedLog{Log: log, before: func(uuid.UUID) { time.Sleep(100 * time.Millisecond) }}
 	})
-	sid, err := r.log.Create(r.ctx, sessionlog.SessionSpec{Agent: "default"})
+	sid, err := r.log.Create(r.ctx, event.Person(testOwner), sessionlog.SessionSpec{Agent: "default"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
 func TestTurnEndedComesBeforeThePromptsAnswer(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	sid, err := r.log.Create(r.ctx, sessionlog.SessionSpec{Agent: "default"})
+	sid, err := r.log.Create(r.ctx, event.Person(testOwner), sessionlog.SessionSpec{Agent: "default"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +573,7 @@ func TestTurnEndedComesBeforeThePromptsAnswer(t *testing.T) {
 func TestACancelAfterARefusedPromptDoesNotWait(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	sid, err := r.log.Create(r.ctx, sessionlog.SessionSpec{Agent: "default"})
+	sid, err := r.log.Create(r.ctx, event.Person(testOwner), sessionlog.SessionSpec{Agent: "default"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +779,7 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 		t.Fatalf("a session/new with workspace null reads workspace %+v, want none", *s.Workspace)
 	}
 
-	bare := newRigWith(t, Options{Agent: "default", Version: "test"}, nil)
+	bare := newRigWith(t, Options{Agent: "default", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
 	bc := bare.dialStdio()
 	bc.initialize()
 	unplaced := bc.newSession()

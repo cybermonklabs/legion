@@ -344,7 +344,7 @@ func (r *rig) fixture(size int) (uuid.UUID, int64) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), "--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size),
-		"--executor-id", executorID, "--dir", r.workDir)
+		"--owner", rigOwnerActor, "--executor-id", executorID, "--dir", r.workDir)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("historyfixture --mib %d: %v\n%s", size, err, stderr.String())

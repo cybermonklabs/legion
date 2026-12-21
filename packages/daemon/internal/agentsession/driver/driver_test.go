@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -540,7 +541,7 @@ func TestACancelStopsTheModelCall(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "think hard")
 	testwait.Eventually(t, "the model call to start", func() bool { return len(r.model.seen()) == 1 })
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
@@ -585,7 +586,7 @@ func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
 	r.send(sid, "d1", "go")
 	testwait.Receive(t, "the loop to feed tool_started", held)
 	r.await(sid, "the tool's result", kind(event.KindToolResult))
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
 		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -669,7 +670,7 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "go")
 	testwait.Receive(t, "the loop to feed the first tool_planned", held)
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
 		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -807,7 +808,7 @@ func TestACheckpointRecordsTheMethodsThatFellThrough(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(sid, "d1", "first")
 	r.await(sid, "turn 1 to end", turnEnded(1))
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "c1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +948,7 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 		Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
 			{Type: "input_text", Text: "look"}, {Type: "input_image", ImageURL: noisePNG(t, 64)},
 		}}}})
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, look, sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, look, sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	end := r.await(sid, "turn 2 to end", turnEnded(2))
@@ -1160,6 +1161,18 @@ func TestChildAuthority(t *testing.T) {
 		head.Spec.Depth != 1 || !slices.Equal(head.Spec.Tools, []string{"read"}) || head.Spec.Key != "t1s2_c2" {
 		t.Fatalf("the child's row is %+v, want parent %s, the parent's root, depth 1, tools [read], key t1s2_c2", head.Spec, parent)
 	}
+	if head.Owner != r.head(parent).Owner || !slices.Equal(head.Ancestors, []uuid.UUID{parent}) {
+		t.Fatalf("child owner and ancestors: %s, %v; want the parent's owner and [%s]", head.Owner, head.Ancestors, parent)
+	}
+	task := r.await(child, "the parent's task input", func(ev event.Event) bool {
+		return ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceParent
+	})
+	if want := event.SessionActor(parent); task.Actor != want {
+		t.Errorf("the task input's actor is %s, want %s", task.Actor, want)
+	}
+	if want := event.SessionActor(child); childEnd.Actor != want {
+		t.Errorf("the child-end input's actor is %s, want %s", childEnd.Actor, want)
+	}
 	if de := decode[event.Input](t, childEnd); de.DeliveryID != event.ChildEndDeliveryID(child) || !de.Wake {
 		t.Fatalf("the child's end is %+v, want delivery %s that wakes", de, event.ChildEndDeliveryID(child))
 	}
@@ -1188,6 +1201,253 @@ func TestChildAuthority(t *testing.T) {
 	}
 	if slices.Contains(childKinds, event.KindToolStarted) || !slices.Contains(childKinds, event.KindChildEndPublished) {
 		t.Fatalf("the child's log holds %v, want no tool_started and a child_end_published", childKinds)
+	}
+}
+
+func TestChildrenInheritASharedWorkspace(t *testing.T) {
+	t.Parallel()
+	const operator = "op@example.com"
+	r := newRig(t, rigOptions{lease: 2 * time.Second, operators: []string{operator}})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system == "You lead." && len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code") {
+			return calls(toolCall{"child", "task", `{"agent":"worker","task":"inspect the workspace"}`}), nil
+		}
+		return say("done"), nil
+	}
+	ctx := testwait.Context(t)
+	owners := []event.Actor{event.Person("alice@example.com"), event.Person(operator)}
+	parents := make([]uuid.UUID, len(owners))
+	for i, owner := range owners {
+		var err error
+		parents[i], err = r.log.Create(ctx, owner, sessionlog.SessionSpec{
+			Agent: "lead", Tools: []string{"task"}, Depth: 1, Workspace: r.ws,
+		})
+		if err != nil {
+			t.Fatalf("open the overlapping workspace as %s: %v", owner, err)
+		}
+	}
+	r.start("driver", nil)
+	for i, parent := range parents {
+		t.Run(owners[i].ID, func(t *testing.T) {
+			r.sendAs(parent, owners[i], "task", "start a child")
+			answer := r.await(parent, "the task call's result", kind(event.KindToolResult))
+			result := decode[event.ToolResult](t, answer)
+			if result.Status != event.StatusOK || result.Result.IsError {
+				t.Fatalf("task answered %+v, want a child in the parent's shared workspace", result)
+			}
+			child := onlyChild(t, r, parent)
+			if ws := r.head(child).Spec.Workspace; ws == nil || *ws != *r.ws {
+				t.Fatalf("child workspace = %+v, want %+v", ws, r.ws)
+			}
+			r.await(child, "the child to start a turn in the inherited workspace", kind(event.KindTurnStarted))
+		})
+	}
+}
+
+func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 {
+			return calls(toolCall{"child", "task", `{"agent":"worker","task":"inspect the workspace"}`}), nil
+		}
+		return say("continued after the refusal"), nil
+	}
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1, Workspace: r.ws})
+
+	// Pause StartChild before Create, while the running task still has the old workspace.
+	loading, moved := make(chan struct{}), make(chan struct{})
+	var pause sync.Once
+	r.start("driver", func(c *Config) {
+		load := c.Agents
+		c.Agents = func(name string) ([]byte, error) {
+			if name == "worker" {
+				pause.Do(func() {
+					close(loading)
+					select {
+					case <-moved:
+					case <-t.Context().Done():
+					}
+				})
+			}
+			return load(name)
+		}
+	})
+	r.send(parent, "task", "start a child")
+	testwait.Receive(t, "the child definition load to start", loading)
+	start := r.await(parent, "the task call to start", kind(event.KindToolStarted))
+	ctx := testwait.Context(t)
+	change := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "move-parent", Reason: event.WorkspacePause,
+		Workspace: &event.WorkspaceRef{ExecutorID: r.ws.ExecutorID, Dir: t.TempDir()},
+	})
+	if _, _, err := r.log.AppendInput(ctx, parent, testOwner, change, sessionlog.AppendOpts{}); err != nil {
+		t.Fatalf("move the parent's workspace: %v", err)
+	}
+	other, err := r.log.Create(ctx, event.Person("other@example.com"), sessionlog.SessionSpec{Agent: "lead", Workspace: r.ws})
+	if err != nil {
+		t.Fatalf("claim the old workspace as another owner: %v", err)
+	}
+	close(moved)
+
+	want := "is in use by session " + other.String() + " of another owner"
+	answer := r.await(parent, "the task call's result", kind(event.KindToolResult))
+	result := decode[event.ToolResult](t, answer)
+	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) != 1 ||
+		!strings.Contains(result.Result.Content[0].Text, want) {
+		t.Fatalf("the task answered %+v, want an error containing %q", result, want)
+	}
+	end := r.await(parent, "the parent's turn to end after the refusal", turnEnded(1))
+	if code := decode[event.TurnEnded](t, end).Code; code != event.CodeDone || answer.Epoch != start.Epoch || end.Epoch != start.Epoch {
+		t.Fatalf("the parent ended %s under epochs %d, %d, %d; want done without losing the lease", code, start.Epoch, answer.Epoch, end.Epoch)
+	}
+	requests := r.model.seen()
+	if len(requests) != 2 {
+		t.Fatalf("the model received %d requests, want one before and one after the refusal", len(requests))
+	}
+	if results := requests[1].results(); len(results) != 1 || !results[0].isError || !strings.Contains(results[0].text, want) {
+		t.Fatalf("the model received results %+v, want the workspace refusal %q", results, want)
+	}
+	if children, err := r.log.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("the refused task created children %v (%v), want none", children, err)
+	}
+}
+
+func onlyChild(t *testing.T, r *rig, parent uuid.UUID) uuid.UUID {
+	t.Helper()
+	children, err := r.log.Children(testwait.Context(t), parent)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("parent %s has children %v (%v), want exactly one", parent, children, err)
+	}
+	return children[0]
+}
+
+func TestRecursionLimit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.agent("grandchild", "You are the grandchild.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code") {
+			switch req.system {
+			case "You lead.":
+				return calls(toolCall{"child", "task", `{"agent":"worker","task":"try to start a grandchild"}`}), nil
+			case "You work.":
+				return calls(toolCall{"grandchild", "task", `{"agent":"grandchild","task":"say hello"}`}), nil
+			}
+		}
+		return say("done"), nil
+	}
+	r.start("driver", nil)
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1})
+	r.send(parent, "task", "start a child")
+	r.await(parent, "the parent's turn to end", turnEnded(1))
+	child := onlyChild(t, r, parent)
+	if depth := r.head(child).Spec.Depth; depth != 0 {
+		t.Fatalf("child recursion limit = %d, want 0", depth)
+	}
+	const refusal = "this session's recursion limit allows no subagent"
+	result := decode[event.ToolResult](t, r.await(child, "the driver's answer to the depth-zero child's task", kind(event.KindToolResult)))
+	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) == 0 ||
+		!strings.Contains(result.Result.Content[0].Text, refusal) {
+		t.Fatalf("the depth-zero child's task answered %+v, want a refusal explaining its recursion limit: %q", result, refusal)
+	}
+	end := r.await(child, "the child's turn to end", turnEnded(1))
+	if got := decode[event.TurnEnded](t, end).Code; got != event.CodeDone {
+		t.Errorf("the child ended %s, want done after the refused call", got)
+	}
+	grandchildren, err := r.log.Children(testwait.Context(t), child)
+	if err != nil || len(grandchildren) != 0 {
+		t.Fatalf("the depth-zero child started grandchildren %v (%v), want none", grandchildren, err)
+	}
+}
+
+func TestChildWorkspaceAndEnv(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	const childOnly = "LEGION_CHILD_ONLY_FIXTURE"
+	r.agents["worker"] = []byte("---\nname: worker\nmodel: [fake/m1]\nenv:\n  " + childOnly + ": from-child-definition\n---\nYou work.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code") {
+			switch req.system {
+			case "You lead.":
+				return calls(toolCall{"child", "task", `{"agent":"worker","task":"print the environment"}`}), nil
+			case "You work.":
+				return calls(toolCall{"env", "bash", `{"command":"env"}`}), nil
+			}
+		}
+		return say("done"), nil
+	}
+	r.start("driver", nil)
+	const key, value = "LEGION_CHILD_FIXTURE", "from-parent"
+	parent := r.session(sessionlog.SessionSpec{
+		Agent: "lead", Tools: []string{"task", "bash"}, Depth: 1, Workspace: r.ws,
+		Env: map[string]string{key: value},
+	})
+	r.send(parent, "task", "start the environment probe")
+	r.await(parent, "the parent's turn to end", turnEnded(1))
+	child := onlyChild(t, r, parent)
+	spec := r.head(child).Spec
+	if spec.Workspace == nil || *spec.Workspace != *r.ws {
+		t.Fatalf("child workspace = %+v, want %+v", spec.Workspace, r.ws)
+	}
+	result := decode[event.ToolResult](t, r.await(child, "the child's env call to finish", kind(event.KindToolResult)))
+	if result.Status != event.StatusOK || result.Result.IsError {
+		t.Fatalf("the child's env call answered %+v, want success", result)
+	}
+	gotParentEnv := false
+	for _, part := range result.Result.Content {
+		for line := range strings.SplitSeq(part.Text, "\n") {
+			if strings.HasPrefix(line, childOnly+"=") {
+				t.Fatalf("the child's tool received the definition-only credential %s", childOnly)
+			}
+			gotParentEnv = gotParentEnv || line == key+"="+value
+		}
+	}
+	if want := r.head(parent).Spec.Env; !maps.Equal(spec.Env, want) {
+		t.Fatalf("child environment = %v, want %v", spec.Env, want)
+	}
+	if !gotParentEnv {
+		t.Fatalf("the child's env output did not contain %s=%s: %+v", key, value, result.Result.Content)
+	}
+}
+
+func TestChildSharesBudget(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		var reply agentloop.CallResult
+		switch {
+		case req.system == "You lead." && len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code"):
+			reply = calls(toolCall{"child", "task", `{"agent":"worker","task":"run until your turn's cost limit"}`})
+		case len(req.results()) < 2:
+			reply = calls(toolCall{"note", "notes", `{"text":"continue"}`})
+		default:
+			reply = say("made a third model call")
+		}
+		reply.Step.Usage.CostUSD = 0.06
+		return reply, nil
+	}
+	const limit, twoCalls = 0.10, 0.12
+	r.start("driver", func(c *Config) { c.CostLimit = limit })
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task", "notes"}, Depth: 1})
+	r.send(parent, "task", "start a child and continue")
+	parentEnd := decode[event.TurnEnded](t, r.await(parent, "the parent's turn to end", turnEnded(1)))
+	if parentEnd.Code != event.CodeCostLimit || parentEnd.Usage.CostUSD != twoCalls {
+		t.Fatalf("parent ended %s at $%.2f, want cost_limit after two calls costing $%.2f", parentEnd.Code, parentEnd.Usage.CostUSD, twoCalls)
+	}
+	child := onlyChild(t, r, parent)
+	childEnd := decode[event.TurnEnded](t, r.await(child, "the child's turn to end", turnEnded(1)))
+	if childEnd.Code != event.CodeCostLimit || childEnd.Usage.CostUSD != parentEnd.Usage.CostUSD {
+		t.Fatalf("child ended %s at $%.2f, want cost_limit after two calls under the parent's $%.2f cap", childEnd.Code, childEnd.Usage.CostUSD, limit)
 	}
 }
 
@@ -1224,7 +1484,7 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		}
 		return n == 2
 	})
-	if _, _, err := r.log.AppendInput(testwait.Context(t), parent, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), parent, testOwner, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
 		event.CloseRequested{DeliveryID: "close-1", Reason: "the test closes it"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
@@ -1234,6 +1494,10 @@ func TestClosingAParentEndsItsRunningChildren(t *testing.T) {
 		t.Fatalf("the parent has children %v, %v; want 2", children, err)
 	}
 	for _, child := range children {
+		closeReq := r.await(child, "the parent's request to close the child", kind(event.KindCloseRequested))
+		if want := event.SessionActor(parent); closeReq.Actor != want {
+			t.Errorf("child %s close actor is %s, want %s", child, closeReq.Actor, want)
+		}
 		r.await(child, "child "+child.String()+" to mark its end published", kind(event.KindChildEndPublished))
 		if b := decode[event.SessionEnded](t, r.await(child, "child "+child.String()+" to end", kind(event.KindSessionEnded))); b.Code != event.CodeClosed {
 			t.Errorf("child %s ended %s, want closed", child, b.Code)
@@ -1282,7 +1546,7 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 	if offered := r.model.seen()[0].tools; !slices.Equal(offered, []string{"task", "notes", "history"}) {
 		t.Fatalf("the session with no workspace was offered %v, want only the driver's task, notes and history", offered)
 	}
-	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "c1", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}

@@ -59,20 +59,22 @@ var keyTable = []Key{
 	// another still builds. It is "CLAIMIDX" as a 64-bit key (0x434C41494D494458): past every key
 	// hashtext gives, and distinct from the migration lock.
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
+	{&keyData{id: 12, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
 }
 
 var (
-	KeyApplyFact          = keyTable[0]
-	KeyIntakeGiveUpNotice = keyTable[1]
-	KeyOutboxLifecycle    = keyTable[2]
-	KeyOutboxCatchUp      = keyTable[3]
-	KeyHookPromptsMessage = keyTable[4]
-	KeyMergeRead          = keyTable[5]
-	KeyPauseIssue         = keyTable[6]
-	KeyDaemon             = keyTable[7]
-	KeyMigrate            = keyTable[8]
-	KeyLeader             = keyTable[9]
-	KeyClaimIndexBuild    = keyTable[10]
+	KeyApplyFact             = keyTable[0]
+	KeyIntakeGiveUpNotice    = keyTable[1]
+	KeyOutboxLifecycle       = keyTable[2]
+	KeyOutboxCatchUp         = keyTable[3]
+	KeyHookPromptsMessage    = keyTable[4]
+	KeyMergeRead             = keyTable[5]
+	KeyPauseIssue            = keyTable[6]
+	KeyDaemon                = keyTable[7]
+	KeyMigrate               = keyTable[8]
+	KeyLeader                = keyTable[9]
+	KeyClaimIndexBuild       = keyTable[10]
+	KeyAgentSessionWorkspace = keyTable[11]
 )
 
 // Keys returns a copy of the complete registry.

@@ -69,8 +69,8 @@ result, 1 at the first error, and 2 for bad arguments.`,
 		},
 	}
 	cmd.Flags().StringVar(&flags.connect, "connect", "", "the address of a gateway's listener (legion harness run or gateway --listen)")
-	cmd.Flags().StringVar(&flags.tokenFile, "token-file", "", "the file holding the token of the --connect listener")
-	cmd.Flags().StringVar(&flags.agent, "agent", "", `a command, run by /bin/sh, that serves ACP on its stdin and stdout, such as "legion harness run --stdio --config harness.yaml"`)
+	cmd.Flags().StringVar(&flags.tokenFile, "token-file", "", "the file holding this caller's token for the --connect listener")
+	cmd.Flags().StringVar(&flags.agent, "agent", "", `a command, run by /bin/sh, that serves ACP on its stdin and stdout, such as "legion harness run --stdio --stdio-actor person:owner@example.com --config harness.yaml"`)
 	cmd.Flags().BoolVar(&flags.legion, "legion", false, "opt in to Legion's ACP extensions at initialize, as the daemon and Dispatch do")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		return runHarnessClient(ctx, flags, requests, stdout, stderr)

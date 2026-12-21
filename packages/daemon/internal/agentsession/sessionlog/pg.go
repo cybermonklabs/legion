@@ -16,10 +16,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/pgdsn"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -34,15 +35,17 @@ const DefaultLease = 30 * time.Second
 // database's clock; a test shortens it. Log takes the log's lines, the process's default logger
 // where it is nil.
 type Config struct {
-	Lease time.Duration
-	Log   *slog.Logger
+	Lease     time.Duration
+	Log       *slog.Logger
+	Operators []string
 }
 
 // PG is the Log over Postgres. Its pool reaches the database directly, not through a transaction
 // pooler, since Wake's connection must LISTEN.
 type PG struct {
-	pool  *pg.Pool
-	lease time.Duration
+	pool      *pg.Pool
+	lease     time.Duration
+	operators []string
 }
 
 var _ Log = (*PG)(nil)
@@ -60,7 +63,7 @@ func Open(ctx context.Context, dsn string, cfg Config) (*PG, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
-	return &PG{pool: pool, lease: cfg.Lease}, nil
+	return &PG{pool: pool, lease: cfg.Lease, operators: slices.Clone(cfg.Operators)}, nil
 }
 
 // Close releases the pool's connections.
@@ -213,7 +216,10 @@ func (l *PG) CheckSchema(ctx context.Context) error {
 
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
-func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
+func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error) {
+	if !creator.CanAct() {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
+	}
 	if s.Depth < 0 {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
 	}
@@ -242,10 +248,6 @@ func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
 	if tools == nil {
 		tools = []string{}
 	}
-	var root *uuid.UUID
-	if s.Root != uuid.Nil {
-		root = &s.Root
-	}
 	var key *string
 	if s.Key != "" {
 		key = &s.Key
@@ -253,21 +255,67 @@ func (l *PG) Create(ctx context.Context, s SessionSpec) (uuid.UUID, error) {
 	created := id
 	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		created = id
+		owner := creator
+		ancestors := []uuid.UUID{}
+		root := s.Root
+		if root == uuid.Nil {
+			root = id
+		}
+		inheritedWorkspace := false
+		if s.Parent != nil {
+			var parentRoot uuid.UUID
+			var parentOwner, parentExecutor, parentDir string
+			var parentHoldsWorkspace bool
+			// Keep the parent's claim in place until the child is visible, even if
+			// the parent is closing or changing workspaces in another transaction.
+			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open' and workspace is not null,
+				coalesce(workspace ->> 'executor_id', ''), coalesce(workspace ->> 'dir', '')
+				from sessions where id = $1 for share`, *s.Parent)).
+				Scan(&parentRoot, &parentOwner, &ancestors, &parentHoldsWorkspace, &parentExecutor, &parentDir)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNoSession
+			}
+			if err != nil {
+				return err
+			}
+			owner, err = event.ParseActor(parentOwner)
+			if err != nil {
+				return err
+			}
+			relation := access.Relate(*s.Parent, owner, ancestors, l.operators, creator)
+			if !access.Permits(relation, access.StartChild) {
+				return forbidden(*s.Parent, creator, relation, access.StartChild)
+			}
+			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
+				(s.Workspace.Dir == parentDir || path.Clean(s.Workspace.Dir) == path.Clean(parentDir))
+			ancestors = append(ancestors, *s.Parent)
+			if s.Root == uuid.Nil {
+				root = parentRoot
+			}
+		}
+		if s.Workspace != nil && !inheritedWorkspace {
+			operator := creator.Kind == event.ActorPerson && slices.Contains(l.operators, creator.ID)
+			if err := claimDirectory(ctx, tx, *s.Workspace, owner, root, operator, uuid.Nil); err != nil {
+				return err
+			}
+		}
+		ownerText := owner.String()
 		err := tx.QueryRow(ctx, pg.Write(`
-			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key)
-			values ($1, $2, coalesce($3, (select root_id from sessions where id = $2), $1), $4, $5, $6, $7, $8, $9, $10, $11)
+			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			on conflict do nothing
 			returning id`,
-			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key)).Scan(&created)
+			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is not distinct from $1 and create_key = $2`,
-				s.Parent, key)).Scan(&created)
+			if s.Parent == nil {
+				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
+					ownerText, key)).Scan(&created)
+			}
+			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+				*s.Parent, key)).Scan(&created)
 		}
 		return err
 	})
-	if isForeignKeyViolation(err) {
-		return uuid.Nil, fmt.Errorf("sessionlog: create: parent %v: %w", s.Parent, ErrNoSession)
-	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("sessionlog: create: %w", err)
 	}
@@ -341,9 +389,4 @@ func missingOr(ctx context.Context, tx pg.Tx, sid uuid.UUID, refused error) erro
 		return ErrNoSession
 	}
 	return refused
-}
-
-func isForeignKeyViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }

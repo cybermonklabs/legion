@@ -2,6 +2,14 @@
 # answers each prompt that contains its match; the first rule that matches wins, so a rule whose
 # match contains another rule's match comes first.
 rules:
+  - name: actors
+    match: e2e-actors
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "sleep 60; echo actors-done"}
+      - text: e2e-actors done
+
   # A turn with bash, read, edit and a subagent.
   - name: tools
     match: e2e-tools

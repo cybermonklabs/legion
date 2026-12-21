@@ -80,8 +80,10 @@ go_library(
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
         "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/sessionlog",
@@ -328,7 +330,9 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/sessionlog",

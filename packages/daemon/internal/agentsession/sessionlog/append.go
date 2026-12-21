@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
@@ -34,11 +35,11 @@ const (
 )
 
 // AppendInput appends one gateway input under opts.
-func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (int64, bool, error) {
+func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
 	var seq int64
 	var dup bool
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, opts, []event.Event{in})
+		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in})
 		if err != nil {
 			return err
 		}
@@ -56,7 +57,7 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, nil, executorDoor, AppendOpts{}, evs)
+		seqs, _, err = appendEvents(ctx, tx, sid, nil, executorDoor, event.Actor{}, nil, AppendOpts{}, evs)
 		return err
 	})
 	if err != nil {
@@ -70,7 +71,7 @@ func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, &epoch, leaseDoor, AppendOpts{}, evs)
+		seqs, _, err = appendEvents(ctx, tx, sid, &epoch, leaseDoor, event.Actor{}, nil, AppendOpts{}, evs)
 		return err
 	})
 	if err != nil {
@@ -103,7 +104,7 @@ func (l *PG) WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID
 // that lock, so no other append of the session runs between a check and its insert. It answers
 // each event's seq (0 for a chunk) and whether it was a repeat that appended nothing. The row's
 // head seq and summary are written back, and the commit notified, once, after the last event.
-func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, through door, opts AppendOpts, evs []event.Event) ([]int64, []bool, error) {
+func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, through door, actor event.Actor, operators []string, opts AppendOpts, evs []event.Event) ([]int64, []bool, error) {
 	h, err := lockHead(ctx, tx, sid, epoch)
 	if err != nil {
 		return nil, nil, err
@@ -123,7 +124,7 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 			return nil, nil, fmt.Errorf("event %d (%s): %w: %w", i, ev.Kind, ErrWriter, err)
 		}
 		ev.Body = body
-		seqs[i], dups[i], err = h.apply(ctx, tx, through, opts, ev)
+		seqs[i], dups[i], err = h.apply(ctx, tx, through, actor, operators, opts, ev)
 		if err != nil {
 			return nil, nil, fmt.Errorf("event %d (%s): %w", i, ev.Kind, err)
 		}
@@ -144,14 +145,21 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 	return seqs, dups, nil
 }
 
-// gatewayKind reports whether kind comes through the gateway's door.
-func gatewayKind(kind event.Kind) bool {
+func kindAction(kind event.Kind) (access.Action, bool) {
 	switch kind {
-	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindCloseRequested,
-		event.KindWorkspaceSet:
-		return true
+	case event.KindInput:
+		return access.Message, true
+	case event.KindCancelRequested:
+		return access.Cancel, true
+	case event.KindCloseRequested:
+		return access.Close, true
+	case event.KindCompactRequested:
+		return access.Compact, true
+	case event.KindWorkspaceSet:
+		return access.Workspace, true
+	default:
+		return "", false
 	}
-	return false
 }
 
 // admit refuses an event its door does not take: the gateway's door takes inputs and requests,
@@ -161,9 +169,10 @@ func admit(through door, ev event.Event) error {
 	if !ev.Kind.Valid() || !ev.Author.Valid() {
 		return ErrWriter
 	}
+	_, gateway := kindAction(ev.Kind)
 	switch through {
 	case gatewayDoor:
-		if gatewayKind(ev.Kind) && ev.Author != event.AuthorExecutor {
+		if gateway && ev.Author != event.AuthorExecutor {
 			return nil
 		}
 	case executorDoor:
@@ -172,7 +181,7 @@ func admit(through door, ev event.Event) error {
 		}
 	case leaseDoor:
 		switch {
-		case gatewayKind(ev.Kind) || ev.Kind == event.KindOutputChunk:
+		case gateway || ev.Kind == event.KindOutputChunk:
 			return ErrWriter
 		case ev.Kind == event.KindToolStarted:
 			if ev.Author == event.AuthorExecutor || ev.Author == event.AuthorDriver {
@@ -189,6 +198,9 @@ func admit(through door, ev event.Event) error {
 // appended events change.
 type lockedHead struct {
 	sid               uuid.UUID
+	root              uuid.UUID
+	owner             event.Actor
+	ancestors         []uuid.UUID
 	seq               int64
 	pendingInputs     []int64
 	pendingWake       []int64
@@ -214,18 +226,22 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 		args = append(args, *epoch)
 	}
 	h := &lockedHead{sid: sid}
-	var state string
+	var state, owner string
 	err := tx.QueryRow(ctx, pg.Write(`select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state,
-			checkpoint_seq, child_end_published, compact_pending, close_pending
+			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors, root_id
 		from sessions where `+where+` for no key update`, args...)).Scan(
 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
-		&h.compactPending, &h.closePending)
+		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
 		}
 		return nil, missingOr(ctx, tx, sid, ErrFenced)
 	}
+	if err != nil {
+		return nil, err
+	}
+	h.owner, err = event.ParseActor(owner)
 	if err != nil {
 		return nil, err
 	}
@@ -256,13 +272,13 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 // apply checks ev against what the log holds, inserts it under the next seq and updates the
 // summary. A repeated delivery, and a second result for a call, insert nothing and answer the
 // first entry's seq. A chunk is stored by (call, n) and answers seq 0.
-func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts AppendOpts, ev event.Event) (int64, bool, error) {
+func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor event.Actor, operators []string, opts AppendOpts, ev event.Event) (int64, bool, error) {
 	switch ev.Kind {
 	case event.KindOutputChunk:
 		return 0, false, insertChunk(ctx, tx, ev)
 	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindCloseRequested,
 		event.KindWorkspaceSet:
-		return h.applyGateway(ctx, tx, opts, ev)
+		return h.applyGateway(ctx, tx, actor, operators, opts, ev)
 	case event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
 		return h.applyCall(ctx, tx, through, ev)
 	case event.KindTurnStarted, event.KindTurnEnded:
@@ -343,11 +359,18 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, opts App
 	}
 }
 
-// applyGateway takes a gateway input. Its delivery id is checked first, so a repeat answers the
-// first entry whatever opts say. IfIdle then refuses it while a turn is open or a wake input waits
-// for a turn, and WakeWhenAllOf decides an input's wake flag from the delivery ids the session
-// holds, all read under the row's lock.
-func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts, ev event.Event) (int64, bool, error) {
+func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Actor, operators []string, opts AppendOpts, ev event.Event) (int64, bool, error) {
+	if !actor.CanAct() {
+		return 0, false, fmt.Errorf("invalid actor %q (via %q): %w", actor, actor.Via, ErrWriter)
+	}
+	if ev.Actor != (event.Actor{}) {
+		return 0, false, ErrWriter
+	}
+	action, _ := kindAction(ev.Kind)
+	relation := access.Relate(h.sid, h.owner, h.ancestors, operators, actor)
+	if !access.Permits(relation, action) {
+		return 0, false, forbidden(h.sid, actor, relation, action)
+	}
 	var b struct {
 		DeliveryID string              `json:"delivery_id"`
 		Wake       bool                `json:"wake"`
@@ -356,12 +379,23 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
+	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
+		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
+			return 0, false, err
+		}
+	}
 	if b.DeliveryID == "" {
 		return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
 	}
-	first, found, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
-	if err != nil || found {
-		return first, found, err
+	first, storedActor, storedVia, err := deliverySeq(ctx, tx, h.sid, b.DeliveryID)
+	if err != nil {
+		return 0, false, err
+	}
+	if first != 0 {
+		if storedActor != actor.String() || storedVia != actor.Via {
+			return 0, false, fmt.Errorf("delivery id %q of session %s is held by another actor: %w", b.DeliveryID, h.sid, ErrDeliveryTaken)
+		}
+		return first, true, nil
 	}
 	if h.state == StateEnded {
 		return 0, false, ErrEnded
@@ -380,11 +414,11 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 			if id == b.DeliveryID {
 				continue
 			}
-			_, found, err := deliverySeq(ctx, tx, h.sid, id)
+			seq, _, _, err := deliverySeq(ctx, tx, h.sid, id)
 			if err != nil {
 				return 0, false, err
 			}
-			if !found {
+			if seq == 0 {
 				wake = false
 				break
 			}
@@ -402,6 +436,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, opts AppendOpts
 			ev.Body = body
 		}
 	}
+	ev.Actor = actor
 	seq, err := h.insert(ctx, tx, ev)
 	if err != nil {
 		return 0, false, err
@@ -513,9 +548,16 @@ func resultStatus(through door, status event.ResultStatus) bool {
 
 func (h *lockedHead) insert(ctx context.Context, tx pg.Tx, ev event.Event) (int64, error) {
 	seq := h.seq + 1
-	_, err := tx.Exec(ctx, pg.Write(`insert into events (session_id, seq, kind, author, epoch, body, raw)
-		values ($1, $2, $3, $4, $5, $6, $7)`,
-		h.sid, seq, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw))
+	var actor, via any
+	if _, gateway := kindAction(ev.Kind); gateway {
+		actor = ev.Actor.String()
+		if ev.Actor.Via != "" {
+			via = ev.Actor.Via
+		}
+	}
+	_, err := tx.Exec(ctx, pg.Write(`insert into events (session_id, seq, kind, author, epoch, body, raw, actor, actor_via)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		h.sid, seq, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, actor, via))
 	if err != nil {
 		return 0, err
 	}
@@ -542,14 +584,14 @@ func storeChunk(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string, n int
 	return err
 }
 
-// deliverySeq is the seq of session sid's gateway input of delivery id, if it holds one.
-func deliverySeq(ctx context.Context, tx pg.Tx, sid uuid.UUID, id string) (int64, bool, error) {
-	var seq int64
-	err := tx.QueryRow(ctx, pg.Read(`select seq from events where session_id = $1 and delivery_id = $2`, sid, id)).Scan(&seq)
+// deliverySeq returns the first event and its actor for id, or a zero seq if id has not been used.
+func deliverySeq(ctx context.Context, tx pg.Tx, sid uuid.UUID, id string) (seq int64, actor, via string, err error) {
+	err = tx.QueryRow(ctx, pg.Read(`select seq, actor, coalesce(actor_via, '') from events
+		where session_id = $1 and delivery_id = $2`, sid, id)).Scan(&seq, &actor, &via)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
+		return 0, "", "", nil
 	}
-	return seq, err == nil, err
+	return seq, actor, via, err
 }
 
 // callFacts is what a session's log holds of one call: its plan and the turn that planned it, its

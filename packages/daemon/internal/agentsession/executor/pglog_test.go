@@ -42,7 +42,7 @@ func newTestLog(t *testing.T) *pgLog {
 func (p *pgLog) session(t *testing.T) uuid.UUID {
 	t.Helper()
 	ctx := testwait.Context(t)
-	sid, err := p.Create(ctx, sessionlog.SessionSpec{Agent: "executor-test"})
+	sid, err := p.Create(ctx, event.Person("test-owner@example.com"), sessionlog.SessionSpec{Agent: "executor-test"})
 	if err != nil {
 		t.Fatal(err)
 	}

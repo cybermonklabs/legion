@@ -117,6 +117,8 @@ const (
 // executorID names the rig's one executor, whose work directory a session's cwd is.
 const executorID = "e2e"
 
+const rigOwnerActor = "person:e2e-owner@example.com"
+
 // rig is one harness under test: a database of its own, the mock model, and the harness's
 // processes, which a test kills and starts again. The driver reaches Postgres through a proxy that
 // counts the bytes Postgres sends it (testdb.Counted); in the together mode that is the whole
@@ -132,15 +134,16 @@ type rig struct {
 	proxyDSNFile string
 	log          *sessionlog.PG
 
-	model        *mockModel
-	modelsFile   string
-	agentsDir    string
-	executorDir  string
-	workDir      string
-	gatewayAddr  string
-	executorAddr string
-	// token is what a client authenticates to the gateway with; tokenFile holds it.
-	token, tokenFile string
+	model             *mockModel
+	modelsFile        string
+	agentsDir         string
+	executorDir       string
+	workDir           string
+	gatewayAddr       string
+	executorAddr      string
+	executorTokenFile string
+	gatewayArgs       []string
+	callerTokens      map[string]string
 
 	mu       sync.Mutex
 	procs    map[string]*proc
@@ -185,8 +188,23 @@ roles:
 	r.mkdir("home")
 	r.gatewayAddr = freeAddr(t)
 	r.executorAddr = freeAddr(t)
-	r.token = "e2e-gateway-token"
-	r.tokenFile = r.file("gateway-token", r.token+"\n")
+	const operator = "e2e-operator@example.com"
+	r.gatewayArgs = []string{"--listen", r.gatewayAddr}
+	r.callerTokens = make(map[string]string)
+	// The first-caller control depends on the owner being first.
+	for _, caller := range []struct{ name, actor string }{
+		{"owner", rigOwnerActor},
+		{"peer", "person:e2e-peer@example.com"},
+		{"operator", "person:" + operator},
+		{"service", "service:e2e-dispatch"},
+	} {
+		token := "e2e-gateway-" + caller.name + "-token"
+		r.callerTokens[caller.name] = token
+		file := r.file("gateway-token-"+caller.name, token+"\n")
+		r.gatewayArgs = append(r.gatewayArgs, "--caller", caller.actor+"="+file)
+	}
+	r.gatewayArgs = append(r.gatewayArgs, "--operator", operator)
+	r.executorTokenFile = r.file("executor-token", "e2e-executor-token\n")
 	t.Cleanup(r.stopAll)
 	return r
 }
@@ -254,16 +272,18 @@ func (r *rig) args(role string) []string {
 	tools := []string{"--executor-dir", r.executorDir, "--workdir", r.workDir, "--toolwrap", binary(r.t, "legion-toolwrap")}
 	switch role {
 	case "run":
-		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--listen", r.gatewayAddr, "--token-file", r.tokenFile, "--agent", "worker", "--executor-id", executorID}
+		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
+		args = append(args, r.gatewayArgs...)
 		return append(append(append(args, model...), tools...), timing...)
 	case "gateway":
-		return []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--listen", r.gatewayAddr, "--token-file", r.tokenFile, "--agent", "worker", "--executor-id", executorID}
+		args := []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
+		return append(args, r.gatewayArgs...)
 	case "driver":
 		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)
 	case "executor":
 		args := []string{"harness", "executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", executorID,
-			"--executor-listen", r.executorAddr, "--executor-token-file", r.tokenFile}
+			"--executor-listen", r.executorAddr, "--executor-token-file", r.executorTokenFile}
 		return append(args, tools...)
 	}
 	r.t.Fatalf("no harness role %q", role)

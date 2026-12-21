@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -54,8 +55,19 @@ func turnEndedNote(sid uuid.UUID, seq int64, end event.TurnEnded) legionacp.Turn
 // whether or not this connection loaded it.
 func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (_ any, err error) {
 	defer asRefusal(&err)
-	if err := c.authorize(); err != nil {
+	var envelope struct {
+		Meta      acp.Meta `json:"_meta"`
+		SessionID string   `json:"sessionId"`
+	}
+	if err := decodeParams(params, &envelope); err != nil {
+		if _, authErr := c.actorOf(nil); authErr != nil {
+			return nil, authErr
+		}
 		return nil, err
+	}
+	actor, err := c.actorOf(envelope.Meta)
+	if err != nil {
+		return nil, actorError(envelope.SessionID, actor, err)
 	}
 	switch method {
 	case legionacp.MethodSubmit:
@@ -63,43 +75,43 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.submit(ctx, p, sessionlog.AppendOpts{})
+		return c.submit(ctx, actor, p, sessionlog.AppendOpts{})
 	case legionacp.MethodState:
 		var p legionacp.SessionParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.state(ctx, p)
+		return c.state(ctx, actor, p)
 	case legionacp.MethodCompact:
 		var p legionacp.CompactParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.compact(ctx, p)
+		return c.compact(ctx, actor, p)
 	case legionacp.MethodHistory:
 		var p legionacp.HistoryParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.history(ctx, p)
+		return c.history(ctx, actor, p)
 	case legionacp.MethodSteering:
 		var p legionacp.SteeringParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.steer(ctx, p)
+		return c.steer(ctx, actor, p)
 	case legionacp.MethodClose:
 		var p legionacp.CloseParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.closeSession(ctx, p)
+		return c.closeSession(ctx, actor, p)
 	case legionacp.MethodWorkspace:
 		var p legionacp.WorkspaceParams
 		if err := decodeParams(params, &p); err != nil {
 			return nil, err
 		}
-		return c.setWorkspace(ctx, p)
+		return c.setWorkspace(ctx, actor, p)
 	}
 	return nil, methodNotFound(method)
 }
@@ -111,7 +123,7 @@ func decodeParams(params json.RawMessage, v any) error {
 	return nil
 }
 
-func (c *conn) submit(ctx context.Context, p legionacp.SubmitParams, opts sessionlog.AppendOpts) (legionacp.SubmitResult, error) {
+func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.SubmitParams, opts sessionlog.AppendOpts) (legionacp.SubmitResult, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
 		return legionacp.SubmitResult{}, err
@@ -121,7 +133,7 @@ func (c *conn) submit(ctx context.Context, p legionacp.SubmitParams, opts sessio
 		return legionacp.SubmitResult{}, err
 	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendRequest(ctx, sid, event.KindInput, in, opts)
+	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
 	if err != nil {
 		return legionacp.SubmitResult{}, err
 	}
@@ -134,21 +146,18 @@ func (c *conn) submit(ctx context.Context, p legionacp.SubmitParams, opts sessio
 
 // closeSession asks the session's driver to end it: the driver cancels an open turn, ends the
 // session, and closes the children it did not start detached.
-func (c *conn) closeSession(ctx context.Context, p legionacp.CloseParams) (legionacp.Committed, error) {
-	if err := c.authorize(); err != nil {
-		return legionacp.Committed{}, err
-	}
+func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.CloseParams) (legionacp.Committed, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
 		return legionacp.Committed{}, err
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason}, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason}, sessionlog.AppendOpts{})
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
 // setWorkspace commits the session's workspace from now on; the driver reads it before its next
 // tool call.
-func (c *conn) setWorkspace(ctx context.Context, p legionacp.WorkspaceParams) (legionacp.Committed, error) {
+func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.WorkspaceParams) (legionacp.Committed, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
 		return legionacp.Committed{}, err
@@ -161,14 +170,14 @@ func (c *conn) setWorkspace(ctx context.Context, p legionacp.WorkspaceParams) (l
 	if p.Workspace != nil {
 		body.Workspace = &event.WorkspaceRef{ExecutorID: p.Workspace.ExecutorID, Dir: p.Workspace.Dir}
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, event.KindWorkspaceSet, body, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindWorkspaceSet, body, sessionlog.AppendOpts{})
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
 // steer is MethodSteering as a submit of a wake input. With idleBehavior promptRequired the log
 // commits it only while the session is busy, under the session row's lock, and nothing when it is
 // idle: then the client sends a session/prompt instead.
-func (c *conn) steer(ctx context.Context, p legionacp.SteeringParams) (legionacp.SteeringResult, error) {
+func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.SteeringParams) (legionacp.SteeringResult, error) {
 	var steering legionacp.SteeringMeta
 	if err := metaValue(p.Meta, legionacp.SteeringKey, &steering); err != nil {
 		return legionacp.SteeringResult{}, err
@@ -186,7 +195,7 @@ func (c *conn) steer(ctx context.Context, p legionacp.SteeringParams) (legionacp
 		return legionacp.SteeringResult{}, err
 	}
 	wake := true
-	res, err := c.submit(ctx, legionacp.SubmitParams{SessionID: p.SessionID, Prompt: p.Prompt, DeliveryID: meta.deliveryID, Wake: &wake, Source: meta.source}, opts)
+	res, err := c.submit(ctx, actor, legionacp.SubmitParams{SessionID: p.SessionID, Prompt: p.Prompt, DeliveryID: meta.deliveryID, Wake: &wake, Source: meta.source}, opts)
 	switch {
 	case errors.Is(err, sessionlog.ErrIdle):
 		return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}, nil
@@ -223,10 +232,13 @@ func (c *conn) turnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error
 	return 0, nil
 }
 
-func (c *conn) state(ctx context.Context, p legionacp.SessionParams) (legionacp.StateResult, error) {
+func (c *conn) state(ctx context.Context, actor event.Actor, p legionacp.SessionParams) (legionacp.StateResult, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
 		return legionacp.StateResult{}, err
+	}
+	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
+		return legionacp.StateResult{}, logError(sid, err)
 	}
 	snap, err := c.g.log.Load(ctx, sid)
 	if err != nil {
@@ -235,6 +247,7 @@ func (c *conn) state(ctx context.Context, p legionacp.SessionParams) (legionacp.
 	h := snap.Head
 	r := legionacp.StateResult{
 		SessionID:     sid.String(),
+		Owner:         h.Owner.String(),
 		State:         string(h.State),
 		Agent:         h.Spec.Agent,
 		AgentDigest:   h.Spec.AgentDigest,
@@ -262,7 +275,7 @@ func (c *conn) state(ctx context.Context, p legionacp.SessionParams) (legionacp.
 	return r, nil
 }
 
-func (c *conn) compact(ctx context.Context, p legionacp.CompactParams) (legionacp.Committed, error) {
+func (c *conn) compact(ctx context.Context, actor event.Actor, p legionacp.CompactParams) (legionacp.Committed, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
 		return legionacp.Committed{}, err
@@ -272,17 +285,20 @@ func (c *conn) compact(ctx context.Context, p legionacp.CompactParams) (legionac
 	default:
 		return legionacp.Committed{}, invalidParams("compaction method %q is none the harness knows", method)
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)}, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)}, sessionlog.AppendOpts{})
 	return legionacp.Committed{Seq: seq, Dup: dup}, err
 }
 
-func (c *conn) history(ctx context.Context, p legionacp.HistoryParams) (legionacp.HistoryResult, error) {
+func (c *conn) history(ctx context.Context, actor event.Actor, p legionacp.HistoryParams) (legionacp.HistoryResult, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
 		return legionacp.HistoryResult{}, err
 	}
 	if p.From < 1 || p.To < p.From {
 		return legionacp.HistoryResult{}, invalidParams("from %d and to %d name no seqs: from is at least 1 and to at least from", p.From, p.To)
+	}
+	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
+		return legionacp.HistoryResult{}, logError(sid, err)
 	}
 	to := min(p.To, p.From+legionacp.HistoryPage-1)
 	evs, err := c.g.log.Range(ctx, sid, p.From, to)
@@ -291,7 +307,12 @@ func (c *conn) history(ctx context.Context, p legionacp.HistoryParams) (legionac
 	}
 	r := legionacp.HistoryResult{Events: make([]legionacp.HistoryEvent, 0, len(evs))}
 	for _, ev := range evs {
-		r.Events = append(r.Events, legionacp.HistoryEvent{Seq: ev.Seq, Kind: string(ev.Kind), At: ev.At, Author: string(ev.Author), Epoch: ev.Epoch, Body: ev.Body, RawSize: len(ev.Raw)})
+		record := legionacp.HistoryEvent{Seq: ev.Seq, Kind: string(ev.Kind), At: ev.At, Author: string(ev.Author), Epoch: ev.Epoch, Body: ev.Body, RawSize: len(ev.Raw)}
+		if ev.Actor.Kind != "" {
+			record.Actor = ev.Actor.String()
+			record.Via = ev.Actor.Via
+		}
+		r.Events = append(r.Events, record)
 	}
 	if to < p.To && len(evs) > 0 && evs[len(evs)-1].Seq == to {
 		r.Next = to + 1

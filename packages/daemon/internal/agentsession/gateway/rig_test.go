@@ -1,9 +1,11 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"slices"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -23,27 +26,47 @@ import (
 // rig is a gateway on a migrated log in a database of the test's own, with the test as each
 // session's driver and executor.
 type rig struct {
-	t   *testing.T
-	ctx context.Context
-	log *sessionlog.PG
-	g   *Gateway
+	t    *testing.T
+	ctx  context.Context
+	log  *sessionlog.PG
+	g    *Gateway
+	logs logBuffer
 
 	mu     sync.Mutex
 	epochs map[uuid.UUID]int64
 }
 
+const testOwner = "test-owner@example.com"
+
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	return newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test"}, nil)
+	return newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
 }
 
 // newRigWith is a rig whose gateway has opts and, where wrap is not nil, reaches the log through
 // wrap's answer; the test itself writes to the log directly.
-func newRigWith(t *testing.T, opts Options, wrap func(r *rig, log Log) Log) *rig {
+func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *rig, log Log) Log) *rig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	log, err := sessionlog.Open(ctx, testdb.Database(t, "legion_gateway"), sessionlog.Config{})
+	log, err := sessionlog.Open(ctx, testdb.Database(t, "legion_gateway"), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +79,7 @@ func newRigWith(t *testing.T, opts Options, wrap func(r *rig, log Log) Log) *rig
 	if wrap != nil {
 		gatewayLog = wrap(r, log)
 	}
+	opts.Logger = slog.New(slog.NewJSONHandler(&r.logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	if r.g, err = New(ctx, gatewayLog, opts); err != nil {
 		t.Fatal(err)
 	}
@@ -68,11 +92,11 @@ type hookedLog struct {
 	before func(sid uuid.UUID)
 }
 
-func (h hookedLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+func (h hookedLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if in.Kind == event.KindInput {
 		h.before(sid)
 	}
-	return h.Log.AppendInput(ctx, sid, in, opts)
+	return h.Log.AppendInput(ctx, sid, actor, in, opts)
 }
 
 // errorData reads the legionacp data of a JSON-RPC error.
@@ -114,12 +138,26 @@ func (r *rig) dialTCP() *client {
 // dialListener connects a client to a network listener that has not authenticated.
 func (r *rig) dialListener() *client {
 	r.t.Helper()
+	return r.dial(r.listen([]access.Caller{{Actor: event.Person(testOwner), Token: []byte(testToken)}}))
+}
+
+func (r *rig) listen(callers []access.Caller) net.Addr {
+	r.t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	go func() { _ = r.g.Serve(r.ctx, ln, []byte(testToken)) }()
-	nc, err := net.Dial("tcp", ln.Addr().String())
+	r.t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		defer ln.Close()
+		_ = r.g.Serve(r.ctx, ln, callers)
+	}()
+	return ln.Addr()
+}
+
+func (r *rig) dial(addr net.Addr) *client {
+	r.t.Helper()
+	nc, err := (&net.Dialer{}).DialContext(r.ctx, addr.Network(), addr.String())
 	if err != nil {
 		r.t.Fatal(err)
 	}

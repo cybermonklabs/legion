@@ -43,6 +43,8 @@ const (
 	KeyTools           = Namespace + "/tools"
 	// KeyToken carries the gateway token in an authenticate request of AuthMethodToken.
 	KeyToken = Namespace + "/token"
+	// KeyActingFor names the person or session a service is relaying a request for.
+	KeyActingFor = Namespace + "/actingFor"
 	// KeyAfterSeq is read from session/load.
 	KeyAfterSeq = Namespace + "/afterSeq"
 	// KeyLoad holds a LoadResult in session/load's answer.
@@ -82,7 +84,7 @@ const (
 const MethodSteering = "_session/steering"
 
 // AuthMethodToken is the authentication method a network listener of the gateway offers: the
-// client sends the listener's token in KeyToken of an authenticate request, before any other
+// client sends its configured token in KeyToken of an authenticate request, before any other
 // request.
 const (
 	AuthMethodToken     = Namespace + "/token"
@@ -95,6 +97,8 @@ const Version = 1
 // ExtensionSet is the value of KeyExtensions in initialize's agentCapabilities._meta.
 type ExtensionSet struct {
 	Version int `json:"version"`
+	// Requests names the _meta keys read by all session requests.
+	Requests []string `json:"requests"`
 	// Prompt, NewSession and LoadSession name the _meta keys those methods read.
 	Prompt      []string `json:"prompt"`
 	NewSession  []string `json:"newSession"`
@@ -109,6 +113,7 @@ type ExtensionSet struct {
 func Extensions() ExtensionSet {
 	return ExtensionSet{
 		Version:       Version,
+		Requests:      []string{KeyActingFor},
 		Prompt:        []string{KeyDeliveryID, KeyWake, KeySource},
 		NewSession:    []string{KeyAgent, KeyAgentDefinition, KeyWorkspace, KeyTools, KeyDeliveryID},
 		LoadSession:   []string{KeyAfterSeq},
@@ -137,6 +142,10 @@ const (
 	ErrSessionNotFound = "session_not_found"
 	// ErrInvalidParams refuses a request whose params or _meta the gateway cannot take.
 	ErrInvalidParams = "invalid_params"
+	// ErrForbidden means the request's actor may not take the action on the session.
+	ErrForbidden = "forbidden"
+	// ErrDeliveryTaken means another actor or relay already used the delivery id.
+	ErrDeliveryTaken = "delivery_id_taken"
 	// ErrAuthRequired refuses every request on a listener's connection until the client
 	// authenticates with AuthMethodToken.
 	ErrAuthRequired = "auth_required"
@@ -235,6 +244,7 @@ type SubmitParams struct {
 	DeliveryID string             `json:"deliveryId,omitempty"`
 	Wake       *bool              `json:"wake,omitempty"`
 	Source     string             `json:"source,omitempty"`
+	Meta       acp.Meta           `json:"_meta,omitempty"`
 }
 
 // SubmitResult answers MethodSubmit once the input is committed: its seq, whether its delivery id
@@ -249,12 +259,14 @@ type SubmitResult struct {
 
 // SessionParams names a session: MethodState's request.
 type SessionParams struct {
-	SessionID string `json:"sessionId"`
+	SessionID string   `json:"sessionId"`
+	Meta      acp.Meta `json:"_meta,omitempty"`
 }
 
 // StateResult answers MethodState from the session's head row.
 type StateResult struct {
 	SessionID     string        `json:"sessionId"`
+	Owner         string        `json:"owner"`
 	State         string        `json:"state"`
 	Agent         string        `json:"agent"`
 	AgentDigest   string        `json:"agentDigest,omitempty"`
@@ -277,17 +289,19 @@ type StateResult struct {
 // CompactParams is MethodCompact's request. An empty Method asks for the agent definition's order
 // of methods. A request with no delivery id gets one.
 type CompactParams struct {
-	SessionID  string `json:"sessionId"`
-	Method     string `json:"method,omitempty"`
-	DeliveryID string `json:"deliveryId,omitempty"`
+	SessionID  string   `json:"sessionId"`
+	Method     string   `json:"method,omitempty"`
+	DeliveryID string   `json:"deliveryId,omitempty"`
+	Meta       acp.Meta `json:"_meta,omitempty"`
 }
 
 // HistoryParams is MethodHistory's request: the events with From <= seq <= To, at most HistoryPage
 // of them.
 type HistoryParams struct {
-	SessionID string `json:"sessionId"`
-	From      int64  `json:"from"`
-	To        int64  `json:"to"`
+	SessionID string   `json:"sessionId"`
+	From      int64    `json:"from"`
+	To        int64    `json:"to"`
+	Meta      acp.Meta `json:"_meta,omitempty"`
 }
 
 // HistoryPage is the most events one MethodHistory answers.
@@ -307,6 +321,8 @@ type HistoryEvent struct {
 	Kind    string          `json:"kind"`
 	At      time.Time       `json:"at"`
 	Author  string          `json:"author"`
+	Actor   string          `json:"actor,omitempty"`
+	Via     string          `json:"via,omitempty"`
 	Epoch   int64           `json:"epoch"`
 	Body    json.RawMessage `json:"body"`
 	RawSize int             `json:"rawSize,omitempty"`
@@ -354,9 +370,10 @@ type SteeringSupported struct {
 // session, and closes the children it did not start detached. A request with no delivery id gets
 // one.
 type CloseParams struct {
-	SessionID  string `json:"sessionId"`
-	Reason     string `json:"reason,omitempty"`
-	DeliveryID string `json:"deliveryId,omitempty"`
+	SessionID  string   `json:"sessionId"`
+	Reason     string   `json:"reason,omitempty"`
+	DeliveryID string   `json:"deliveryId,omitempty"`
+	Meta       acp.Meta `json:"_meta,omitempty"`
 }
 
 // WorkspaceParams is MethodWorkspace's request: the session's workspace from now on, nil for none
@@ -367,6 +384,7 @@ type WorkspaceParams struct {
 	Workspace  *WorkspaceRef `json:"workspace"`
 	Reason     string        `json:"reason"`
 	DeliveryID string        `json:"deliveryId,omitempty"`
+	Meta       acp.Meta      `json:"_meta,omitempty"`
 }
 
 // The reasons a workspace changes.

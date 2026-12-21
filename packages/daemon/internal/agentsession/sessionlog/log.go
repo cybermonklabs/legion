@@ -11,22 +11,23 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
 // Log is the harness log. Create, AppendInput, AppendResult and Write commit their events in one
 // transaction each, under the session row's lock, which assigns the session's next seqs.
 type Log interface {
-	// Create records a new session with no events and no lease, and returns its id.
-	Create(ctx context.Context, s SessionSpec) (uuid.UUID, error)
+	// Create records a new session with no events and no lease, or returns a session with the same key.
+	Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error)
 	// Children are the children of parent that its close reaches: those not started detached, in
 	// the order they were created.
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
 	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
-	// request), unfenced. One whose delivery id the session already holds appends nothing: it
-	// answers dup and the first one's seq, before any other check. An ended session takes no input
-	// (ErrEnded), and then opts are judged.
-	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
+	// request), unfenced. The actor's permission and any requested workspace are checked before
+	// the delivery id. A permitted repeat by the same actor and relay returns the first seq,
+	// even after the session ends.
+	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
 	// chunk and a second result for one call append nothing, the latter answering the first
@@ -47,6 +48,8 @@ type Log interface {
 	// Release ends a lease of epoch, so another driver can take it at once; ErrFenced once it
 	// expired or was taken.
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// Permit checks an actor's action against the session's owner and ancestry without reading its events.
+	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
 	// unfinished inputs and calls at or before that seq. It never reads all events.
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
@@ -89,8 +92,8 @@ type AppendOpts struct {
 // SessionSpec is what a session is created with. Root is the session itself for a root session
 // (uuid.Nil asks Create to use the new id, or the parent's root for a child). Detached children are
 // not cancelled when their parent closes. Key names a session uniquely among its parent's children,
-// or among roots: Create with a key already taken there creates nothing and answers that session,
-// so a caller that sets it to a delivery or call id makes one session however often it retries.
+// or among roots of the same owner. After the creation checks pass, Create with a key already
+// taken there returns that session instead of creating another.
 type SessionSpec struct {
 	Parent      *uuid.UUID
 	Root        uuid.UUID
@@ -127,6 +130,8 @@ const (
 type Head struct {
 	ID                uuid.UUID
 	Spec              SessionSpec
+	Owner             event.Actor
+	Ancestors         []uuid.UUID
 	LeaseOwner        string
 	Epoch             int64
 	ExpiresAt         time.Time
@@ -184,7 +189,9 @@ var (
 	// ErrStarted is a second tool_started for one call.
 	ErrStarted = errors.New("sessionlog: the call was already started")
 	// ErrCancelled is a tool_started for a call whose turn already has a cancel_applied.
-	ErrCancelled = errors.New("sessionlog: the call's turn was cancelled")
-	// ErrWriter is an event its call does not take: a kind of another writer, or a malformed body.
+	ErrCancelled     = errors.New("sessionlog: the call's turn was cancelled")
+	ErrForbidden     = errors.New("sessionlog: the actor may not take this action on the session")
+	ErrDeliveryTaken = errors.New("sessionlog: another actor already used this delivery id in the session")
+	// ErrWriter refuses an invalid actor or an event that does not belong to the caller's write method.
 	ErrWriter = errors.New("sessionlog: the call does not take this event")
 )

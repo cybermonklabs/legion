@@ -6,7 +6,10 @@ package event
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -22,6 +25,7 @@ type Event struct {
 	Kind    Kind
 	At      time.Time
 	Author  Author
+	Actor   Actor
 	Epoch   int64
 	Body    json.RawMessage
 	Raw     []byte
@@ -78,6 +82,70 @@ const (
 func (a Author) Valid() bool {
 	return a == AuthorGateway || a == AuthorDriver || a == AuthorExecutor
 }
+
+type ActorKind string
+
+const (
+	ActorPerson  ActorKind = "person"
+	ActorSession ActorKind = "session"
+	ActorService ActorKind = "service"
+)
+
+// Actor is who an input acts for. Via names the service that relayed it, if any.
+type Actor struct {
+	Kind ActorKind
+	ID   string
+	Via  string
+}
+
+func Person(email string) Actor { return Actor{Kind: ActorPerson, ID: email} }
+
+func SessionActor(id uuid.UUID) Actor { return Actor{Kind: ActorSession, ID: id.String()} }
+
+func Service(name string) Actor { return Actor{Kind: ActorService, ID: name} }
+
+func ParseActor(s string) (Actor, error) {
+	kind, id, _ := strings.Cut(s, ":")
+	a := Actor{Kind: ActorKind(kind), ID: id}
+	if !a.Valid() {
+		return Actor{}, fmt.Errorf("invalid actor %q", s)
+	}
+	return a, nil
+}
+
+func (a Actor) String() string { return string(a.Kind) + ":" + a.ID }
+
+func (a Actor) Valid() bool {
+	if a.ID == "" || !validActorText(a.ID) || !validActorText(a.Via) {
+		return false
+	}
+	switch a.Kind {
+	case ActorPerson:
+		local, domain, _ := strings.Cut(a.ID, "@")
+		return local != "" && domain != "" && !strings.Contains(domain, "@") &&
+			strings.IndexFunc(a.ID, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.ToLower(r) != r
+			}) < 0
+	case ActorSession:
+		id, err := uuid.Parse(a.ID)
+		return err == nil && id.String() == a.ID
+	case ActorService:
+		return a.Via == ""
+	default:
+		return false
+	}
+}
+
+const unrecordedService = "unrecorded"
+
+func (a Actor) IsUnrecorded() bool { return a.Kind == ActorService && a.ID == unrecordedService }
+
+// CanAct excludes the migration marker from live requests while keeping old records readable.
+func (a Actor) CanAct() bool {
+	return a.Valid() && !a.IsUnrecorded() && a.Via != unrecordedService
+}
+
+func validActorText(s string) bool { return utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 }
 
 // New is an event of kind by author whose Body is body encoded under the text rule (Encode).
 func New(kind Kind, author Author, body any) (Event, error) {

@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "access",
+    srcs = ["access.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/access",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "access_test",
+    srcs = ["access_test.go"],
+    embed = [":access"],
+    deps = [
+        "//packages/daemon/internal/agentsession/event",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

@@ -1,15 +1,16 @@
 // Command historyfixture writes a harness session with a long history into a harness log, for
 // tests and trials of resume, memory and step cost:
 //
-//	go run ./packages/daemon/internal/agentsession/e2e/historyfixture --dsn-file F --mib N [--executor-id ID --dir D]
+//	go run ./packages/daemon/internal/agentsession/e2e/historyfixture --dsn-file F --owner ACTOR --mib N [--executor-id ID --dir D]
 //
 // It prints the new session's id on standard output and what it wrote on standard error. Its
 // history is --mib MiB of what the log holds of it: event bodies, raw provider output and tool
-// output chunks. The session is a root of the agent --agent, idle, with no lease, and with the
-// workspace D on executor ID when --executor-id names one: closed turns of a bash call and its
-// output, a soft checkpoint each --checkpoint-mib of history, and after the newest checkpoint one
-// more turn. Every checkpoint has the same summary, and the core state it holds covers the same
-// number of turns, so sessions of any size resume from a checkpoint and tail of the same size.
+// output chunks. The session is a root of the agent --agent, owned by --owner, idle with no
+// lease, and with the workspace D on executor ID when --executor-id names one: closed turns of
+// a bash call and its output, a soft checkpoint each --checkpoint-mib of history, and after the
+// newest checkpoint one more turn. Every checkpoint has the same summary, and the core state it
+// holds covers the same number of turns, so sessions of any size resume from a checkpoint and
+// tail of the same size.
 //
 // It writes the log's events through the log's own writes, under a lease it takes, with the
 // core's Step deciding each write from the events before it, so the core state of each checkpoint
@@ -41,6 +42,7 @@ import (
 func main() {
 	var o options
 	flag.StringVar(&o.dsnFile, "dsn-file", "", "the file holding the DSN of the harness's log database")
+	flag.StringVar(&o.owner, "owner", "", "the required session owner, in kind:id form (e.g. person:owner@example.com)")
 	mib := flag.Int("mib", 20, "MiB of history to write: event bodies, raw provider output and tool output chunks")
 	flag.StringVar(&o.agent, "agent", "worker", "the agent definition the session runs")
 	every := flag.Int("checkpoint-mib", 2, "write a soft checkpoint after each this many MiB of history")
@@ -62,18 +64,26 @@ func main() {
 	fmt.Println(sid)
 }
 
-// options are the session the fixture writes: its agent and workspace, its history's size in
-// bytes, how many bytes of history each checkpoint follows, and the seed of what it writes.
 type options struct {
-	dsnFile, agent string
-	workspace      *event.WorkspaceRef
-	target, every  int64
-	seed           uint64
+	dsnFile, owner, agent string
+	workspace             *event.WorkspaceRef
+	target, every         int64
+	seed                  uint64
 }
 
 func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if o.dsnFile == "" {
 		return uuid.Nil, errors.New("--dsn-file names no file")
+	}
+	if o.owner == "" {
+		return uuid.Nil, errors.New("--owner is required")
+	}
+	owner, err := event.ParseActor(o.owner)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("--owner: %w", err)
+	}
+	if owner.IsUnrecorded() {
+		return uuid.Nil, fmt.Errorf("--owner %q is reserved for migrated records", o.owner)
 	}
 	if o.target <= 0 || o.every <= 0 {
 		return uuid.Nil, errors.New("--mib and --checkpoint-mib must be positive")
@@ -90,7 +100,7 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if _, err := log.Migrate(ctx); err != nil {
 		return uuid.Nil, err
 	}
-	sid, err := log.Create(ctx, sessionlog.SessionSpec{Agent: o.agent, Workspace: o.workspace})
+	sid, err := log.Create(ctx, owner, sessionlog.SessionSpec{Agent: o.agent, Workspace: o.workspace})
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -98,7 +108,7 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, err
 	}
-	w := &writer{ctx: ctx, log: log, sid: sid, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
+	w := &writer{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
 	w.fillPools()
 	w.state, _ = core.Step(core.State{}, core.Opened{})
 	started := time.Now()
@@ -148,6 +158,7 @@ type writer struct {
 	ctx   context.Context
 	log   sessionlog.Log
 	sid   uuid.UUID
+	owner event.Actor
 	epoch int64
 	rng   *rand.Rand
 	state core.State
@@ -223,7 +234,7 @@ func (w *writer) turn() error {
 		DeliveryID: fmt.Sprintf("historyfixture-%d", n), Source: event.SourceACP, Wake: true,
 		Items: []event.Item{event.Text(event.RoleUser, fmt.Sprintf("Read part %d of the build log and say what it shows.", n))},
 	})
-	inSeq, _, err := w.log.AppendInput(w.ctx, w.sid, in, sessionlog.AppendOpts{})
+	inSeq, _, err := w.log.AppendInput(w.ctx, w.sid, w.owner, in, sessionlog.AppendOpts{})
 	if err != nil {
 		return err
 	}

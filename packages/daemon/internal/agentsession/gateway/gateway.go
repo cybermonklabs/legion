@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,14 +30,16 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
 // Log is the part of the session log the gateway reads and writes. sessionlog.Log has it.
 type Log interface {
-	Create(ctx context.Context, s sessionlog.SessionSpec) (uuid.UUID, error)
-	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
+	Create(ctx context.Context, creator event.Actor, s sessionlog.SessionSpec) (uuid.UUID, error)
+	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
+	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
@@ -52,6 +55,8 @@ type Options struct {
 	Executor string
 	// Version is the agentInfo version initialize answers.
 	Version string
+	// StdioActor is the person or service using the terminal.
+	StdioActor event.Actor
 	// Logger takes the gateway's diagnostics and each connection's; nil is slog.Default().
 	Logger *slog.Logger
 }
@@ -173,15 +178,34 @@ func (g *Gateway) offer(session uuid.UUID, l live) {
 // own to out, as an agent a client starts as a child process does. The client started this
 // process, so it needs no token. It returns when the client disconnects or ctx ends.
 func (g *Gateway) ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
-	return g.serve(ctx, in, out, nil)
+	if !directActor(g.opts.StdioActor) {
+		return fmt.Errorf("gateway: invalid stdio actor %q; name a person or service with harness.stdio_actor or --stdio-actor", g.opts.StdioActor)
+	}
+	return g.serve(ctx, in, out, nil, g.opts.StdioActor)
 }
 
 // Serve accepts ACP connections on ln, each carrying the same newline-delimited JSON-RPC as
 // stdio, until ctx ends; then it closes ln and every connection it accepted. A connection's
-// client authenticates with token before any other request (legionacp.AuthMethodToken).
-func (g *Gateway) Serve(ctx context.Context, ln net.Listener, token []byte) error {
-	if len(token) == 0 {
-		return errors.New("gateway: a listener needs a token")
+// client authenticates with its own caller token (legionacp.AuthMethodToken).
+func (g *Gateway) Serve(ctx context.Context, ln net.Listener, callers []access.Caller) error {
+	if len(callers) == 0 {
+		return errors.New("gateway: a listener needs at least one caller")
+	}
+	identities := make([]tokenCaller, 0, len(callers))
+	seen := make(map[[sha256.Size]byte]event.Actor, len(callers))
+	for i, caller := range callers {
+		if !directActor(caller.Actor) {
+			return fmt.Errorf("gateway: caller %d has invalid actor %q; name a person or service", i+1, caller.Actor)
+		}
+		if len(caller.Token) == 0 {
+			return fmt.Errorf("gateway: caller %s has an empty token", caller.Actor)
+		}
+		sum := sha256.Sum256(caller.Token)
+		if other, ok := seen[sum]; ok {
+			return fmt.Errorf("gateway: callers %s and %s share a token", other, caller.Actor)
+		}
+		seen[sum] = caller.Actor
+		identities = append(identities, tokenCaller{actor: caller.Actor, digest: sum})
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -208,13 +232,23 @@ func (g *Gateway) Serve(ctx context.Context, ln net.Listener, token []byte) erro
 			stop := context.AfterFunc(ctx, func() { _ = nc.Close() })
 			defer stop()
 			defer nc.Close()
-			_ = g.serve(ctx, nc, nc, token)
+			_ = g.serve(ctx, nc, nc, identities, event.Actor{})
 		}()
 	}
 }
 
-func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, token []byte) error {
-	c := newConn(ctx, g, token)
+func directActor(actor event.Actor) bool {
+	return (actor.Kind == event.ActorPerson || actor.Kind == event.ActorService) && actor.Via == "" && actor.CanAct()
+}
+
+type tokenCaller struct {
+	actor event.Actor
+	// Compare digests so the configured tokens' lengths do not affect the matching loop.
+	digest [sha256.Size]byte
+}
+
+func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, callers []tokenCaller, actor event.Actor) error {
+	c := newConn(ctx, g, callers, actor)
 	defer c.close()
 	side := acp.NewAgentSideConnection(c, responseWatch{w: out, c: c}, newDeliveryReader(in, c.id, c.arrive, c.ready))
 	side.SetLogger(g.opts.Logger)

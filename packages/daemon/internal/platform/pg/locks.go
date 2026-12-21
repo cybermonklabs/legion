@@ -15,22 +15,23 @@ type Querier interface {
 }
 
 const (
-	takeApplyFact         = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
-	takeGiveUp            = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
-	takeLifecycle         = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
-	takeCatchUp           = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
-	takeHookPrompts       = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
-	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
-	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
-	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
-	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
-	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
-	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
-	unlockMergeRead       = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
-	tryDaemon             = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
-	unlockDaemon          = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
-	tryClaimIndexBuild    = `select pg_try_advisory_lock(4849322681856246872)`
-	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
+	takeApplyFact             = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
+	takeGiveUp                = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
+	takeLifecycle             = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
+	takeCatchUp               = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
+	takeHookPrompts           = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
+	takePause                 = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
+	takeMigrate               = `select pg_advisory_xact_lock(1208001)`
+	takeLeader                = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeAgentSessionWorkspace = `select pg_advisory_xact_lock(hashtext('legion.agentsession.workspace'), hashtext($1::text))`
+	takeEachLifecycle         = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
+	takeEachCatchUp           = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
+	tryMergeRead              = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
+	unlockMergeRead           = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
+	tryDaemon                 = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
+	unlockDaemon              = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
+	tryClaimIndexBuild        = `select pg_try_advisory_lock(4849322681856246872)`
+	unlockClaimIndexBuild     = `select pg_advisory_unlock(4849322681856246872)`
 )
 
 // errFactLockClass refuses the fact lock (KeyApplyFact) on a transaction whose connection does not
@@ -86,6 +87,8 @@ func takeSQL(key Key) (string, error) {
 		return takeMigrate, nil
 	case KeyLeader:
 		return takeLeader, nil
+	case KeyAgentSessionWorkspace:
+		return takeAgentSessionWorkspace, nil
 	default:
 		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
 	}

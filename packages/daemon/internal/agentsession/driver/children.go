@@ -43,13 +43,18 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 		return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)
 	}
 	parent := s.id
-	child, err := s.log().Create(ctx, sessionlog.SessionSpec{
+	actor := event.SessionActor(parent)
+	child, err := s.log().Create(ctx, actor, sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
 		Agent: c.Agent, AgentDigest: digest, Workspace: s.workspace,
 		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	})
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("create the child: %w", err)
+		err = fmt.Errorf("create the child: %w", err)
+		if errors.Is(err, sessionlog.ErrForbidden) {
+			return uuid.Nil, &refusal{err}
+		}
+		return uuid.Nil, err
 	}
 	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
 		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
@@ -58,7 +63,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if _, _, err := s.log().AppendInput(ctx, child, task, sessionlog.AppendOpts{}); err != nil {
+	if _, _, err := s.log().AppendInput(ctx, child, actor, task, sessionlog.AppendOpts{}); err != nil {
 		return uuid.Nil, fmt.Errorf("give the child %s its task: %w", child, err)
 	}
 	return child, nil
@@ -164,7 +169,7 @@ func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	if err != nil {
 		return err
 	}
-	switch _, _, err := s.log().AppendInput(s.ctx(), parent, in, sessionlog.AppendOpts{}); {
+	switch _, _, err := s.log().AppendInput(s.ctx(), parent, event.SessionActor(s.id), in, sessionlog.AppendOpts{}); {
 	case errors.Is(err, sessionlog.ErrEnded):
 		s.d.cfg.Logger.Info("driver: the parent has ended; the child's end is marked published", "session", s.id, "parent", parent)
 	case err != nil:
@@ -185,13 +190,14 @@ func (s *session) closeChildren() error {
 	if err != nil {
 		return fmt.Errorf("read the children: %w", err)
 	}
+	actor := event.SessionActor(s.id)
 	for _, child := range children {
 		req, err := event.New(event.KindCloseRequested, event.AuthorDriver, event.CloseRequested{
 			DeliveryID: "parent-ended:" + s.id.String(), Reason: fmt.Sprintf("the parent session %s ended", s.id)})
 		if err != nil {
 			return err
 		}
-		if _, _, err := s.log().AppendInput(s.ctx(), child, req, sessionlog.AppendOpts{}); err != nil && !errors.Is(err, sessionlog.ErrEnded) {
+		if _, _, err := s.log().AppendInput(s.ctx(), child, actor, req, sessionlog.AppendOpts{}); err != nil && !errors.Is(err, sessionlog.ErrEnded) {
 			return fmt.Errorf("ask child %s to end: %w", child, err)
 		}
 	}

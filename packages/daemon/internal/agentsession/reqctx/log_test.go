@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+var testOwner = event.Person("test-owner@example.com")
+
 // driverLog writes a session's events to a real log as each writer would: inputs as the gateway,
 // everything else as the driver under its lease.
 type driverLog struct {
@@ -35,7 +37,7 @@ func (d driverLog) input(text string) int64 {
 	if err != nil {
 		d.t.Fatal(err)
 	}
-	seq, _, err := d.log.AppendInput(d.ctx, d.sid, ev, sessionlog.AppendOpts{})
+	seq, _, err := d.log.AppendInput(d.ctx, d.sid, testOwner, ev, sessionlog.AppendOpts{})
 	if err != nil {
 		d.t.Fatal(err)
 	}
@@ -83,7 +85,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 	if _, err := l.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	sid, err := l.Create(ctx, sessionlog.SessionSpec{Agent: "worker", AgentDigest: "sha256:test", Tools: []string{"history"}})
+	sid, err := l.Create(ctx, testOwner, sessionlog.SessionSpec{Agent: "worker", AgentDigest: "sha256:test", Tools: []string{"history"}})
 	if err != nil {
 		t.Fatal(err)
 	}

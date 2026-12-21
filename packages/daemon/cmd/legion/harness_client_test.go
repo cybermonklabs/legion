@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -51,7 +53,8 @@ func TestHarnessClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := make(chan error, 1)
-	go func() { served <- g.Serve(ctx, ln, []byte(clientToken)) }()
+	callers := []access.Caller{{Actor: event.Person("client@example.com"), Token: []byte(clientToken)}}
+	go func() { served <- g.Serve(ctx, ln, callers) }()
 	t.Cleanup(func() { cancel(); <-served })
 	gatewayAddr := ln.Addr().String()
 	token := writeFile(t, "token", clientToken+"\n")
@@ -208,7 +211,7 @@ func TestHarnessClient(t *testing.T) {
 	t.Run("--agent drives the agent it starts on its stdin and stdout", func(t *testing.T) {
 		legion := buildLegion(t)
 		dsnFile := writeFile(t, "dsn", dsn+"\n")
-		agent := shellprefix.Literal(legion) + " harness gateway --stdio --postgres-dsn-file " + shellprefix.Literal(dsnFile)
+		agent := shellprefix.Literal(legion) + " harness gateway --stdio --stdio-actor person:client@example.com --postgres-dsn-file " + shellprefix.Literal(dsnFile)
 		code, stdout, stderr := legionRun(t, "harness", "client", "--agent", agent, newSession, `_dev.theorem.legion/state {"sessionId":"$1.sessionId"}`)
 		if code != 0 || strings.Contains(stderr, "legion harness client:") {
 			t.Fatalf("legion harness client --agent = %d, stderr %q; want 0 and no complaint of the client's", code, stderr)
