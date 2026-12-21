@@ -167,10 +167,16 @@ def ReturnRefused : Prop :=
 def ForwardFenced : Prop :=
   (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) (Case.current s r)).2 = true
 
+def Case.attestingPlace (s : State) (r : Report) : Int64 :=
+  if Case.rerun s r then Case.place s r else (Case.task s r).«at»
+
+def Case.completedLinks (s : State) (r : Report) : List PullRequest :=
+  completionLinked (Case.decidesReview s r) s.linked (Case.task s r) (Case.entry s r) (Case.attestingRow s r).decision
+
 /-- Rule 14c refuses `r` (doc.go lines 494-507, `AttestRules.attestCode`). -/
 def AttestationRefused : Prop :=
-  AttestRules.attestCode s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
-    (Case.current s r) (Case.late s r) ≠ ""
+  AttestRules.attestCodeAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+    (Case.attestingPlace s r) (Case.current s r) (Case.late s r) ≠ ""
 
 def Takes : Prop :=
   (handoffOf (Case.reported s r)).1 ≠ "" ∧ (handoffOf (Case.reported s r)).2 = r.role
@@ -226,9 +232,9 @@ instance : Decidable (Taken s r) := by unfold Taken; infer_instance
 
 /-- Rule 14c as the copy's `attestationOf` refuses. -/
 theorem attestationRefused_copy : AttestationRefused s r ↔
-    (attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
-      (Case.current s r) (Case.late s r)).2.1 ≠ "" := by
-  rw [AttestationRefused, AttestRules.attestationOf_code]
+    (attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+      (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).2.1 ≠ "" := by
+  rw [AttestationRefused, AttestRules.attestationOfAt_code]
 
 end Cases
 
@@ -684,8 +690,8 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
     (r.returnTo > 0 →
       (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = false) ∧
     (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) (Case.current s r)).2 = false ∧
-    ((attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
-      (Case.current s r) (Case.late s r)).2.1 != "") = false ∧
+    ((attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+      (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).2.1 != "") = false ∧
     ((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role &&
       r.body == "") = false ∧
     (!((handoffOf (Case.reported s r)).fst != "" && (handoffOf (Case.reported s r)).snd == r.role) &&
@@ -792,6 +798,7 @@ the time, and the wait of the run's owed task closed as advanced. -/
 def takenWith (s : State) (t : Core.Time) (r : Report) (row : Row) : Stepping :=
   closeOwed { s := { s with applied := putApplied s.applied { key := r.key, report := r.body },
                             rows := putRow s.rows row, movedAt := t,
+                            linked := Case.completedLinks s r,
                             pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
               effects := [], «at» := t } (runMatch s r) Core.Advanced
 
@@ -1201,8 +1208,8 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       simp only [Case.attestingRow, Case.decidesReview, Case.late, fc, Bool.true_and, Bool.and_true, ← bne_iff_ne] at hAt'
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl', hg, hF', rh, hAt']
       exact Or.inr ⟨_, _, _, rfl⟩
-    have hAt' : ((attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
-        (Case.current s r) (Case.late s r)).2.1 != "") = false :=
+    have hAt' : ((attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+        (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).2.1 != "") = false :=
       bne_eq_false_iff_eq.mpr (Classical.not_not.mp (mt attestationRefused_copy.mpr hAt))
     simp only [Case.attestingRow, Case.decidesReview, Case.late, fc, Bool.true_and, Bool.and_true] at hAt'
     by_cases hB : BodyMismatch s r
@@ -1254,13 +1261,15 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     by_cases hAt : AttestationRefused s r
-    · have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
+    · have hAt' : ((attestationOfAt s (Case.task s r) (Case.row s r) (Case.entry s r) r
+          (Case.attestingPlace s r) false false).2.1 != "") = true := by
         simpa only [attestationRefused_copy, Case.attestingRow, Case.decidesReview, reviewRow, Case.late, fc,
           Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf', hl', hg, hF',
         hAt', reviewRow, reviewBasisRefusal]
       exact Or.inr ⟨_, _, _, rfl⟩
-    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
+    have hAt' : ((attestationOfAt s (Case.task s r) (Case.row s r) (Case.entry s r) r
+        (Case.attestingPlace s r) false false).2.1 != "") = false := by
       simpa only [attestationRefused_copy, Case.attestingRow, Case.decidesReview, reviewRow, Case.late, fc,
         Bool.and_false, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt

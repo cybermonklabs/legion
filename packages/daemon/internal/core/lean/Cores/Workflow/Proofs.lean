@@ -296,14 +296,16 @@ def worked (s : State) (t : Core.Time) (r : Report) : StepRecord :=
 
 /-- The evidence rule 14c reads of `r`. -/
 def keptOf (s : State) (r : Report) : List Attestation :=
-  (attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r (Case.current s r) (Case.late s r)).1
+  (attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+    (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).1
 
 /-- The step once rule 17 took `r`: the key spent, the row written, `movedAt` the time, the wait of the run's
 owed task closed as advanced, and the evidence kept where the plan attests. -/
 def takenSt (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   st := spend st r
-  st := { st with s.pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
+  st := { st with s.linked := Case.completedLinks s r,
+                  s.pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
   st := { st with s.rows := putRow st.s.rows (completedRow s «at» r) }
   st := { st with s.movedAt := «at» }
   st := closeOwed st (fun o => o.task == (Case.entry s r).task && o.place == (Case.entry s r).place &&
@@ -474,8 +476,8 @@ def InvalidOutcome (s : State) (r : Report) (out : State × List Effect) : Prop 
     Case.reviewBasis s r = some (code, words) → Refused s 409 code out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → Case.reviewGate s r = none →
     ¬ ReturnRefused s r → ¬ ForwardFenced s r → Case.reviewBasis s r = none →
-    AttestationRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.attestingRow s r)
-      (Case.entry s r) r (Case.current s r) (Case.late s r)) out) ∧
+    AttestationRefused s r → Refused s 409 (AttestRules.attestCodeAt s (Case.task s r) (Case.attestingRow s r)
+      (Case.entry s r) r (Case.attestingPlace s r) (Case.current s r) (Case.late s r)) out) ∧
   (Judged s r → Current s r ∨ Left s r → s.lingers = false → Case.reviewGate s r = none →
     ¬ ReturnRefused s r → ¬ ForwardFenced s r → Case.reviewBasis s r = none →
     ¬ AttestationRefused s r → BodyMismatch s r →
@@ -607,7 +609,7 @@ def taken0 (s : State) (t : Core.Time) (r : Report) : Stepping :=
   { s := { s with
       applied := putApplied s.applied { key := r.key, report := r.body }, rows := takenRows s t r, movedAt := t,
       owed := owedLeft s r, lastEffect := lastAfter s.lastEffect (s.owed.filter (runMatch s r)),
-      pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
+      linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
     effects := closes s r, «at» := t }
 
 /-- The stepping a current report moves from on a plan that does not attest: rule 17's taken step, at a reviewer's
@@ -1016,7 +1018,7 @@ def Advances (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List 
 
 /-- The round reads the approval written by the completion, not the approval it replaced. -/
 def reviewState (s : State) (r : Report) : State :=
-  { s with pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
+  { s with linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
 
 def round (s : State) (t : Core.Time) (r : Report) : Round :=
   reviewRound (reviewState s r) (Case.task s r) (completedRow s t r) t
@@ -1309,7 +1311,7 @@ def TakenState (s : State) (t : Core.Time) (r : Report) (L : Core.EffectID) : St
   { s with
     applied := putApplied s.applied { key := r.key, report := r.body }, rows := takenRows s t r, movedAt := t,
     owed := owedLeft s r, lastEffect := L,
-    pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
+    linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r }
 
 /-- doc.go rule 17 on an attesting plan: "where r.Read read a head, T's JoinedHead is r.Commit and its JoinedInputs the
 read's inputs, T's own left out"; every other task, and every other field of `T`, as it was. -/
@@ -1594,8 +1596,8 @@ theorem clause_fenced {s : State} {t : Core.Time} {r : Report} (h : Fenced s r) 
   exact refused_spent s t r _ _
 
 theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : AttestRefused s r) :
-    Refused s 409 (attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r (Case.current s r)
-      (Case.late s r)).2.1 (report s t r) := by
+    Refused s 409 (attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+      (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).2.1 (report s t r) := by
   obtain ⟨hJ, hcl, hl, hg, hRet, hF, hBasis, hAt⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -1608,8 +1610,9 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     simp only [site, fc] at hw
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) true).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-    have hAt' : ((attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r (Case.current s r)
-        (Case.late s r)).2.1 != "") = true := bne_iff_ne.mpr (attestationRefused_copy.mp hAt)
+    have hAt' : ((attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+        (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).2.1 != "") = true :=
+      bne_iff_ne.mpr (attestationRefused_copy.mp hAt)
     simp only [Case.attestingRow, Case.decidesReview, Case.late, fc, Bool.true_and, Bool.and_true] at hAt'
     simp only [Case.reviewBasis, Case.decidesReview, Case.late, fc, Bool.true_and, Bool.and_true] at hBasis
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hl, hg, hF',
@@ -1621,7 +1624,8 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     simp only [site, fc] at hw
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
-    have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
+    have hAt' : ((attestationOfAt s (Case.task s r) (Case.row s r) (Case.entry s r) r
+        (Case.attestingPlace s r) false false).2.1 != "") = true := by
       simpa only [attestationRefused_copy, Case.attestingRow, Case.decidesReview, reviewRow, Case.late, fc,
         Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, bne_iff_ne] using hAt
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, fc, hlf, hl, hg,
@@ -1633,8 +1637,8 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
 /-- Clause 6 (clause 10 of the statement): an invalid report gets the refusal the first rule that answers it names. -/
 theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : InvalidOutcome s r (report s t r) := by
   have clearAttest (h : ¬ AttestationRefused s r) :
-      ((attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
-        (Case.current s r) (Case.late s r)).2.1 != "") = false :=
+      ((attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+        (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).2.1 != "") = false :=
     bne_eq_false_iff_eq.mpr (Classical.not_not.mp (mt attestationRefused_copy.mpr h))
   refine ⟨fun hS ha => ?_, fun hS ha hf => ?_, fun hS ha hf hp => ?_, fun hJ hc hlf => ?_,
     fun hJ hcl hl => ?_, fun hJ hcl hl status code words hg => ?_, fun hJ hcl hl hg hRet => ?_,
@@ -1731,7 +1735,7 @@ theorem clause6 {s : State} {t : Core.Time} {r : Report} (_h : Invalid s r) : In
     · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
       simp [fc, reviewBasisRefusal] at hBasis
   -- rule 14c: the inputs the step attests
-  · exact AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸
+  · exact AttestRules.attestationOfAt_code _ _ _ _ _ _ _ _ ▸
       clause_attestRefused ⟨hJ, hcl, hl, hg, hRet, hF, hBasis, hAt⟩
   -- rule 15: the report's body
   · have f0 := Fresh.bools hJ.1.1.1.1
@@ -5749,7 +5753,7 @@ def taken1 (s : State) (t : Core.Time) (r : Report) : Stepping :=
   { s := { s with
       applied := putApplied s.applied { key := r.key, report := r.body }, rows := putRow s.rows (completedRow s t r),
       movedAt := t, owed := owedLeft s r, lastEffect := lastAfter s.lastEffect (s.owed.filter (runMatch s r)),
-      pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
+      linked := Case.completedLinks s r, pullRequest := completionPull (Case.decidesReview s r) s.pullRequest r },
     effects := closes s r, «at» := t }
 
 theorem takenSt_attests (hc : Case.current s r = true) (ha : s.attests = true) :
@@ -10662,8 +10666,8 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (StaleEntryBehind s r → BehindOutcome s r out) ∧
     (Invalid s r → InvalidOutcome s r out) ∧
     (Fenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-    (AttestRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
-      (Case.current s r) (Case.late s r)) out) ∧
+    (AttestRefused s r → Refused s 409 (AttestRules.attestCodeAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+      (Case.attestingPlace s r) (Case.current s r) (Case.late s r)) out) ∧
     (Valid s r → Passing s t r →
       PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
         (LateReviewOutcome s t r out ∨ AttestAdvances s t r out ∨
@@ -11971,7 +11975,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
   simp only [step_report_eq he]
   exact ⟨clause0, clause_spends, clause_unspent, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
     clause5b, clause6, clause_fenced,
-    fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
+    fun h => AttestRules.attestationOfAt_code _ _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,
     clauseMerger_any, clauseLeft_any, clauseStuck_any, clause_late, clauseDefer_any, clause_gate,
     report_numbered s e.«at» e.report, clause7_attest,
@@ -12413,8 +12417,8 @@ def reviewBasis : Option (String × String) :=
 
 /-- Rule 14c's code (doc.go:497-510, `AttestRules.attestCode`), "" where it refuses nothing. -/
 def attestCode : String :=
-  AttestRules.attestCode s (task s r) (reviewRow (decidesReview s r) (row s r) (entry s r) r)
-    (entry s r) r (decide (Current s r)) (decide (Late s r))
+  AttestRules.attestCodeAt s (task s r) (reviewRow (decidesReview s r) (row s r) (entry s r) r)
+    (entry s r) r (if Rerun s r then place s r else (task s r).«at») (decide (Current s r)) (decide (Late s r))
 
 /-- Rule 14c refuses r. -/
 def AttestationRefused : Prop := attestCode s r ≠ ""
@@ -12494,9 +12498,10 @@ theorem reviewGate_eq : reviewGate s r = Case.reviewGate s r := by
   simp only [reviewGate, reviews, Case.reviewGate, Case.reviews, task_eq, place_eq, entry_eq, row_eq, decidesReview_eq, h]
 theorem reviewBasis_eq : reviewBasis s r = Case.reviewBasis s r := by
   simp only [reviewBasis, Case.reviewBasis, decidesReview_eq, entry_eq]
-theorem attestCode_eq : attestCode s r = AttestRules.attestCode s (Case.task s r) (Case.attestingRow s r)
-    (Case.entry s r) r (Case.current s r) (Case.late s r) := by
-  simp only [attestCode, Case.attestingRow, task_eq, row_eq, entry_eq, current_eq, late_eq, decidesReview_eq]
+theorem attestCode_eq : attestCode s r = AttestRules.attestCodeAt s (Case.task s r) (Case.attestingRow s r)
+    (Case.entry s r) r (Case.attestingPlace s r) (Case.current s r) (Case.late s r) := by
+  simp only [attestCode, Case.attestingRow, Case.attestingPlace, task_eq, row_eq, entry_eq, current_eq,
+    late_eq, decidesReview_eq, rerun_eq, place_eq]
 theorem attestationRefused_iff : AttestationRefused s r ↔ Workflow.AttestationRefused s r := by
   simp only [AttestationRefused, Workflow.AttestationRefused, attestCode_eq]
 theorem takes_iff : Takes s r ↔ Workflow.Takes s r := by

@@ -3181,7 +3181,7 @@ func stepCases() []stepCase {
 	linkedRejects := caseReviewing(workflow.ReviewDecision{}, reviewPull, false)
 	linkedRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
-	// Neither an open link nor a draft can reject the task's own approval.
+	// A legacy vote cannot reject the round; an unread open link holds it.
 	draftRejects := caseReviewing(workflow.ReviewDecision{}, reviewPull, false)
 	draftRejects.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/r", Number: 9, Draft: true,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Body: "fix the linked one"}}}
@@ -3436,16 +3436,15 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name:   "review_linked_changes_leave_own_approval_intact",
+			name:   "review_unread_link_holds_without_using_legacy_vote",
 			start:  linkedRejects,
 			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "a linked rejection does not reject the own round", effects[0], workflow.EffectBindApproval,
-					workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
-				s, owed, ended := states[0], effects[0][1].Owe, effects[0][4].Step
-				if owed.Place != 5 || owed.MovedBack || s.Tasks[0].Pass != linkedRejects.Tasks[0].Pass ||
-					ended.Result != workflow.ResultPassed || s.Rows[3].Decision.State != workflow.DecisionApproved {
-					t.Fatalf("linked vote changed the own approval: owed=%+v, ended=%+v, task=%+v", owed, ended, s.Tasks[0])
+				s := states[0]
+				if s.Tasks[0].At != 4 || s.Tasks[0].Pass != linkedRejects.Tasks[0].Pass ||
+					s.Rows[3].Decision.State != workflow.DecisionApproved || !s.PullRequest.Approval.Yes ||
+					slices.ContainsFunc(effects[0], func(e workflow.Effect) bool { return e.Kind == workflow.EffectBindApproval }) {
+					t.Fatalf("unread link should hold without rejecting the own approval: task=%+v effects=%+v", s.Tasks[0], effects[0])
 				}
 			},
 		},

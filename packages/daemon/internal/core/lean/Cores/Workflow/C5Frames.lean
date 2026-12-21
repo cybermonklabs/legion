@@ -228,8 +228,8 @@ def DirectReportPlaceCandidate (s : State) (r : Report) (task : String) (place :
 
 def reportEvidence (s : State) (r : Report) : List Attestation :=
   if Case.current s r && s.attests then
-    ((attestationOf s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
-      (Case.current s r) (Case.late s r)).1).foldl putAttestation s.evidence
+    ((attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
+      (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).1).foldl putAttestation s.evidence
   else s.evidence
 
 def ExistingFailedAttestedPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=

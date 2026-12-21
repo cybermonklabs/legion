@@ -1392,9 +1392,10 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
 def effectiveReview (t : Task) (place : Int64) (entry : Run) (r : Report) : Bool :=
   r.role == Reviewer || (stepAt t place).1.type == TypeReview || entry.reviewType
 
-def recordLinkedReview (st : Stepping) (t : Task) (entry : Run) (decision : ReviewDecision) : Stepping := Id.run do
-  if !roundStands t || entry.role != Reviewer || !worksLinks t then return st
-  let mut linked := st.s.linked
+def completionLinked (decides : Bool) (initial : List PullRequest) (t : Task) (entry : Run)
+    (decision : ReviewDecision) : List PullRequest := Id.run do
+  if !decides || !roundStands t || entry.role != Reviewer || !worksLinks t then return initial
+  let mut linked := initial
   for read in entry.linkedPulls do
     let (i, found) := linkedIndex linked read.repo read.number
     if found && read.head != "" then
@@ -1402,7 +1403,7 @@ def recordLinkedReview (st : Stepping) (t : Task) (entry : Run) (decision : Revi
       let d := { takenBack pr.decision with state := decision.state, head := read.head,
         body := decision.body, entry := entry.entry }
       linked := linked.set i { pr with decision := d }
-  return { st with s.linked := linked }
+  return linked
 
 /-- A completion replaces the decision but preserves the round's notification deduplication marks. -/
 def reviewDecision (old : ReviewDecision) (entry : Run) (r : Report) : ReviewDecision :=
@@ -1586,9 +1587,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
   row := if decides then reviewedHead s row entry r else row
-  if decides then
-    st := recordLinkedReview st t entry row.decision
-  st := { st with s.pullRequest := completionPull decides s.pullRequest r }
+  st := { st with s.linked := completionLinked decides s.linked t entry row.decision,
+                  s.pullRequest := completionPull decides s.pullRequest r }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
