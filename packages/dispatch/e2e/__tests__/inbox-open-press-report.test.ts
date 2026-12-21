@@ -2537,7 +2537,7 @@ function missedPaint(
       entries: [],
       incomplete: "target_unpainted",
       layout_changes: 0,
-      lower_bound: { hold: "pending_markdown", ...bound },
+      lower_bound: { hold: bound.kept_view ? "pending_markdown" : "target_unpainted", ...bound },
       ...(readerResizeMs === undefined ? {} : { reader_resize: { at_ms: readerResizeMs } }),
       ...(readerScrollMs === undefined ? {} : { reader_scroll: { at_ms: readerScrollMs } }),
       targets: 1,

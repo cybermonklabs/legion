@@ -577,11 +577,40 @@ test("a missing observation keeps its page's missed-paint record as event eviden
   for (const [from, to] of [
     ['"incomplete":"target_unpainted"', '"incomplete":"elsewhere"'],
     ['"kept_view":true', '"kept_view":"true"'],
+    ['"kept_view":true', '"kept_view":false'],
+    ['"kept_view":true,"ms":80', '"kept_view":true,"ms":-1'],
     ['"reader_scroll":{"at_ms":60}', '"reader_scroll":{"at_ms":"60"}'],
     ['"reader_resize":{"at_ms":70}', '"reader_resize":{"at_ms":"70"}'],
     ['"limit":"mixed_frame"', '"limit":"elsewhere"'],
   ])
     expect(() => checkRecord(markdown.replace(from, to))).toThrow(/missed-paint record/);
+});
+
+// A record's lower bound is held to the rule its page writes it by: its hold says whether it kept
+// that part of the view (`KEPT_VIEW`), and it lies between the press and the mark (here 330 ms).
+test("a missed-paint record whose lower bound breaks its hold's kept_view or lies outside its open is left out, and one within both is kept", () => {
+  const bound = (lower_bound: InboxOpenMissedPaint["lower_bound"]) => ({
+    ...missedPaint,
+    lower_bound,
+  });
+  const refused = [
+    ["names-kept", bound({ hold: "names_pending", kept_view: true, ms: 80 })],
+    ["pending-delayed", bound({ hold: "pending_markdown", kept_view: false, ms: 80 })],
+    ["before-press", bound({ hold: "pending_markdown", kept_view: true, ms: -1 })],
+    ["after-mark", bound({ hold: "pending_markdown", kept_view: true, ms: 331 })],
+  ] as const;
+  const read = [
+    ["at-press", bound({ hold: "pending_markdown", kept_view: true, ms: 0 })],
+    ["at-mark", bound({ hold: "names_pending", kept_view: false, ms: 330 })],
+  ] as const;
+  const summary = makeReport(
+    input([...fast(), ...[...refused, ...read].map(([id, record]) => frameEstimate(id, record))])
+  );
+  const kept = new Map(
+    required(summary.inboxOpen).events.map((event) => [event.id, event.missedPaint])
+  );
+  for (const [id] of refused) expect({ id, kept: kept.get(id) }).toEqual({ id, kept: undefined });
+  for (const [id, record] of read) expect({ id, kept: kept.get(id) }).toEqual({ id, kept: record });
 });
 
 test("a missing observation whose hold kept its view past 200 ms counts above the target in the p90 verdict alone, apart from over-the-bound presses", () => {

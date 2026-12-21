@@ -1155,6 +1155,7 @@ Support is measured on the page independently of entry success; absent or invali
 An estimate or browser measurement limitation is never an external latency cause.
 `request_start_ms` and `estimate_ms` have separate diagnostic rows and decide nothing.
 A missing observation keeps its mark's `missed_paint` in the record's event evidence and gives one `Inbox missing observation` line, and a record out of its shape is left out.
+So is a record whose `lower_bound` breaks the page's rule: its `kept_view` is not the one its hold has (`KEPT_VIEW` in `web/src/lib/timing-contract.ts`), or its `ms` lies before the press or after the mark's `press_to_mark_ms`.
 Only its lower bound decides anything, whatever the page measured of its support, `unknown` included: a missing observation whose `lower_bound` has `kept_view: true` and `ms` over 200 counts above the 200 ms target in the p90 verdict alone, never as a measured time, and stays out of the judged count.
 A valid `unsupported` estimate carries no `missed_paint` and stays unknown time.
 A lower bound of 200 ms or less, or one whose hold only delayed the mark, leaves the open's time unknown.
