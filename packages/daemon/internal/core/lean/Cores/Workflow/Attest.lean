@@ -22,6 +22,7 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
+def WaitVerifying : String := "verifying"
 
 def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"

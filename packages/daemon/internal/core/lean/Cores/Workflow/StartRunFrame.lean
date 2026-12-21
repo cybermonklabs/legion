@@ -430,7 +430,7 @@ theorem Rf.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : Li
   ok_unfold [Workflow.tellClarification]
   repeat' rf_step
 
-theorem Rf.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Rf X G st) : Rf X G (openRound st ti w) := by
+theorem Rf.openRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' rf_step
 
@@ -564,7 +564,9 @@ theorem Rf.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
 theorem Rf.clearReruns {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearReruns st ti) := h
 
 /-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti) := h
+theorem Rf.clearRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (clearRound st ti).2 := by
+  unfold clearRound
+  split <;> exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Rf.endRound {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (endRound st ti) := by
@@ -579,8 +581,8 @@ theorem Rf.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' rf_step
 
-theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Rf X G st) :
-    Rf X G (roundOpens st ti by_ w) := by
+theorem Rf.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Rf X G st) :
+    Rf X G (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Rf.openRound h

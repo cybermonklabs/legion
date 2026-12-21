@@ -853,8 +853,8 @@ theorem KeepsMerged.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} 
   ok_unfold [Workflow.mergerCompleted]
   repeat' km_step
 
-theorem KeepsMerged.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsMerged a x) :
-    KeepsMerged a (openRound x ti w) := by
+theorem KeepsMerged.openRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
+    KeepsMerged a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' km_step
 
@@ -863,8 +863,8 @@ theorem KeepsMerged.stuckRound {a x : Stepping} {t : Task} {row : Row} {r : Roun
   ok_unfold [Workflow.stuckRound]
   repeat' km_step
 
-theorem KeepsMerged.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsMerged a x) :
-    KeepsMerged a (roundOpens x ti by_ w) := by
+theorem KeepsMerged.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsMerged a x) :
+    KeepsMerged a (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact KeepsMerged.openRound h
@@ -872,8 +872,11 @@ theorem KeepsMerged.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : S
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
 task's `round`. -/
-theorem KeepsMerged.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (clearRound x ti) :=
-  KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+theorem KeepsMerged.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (clearRound x ti).2 := by
+  unfold clearRound
+  split
+  · exact h
+  · exact KeepsMerged.put (i := ti) h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsMerged.endRound {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) : KeepsMerged a (endRound x ti) := by

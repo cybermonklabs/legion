@@ -858,8 +858,8 @@ theorem KeepsMain.tellStuckMergeState {a x : Stepping} {t : Task} {row : Row} {r
   repeat' kmn_step
 
 /-- The round (`openRound`) writes at most the task's `round` (INFRA-6532 spec R7, revised 2026-12-19). -/
-theorem KeepsMain.openRound {a x : Stepping} {ti : Nat} {w : StepRecord} (h : KeepsMain a x) :
-    KeepsMain a (openRound x ti w) := by
+theorem KeepsMain.openRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
+    KeepsMain a (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' kmn_step
 
@@ -1038,8 +1038,8 @@ theorem KeepsMain.rerunPassed {a x : Stepping} {ti : Nat} {place : Int64} {w : S
       exact TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl
     · exact KeepsMain.tellMerger (KeepsMain.oweRerun hE)
 
-theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : KeepsMain a x) :
-    KeepsMain a (roundOpens x ti by_ w) := by
+theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsMain a x) :
+    KeepsMain a (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact KeepsMain.openRound h
@@ -1047,8 +1047,11 @@ theorem KeepsMain.roundOpens {a x : Stepping} {ti : Nat} {by_ : String} {w : Ste
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
 task's `round`. -/
-theorem KeepsMain.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (clearRound x ti) :=
-  KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+theorem KeepsMain.clearRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (clearRound x ti).2 := by
+  unfold clearRound
+  split
+  · exact h
+  · exact KeepsMain.put (i := ti) h rfl (TaskMain.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem KeepsMain.endRound {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (endRound x ti) := by

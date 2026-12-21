@@ -605,8 +605,11 @@ private theorem stays_checkMergerApproval {x : Stepping} {ti : Nat} (h : Stays i
 
 /-- INFRA-6532 spec R7 (revised 2026-12-19): the completion's clear of the task's round obligation writes only the
 task's `round`. -/
-theorem Stays.clearRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (clearRound x ti) :=
-  Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
+theorem Stays.clearRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (clearRound x ti).2 := by
+  unfold clearRound
+  split
+  · exact h
+  · exact Stays.put (i := ti) h rfl (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
 
 /-- The end of the round obligation emits its moot and writes only the task's `round`. -/
 theorem Stays.endRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (endRound x ti) := by
@@ -614,13 +617,13 @@ theorem Stays.endRound {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (en
   repeat' ms_step
 
 /-- The round's effect writes only the task's `round` (its episode). -/
-theorem Stays.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : Stays id x) :
-    Stays id (openRound x ti w) := by
+theorem Stays.openRound {x : Stepping} {ti : Nat} (h : Stays id x) :
+    Stays id (openRound x ti) := by
   ok_unfold [Workflow.openRound]
   repeat' ms_step
 
-theorem Stays.roundOpens {x : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Stays id x) :
-    Stays id (roundOpens x ti by_ w) := by
+theorem Stays.roundOpens {x : Stepping} {ti : Nat} {by_ : String} (h : Stays id x) :
+    Stays id (roundOpens x ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Stays.openRound h
