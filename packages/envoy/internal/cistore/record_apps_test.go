@@ -4,12 +4,33 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+// The fold needs one working run map per name. Cloning each input's by-App map
+// and folding the result for both inputs of that name exceeds this allowance.
+func TestMergeStatesFoldsRunsWithoutCloningEachInputMap(t *testing.T) {
+	const names = 64
+	st := State{Checks: make(map[string]Check, names), ChecksByApp: make(map[string]map[string]AppRun, names)}
+	for i := range names {
+		name := "check-" + strconv.Itoa(i)
+		st.Checks[name] = Check{Name: name, CheckRunID: 2, AppID: "15368"}
+		st.ChecksByApp[name] = map[string]AppRun{"5341240": {CheckRunID: 1}}
+	}
+	var merged State
+	allocations := testing.AllocsPerRun(10, func() { merged = MergeStates(st) })
+	if len(merged.ChecksByApp) != names {
+		t.Fatalf("merged App runs cover %d check names, want %d", len(merged.ChecksByApp), names)
+	}
+	if max := float64(4 * names); allocations > max {
+		t.Fatalf("fold allocated %.0f times for %d names, want at most %.0f", allocations, names, max)
+	}
+}
 
 // appsCIOK is the check the rules here pin to an App. appsActions is GitHub Actions' App id, the
 // App a base branch's rules name for ci-ok, and appsOther another App that posts a run of the same
