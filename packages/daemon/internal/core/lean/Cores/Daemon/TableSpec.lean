@@ -91,11 +91,9 @@ def HighestKept (t t' : Table) : Prop :=
 def EpisodesBelow (t : Table) : Prop :=
   ∀ x ∈ t.entries, ∃ h, highestOf x.id.kind x.id.subject t.highest = some h ∧ x.id.episode ≤ h
 
-/-- The kinds of event the table takes (`table.go:154-163`, `TableEventKind`): a core's Open, Close
-and Moot, the runner's point event and the composed step's owner check. The runner's restart is none
-of them (`table.go:33-34`: "The table takes no restart: no field lives only in memory, so the
-runner's restart gives it nothing"; R8: "A restart is an event that drops what lives only in
-memory"). -/
+/-- The table takes a core's Open, Close and Moot, the runner's point event, and the composed
+step's owner check or work-only retry. The runner's restart is none of them: the table has no
+field kept only in memory (`table.go`; R8). -/
 def TableTakes (k : String) : Prop :=
   k = "open" ∨ k = "close" ∨ k = "moot" ∨ k = "point" ∨ k = "owner_check" ∨ k = "retry_work"
 
@@ -155,13 +153,14 @@ def Kept (step : StepFn) : Prop :=
 def MadeAt (step : StepFn) (l : Limits) (evs : List TableEvent) (i : Nat) (id : ID) : Prop :=
   find? id (stateAt step l evs i).entries = none ∧ find? id (stateAt step l evs (i + 1)).entries ≠ none
 
-/-- The table's part of `obligation_created`. A valid Open of an episode above its Highest makes one
-entry, created at the event's runner time, with R7's work point, deadline, alert point and
-outage point, raises its Highest to that episode, and asks the runner for a point event at each of
-the three points. An Open at or below its Highest changes nothing (a replay). An Open above it that
-names no work limit makes none and is answered `refuse_open`. No other event makes an entry. From
-the empty table, a run holds each identity at most once, and makes an entry of each identity at most
-once, also after the entry left. -/
+/-- The table's part of `obligation_created`. A valid normal Open of an episode above its Highest
+makes one entry, created at the event's runner time, with R7's work point, deadline, alert point
+and outage point. It raises its Highest and asks for all three point events. Normal means any
+kind other than `technical_read`, including kinds accepted only by the standalone table.
+For the work-only entry's points, see `technical_read_opens`. For every kind, an Open at or
+below its Highest changes nothing; an Open above it with no work limit is refused. No other
+event makes an entry. From the empty table, each identity is held at most once at any state and
+made at most once over the run, even after it has ended. -/
 def Created (step : StepFn) : Prop :=
   (∀ l t e, e.kind = "open" → above t.highest (openID e.open_) = true → OpenValid l e.open_ →
     ¬ WorkOnlyKind e.open_.kind →
@@ -194,22 +193,21 @@ def Created (step : StepFn) : Prop :=
 def OutageInv (t : Table) : Prop :=
   ∀ x ∈ t.entries, x.outage ≠ 0 → x.outage = t.outage
 
-/-- `outage_item_holds` (R9: "each obligation that is open at its outage point is in its project's
-outage item, and an outage ends only when no obligation of it is open"; R14: "At the outage point,
-an obligation that is still open joins the project's outage item ... The outage ends when no
-obligation of it is open. The next outage point after that opens a new item"). It takes no
-hypothesis: R9 lists it among the theorems that need no assumption. The table's open item is
+/-- `outage_item_holds` (R9): each normal obligation open at its outage point is in its project's
+outage item, and an outage ends only when none of its obligations are open. A work-only obligation
+has no outage point. The next outage point after an item ends opens a new one (R14). The
+theorem takes no assumption. The table's open item is
 `Table.outage`, 0 none, and `Table.lastOutage` the last item opened; an entry's item is
 `Entry.outage`, 0 none (`table.go:111-112`, `table.go:134-136`). The item's executor writes the
 Dispatch item from `outage_join` and `outage_end` (README, "What this copy does not cover").
 
 - (a) From the empty table, every entry in an item is in the item open now.
-- (b) At its outage point event, at or after the point, an entry in no item joins the open item, or
+- (b) At its outage point event, at or after the point, a normal entry in no item joins the open item, or
   opens one where none is open (`table.go:20-22`; test `TestStepTable` "each entry open at its
   outage point joins the open outage item, which ends when none of it is open",
   `table_test.go:284`). Its premise that the entry is in no item yet is the rule's case: an entry
   already in an item keeps it by (c) and (d).
-- (c) From the empty table, once an entry's outage point event was applied at or after its point, at
+- (c) From the empty table, once a normal entry's outage point event was applied at or after its point, at
   every later state where the entry is still open it is in the item open then, whatever events came
   between, events the table does not take among them (R7: "The outage item does not close it";
   `table.go:33-34`).
@@ -317,11 +315,12 @@ instance (k : String) : Decidable (ActKind k) := by unfold ActKind; infer_instan
 /-- The cases in which a step from `t` to `t'` at event `e` may answer effect `a`, each the rule of
 its effect:
 
-- `ask_point` only at an Open that makes an entry: above its Highest and naming a work limit, for
-  that Open's identity (R7, "Escalation points": the points are fixed at creation; `table.go:17-18`).
-- `work_point` only at a point event of an open entry's work point, at or after it, whose work
-  point had not come (`table.go:20-21`: "A point event at or after its point, of an entry, acts
-  once").
+- `ask_point` at an Open that makes an entry: above its Highest and naming a work limit, for that
+  Open's identity. A work-only retry asks for the next work point, 60,000 ms after the retry event,
+  for the still-open entry whose current delivery is due.
+- `work_point` only at a point event of an open entry, at or after its scheduled delivery,
+  whose work point is not marked due. A normal entry in a run from the empty table has no retry
+  point, so its scheduled delivery is the original work point.
 - `owner_notice` only at an owner check of an open entry whose work point came and whose owner was
   not told, to its owner (R7: "only then, if the obligation is still open, it tells its owner";
   `table.go:23-25`: "tells its owner, once").
@@ -376,18 +375,18 @@ def EffectJustified (l : Limits) (t t' : Table) (e : TableEvent) (a : TableEffec
 /-- `effects_emitted`: the step that acts on an entry emits the effect of its act, and emits no
 effect but those its rules give, each act once.
 
-1-4. The if direction. At or after its work point, an entry whose work point had not come answers
-   `work_point`, for the core that opened it; an owner check of an entry whose work point came and
-   whose owner was not told answers `owner_notice` to its owner; at or after its alert point, an
-   entry not yet alerted answers `issue_alert`, to no recipient; at or after its outage point,
-   an entry in no outage item answers `outage_join` with the item it joins, which is never 0 and is
-   the item open after the step. The requests for the three points, when an entry is made, are
-   `obligation_created`'s.
+1-4. The if direction. A normal entry answers `work_point` at or after its original work point
+   if it is not yet due and has no retry point. A reachable normal entry always has zero
+   `retryPoint` (`normal_retry_point_at`). A normal entry answers `owner_notice` to its owner
+   at an owner check if its work point came and its owner was not told, and `issue_alert` to no
+   recipient at or after its alert point if it was not yet alerted. At or after its outage
+   point, a normal entry in no item answers `outage_join` with the nonzero open item. The three
+   requests at creation are `obligation_created`'s.
 5. The only-if direction: every effect a step answers is one `EffectJustified` gives.
 6. A step answers each act at most once (`table.go:20-21`: "A point event at or after its point, of
    an entry, acts once"; `table.go:25`: "tells its owner, once").
-7. From the empty table, no two steps answer the same act of the same entry (the same lines; test
-   `TestStepTable` "the alert point alerts the issue once, and tells no agent"). -/
+7. From the empty table, no two steps answer the same act of the same entry, except successive
+   `work_point` deliveries of a work-only entry.
 def EffectsEmitted (step : StepFn) : Prop :=
   (∀ l t e x, e.kind = "point" → e.point = pointWork → find? e.ref t.entries = some x →
     ¬ WorkOnlyKind e.ref.kind → x.retryPoint = 0 → x.workDue = false → x.workPoint ≤ e.at_ →
@@ -434,12 +433,12 @@ issue's Dispatch message and one alert (`table.go`, `IssueAlert`).
 2. Every `issue_alert` names no recipient (no agent carries it) and answers the runner's point event
    of its entry's alert point, at or after that point, of an entry that is open and not yet
    alerted: none comes before the alert point.
-3. Over a run from the empty table, an entry open at the runner's event of its alert point, at or
-   after that point, gets exactly one alert: exactly one step of the run, that event's or one
+3. Over a run from the empty table, a normal entry open at the runner's alert point event, at or
+   after its alert point, gets exactly one alert: exactly one step of the run, that event's or one
    before it, answers an `issue_alert` of it, and that step answers one. It reads the effects the
    run answers, not the flag a step writes, so a step cannot meet it by resetting its own flag; and
    it holds whatever the owner did before, a turn that read the notice included, since the
-   premise asks only that the entry is open. -/
+   premises ask only that a normal entry is open and its alert point has arrived. -/
 def AlertOnce (step : StepFn) : Prop :=
   (∀ l t e a, a ∈ (step l t e).2 → a.kind ≠ "controller_notice" ∧ TableWord a.kind) ∧
   (∀ l t e a, a ∈ (step l t e).2 → a.kind = "issue_alert" →

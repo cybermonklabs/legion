@@ -1,6 +1,6 @@
 {
   "id": "technical-read-probe",
   "lean": {
-    "modules": ["Cores.Daemon.TableTechnicalRead", "Cores.Daemon.TechnicalReadRouteWitness", "Cores.Workflow.Witnesses.TechnicalRead", "Cores.Workflow.Codec", "Cores.Daemon.TableWire"]
+    "modules": ["Cores.Daemon.TableProofs", "Cores.Daemon.TechnicalReadRouteWitness", "Cores.Workflow.Witnesses.TechnicalRead", "Cores.Workflow.Codec", "Cores.Daemon.TableWire"]
   }
 }

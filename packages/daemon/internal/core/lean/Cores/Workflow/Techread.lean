@@ -55,6 +55,18 @@ def closeTechnicalRead (st : Stepping) (row : Row) : Stepping :=
     let close : Core.Close := { kind := ref.kind, subject := ref.subject, episode := ref.episode, outcome := Core.Answered }
     (emit (forgetTechnicalRead st ref) { (default : Effect) with kind := EffectClose, close }).2
 
+/-- Answering a deferred read closes precisely its nonzero episode. An unnumbered deferral is
+removed from the row without closing any table entry. -/
+theorem close_technical_read_identity (st : Stepping) (row : Row) :
+    let ref := technicalReadRef st.s.issue row
+    let close : Core.Close :=
+      { kind := ref.kind, subject := ref.subject, episode := ref.episode, outcome := Core.Answered }
+    (closeTechnicalRead st row).effects = st.effects ++
+      (if ref.episode = 0 then [] else [{ (default : Effect) with
+        id := st.s.lastEffect + 1, kind := EffectClose, close }]) := by
+  by_cases h : (technicalReadRef st.s.issue row).episode = 0 <;>
+    simp [closeTechnicalRead, forgetTechnicalRead, emit, h]
+
 def answerTechnicalRead (st : Stepping) (task : String) (observed : PullRequest) : Stepping :=
   if observed.mergeability != MergeabilityMergeable &&
       !(conflictRound observed && observed.mergeability == MergeabilityConflicting &&
@@ -73,11 +85,12 @@ def technicalReadRow (s : State) (ref : WorkPoint) : Option Row :=
 
 def technicalReadTask (s : State) (row : Row) : Task × Bool :=
   let (t, found) := taskOf s.tasks row.task
+  if !found || s.outOfWorkflow then (default, false) else
   let (review, hasReview) := stepAt t row.place
+  if !hasReview || review.role != Reviewer || review.phase != Reviewing ||
+      (t.state != TaskRunning && t.state != TaskHeld) then (default, false) else
   let (current, hasCurrent) := stepAt t t.«at»
-  (t, found && !s.outOfWorkflow && hasReview && review.role == Reviewer && review.phase == Reviewing &&
-    (t.state == TaskRunning || t.state == TaskHeld) && hasCurrent &&
-    (t.«at» == row.place || t.«at» < row.place && current.phase == Testing))
+  (t, hasCurrent && (t.«at» == row.place || t.«at» < row.place && current.phase == Testing))
 
 /-- `reviewround.IsHead`: forty bytes, each a digit or `a` to `f`. Forty such characters are forty
 such bytes, and any other character is no such byte. -/
