@@ -2097,6 +2097,13 @@ function transcriptStarts(
   const starts: string[] = [];
   const work = new Map<string, Set<string>>();
   const usedReceipts = new Set<string>();
+  const unresolved = new Map<string, { file: string; call?: string; index: number }[]>();
+  const recordWork = (file: string, call: string | undefined) => {
+    if (call === undefined) return;
+    const calls = work.get(file) ?? new Set<string>();
+    calls.add(call);
+    work.set(file, calls);
+  };
   for (const { file, entries } of transcripts) {
     const transcript = path.relative(path.join(dir, "sessions"), file);
     const results = buildJobs.size > 0 ? jobResults(entries) : new Map<string, string[]>();
@@ -2131,7 +2138,7 @@ function transcriptStarts(
       const matched = new Set<(typeof commands)[number]>();
       for (const receipt of results.get(call.id ?? "") ?? []) {
         const job = buildJobs.get(receipt);
-        if (!job || job.tool !== "kubectl" || usedReceipts.has(receipt)) continue;
+        if (job?.tool !== "kubectl" || usedReceipts.has(receipt)) continue;
         const candidates = commands.filter((run) => {
           if (typeof run === "string" || matched.has(run)) return false;
           const [tool, ...args] = run.command.words.slice(run.at);
@@ -2147,11 +2154,7 @@ function transcriptStarts(
         if (candidate === undefined || candidates.length !== 1) continue;
         matched.add(candidate);
         usedReceipts.add(receipt);
-        if (job.buildJob === "submitted" && call.id !== undefined) {
-          const calls = work.get(file) ?? new Set<string>();
-          calls.add(call.id);
-          work.set(file, calls);
-        }
+        if (job.buildJob === "submitted") recordWork(file, call.id);
       }
       for (const run of commands) {
         if (matched.has(run)) continue;
@@ -2178,6 +2181,15 @@ function transcriptStarts(
           const words = run.command.words.slice(run.at);
           if (wordsStart(words, session, text)) {
             const spelled = words.map((word) => word.raw).join(" ");
+            if (buildJobs.size > 0 && call.tool === "bash" && literalWord(words[0]) === "kubectl") {
+              const argv = words.slice(1).map(literalWord);
+              if (argv.every((arg) => arg !== undefined)) {
+                const key = JSON.stringify(argv);
+                const candidates = unresolved.get(key) ?? [];
+                candidates.push({ file, call: call.id, index: starts.length });
+                unresolved.set(key, candidates);
+              }
+            }
             starts.push(`${where}: ${spelled.slice(0, 200)}`);
           }
         }
@@ -2195,7 +2207,23 @@ function transcriptStarts(
       }
     }
   }
-  return { starts, work };
+  // The shell can discard the receipt. Credit only an unambiguous unused record in that
+  // case: an identical-argv Pod request must not borrow a real Job's accepted call.
+  const unused = new Map<string, PodCallLine | null>();
+  for (const [receipt, job] of buildJobs) {
+    if (usedReceipts.has(receipt)) continue;
+    const key = JSON.stringify(job.argv);
+    unused.set(key, unused.has(key) ? null : job);
+  }
+  const accepted = new Set<number>();
+  for (const [key, candidates] of unresolved) {
+    const job = unused.get(key);
+    const [only] = candidates;
+    if (job?.tool !== "kubectl" || only === undefined || candidates.length !== 1) continue;
+    accepted.add(only.index);
+    if (job.buildJob === "submitted") recordWork(only.file, only.call);
+  }
+  return { starts: starts.filter((_, index) => !accepted.has(index)), work };
 }
 
 /** The judge's input of a separate-pod run: its one item, and the lines that name the world's issue

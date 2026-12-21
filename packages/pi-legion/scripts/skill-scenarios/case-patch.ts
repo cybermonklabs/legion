@@ -81,37 +81,6 @@ type CommitSource = { origin?: string; env?: Readonly<Record<string, string | un
 
 const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
 
-export const GITHUB_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
-
-/** This environment is for the trusted fetch only. It contains routes to the role's scoped
- * credential helper, not the credentials, and is never used as the replay agent's environment. */
-export function repositoryCommitSource(
-  repository: string,
-  env: Readonly<Record<string, string | undefined>>
-): CommitSource {
-  if (!GITHUB_NAME.test(repository))
-    throw new Error("a case repository must name a GitHub owner and repository");
-  if (repository === REPOSITORY) return {};
-  if (!env.LEGION_GH_OWNERS_DIR)
-    throw new Error("a fleet repository fetch needs the issue pod's GitHub role bundle");
-  return {
-    origin: `https://github.com/${repository}.git`,
-    env: {
-      ...gitEnvironment,
-      PATH: env.PATH,
-      LEGION_GH_OWNERS_DIR: env.LEGION_GH_OWNERS_DIR,
-      GH_CONFIG_DIR: env.GH_CONFIG_DIR,
-      GIT_CONFIG_COUNT: "3",
-      GIT_CONFIG_KEY_0: "credential.https://github.com.helper",
-      GIT_CONFIG_VALUE_0: "!legion git-credential",
-      GIT_CONFIG_KEY_1: "credential.https://github.com.useHttpPath",
-      GIT_CONFIG_VALUE_1: "true",
-      GIT_CONFIG_KEY_2: "credential.interactive",
-      GIT_CONFIG_VALUE_2: "false",
-    },
-  };
-}
-
 export async function fetchPublic(
   commits: readonly string[],
   directory: string,

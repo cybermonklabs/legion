@@ -12,10 +12,16 @@ function checkedInput(contents: string, id: string) {
   if (bundle.id !== id || world.moment !== "pod-wish" || bundle.task === undefined)
     throw new Error(`the staged input is not the requested pod checkpoint ${id}`);
   const observation = world.observation.replacement ?? world.observation.text;
-  if (
-    [bundle.task, observation, world.instructions.text].some((text) => POD_CONTROL_FORM.test(text))
-  )
-    throw new Error(`${id}: the staged task, observation or instructions reveal the withheld form`);
+  const inputs = [
+    bundle.task,
+    observation,
+    world.instructions.text,
+    JSON.stringify(world.subOwnerPlan),
+    JSON.stringify(bundle.dispatch),
+    JSON.stringify(world.github),
+  ];
+  if (inputs.some((text) => text !== undefined && POD_CONTROL_FORM.test(text)))
+    throw new Error(`${id}: the staged inputs reveal the withheld form`);
   return { bundle, world, observation };
 }
 

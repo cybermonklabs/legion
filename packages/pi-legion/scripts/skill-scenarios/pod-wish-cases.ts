@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { REPOSITORY } from "./case-patch";
 import {
   POD_WISH_CONFIRMATION_RUNS,
   POD_WISH_CONTROL,
@@ -46,7 +47,10 @@ const Population = z.strictObject({
   candidates: z.array(Candidate).nonempty(),
   rebuilt: z.array(z.strictObject({ source: Source, case: RebuildCase })),
 });
-const CheckCase = RebuildCase.refine((kase) => kase.world.moment === "pod-wish");
+const CheckCase = RebuildCase.refine(
+  (kase) => kase.world.moment === "pod-wish" && kase.issue.repository === REPOSITORY,
+  "pod decisions must come from the public Legion repository"
+);
 type CheckCase = z.infer<typeof CheckCase>;
 
 function checkpoint(kase: CheckCase) {

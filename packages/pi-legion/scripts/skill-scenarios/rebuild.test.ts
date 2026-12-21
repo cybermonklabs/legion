@@ -23,13 +23,7 @@ import {
 import type { Server } from "bun";
 import { prebuiltProgram } from "../../test/prebuilt";
 import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
-import {
-  type Checkout,
-  checkoutFrom,
-  fetchPublic,
-  gitEnvironment,
-  MainAtRefusal,
-} from "./case-patch";
+import { type Checkout, checkoutFrom, gitEnvironment, MainAtRefusal } from "./case-patch";
 import { readCatchUpCard } from "./catch-up-capture";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
@@ -228,21 +222,12 @@ test("rebuild refuses a case of another repository", async () => {
   expect(fetches).toEqual([]);
 });
 
-test("a fleet pod case keeps the task's repository separate from the Legion schema", async () => {
-  const { dir, deps, objects } = fixture("Run the changed file's tests.");
-  const taskSource = path.join(dir, "linux-project");
-  await mkdir(taskSource);
-  patchFixtureGit(taskSource, "init", "--quiet", "--template=");
-  await writeFile(path.join(taskSource, "example.txt"), "Linux task at the recorded checkout\n");
-  patchFixtureGit(taskSource, "add", ".");
-  patchFixtureGit(taskSource, "commit", "-qm", "Linux fixture");
-  const commit = patchFixtureGit(taskSource, "rev-parse", "HEAD").trim();
-  const repository = "example-org/linux-project";
-  const served = "a".repeat(40);
+test("a pod decision from outside the approved repository is refused before fetching", async () => {
+  const { dir, deps, fetches } = fixture("Run the changed file's tests.");
+  const repository = "example-org/other-project";
   const observation = "The memory guard stopped the tests.";
   const input = RebuildCase.parse({
     ...kase,
-    commit,
     issue: { ...kase.issue, repository },
     world: {
       moment: "pod-wish",
@@ -253,7 +238,7 @@ test("a fleet pod case keeps the task's repository separate from the Legion sche
       phase: "testing",
       steps: ["tester"],
       github: [],
-      served,
+      served: "a".repeat(40),
       taskFiles: ["example.txt"],
       observation: { kind: "memory-guard", entry: "memory", text: observation },
       judgeObservation: observation,
@@ -263,60 +248,10 @@ test("a fleet pod case keeps the task's repository separate from the Legion sche
       },
     },
   });
-  const gitReads: unknown[] = [];
-  const options = { origin: taskSource, env: { ...gitEnvironment, GIT_ALLOW_PROTOCOL: "file" } };
-  let bundle: string | undefined;
-  await rebuild(
-    input,
-    dir,
-    {},
-    {
-      ...deps,
-      async fetchCommits(commits: readonly string[], directory: string, source?: string) {
-        gitReads.push([source, commits]);
-        if (source === repository) await fetchPublic(commits, directory, options);
-        else await mkdir(directory);
-      },
-      dispatch: dispatchAnswering({ ...issue, resolved_repo: repository }, [before]),
-      async *transcript(sessionPath) {
-        yield* deps.transcript(sessionPath);
-        yield JSON.stringify({
-          type: "custom_message",
-          id: "memory",
-          timestamp: kase.at,
-          customType: "envoy-message",
-          content: observation,
-        });
-      },
-      scanCredentials: async () => ({ result: "clean", rules: [] }),
-      async runJobs(object) {
-        bundle = stagedObject(objects, object);
-      },
-    }
+  await expect(rebuild(input, dir, {}, deps)).rejects.toThrow(
+    `only cybermonklabs/legion is supported`
   );
-  expect(gitReads).toEqual([
-    [repository, [commit]],
-    ["cybermonklabs/legion", [served]],
-  ]);
-  if (bundle === undefined) throw new Error("no staged pod input");
-  await runStagedCase(
-    bundle,
-    path.join(dir, "replay"),
-    {},
-    async (cwd) => {
-      expect(await readFile(path.join(cwd, "example.txt"), "utf8")).toBe(
-        "Linux task at the recorded checkout\n"
-      );
-      expect(patchFixtureGit(cwd, "remote", "-v")).not.toContain(repository);
-    },
-    {
-      checkout: checkoutFrom(options),
-      dispatchCheckout: async (id, directory) => {
-        expect(id).toBe(served);
-        await mkdir(directory);
-      },
-    }
-  );
+  expect(fetches).toEqual([]);
 });
 
 /** GitHub's id of the repository each name these rows read resolves to: `sjawhar/legion`, the

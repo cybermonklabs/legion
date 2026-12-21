@@ -4,6 +4,12 @@
 
 pod_wish_case() {
   [ -z "${RT_STORE:-}" ] || fail 'pod decision replays cannot write case evidence to the shared run store'
+  if [ "${SKILL_SCENARIOS_POD_WISH_NAMESPACE:-}" != builds-pod-wish-replay ]; then
+    case ${SKILL_SCENARIOS_MODEL:-} in
+    standin | standin-report) ;;
+    *) fail 'real pod decisions require a fenced replay Job; shared-machine RPC is synthetic only' ;;
+    esac
+  fi
   local id=${SKILL_SCENARIOS_POD_WISH_CASE:-}
   [[ $id =~ ^pw[0-9a-f]{16}$ ]] || fail 'SKILL_SCENARIOS_POD_WISH_CASE must name a collected case'
   [ -s "${SKILL_SCENARIOS_POD_WISH_BUNDLE:-}" ] || fail 'SKILL_SCENARIOS_POD_WISH_BUNDLE must name the staged case'

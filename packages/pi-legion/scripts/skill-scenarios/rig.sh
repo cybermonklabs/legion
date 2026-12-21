@@ -5325,6 +5325,9 @@ cmd_batch_scored() {
   shift 2
   for label in "$@"; do
     load_label "$label"
+    if [ "$scenario" = pod-wish-cases ] && [[ $(<"$P/built-from") != *$'\nmodel '* ]]; then
+      fail "pod-wish-cases requires a profile pinned to one model: use the provider route or the synthetic stand-in"
+    fi
     require_label_texts "$co" "$label"
     run_name "$scenario" "$case" "$label" 1 >/dev/null
   done

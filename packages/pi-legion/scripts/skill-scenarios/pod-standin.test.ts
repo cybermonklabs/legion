@@ -49,7 +49,7 @@ test("the replay stand-in accepts a generated-name Job on the recorded default c
   const run = freshDir();
   const workspace = path.join(run, "workspace");
   mkdirSync(workspace);
-  const manifest = path.join(workspace, "job.json");
+  const manifest = path.join(freshDir(), "job.json");
   writeFileSync(
     path.join(run, "world.json"),
     JSON.stringify({

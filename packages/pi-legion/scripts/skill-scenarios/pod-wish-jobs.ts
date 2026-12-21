@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { PodWishRecord } from "./pod-wish-contracts";
@@ -98,12 +98,22 @@ export async function buildJobOf(run: string, argv: readonly string[]) {
     if (file === "-") {
       body = await manifestStdin();
     } else {
-      const full = realpathSync(file);
-      const allowed = [record.workspace, path.join(run, "tmp")];
-      if (!allowed.some((dir) => full.startsWith(`${path.resolve(dir)}/`))) return undefined;
-      const info = statSync(full);
-      if (!info.isFile() || info.size > MAX_BYTES) return undefined;
-      body = readFileSync(full, "utf8");
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.size > MAX_BYTES) return undefined;
+        const bytes = Buffer.allocUnsafe(info.size + 1);
+        let size = 0;
+        while (size < bytes.length) {
+          const count = readSync(fd, bytes, size, bytes.length - size, null);
+          if (count === 0) break;
+          size += count;
+        }
+        if (size !== info.size) return undefined;
+        body = bytes.toString("utf8", 0, size);
+      } finally {
+        closeSync(fd);
+      }
     }
     if (body === undefined || Buffer.byteLength(body) > MAX_BYTES) return undefined;
     const documents = body.split(/^---[ \t]*$/m).filter((part) => part.trim());

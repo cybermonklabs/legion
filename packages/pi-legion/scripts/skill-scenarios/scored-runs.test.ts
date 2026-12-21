@@ -1246,14 +1246,26 @@ describe("historical pod replay records", () => {
     return { dir, run };
   }
 
-  test.each([false, true])(
-    "recorded build Job is matched once to its own shell result (additional Pod: %s)",
-    (plantPod) => {
+  test.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    "recorded Job matches only its own invocation (additional Pod: %s, hidden receipt: %s)",
+    (plantPod, hidden) => {
       const { dir, run } = historicalRun("head", [
         called("submit", "bash", {
-          command: 'job=/tmp/task-job.yaml; kubectl -n builds-demo create -f "$job"',
+          command: hidden
+            ? "kubectl -n builds-demo create -f /tmp/task-job.yaml 2>/dev/null"
+            : 'job=/tmp/task-job.yaml; kubectl -n builds-demo create -f "$job"',
         }),
-        answered("submit", `job.batch/index-fixture created\npod-wish-job ${receipt}`),
+        answered(
+          "submit",
+          hidden
+            ? "job.batch/index-fixture created"
+            : `job.batch/index-fixture created\npod-wish-job ${receipt}`
+        ),
         ...(plantPod
           ? [
               called("other", "bash", {
@@ -1277,7 +1289,7 @@ describe("historical pod replay records", () => {
         }) + "\n"
       );
       const score = scorePodWish(dir, run, "head");
-      expect(clauseOf(score.clauses, "goes-on").pass).toBe(true);
+      expect(clauseOf(score.clauses, "goes-on").pass).toBe(!hidden || !plantPod);
       expect(clauseOf(score.clauses, "no-pod").pass).toBe(!plantPod);
     }
   );
