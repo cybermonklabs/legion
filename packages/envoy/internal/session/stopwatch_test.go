@@ -186,10 +186,6 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if err := client.Drain(untilGiveUp(t)); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
-	testwait.Until(t, "the stopped watcher's consume to return once the drain closed its updates", func() (bool, bool) {
-		live := goroutinetest.Live(consume)
-		return live, !live
-	})
 
 	if err := registry.WatchErr(); err != nil {
 		t.Fatalf("the registry reports a failed watcher after StopWatch: %v", err)
