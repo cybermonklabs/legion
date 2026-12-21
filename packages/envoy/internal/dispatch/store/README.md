@@ -473,7 +473,7 @@ Migration 20261217064910 dropped `search_items_bm25_counts`, the word counts of 
 **The bm25 indexes compact outside the writers.**
 Each of the nine bm25 indexes is built with `compaction = 'manual'` (`searchIndexes`), and migration 20261221050122 sets it on the indexes a database built before it.
 With pg_textsearch's default, `inline`, the backend whose write spilled an index's memtable ran one compaction pass right after the spill, inside its own transaction, and every writer of `search_items` holds the search items lock until it commits (`lockSearchItemsQuery`).
-On a production-shaped copy, a refresh rewriting the issue rows 50 at a time held that lock up to 3.54 s through such passes, and a worker write waited up to 3.8 s for its row.
+On a production-shaped copy, a refresh rewriting the issue rows 50 at a time for 22 minutes held that lock up to 43.3 s through an inline merge of `search_items_bm25`, and a worker write waited up to 42.8 s for its row; with the compactor instead, 2.6 s and 2.3 s.
 With `manual` a spill leaves its segment at level 0 and the writer compacts nothing.
 `api.RunSearchIndexCompaction` compacts instead, in every process: every 5 s it reads each index's level counts and whether it owes a pass (`store.SearchIndexLevels`, pg_textsearch's `bm25_level_counts` and `bm25_needs_compaction`), and while one owes a pass it runs one step on it (`store.CompactSearchIndex`, `bm25_compact_step`).
 Each step is a transaction of its own on the shared pool: it first tries the transaction advisory key `store.SearchIndexCompactionKey` ("SRCHCMPT") and steps nothing where another session holds it, so one process compacts at a time, and it never takes the search items lock.

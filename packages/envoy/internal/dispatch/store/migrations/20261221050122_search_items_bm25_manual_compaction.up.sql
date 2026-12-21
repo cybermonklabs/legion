@@ -12,11 +12,11 @@
 -- it commits (store's lockSearchItemsQuery): the worker's batches, the fill's, and any refresh. So a
 -- pass of seconds held that lock for seconds, and the worker's next batch, which carries every
 -- person's write into search, waited behind it. On a production-shaped copy, a refresh-like pass
--- rewriting the issue rows 50 at a time held the lock up to 3.54 s, and a worker write waited up to
--- 3.8 s for its row; the compaction passes the copy's compactor ran outside the lock took up to
--- 3.8 s each. The pull request that adds this migration has the measurement. pg_textsearch's
--- 'background' mode also moves the pass out of the writer, but needs pg_durable, which Cloud SQL
--- does not offer.
+-- rewriting the issue rows 50 at a time for 22 minutes held the lock up to 43.3 s through an inline
+-- merge of search_items_bm25, and a worker write waited up to 42.8 s for its row; with the passes
+-- run outside the lock instead, 2.6 s and 2.3 s, while those passes took up to 68 s each. The pull
+-- request that adds this migration has the measurement. pg_textsearch's 'background' mode also
+-- moves the pass out of the writer, but needs pg_durable, which Cloud SQL does not offer.
 --
 -- The option is read at each spill, from the index, in every backend: once this commits, a write
 -- of any build spills without compacting, a process of the release before this one included. The

@@ -15,10 +15,12 @@ import (
 // before it reads the bm25 indexes of search_items again, jittered (duty.Jittered) so processes
 // that booted together do not poll in step. An idle poll is one statement that reads each index's
 // metapage and segment headers. A pass compacts until no index owes a pass, so the wait bounds only
-// how long a spill's debt waits before the next poll finds it: at the sustained write rate of a
-// refresh over every issue, the copy's busiest bm25 index spilled about once every few seconds, so
-// level 0 gains a few segments at most between two polls, as many as an inline index holds before
-// its count reaches pg_textsearch.segments_per_level (8) and compacts.
+// how long a spill's debt waits before the next poll finds it. On a production-shaped copy, under a
+// refresh rewriting every issue's row 50 at a time beside the worker's writes, the busiest index
+// (search_items_bm25) spilled about 1.7 times a second with nothing compacting it (813 level-0
+// segments in 8 minutes), so level 0 gains about 8 segments between two polls: the count at which
+// an inline index compacts (pg_textsearch.segments_per_level). A search's p95 read 326 ms at 80 to
+// 159 level-0 segments over the nine indexes against 306 ms at fewer than 15.
 const SearchIndexCompactionInterval = 5 * time.Second
 
 // searchIndexCompactionPassLimit bounds one pass, so a pass that keeps finding debt while writes go

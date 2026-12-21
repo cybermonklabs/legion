@@ -19,10 +19,11 @@ import (
 // spilled. Every writer of search_items holds the search items lock to its commit
 // (lockSearchItemsQuery), so a pass of seconds held that lock for seconds, and every worker batch
 // and every person's write waiting on the worker waited behind it: on a production-shaped copy, a
-// refresh rewriting the issue rows 50 at a time held the lock up to 3.54 s, and a worker write
-// waited up to 3.8 s for its row. With 'manual' a spill leaves its segment at level 0 and the
-// writer compacts nothing; the compactor here runs the passes instead, each in a transaction of
-// its own that never takes the search items lock (CompactSearchIndex), and api's
+// refresh rewriting the issue rows 50 at a time for 22 minutes held the lock up to 43.3 s through
+// an inline merge of search_items_bm25, and a worker write waited up to 42.8 s for its row; with
+// the compactor instead, 2.6 s and 2.3 s. With 'manual' a spill leaves its segment at level 0
+// and the writer compacts nothing; the compactor here runs the passes instead, each in a
+// transaction of its own that never takes the search items lock (CompactSearchIndex), and api's
 // RunSearchIndexCompaction calls it.
 //
 // pg_textsearch's own 'background' mode would move the pass out of the writer too, but it needs
