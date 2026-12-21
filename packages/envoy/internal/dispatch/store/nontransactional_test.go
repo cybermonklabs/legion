@@ -102,6 +102,47 @@ func migrationKeyWaitingRunners(records []slog.Record) int {
 	return waiting
 }
 
+func TestConcurrentMigrationReturnsTheCleanConnectionToThePool(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, _ := migratedToOne(t)
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
+		"migrations/0002_index.up.sql": {Data: []byte(
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+	}
+	migrations, err := pgmigrate.Load(set, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readSession := func() (uint32, string) {
+		t.Helper()
+		var pid uint32
+		var lockTimeout string
+		if err := store.Pool.QueryRow(ctx, "select pg_backend_pid(), current_setting('lock_timeout')").Scan(&pid, &lockTimeout); err != nil {
+			t.Fatal(err)
+		}
+		return pid, lockTimeout
+	}
+	wantPID, wantLockTimeout := readSession()
+	for _, step := range []string{"apply", "already recorded by a competing boot"} {
+		t.Run(step, func(t *testing.T) {
+			// Use the same pending step twice, as if this runner's initial version read
+			// preceded the competing boot's record. The second call must recheck under the key.
+			if err := store.applyMigrationWith(ctx, store.locking, migrations, migrations[1]); err != nil {
+				t.Fatal(err)
+			}
+			gotPID, gotLockTimeout := readSession()
+			if gotPID != wantPID || gotLockTimeout != wantLockTimeout {
+				t.Errorf("pooled session is pid %d with lock_timeout %q, want the same backend %d reset to %q", gotPID, gotLockTimeout, wantPID, wantLockTimeout)
+			}
+			if held := migrationKeyLocks(t, store); held != 0 {
+				t.Errorf("migration lock leaked: %d advisory locks on the key after the step", held)
+			}
+		})
+	}
+}
+
 func TestMigrateConcurrentIndexHoldsMigrationLockAndRetriesAnUnrecordedBuild(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
