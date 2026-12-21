@@ -348,7 +348,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	// state it gives beside it (`blocked`, `unknown`): GitHub has not computed whether the head
 	// merges until it answers MERGEABLE or CONFLICTING, and a count that a null `unknown` read set
 	// back would let reads alternating `blocked` and `unknown` walk past both of the round's
-	// conditions for good (record.PullRequest.NullMergeableReads, classify.MergeOutcomeOf). A
+	// conditions for good (record.PullRequest.NullMergeableReads, the workflow core's mergeOutcomeOf). A
 	// computed answer, another head, or a reopen (pullRequestOpened builds the record afresh)
 	// starts the count again. The count, the rollup and the null reads speak of the read that writes
 	// them (record.PullRequest.EvidenceReadAt), and a run counts on only from evidence the record's
@@ -982,7 +982,7 @@ func reviewEventKey(pr *record.PullRequest, fact intake.PullRequestReview, state
 }
 
 // reviewHead is the head review read, which is the head its decision is recorded against and the
-// head an approval of it is weighed at when the round ends (classify.ApprovalStands). The two
+// head an approval of it is weighed at when the round ends (the workflow core's approvalStands). The two
 // sources differ because only one of them is the review's own. A review the review App submitted
 // was posted by the daemon at the head the daemon's record holds (record.SubmittedReview.Head),
 // which is why it decides the round at all (the workflow core's reviewOn); GitHub's commit_id for that same review
@@ -1200,8 +1200,9 @@ const (
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
 // the head or base moves, a CI settlement names a head the record does not hold, a new fact can
 // change whether a reviewed conflict needs a merge, a settlement of the recorded head owes one
-// (settlementRedecidesConflict), or a review needs an updated merge state to advance. cause is
-// what the fact did to the pull request (mergeStateCause).
+// (settlementRedecidesConflict), or the workflow core's review round waits on GitHub's merge state
+// for the pull request (CoreEvents.RoundWaitsOnMergeState). cause is what the fact did to the pull
+// request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
@@ -1232,47 +1233,33 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
 		return true, issue, nil
 	}
-	own := true
-	if pr.Linked {
-		ownPR, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return false, issue, err
-		}
-		own = e.roundsOwn(ownPR, *pr)
-		if !mergesInRound(*pr, own) {
-			return false, issue, nil
-		}
-		if !own {
-			reviewer.Decision = pr.ReviewDecision
-		}
-	}
-	// The read can settle a standing approval on this open pull request. A person's approval
-	// still waits for the reviewer's report unless the merge state itself needs another read.
-	d := reviewer.Decision
-	if d == nil || d.State != "approved" {
-		return false, issue, nil
-	}
-	if d.Person {
-		if !reviewer.Completed() {
-			return classify.RoundWaitsOnMergeState(phase.Reviewing, false, reviewer, pr), issue, nil
-		}
-		if own && reviewer.HandoffCommit != d.Head {
-			return false, issue, nil
-		}
-	}
-	return classify.ApprovalStands(*pr, d.Head), issue, nil
+	// The read can settle an approval the round waits on, of the task's own pull request or of a
+	// linked one of the round, an approval a forward merge carried among them. The workflow core
+	// alone judges whether the round waits on GitHub's merge state for pr, as it does when it moves
+	// the round on GitHub's answer.
+	waits, err := e.coreEvents.RoundWaitsOnMergeState(ctx, tx, issue.Key, s.taskID.String(), *pr)
+	return waits, issue, err
 }
 
 // MergeStateReadOwed says whether a fact of pr, an open pull request the record holds, that moves
 // neither its head nor its base would owe a read of GitHub's merge state as the record stands
-// (mergeStateOwed, as a CI settlement of the recorded head weighs it): the round waits on GitHub's
-// answer or an approval ends it, a technical review stands at a confirmed conflict, or a
+// (mergeStateOwed, as a CI settlement of the recorded head weighs it): the workflow core's review
+// round waits on GitHub's answer, a technical review stands at a confirmed conflict, or a
 // settlement decides a conflict again. A read such a fact asked for is held in memory
 // (Config.ReadMergeState), so a restart ends it, and the daemon's start read reads the pull
 // request in its place.
 func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
 	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeHeadSettled)
 	return owed, err
+}
+
+// RoundWaitsOnMergeState says whether the workflow core's review round of task of issue stands and
+// waits on GitHub's merge state for pr, the task's own pull request or one it links, as the record
+// holds it in tx (CoreEvents.RoundWaitsOnMergeState): the judge the state's mergeWait reads, as the
+// engine's ask for a read does (mergeStateOwed). task is the plan's id of the task, "" for an issue
+// with no plan rows.
+func (e *Engine) RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
+	return e.coreEvents.RoundWaitsOnMergeState(ctx, tx, issue, task, pr)
 }
 
 // A rollup read can remain in flight while the last CI settlement commits, then record running

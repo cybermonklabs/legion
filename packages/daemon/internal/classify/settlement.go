@@ -216,7 +216,7 @@ func EffectiveOutcome(pr record.PullRequest, in SettlementCandidate) CiOutcome {
 // name a list gives is failed or cancelled as the list says. The word GitHub gave the run
 // (record.AttemptRun.GitHubConclusion) travels with it unchanged. They travel with the run into
 // the fence, which needs the head to say the run is one of the current head's own
-// (ChecksConcludedOnHead) and the conclusion to say what the name's newest run came to
+// (HeadRuns) and the conclusion to say what the name's newest run came to
 // (mergeAttemptSets, concludedBy).
 //
 // A run GitHub concluded skipped (AttemptRun.RanNothing) also takes, as its Verdict, the run in.Concluded

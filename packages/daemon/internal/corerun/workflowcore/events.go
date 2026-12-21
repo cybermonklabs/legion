@@ -128,31 +128,52 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 }
 
 // StuckReason is the workflow core's reason the review round of task of issue stands stuck, on the
-// state the record holds now at the engine's clock (workflow.StuckReason), "" for none: the state as
-// an apply would load it, with the runner's kept effects (corerun.Runner.StateIn), and the task's own
-// pull request and its links among it, as a pull-request event of task loads them (subjectOf). It
-// applies no event and writes nothing.
+// state the record holds now at the engine's clock (workflow.StuckReason), "" for none. It applies
+// no event and writes nothing.
 func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error) {
+	s, err := e.roundState(ctx, tx, issue, task)
+	if err != nil {
+		return "", fmt.Errorf("read why the round of task %s of %s is stuck: %w", task, issue, err)
+	}
+	return workflow.StuckReason(s, task, TimeOf(e.core.flow.Now())), nil
+}
+
+// RoundWaitsOnMergeState says whether the review round of task of issue stands and waits on
+// GitHub's merge state for pr, the task's own pull request or one it links, on the state the record
+// holds now (workflow.RoundWaitsOnMergeState). It applies no event and writes nothing.
+func (e Events) RoundWaitsOnMergeState(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
+	s, err := e.roundState(ctx, tx, issue, task)
+	if err != nil {
+		return false, fmt.Errorf("read whether the round of task %s of %s waits on the merge state of %s#%d: %w", task, issue, pr.Repo, pr.Number, err)
+	}
+	return workflow.RoundWaitsOnMergeState(s, task, workflow.PullRequestKey{Repo: pr.Repo, Number: int64(pr.Number)}), nil
+}
+
+// roundState is the state the core reads the review round of task of issue on, as the record holds
+// it now: the state as an apply would load it, with the runner's kept effects
+// (corerun.Runner.StateIn), and the task's own pull request and its links among it, as a
+// pull-request event of task loads them (subjectOf).
+func (e Events) roundState(ctx context.Context, tx pgx.Tx, issue, task string) (workflow.State, error) {
 	project, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.Event{}))
 	if err != nil {
-		return "", err
+		return workflow.State{}, err
 	}
 	if len(project.Issues) != 1 {
-		return "", fmt.Errorf("read why the round of task %s of %s is stuck: the state holds %d issues, want 1", task, issue, len(project.Issues))
+		return workflow.State{}, fmt.Errorf("the state holds %d issues, want 1", len(project.Issues))
 	}
 	s := project.Issues[0]
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
-		return "", err
+		return workflow.State{}, err
 	}
 	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
 	if err != nil {
-		return "", err
+		return workflow.State{}, err
 	}
 	if err := e.core.subjectOf(ctx, tx, stood, stored, task, nil, &s); err != nil {
-		return "", err
+		return workflow.State{}, err
 	}
-	return workflow.StuckReason(s, task, TimeOf(e.core.flow.Now())), nil
+	return s, nil
 }
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's

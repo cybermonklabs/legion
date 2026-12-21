@@ -2868,7 +2868,7 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// A wait holding `draft` and no read time, whose `headUpdatedAt` stands before LEGION-208's,
 	// so it is the oldest head. A `blocked`, MERGEABLE head whose own runs have all concluded and
 	// on which no review request is open would carry no wait: that answer ends the round
-	// (classify.RoundWaitsOnMergeState).
+	// (the workflow core's RoundWaitsOnMergeState).
 	stateNoStamp := `"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"reviewing","status":"needs_review",` +
 		`"pullRequest":{"repo":"zeta/tools","number":644,"head":"e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4","state":"open","mergeState":"draft","reviewDecision":"approved"},` +
 		`"mergeWait":{"waitsOn":"e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0a1b2c3d4","mergeState":"draft",` +

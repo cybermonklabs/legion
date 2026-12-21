@@ -183,7 +183,7 @@ type PullRequest struct {
 	// a row written before migration 20261124130001, a head no read has answered for, or a GraphQL
 	// answer that left the count null or named it in an error. It speaks of the read at
 	// EvidenceReadAt alone. A review GitHub asked for and that is not given yet is the one cause of
-	// a `blocked` head the daemon can read without a ruleset (classify.MergeOutcomeOf). GitHub does
+	// a `blocked` head the daemon can read without a ruleset (the workflow core's mergeOutcomeOf). GitHub does
 	// not ask again after it dismisses an approval, so 0 does not say that no review is required;
 	// the merger's merge names any review still required.
 	ReviewsRequested *int
@@ -191,7 +191,7 @@ type PullRequest struct {
 	// read that recorded MergeState was made: GitHub's `statusCheckRollup` of the head commit,
 	// counted by state, which that read carries (a base's GraphQL batch asks for it beside the
 	// merge state, and a REST read that answers `blocked` and MERGEABLE takes its whole answer from
-	// the same query). It is current evidence, where the head's settlement (ChecksConcludedOnHead)
+	// the same query). It is current evidence, where the head's settlement (classify.HeadRuns)
 	// is only the last one the daemon applied: a check re-run on the same head, a workflow queued
 	// before it makes a run and a commit status set back to pending leave that settlement standing
 	// while GitHub holds the head `blocked`. The unread value is a row written before migration
@@ -205,7 +205,7 @@ type PullRequest struct {
 	// classify.NullMergeableFloor, read to read, which is routine after a push, and tells the
 	// architect once a null read of the run comes at least that long after its first, or once the
 	// first is classify.NullMergeableTellAfter old by the clock, whichever comes first
-	// (classify.MergeOutcomeOf). A computed answer (MERGEABLE or CONFLICTING), another head, or a
+	// (the workflow core's mergeOutcomeOf). A computed answer (MERGEABLE or CONFLICTING), another head, or a
 	// reopen, sets both back to zero.
 	NullMergeableReads int
 	NullMergeableSince time.Time

@@ -94,7 +94,7 @@ type StuckTold struct {
 }
 
 // StuckHold is what holds a head GitHub answers `blocked` or `unknown` for, when the daemon can read
-// it (classify.MergeOutcome.Hold): a finding of its own, whatever state GitHub gives beside it.
+// it (the workflow core's mergeOutcome.hold): a finding of its own, whatever state GitHub gives beside it.
 type StuckHold string
 
 // The holds a review-stuck notice names: GitHub has not computed whether the head merges

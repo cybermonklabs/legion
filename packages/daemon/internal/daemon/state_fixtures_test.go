@@ -294,14 +294,16 @@ func (s *seeding) served(c composition) []byte {
 		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
 	}
 	// The workflow's records, engine and admission (openWorkflow), over the seed's own record store:
-	// the admission's reading is the state's architect-stalled arms. The composition runs no wake
-	// pacer, so it holds no place for a held catch-up (catchUpPacing). The seed's one catch-up row
-	// has a due moment of its own and is not held (record.CatchUpIsHeld), so pacedCatchUps names it
-	// by that moment, as a daemon with or without the pacing does.
+	// the admission's reading is the state's architect-stalled arms, and the engine's workflow core
+	// judges each review round's wait on GitHub's merge state, as a daemon's does. The composition
+	// runs no wake pacer, so it holds no place for a held catch-up (catchUpPacing). The seed's one
+	// catch-up row has a due moment of its own and is not held (record.CatchUpIsHeld), so
+	// pacedCatchUps names it by that moment, as a daemon with or without the pacing does.
 	records := projectRecords{Store: s.records, project: cfg.Project}
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
+	engine := workflow.New(records, engineCfg, log, workflowtest.Core)
+	admission := workflowAdmission(records, engine, cfg, clock.Now, log)
 	// A daemon with a workflow serves its own run as `daemon.stateRun` (workflowRuntime.stateRun),
 	// here stateTestRun; one with no `dispatch_url` runs no workflow, publishes no state event and
 	// serves no run, as the boot decides it (openWorkflow).
@@ -309,7 +311,7 @@ func (s *seeding) served(c composition) []byte {
 	if cfg.DispatchURL != "" {
 		stateRun = stateTestRun
 	}
-	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, nil, stateRun)
+	view := stateSource(cfg, s.st, records, c.startedAt, supervising, p, admission, engine, nil, stateRun)
 	view.wakes = func() []supervise.WaitingWake { return c.wakes }
 	if c.dispatchTokens != nil {
 		if !cfg.DispatchTokenBroker {
