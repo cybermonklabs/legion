@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,12 +20,14 @@ import (
 )
 
 // identifierCompactionWait is a settle's wait for the document compactions the stack's serving
-// process makes that may land within its lead (identifierCompactionOwed): its queue's, and the one
-// the eviction of a room it wrote makes. Each compaction it starts waiting for must land by its own
+// process makes that may land within its lead (identifierCompactionOwed): its queue's, a document
+// the settle noted on that queue itself among them (identifierCompactionNotes), and the one the
+// eviction of a room it wrote makes. Each compaction it starts waiting for must land by its own
 // due moment plus identifierCompactionGrace, its due moment the time of the read that first found
 // it owed plus how long that read put its latest landing off (identifierCompactionCompactsIn); one
 // already overdue by more than the grace fails at once. The whole wait must end by the latest due
-// moment of any compaction at its first read plus the grace: no request runs during a settle, so no
+// moment of any compaction at its first read plus the grace, or of a document the settle noted
+// after it, read when the wait first finds it noted: no request runs during a settle, so no
 // document is written that a compaction could come due for later. A compaction has landed once its
 // document leaves the reading, comes due again later than the moment the wait recorded, or is no
 // longer one the serving process will make.
@@ -31,10 +35,12 @@ type identifierCompactionWait struct {
 	lead  time.Duration
 	bound time.Time
 	owed  map[string]time.Time
+	// noted is each document the settle noted that the bound counts.
+	noted map[string]bool
 }
 
 func newIdentifierCompactionWait(lead time.Duration) *identifierCompactionWait {
-	return &identifierCompactionWait{lead: lead, owed: map[string]time.Time{}}
+	return &identifierCompactionWait{lead: lead, owed: map[string]time.Time{}, noted: map[string]bool{}}
 }
 
 // identifierCompactionMoment is how a compaction's failure names a moment: UTC to the millisecond.
@@ -46,14 +52,22 @@ func identifierCompactionMoment(at time.Time) string {
 // reason for each compaction still owed, by artifact, or the failure of the first bound the wait
 // has passed, naming the documents.
 func (w *identifierCompactionWait) observe(now time.Time, docs map[string]identifierCompactionDoc) ([]string, error) {
-	if w.bound.IsZero() {
-		latest := now
-		for _, doc := range docs {
-			if in, ok := identifierCompactionCompactsIn(doc); ok && now.Add(in).After(latest) {
-				latest = now.Add(in)
-			}
+	first := w.bound.IsZero()
+	if first {
+		w.bound = now.Add(identifierCompactionGrace)
+	}
+	for artifact, doc := range docs {
+		if !first && (!doc.Noted || w.noted[artifact]) {
+			continue
 		}
-		w.bound = latest.Add(identifierCompactionGrace)
+		in, ok := identifierCompactionCompactsIn(doc)
+		if !ok {
+			continue
+		}
+		w.noted[artifact] = doc.Noted
+		if latest := now.Add(in + identifierCompactionGrace); latest.After(w.bound) {
+			w.bound = latest
+		}
 	}
 	for artifact, at := range w.owed {
 		doc, listed := docs[artifact]
@@ -81,12 +95,15 @@ func (w *identifierCompactionWait) observe(now time.Time, docs map[string]identi
 		for i, artifact := range artifacts {
 			owed[i] = fmt.Sprintf("artifact %s due at %s", artifact, identifierCompactionMoment(w.owed[artifact]))
 		}
-		return nil, fmt.Errorf("the compaction wait passed %s, the latest due moment of any compaction at its start plus the %s grace, and still owes: %s",
+		return nil, fmt.Errorf("the compaction wait passed %s, the latest due moment of any compaction at its start or of a document the settle noted since, plus the %s grace, and still owes: %s",
 			identifierCompactionMoment(w.bound), identifierCompactionGrace, strings.Join(owed, "; "))
 	}
 	busy := make([]string, len(artifacts))
 	for i, artifact := range artifacts {
 		busy[i] = fmt.Sprintf("doc compaction of artifact %s due in %s", artifact, w.owed[artifact].Sub(now).Round(time.Millisecond))
+		if docs[artifact].Noted {
+			busy[i] += ", noted by the settle"
+		}
 	}
 	return busy, nil
 }
@@ -212,34 +229,182 @@ func identifierUnfoldableRooms(output string) map[string]time.Time {
 }
 
 // compactionReading is compactionsDue for the stack's serving process, registered at serving
-// (servingSince), with each document marked Unfoldable whose room that process logged as not
-// folding (identifierUnfoldableRooms) at or after its last write of the document's rows: its queue
-// let the room go then. It reads the log only where a document would otherwise be owed within
-// lead, the only reading the mark changes for a wait with that lead.
+// (servingSince), as a settle with lead reads it: it notes on that process's compaction queue each
+// document such a settle notes itself (identifierCompactionToNote, noteCompaction) and reads the
+// documents again after any note, so each document it has noted reads as noted, and how long ago
+// (identifierCompactionNotes.mark), and each reads Unfoldable whose room that process logged as
+// not folding (identifierUnfoldableRooms) at or after its last write of the document's rows, or at
+// all where it wrote none of them: its queue let the room go then.
 func (s *identifierRoleStack) compactionReading(ctx context.Context, serving time.Time, lead time.Duration) (map[string]identifierCompactionDoc, error) {
-	docs, err := s.compactionsDue(ctx, serving)
+	docs, read, err := s.compactionReadingOnce(ctx, serving, lead)
 	if err != nil {
 		return nil, err
 	}
-	owes := false
-	for _, doc := range docs {
-		owes = owes || identifierCompactionOwed(doc, lead)
+	noted, err := s.compactionNotes.note(docs, lead, read, time.Now, func(artifact string) error {
+		return s.noteCompaction(ctx, artifact)
+	})
+	if err != nil || !noted {
+		return docs, err
 	}
-	if !owes {
-		return docs, nil
+	docs, _, err = s.compactionReadingOnce(ctx, serving, lead)
+	return docs, err
+}
+
+// compactionReadingOnce is one reading of compactionReading, with no note, and the moment just
+// before it read the database: it reads the log only where a document would otherwise be owed or
+// noted within lead, the only reading the Unfoldable mark changes for a settle with that lead.
+func (s *identifierRoleStack) compactionReadingOnce(ctx context.Context, serving time.Time, lead time.Duration) (map[string]identifierCompactionDoc, time.Time, error) {
+	read := time.Now()
+	docs, err := s.compactionsDue(ctx, serving)
+	if err != nil {
+		return nil, read, err
+	}
+	s.compactionNotes.mark(docs, serving, read)
+	reads := false
+	for _, doc := range docs {
+		reads = reads || identifierCompactionOwed(doc, lead) || identifierCompactionToNote(doc, lead)
+	}
+	if !reads {
+		return docs, read, nil
 	}
 	unfoldable, err := s.servingLines(identifierUnfoldableMessage)
 	if err != nil {
-		return nil, err
+		return nil, read, err
 	}
 	warned := identifierUnfoldableRooms(unfoldable)
 	for artifact, doc := range docs {
-		if at, ok := warned[artifact]; ok && doc.Written && !at.Before(doc.LastWritten) {
+		if at, ok := warned[artifact]; ok && (!doc.Written || !at.Before(doc.LastWritten)) {
 			doc.Unfoldable = true
 			docs[artifact] = doc
 		}
 	}
-	return docs, nil
+	return docs, read, nil
+}
+
+// identifierCompactionNotes is each document of a stack a settle noted on the compaction queue of
+// the stack's serving process itself (compactionReading), by artifact, the only notes of a room the
+// harness sees but that process's own writes (identifierNextCompaction); mu guards it. Where off is
+// set, a control's, the settle notes no document.
+type identifierCompactionNotes struct {
+	mu  sync.Mutex
+	off bool
+	by  map[string]identifierCompactionNote
+}
+
+// identifierCompactionNote is one note: when it was taken, once Dispatch had answered the read
+// that took it, and the document's due moment read before it.
+type identifierCompactionNote struct{ at, due time.Time }
+
+// mark marks each document of docs, read at read, that a settle has noted since the serving process
+// registered at serving, with how long before read it did, and forgets each note whose document has
+// left the reading or comes due later than at the note: its compaction has landed.
+func (n *identifierCompactionNotes) mark(docs map[string]identifierCompactionDoc, serving, read time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for artifact, noted := range n.by {
+		doc, listed := docs[artifact]
+		if !listed || noted.at.Before(serving) || read.Add(doc.DueIn).After(noted.due.Add(identifierCompactionSlack)) {
+			delete(n.by, artifact)
+			continue
+		}
+		doc.Noted, doc.NotedAgo = true, max(read.Sub(noted.at), 0)
+		docs[artifact] = doc
+	}
+}
+
+// note notes, through note, each document of docs, read at read, that a settle with lead notes
+// itself (identifierCompactionToNote), in artifact order, keeping when now says each note was
+// taken, and reports whether it noted any. It notes none while off is set, and fails on the first
+// note that fails.
+func (n *identifierCompactionNotes) note(docs map[string]identifierCompactionDoc, lead time.Duration, read time.Time, now func() time.Time, note func(artifact string) error) (bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.off {
+		return false, nil
+	}
+	noted := false
+	for _, artifact := range slices.Sorted(maps.Keys(docs)) {
+		doc := docs[artifact]
+		if !identifierCompactionToNote(doc, lead) {
+			continue
+		}
+		if err := note(artifact); err != nil {
+			return noted, err
+		}
+		if n.by == nil {
+			n.by = map[string]identifierCompactionNote{}
+		}
+		n.by[artifact] = identifierCompactionNote{at: now(), due: read.Add(doc.DueIn)}
+		noted = true
+	}
+	return noted, nil
+}
+
+// setOff sets whether a settle on the stack notes documents itself, for a control that removes the
+// note.
+func (n *identifierCompactionNotes) setOff(off bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.off = off
+}
+
+// holds reports whether a settle has noted artifact and its compaction has not landed since.
+func (n *identifierCompactionNotes) holds(artifact string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	_, ok := n.by[artifact]
+	return ok
+}
+
+// identifierCompactionNoteAgent is the User-Agent of the read by which a settle notes a document.
+const identifierCompactionNoteAgent = "identifier-compaction-note"
+
+// identifierServingAPI is how a settle reaches the Dispatch process serving a stack's database:
+// its base URL, the Host its requests carry ("" for the URL's own) and its shared agent token.
+type identifierServingAPI struct{ URL, Host, AgentToken string }
+
+// noteCompaction notes artifact's room on the compaction queue of the Dispatch process serving the
+// stack's database, its own Process or, on a stack that runs none, the one servingAPI reaches: it
+// reads the document's text (GET /api/v1/artifacts/{id}/text) as the shared agent, a credential
+// whose check reads and writes no row (credentialOf, api/server.go), on a route that writes
+// nothing (readWritesNothing), so the read leaves no row a window could compare. The read either
+// loads the document, which notes its room once the load's transaction has ended
+// (PgVersioned.loadStored, docs/persistence.go), before the answer, or answers from a room or a
+// cached read of the same stored state, which a load or a write of that process noted when it made
+// them.
+func (s *identifierRoleStack) noteCompaction(ctx context.Context, artifact string) error {
+	api, client := s.servingAPI, s.DirectHTTP
+	if s.Process != nil {
+		api = identifierServingAPI{URL: s.Process.url(""), Host: idRefCanonicalHost, AgentToken: dispatchTestAgentToken}
+	}
+	if api.URL == "" {
+		return fmt.Errorf("the settle cannot note artifact %s on the compaction queue: no serving Dispatch process is known to reach", artifact)
+	}
+	if client == nil {
+		client = identifierDirectClient()
+	}
+	path := "/api/v1/artifacts/" + artifact + "/text"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(api.URL, "/")+path, nil)
+	if err != nil {
+		return fmt.Errorf("note artifact %s on the compaction queue: %w", artifact, err)
+	}
+	if api.Host != "" {
+		req.Host = api.Host
+	}
+	req.Header.Set("Authorization", "Bearer "+api.AgentToken)
+	req.Header.Set("User-Agent", identifierCompactionNoteAgent)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("note artifact %s on the compaction queue: GET %s: %w", artifact, path, err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return fmt.Errorf("note artifact %s on the compaction queue: read the answer to GET %s: %w", artifact, path, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("note artifact %s on the compaction queue: GET %s answered %d", artifact, path, resp.StatusCode)
+	}
+	return nil
 }
 
 // identifierCompactionSweepLease is the lease Dispatch's hourly document compaction sweep runs
@@ -340,12 +505,15 @@ func identifierSweepsStartedIn(passes []identifierSweepPass, window identifierTi
 // written, the moment the serving process wrote its first row after the first, or an earlier
 // process did where earlier is set; written again by the serving process at edited, where set, with
 // two rows the eviction of its room then folds, or folds only if it comes late enough where late is
-// set; due by docs' due rule at due; and gone from the reading from compacted on, or never where
-// compacted is zero.
+// set; due by docs' due rule at due; and gone from the reading from compacted on, or, where
+// compacted is zero, never, or where compactsOnNote is set from the queue's compaction after a
+// settle noted it at noted: the later of its due moment and the queue's first check after that note.
 type identifierCompactionStandIn struct {
 	artifact                        string
 	written, edited, due, compacted time.Time
 	earlier, late                   bool
+	noted                           time.Time
+	compactsOnNote                  bool
 }
 
 // identifierCompactionReading is the stand-in schedule's reading at now, as compactionReading reads
@@ -353,7 +521,14 @@ type identifierCompactionStandIn struct {
 func identifierCompactionReading(now time.Time, docs []identifierCompactionStandIn) map[string]identifierCompactionDoc {
 	reading := map[string]identifierCompactionDoc{}
 	for _, d := range docs {
-		if now.Before(d.written) || (!d.compacted.IsZero() && !now.Before(d.compacted)) {
+		compacted := d.compacted
+		if compacted.IsZero() && d.compactsOnNote && !d.noted.IsZero() {
+			compacted = d.noted.Add(identifierCompactTail)
+			if d.due.After(compacted) {
+				compacted = d.due
+			}
+		}
+		if now.Before(d.written) || (!compacted.IsZero() && !now.Before(compacted)) {
 			continue
 		}
 		doc := identifierCompactionDoc{DueIn: d.due.Sub(now)}
@@ -369,6 +544,34 @@ func identifierCompactionReading(now time.Time, docs []identifierCompactionStand
 		reading[d.artifact] = doc
 	}
 	return reading
+}
+
+// identifierCompactionNotedReading reads the stand-in schedule at *now as compactionReading reads
+// the database through notes for a settle with lead: it marks each document notes holds, notes each
+// such a settle notes itself at *now, the stand-in's noted, and reads the schedule again after a
+// note. The serving process registered an hour before identifierCompactionTestStart.
+func identifierCompactionNotedReading(now *time.Time, docs []identifierCompactionStandIn, notes *identifierCompactionNotes, lead time.Duration) func() (map[string]identifierCompactionDoc, error) {
+	serving := identifierCompactionTestStart.Add(-time.Hour)
+	once := func() map[string]identifierCompactionDoc {
+		reading := identifierCompactionReading(*now, docs)
+		notes.mark(reading, serving, *now)
+		return reading
+	}
+	return func() (map[string]identifierCompactionDoc, error) {
+		reading := once()
+		noted, err := notes.note(reading, lead, *now, func() time.Time { return *now }, func(artifact string) error {
+			for i := range docs {
+				if docs[i].artifact == artifact {
+					docs[i].noted = *now
+				}
+			}
+			return nil
+		})
+		if err != nil || !noted {
+			return reading, err
+		}
+		return once(), nil
+	}
 }
 
 // identifierCompactionLongAgo is when a stand-in document due at due was written under the tail-age
@@ -446,32 +649,92 @@ func TestIdentifierCompactionWaitFailsAnOverdueCompactionAtOnce(t *testing.T) {
 	}
 }
 
-// TestIdentifierCompactionWaitOwesNoDocumentOnlyTheSweepCompacts holds the wait to the serving
-// process's own queue: a document whose rows an earlier process wrote, due within the lead and never
-// compacted, is owed by no one but the hourly sweep, so the wait ends at its first read. The same
-// document written by the serving process is owed, and since it never lands it fails the wait at its
-// grace, named.
-func TestIdentifierCompactionWaitOwesNoDocumentOnlyTheSweepCompacts(t *testing.T) {
+// TestIdentifierCompactionWaitNotesADocumentOnlyAnEarlierProcessWrote holds the settle's note of a
+// document whose rows an earlier process wrote, with a 30s lead. One overdue and never loaded is
+// noted at the wait's first read and waited for until the queue's first check compacts it 2m on;
+// with the note removed the wait ends at once and the document is never compacted, left for some
+// window's own load to note. One a load noted, due in 10s as T6's was, is noted again and waited
+// for until it lands at its due moment; with the note removed the wait ends at once and it lands 10s
+// later, inside the window a capture opens then. One noted and never compacted fails the wait a
+// minute past its latest landing, named.
+func TestIdentifierCompactionWaitNotesADocumentOnlyAnEarlierProcessWrote(t *testing.T) {
 	t.Parallel()
 	start := identifierCompactionTestStart
-	due := start.Add(10 * time.Second)
+	const lead = 30 * time.Second
+	overdue, soon := start.Add(-5*time.Minute), start.Add(10*time.Second)
 	for _, c := range []struct {
-		name    string
-		earlier bool
-	}{{"written by an earlier process", true}, {"written by the serving process", false}} {
+		name   string
+		doc    identifierCompactionStandIn
+		off    bool
+		waited time.Duration
+		failed []string
+	}{
+		{name: "overdue and never loaded", doc: identifierCompactionStandIn{due: overdue, compactsOnNote: true}, waited: identifierCompactTail},
+		{name: "overdue and never loaded, the note removed", doc: identifierCompactionStandIn{due: overdue, compactsOnNote: true}, off: true},
+		{name: "loaded and due in 10s", doc: identifierCompactionStandIn{due: soon, compacted: soon}, waited: 10 * time.Second},
+		{name: "loaded and due in 10s, the note removed", doc: identifierCompactionStandIn{due: soon, compacted: soon}, off: true},
+		{name: "noted and never compacted", doc: identifierCompactionStandIn{due: overdue}, failed: []string{"due at 2026-12-16T12:02:00.000Z", "still owed 1m0.1s past its due moment"}},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			now, clock := identifierCompactionTestClock(start, 100*time.Millisecond)
-			docs := []identifierCompactionStandIn{{artifact: identifierCompactionArtifact(1), written: identifierCompactionLongAgo(due), due: due, earlier: c.earlier}}
-			waited, err := identifierAwaitCompactions(30*time.Second, clock, func() (map[string]identifierCompactionDoc, error) {
-				return identifierCompactionReading(*now, docs), nil
-			})
-			switch {
-			case c.earlier && (err != nil || waited != 0):
-				t.Errorf("a document only the sweep compacts held the wait %s: %v", waited, err)
-			case !c.earlier && (err == nil || !strings.Contains(err.Error(), docs[0].artifact)):
-				t.Errorf("a document the serving process owes and never compacts ended the wait after %s with %v, want a failure naming it", waited, err)
+			doc := c.doc
+			doc.artifact, doc.written, doc.earlier = identifierCompactionArtifact(1), identifierCompactionLongAgo(doc.due), true
+			docs := []identifierCompactionStandIn{doc}
+			notes := &identifierCompactionNotes{off: c.off}
+			waited, err := identifierAwaitCompactions(lead, clock, identifierCompactionNotedReading(now, docs, notes, lead))
+			if c.failed != nil {
+				if err == nil {
+					t.Fatalf("a noted document that never lands ended the wait after %s with no failure", waited)
+				}
+				for _, part := range append([]string{doc.artifact}, c.failed...) {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("failure %q does not name %q", err, part)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the wait failed after %s: %v", waited, err)
+			}
+			if waited < c.waited || waited > c.waited+time.Second {
+				t.Errorf("the wait ended after %s, want %s", waited, c.waited)
+			}
+			if noted := !docs[0].noted.IsZero(); noted == c.off {
+				t.Errorf("the settle noted the document %v, want %v", noted, !c.off)
+			}
+			if _, listed := identifierCompactionReading(start.Add(time.Hour), docs)[doc.artifact]; listed != (c.off && doc.compactsOnNote) {
+				t.Errorf("the document still owes its compaction an hour on %v, want %v", listed, c.off && doc.compactsOnNote)
 			}
 		})
+	}
+}
+
+// TestIdentifierCompactionWaitHoldsADocumentNotedDuringTheSettleToItsOwnBound holds the wait's
+// outer bound to a document the settle notes after its first read, with a capture's 2m20s lead: a
+// document the serving process wrote, due 2m15s on, holds the wait, and its bound from the first
+// read is 3m15s on; a document only an earlier process wrote, due 4m30s on, is noted 10s in, as it
+// comes due within the lead plus identifierCompactTail, owed from 2m10s in and landing at its due
+// moment, so the wait ends then without failing, its bound moved to that note's latest landing
+// plus the grace.
+func TestIdentifierCompactionWaitHoldsADocumentNotedDuringTheSettleToItsOwnBound(t *testing.T) {
+	t.Parallel()
+	start := identifierCompactionTestStart
+	const lead = 2*time.Minute + 20*time.Second
+	now, clock := identifierCompactionTestClock(start, 100*time.Millisecond)
+	written, earlier := start.Add(2*time.Minute+15*time.Second), start.Add(4*time.Minute+30*time.Second)
+	docs := []identifierCompactionStandIn{
+		{artifact: identifierCompactionArtifact(1), written: identifierCompactionLongAgo(written), due: written, compacted: written},
+		{artifact: identifierCompactionArtifact(2), written: identifierCompactionLongAgo(earlier), due: earlier, earlier: true, compactsOnNote: true},
+	}
+	waited, err := identifierAwaitCompactions(lead, clock, identifierCompactionNotedReading(now, docs, &identifierCompactionNotes{}, lead))
+	if err != nil {
+		t.Fatalf("the wait failed after %s: %v", waited, err)
+	}
+	if want := earlier.Sub(start); waited < want || waited > want+time.Second {
+		t.Errorf("the wait ended after %s, want once the noted document landed, %s", waited, want)
+	}
+	if want := start.Add(10 * time.Second); !docs[1].noted.Equal(want) {
+		t.Errorf("the settle noted the earlier process's document at %s, want %s", docs[1].noted, want)
 	}
 }
 
@@ -836,10 +1099,10 @@ const (
 // them: the pre-settle before the capture (sendBuiltWitnessed) waits out the whole run, which
 // lasts past the capture's own 120 s, and logs that wait on its quiesce-phases line. The stack's
 // serving process writes every row through its own routes, so its queue holds each room and
-// compacts it at its due moment (identifierCompactionCompactsIn); a document only an earlier
-// process wrote is held to the rule by TestIdentifierCompactionWaitOwesNoDocumentOnlyTheSweepCompacts.
-// It then proves that a capture sent identifierCompactionEvictionLead after an edit of a document
-// whose two rows the edit's room's eviction folds opens after that eviction's compaction has landed.
+// compacts it at its due moment (identifierCompactionCompactsIn). It then proves that a capture
+// sent identifierCompactionEvictionLead after an edit of a document whose two rows the edit's
+// room's eviction folds opens after that eviction's compaction has landed, and last that a settle
+// notes and waits out each document only an earlier process wrote (runCompactionNotes).
 func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness) {
 	stack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-compaction-run", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
 	t.Cleanup(func() { stack.stop(t) })
@@ -917,13 +1180,7 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 		reach(t, fmt.Sprintf("document %s's first edit to be %s old", artifact, identifierRoomIdleTimeout+5*time.Second), time.Now().Add(identifierRoomIdleTimeout+5*time.Second))
 		stack.compactionRunEdit(t, artifact, "alpha edited", "alpha edited again")
 		edited := time.Now()
-		first := func() int64 {
-			var version int64
-			if err := stack.Pool.QueryRow(ctx, `SELECT min(version) FROM doc_updates WHERE artifact_id = $1::uuid`, artifact).Scan(&version); err != nil {
-				t.Fatalf("%s read document %s's first row: %v", stack.Role, artifact, err)
-			}
-			return version
-		}
+		first := func() int64 { return stack.compactionRunFirstRow(t, artifact) }
 		before := first()
 		docs, err := stack.compactionsDue(ctx, serving)
 		if err != nil {
@@ -938,6 +1195,178 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 			t.Errorf("%s: document %s's first row is still version %d after the capture sent %s after its edit, so its room's eviction compaction had not landed before the capture's window opened", stack.Role, artifact, before, identifierCompactionEvictionLead)
 		}
 	})
+	t.Run("a-settle-notes-each-document-no-queue-of-its-process-holds", func(t *testing.T) {
+		identifierInventoryNoWToB(t, "the live proof of the settle's notes runs one stack of the head build")
+		stack.runCompactionNotes(t, ctx)
+	})
+}
+
+// identifierCompactionNotesAge is how far back the notes step puts the rows of each document it
+// has an earlier process write, while no process serves the database: 5 minutes past their due
+// moment under the tail age.
+const identifierCompactionNotesAge = 20 * time.Minute
+
+// runCompactionNotes is the compaction-run family's proof of the settle's notes
+// (identifierCompactionToNote), on its stack: it writes four documents, relaunches the stack's
+// process and, while none serves the database, puts three of them identifierCompactionNotesAge
+// back, so each reads as an earlier process's and overdue, which no queue of the new process holds.
+// With the note removed (identifierCompactionNotes.setOff), the read that notes a document, made as
+// T6's load was, leaves every table as it was, and the window that holds that document's
+// compaction, landing at that read's first check, names it in its table guard, as T6's did. With
+// the note, a document loaded so and one never loaded are both compacted before the window the
+// settle readies opens, the latter by the settle's note alone, and the window names neither. Last,
+// the window's own edit of the fourth document, which the settle does not note, makes its room's
+// eviction fold its older rows inside the window, and the window's table guard names that fold.
+func (s *identifierRoleStack) runCompactionNotes(t *testing.T, ctx context.Context) {
+	t.Helper()
+	s.ensureSeedProject(t, identifierCompactionRunProject)
+	removed := s.compactionRunDocument(t, identifierCompactionRunDocuments+1)
+	loaded := s.compactionRunDocument(t, identifierCompactionRunDocuments+2)
+	unloaded := s.compactionRunDocument(t, identifierCompactionRunDocuments+3)
+	edited := s.compactionRunDocument(t, identifierCompactionRunDocuments+4)
+	earlier := []string{removed, loaded, unloaded}
+	s.relaunch(t, false, func(*dispatchProcess) {
+		if _, err := s.Pool.Exec(ctx, `UPDATE doc_updates SET created_at = created_at - make_interval(secs => $2) WHERE artifact_id = ANY($1::uuid[])`, earlier, identifierCompactionNotesAge.Seconds()); err != nil {
+			t.Fatalf("%s put the rows of %v %s back: %v", s.Role, earlier, identifierCompactionNotesAge, err)
+		}
+	})
+	serving, err := s.servingSince()
+	if err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+	docs, err := s.compactionsDue(ctx, serving)
+	if err != nil {
+		t.Fatalf("%s read the documents' compactions: %v", s.Role, err)
+	}
+	for _, artifact := range earlier {
+		if doc, listed := docs[artifact]; !listed || doc.Written || doc.DueIn >= 0 {
+			t.Fatalf("%s: document %s reads %+v (listed %v), want an earlier process's, overdue", s.Role, artifact, doc, listed)
+		}
+	}
+	folds := func(t *testing.T, what, artifact string, from int64, bound time.Duration) {
+		t.Helper()
+		r4PreparedPoll(t, what, bound, func() (string, bool) {
+			at := s.compactionRunFirstRow(t, artifact)
+			return fmt.Sprintf("document %s's first row is version %d", artifact, at), at != from
+		})
+	}
+	names := func(landings []identifierCompactionLanding, artifact string) bool {
+		return slices.ContainsFunc(landings, func(l identifierCompactionLanding) bool { return strings.Contains(l.Line, artifact) })
+	}
+	t.Run("t6-with-the-note-removed-lands-inside-the-window", func(t *testing.T) {
+		s.compactionNotes.setOff(true)
+		defer s.compactionNotes.setOff(false)
+		s.quiesce(t, s.Role+" before the T6 load of "+removed)
+		quiet, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		from := s.compactionRunFirstRow(t, removed)
+		if err := s.noteCompaction(ctx, removed); err != nil {
+			t.Fatalf("%s: %v", s.Role, err)
+		}
+		read := time.Now()
+		after, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changes := identifierSnapshotChanges(quiet, after); len(changes) != 0 {
+			t.Errorf("%s: the read that notes document %s wrote rows: %q", s.Role, removed, changes)
+		} else {
+			t.Logf("note: the read that notes document %s left every table of %s as it was (%d tables compared, %d outside the compared set)", removed, s.Role, len(after.Tables), len(after.Unlisted))
+		}
+		label := s.Role + " window around the T6 load's compaction of " + removed
+		s.openWindowWithin(t, label, identifierCompactTail+identifierCompactionGrace)
+		before := captureEffectSnapshot(t, ctx, s.Pool, s.Probes, nil)
+		folds(t, "the T6 load's compaction of document "+removed, removed, from, time.Until(read.Add(identifierCompactTail+identifierCompactionGrace)))
+		s.quiesce(t, s.Role+" closing "+label)
+		closed := captureEffectSnapshot(t, ctx, s.Pool, s.Probes, nil)
+		landings := identifierCompactionLandings(before.DocRows, closed.DocRows)
+		if !names(landings, removed) {
+			t.Errorf("control: with the settle's note removed, the window that held document %s's compaction names no landing of it (%q), so it does not show T6's failure", removed, landings)
+			return
+		}
+		t.Logf("control (note removed): the window's table guard names document %s's compaction, as T6's did: %q", removed, landings)
+	})
+	t.Run("an-overdue-document-is-compacted-before-the-window-opens", func(t *testing.T) {
+		from := map[string]int64{loaded: s.compactionRunFirstRow(t, loaded), unloaded: s.compactionRunFirstRow(t, unloaded)}
+		s.compactionRunRead(t, loaded)
+		label := s.Role + " window after the settle's notes of " + loaded + " and " + unloaded
+		s.openWindow(t, label)
+		before := captureEffectSnapshot(t, ctx, s.Pool, s.Probes, nil)
+		for _, artifact := range []string{loaded, unloaded} {
+			if at := s.compactionRunFirstRow(t, artifact); at == from[artifact] {
+				t.Errorf("%s: document %s's first row is still version %d when the window opens, so the settle did not wait out its compaction", s.Role, artifact, at)
+			}
+		}
+		s.quiesce(t, s.Role+" closing "+label)
+		closed := captureEffectSnapshot(t, ctx, s.Pool, s.Probes, nil)
+		landings := identifierCompactionLandings(before.DocRows, closed.DocRows)
+		for _, artifact := range []string{loaded, unloaded} {
+			if names(landings, artifact) {
+				t.Errorf("%s: the window names document %s's compaction: %q", s.Role, artifact, landings)
+			}
+		}
+		t.Logf("note: documents %s (loaded as T6's was) and %s (never loaded, noted by the settle alone) were compacted before the window opened, which names %d landings", loaded, unloaded, len(landings))
+	})
+	t.Run("a-compaction-the-windows-own-request-causes-stays-inside", func(t *testing.T) {
+		evicted := identifierRoomIdleTimeout + identifierRoomIdleSweep + identifierRoomEvictionSlack
+		label := s.Role + " window of the edit of " + edited
+		s.openWindowWithin(t, label, evicted+time.Minute)
+		if s.compactionNotes.holds(edited) {
+			t.Errorf("%s: the settle noted document %s, whose compaction only the window's own request causes", s.Role, edited)
+		}
+		before := captureEffectSnapshot(t, ctx, s.Pool, s.Probes, nil)
+		from := s.compactionRunFirstRow(t, edited)
+		s.compactionRunEdit(t, edited, "alpha edited", "alpha edited again")
+		folds(t, "the eviction of the edited room of document "+edited, edited, from, evicted+identifierCompactionSlack)
+		s.quiesce(t, s.Role+" closing "+label)
+		closed := captureEffectSnapshot(t, ctx, s.Pool, s.Probes, nil)
+		landings := identifierCompactionLandings(before.DocRows, closed.DocRows)
+		if !names(landings, edited) {
+			t.Errorf("control: the window whose own edit of document %s made its room's eviction fold names no landing of it (%q)", edited, landings)
+			return
+		}
+		t.Logf("control (request-caused): the compaction the window's own edit caused stays inside it, and its table guard names it: %q", landings)
+	})
+}
+
+// identifierSnapshotChanges is a line for each table two snapshots of one stack hold different
+// rows of, compared or not, and for each document compaction between them, recording nothing.
+func identifierSnapshotChanges(before, after identifierEffectSnapshot) []string {
+	var out []string
+	for _, table := range sortedMapKeys(before.Tables, after.Tables) {
+		if before.Tables[table] != after.Tables[table] {
+			out = append(out, "table "+table+" changed")
+		}
+	}
+	for _, change := range identifierCompactionChanges(identifierUnlistedTableChanges(before, after), identifierCompactionLandings(before.DocRows, after.DocRows)) {
+		out = append(out, change.message())
+	}
+	return out
+}
+
+// compactionRunFirstRow is the version of document artifact's oldest stored row, which a compaction
+// moves up.
+func (s *identifierRoleStack) compactionRunFirstRow(t *testing.T, artifact string) int64 {
+	t.Helper()
+	var version int64
+	if err := s.Pool.QueryRow(context.Background(), `SELECT min(version) FROM doc_updates WHERE artifact_id = $1::uuid`, artifact).Scan(&version); err != nil {
+		t.Fatalf("%s read document %s's first row: %v", s.Role, artifact, err)
+	}
+	return version
+}
+
+// compactionRunRead reads document artifact's text as the shared agent, which loads it as a request
+// of the compaction-run family's, not a settle's.
+func (s *identifierRoleStack) compactionRunRead(t *testing.T, artifact string) {
+	t.Helper()
+	path := "/api/v1/artifacts/" + artifact + "/text"
+	h := s.credentialHeaders(t, credSharedAgent, http.MethodGet, path)
+	h.Set("User-Agent", s.nextUserAgent("compaction-run-load"))
+	if ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url(path), idRefCanonicalHost, h, ""); ans.status != http.StatusOK {
+		t.Fatalf("%s GET %s: status=%d", s.Role, path, ans.status)
+	}
 }
 
 // identifierCompactionEvictionLead is how long after the edit the eviction step sends its capture:
