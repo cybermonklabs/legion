@@ -86,11 +86,14 @@ bun_script_test(
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
+# resources:memory: its processes held 1,084 MB at once (run 50601219288's test-arm64 (12), its
+# leg's `ci-leg: machine` line at 08:27:56Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["resources:memory:1200"],
 )
 
 # Job test-arm64: the release's build and check of the plugin
